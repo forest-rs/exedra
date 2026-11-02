@@ -229,6 +229,7 @@ fn hostile_kind(rng: &mut Rng, profiles: usize, nodes: usize) -> NodeKind {
                 })
                 .collect(),
             tag: hostile_tag(rng),
+            clearance: None,
         },
         15 => NodeKind::AxialFinish {
             base: node,
@@ -254,6 +255,7 @@ fn hostile_kind(rng: &mut Rng, profiles: usize, nodes: usize) -> NodeKind {
                 })
                 .collect(),
             tag: hostile_tag(rng),
+            clearance: None,
         },
         _ => NodeKind::MeshImport {
             import: ImportId(rng.hostile_u32()),

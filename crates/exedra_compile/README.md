@@ -119,7 +119,8 @@ STEP export are exact. Lowering builds:
   operands' tags and the result measured exactly;
 - `Bore`s, by the exact stepped bore, and `Passages`, by the exact through cut
   of one cylinder or the joint cut of several parallel ones, measured exactly,
-  their faces tagged with the node's tag;
+  their faces tagged with the node's tag, keeping the clearance the node asks
+  for in place of the policy's;
 - `PlaneCut`s of convex polyhedra, by the exact half-space cut, keeping the half
   asked for, with the cap tagged with the cap's tag; the cut reports no
   integrals, so the cut body's measures are unavailable.

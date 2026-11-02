@@ -420,6 +420,10 @@ pub enum NodeKind {
         /// Provenance tag of the faces the bore makes: native heads tag
         /// its walls, shoulders and floor with it.
         tag: Option<crate::profile::SegTag>,
+        /// The least distance the bore must keep from the boundaries it
+        /// does not cut, which native heads check in place of their
+        /// policy's; mesh evaluation certifies no clearance.
+        clearance: Option<f64>,
     },
     /// Circular passages cut through a closed body, in this node's
     /// coordinates after its base's transforms.
@@ -437,6 +441,10 @@ pub enum NodeKind {
         /// Provenance tag of the passages' walls: native heads tag them
         /// with it.
         tag: Option<crate::profile::SegTag>,
+        /// The least distance the passages must keep from the boundaries
+        /// they do not cut, which native heads check in place of their
+        /// policy's; mesh evaluation certifies no clearance.
+        clearance: Option<f64>,
     },
     /// Revolve a profile by right-handed positive rotation about local +Y:
     /// a quarter turn carries +X toward -Z, before applying placement.
@@ -1637,8 +1645,10 @@ impl RecipeBuilder {
                 direction,
                 steps,
                 tag: _,
+                clearance,
             } => {
                 self.check_node(*base)?;
+                check_clearance(*clearance)?;
                 if !entry.iter().all(|v| v.is_finite()) {
                     return Err(RecipeError::InvalidParameter { what: "entry" });
                 }
@@ -1666,8 +1676,10 @@ impl RecipeBuilder {
                 base,
                 passages,
                 tag: _,
+                clearance,
             } => {
                 self.check_node(*base)?;
+                check_clearance(*clearance)?;
                 if passages.is_empty() || passages.len() > MAX_PASSAGES {
                     return Err(RecipeError::InvalidParameter { what: "passages" });
                 }
@@ -2122,6 +2134,16 @@ pub(crate) fn finished_extrusion(nodes: &[Node], mut base: NodeId) -> Option<Nod
     }
 }
 
+/// Checks that an authored clearance, if any, is positive and finite.
+fn check_clearance(clearance: Option<f64>) -> Result<(), RecipeError> {
+    match clearance {
+        Some(value) if !(value.is_finite() && value > 0.0) => {
+            Err(RecipeError::InvalidParameter { what: "clearance" })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Checks that every policy-defined segment references a registered policy.
 fn check_profile_policies(profile: &Profile2, policies: usize) -> Result<(), RecipeError> {
     for loop_ in core::iter::once(profile.outer()).chain(profile.holes().iter()) {
@@ -2426,6 +2448,16 @@ fn compute_fingerprints(
 
 fn put_f64(out: &mut Vec<u8>, v: f64) {
     out.extend_from_slice(&v.to_bits().to_le_bytes());
+}
+
+fn put_clearance(out: &mut Vec<u8>, clearance: Option<f64>) {
+    match clearance {
+        None => out.push(0),
+        Some(value) => {
+            out.push(1);
+            put_f64(out, value);
+        }
+    }
 }
 
 fn put_tag(out: &mut Vec<u8>, tag: Option<crate::profile::SegTag>) {
@@ -2977,6 +3009,7 @@ fn node_canon_bytes(
             direction,
             steps,
             tag,
+            clearance,
         } => {
             out.push(22);
             child(out, *base);
@@ -2995,11 +3028,13 @@ fn node_canon_bytes(
                 }
             }
             put_tag(out, *tag);
+            put_clearance(out, *clearance);
         }
         NodeKind::Passages {
             base,
             passages,
             tag,
+            clearance,
         } => {
             out.push(23);
             child(out, *base);
@@ -3011,6 +3046,7 @@ fn node_canon_bytes(
                 put_f64(out, passage.radius);
             }
             put_tag(out, *tag);
+            put_clearance(out, *clearance);
         }
         NodeKind::Implicit {
             field,

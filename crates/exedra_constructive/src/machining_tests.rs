@@ -109,6 +109,7 @@ fn bores_drill_their_steps_from_the_entry() {
                         },
                     ],
                     tag: None,
+                    clearance: None,
                 })
                 .with_source(label),
             )
@@ -153,6 +154,7 @@ fn passages_cut_through_and_may_cross() {
             base,
             passages: passages.to_vec(),
             tag: None,
+            clearance: None,
         })
         .unwrap();
     let recipe = builder.finish(root).unwrap();
@@ -179,6 +181,7 @@ fn machining_names_what_it_cannot_cut() {
             direction,
             steps: steps.clone(),
             tag: None,
+            clearance: None,
         })
     };
     let what = |what| RecipeError::InvalidParameter { what };
@@ -199,6 +202,7 @@ fn machining_names_what_it_cannot_cut() {
             base,
             passages: passages.clone(),
             tag: None,
+            clearance: None,
         })
     };
     assert_eq!(passages(alloc::vec![]), what("passages"));
@@ -208,6 +212,18 @@ fn machining_names_what_it_cannot_cut() {
         radius: 0.0,
     };
     assert_eq!(passages(alloc::vec![flat]), what("radius"));
+    let unit = Passage {
+        point: [0.0; 3],
+        direction: UP,
+        radius: 1.0,
+    };
+    let crowded = refused(&|base| NodeKind::Passages {
+        base,
+        passages: alloc::vec![unit],
+        tag: None,
+        clearance: Some(0.0),
+    });
+    assert_eq!(crowded, what("clearance"));
 }
 
 #[test]
@@ -230,6 +246,7 @@ fn machining_round_trips_through_text_and_interchange() {
                 },
             ],
             tag: Some(crate::profile::SegTag(3)),
+            clearance: Some(0.125),
         })
         .unwrap();
     let root = builder
@@ -241,6 +258,7 @@ fn machining_round_trips_through_text_and_interchange() {
                 radius: 0.3,
             }],
             tag: Some(crate::profile::SegTag(4)),
+            clearance: None,
         })
         .unwrap();
     let recipe = builder.finish(root).unwrap();

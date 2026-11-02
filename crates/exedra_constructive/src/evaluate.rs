@@ -905,6 +905,7 @@ impl EvalCx<'_> {
                 direction,
                 steps,
                 tag: _,
+                clearance: _,
             } => {
                 let axis = normalize(*direction).expect("validated direction");
                 // Each step from inside the one before, so no two caps
@@ -940,6 +941,7 @@ impl EvalCx<'_> {
                 base,
                 passages,
                 tag: _,
+                clearance: _,
             } => {
                 let passages = passages.clone();
                 self.evaluate_drilled(node_id, *base, world, emit, material, |reach| {

@@ -1020,6 +1020,9 @@ pub enum NodeKindDto {
         /// Optional provenance tag of the faces the bore makes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tag: Option<u32>,
+        /// Optional least distance from the boundaries it does not cut.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clearance: Option<f64>,
     },
     /// Circular passages cut through a closed body.
     Passages {
@@ -1030,6 +1033,9 @@ pub enum NodeKindDto {
         /// Optional provenance tag of the passages' walls.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tag: Option<u32>,
+        /// Optional least distance from the boundaries they do not cut.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clearance: Option<f64>,
     },
     /// Revolution about local Y.
     Revolve {
@@ -1752,6 +1758,7 @@ fn kind_dto(kind: &NodeKind) -> NodeKindDto {
             direction,
             steps,
             tag,
+            clearance,
         } => NodeKindDto::Bore {
             base: base.0,
             entry: *entry,
@@ -1767,11 +1774,13 @@ fn kind_dto(kind: &NodeKind) -> NodeKindDto {
                 })
                 .collect(),
             tag: tag.map(|SegTag(tag)| tag),
+            clearance: *clearance,
         },
         NodeKind::Passages {
             base,
             passages,
             tag,
+            clearance,
         } => NodeKindDto::Passages {
             base: base.0,
             passages: passages
@@ -1783,6 +1792,7 @@ fn kind_dto(kind: &NodeKind) -> NodeKindDto {
                 })
                 .collect(),
             tag: tag.map(|SegTag(tag)| tag),
+            clearance: *clearance,
         },
         NodeKind::Revolve {
             profile,
@@ -2399,6 +2409,7 @@ fn kind_value(dto: &NodeKindDto) -> Result<NodeKind, InterchangeError> {
             direction,
             steps,
             tag,
+            clearance,
         } => NodeKind::Bore {
             base: NodeId(*base),
             entry: *entry,
@@ -2413,11 +2424,13 @@ fn kind_value(dto: &NodeKindDto) -> Result<NodeKind, InterchangeError> {
                 })
                 .collect(),
             tag: tag.map(SegTag),
+            clearance: *clearance,
         },
         NodeKindDto::Passages {
             base,
             passages,
             tag,
+            clearance,
         } => NodeKind::Passages {
             base: NodeId(*base),
             passages: passages
@@ -2429,6 +2442,7 @@ fn kind_value(dto: &NodeKindDto) -> Result<NodeKind, InterchangeError> {
                 })
                 .collect(),
             tag: tag.map(SegTag),
+            clearance: *clearance,
         },
         NodeKindDto::Revolve {
             profile,

@@ -37,6 +37,11 @@ fn hex(v: f64) -> String {
     format!("{:016X}", v.to_bits())
 }
 
+/// An optional value in hex, or `-`.
+fn opt_hex(value: Option<f64>) -> String {
+    value.map_or_else(|| String::from("-"), hex)
+}
+
 /// An optional tag: its value, or `-`.
 fn opt_tag(tag: Option<SegTag>) -> String {
     tag.map_or_else(|| String::from("-"), |SegTag(tag)| format!("{tag}"))
@@ -562,6 +567,7 @@ fn dump_kind(line: &mut String, kind: &NodeKind) {
             direction,
             steps,
             tag,
+            clearance,
         } => {
             let _ = write!(line, "bore base {} entry", base.0);
             for value in entry {
@@ -571,7 +577,13 @@ fn dump_kind(line: &mut String, kind: &NodeKind) {
             for value in direction {
                 let _ = write!(line, " {}", hex(*value));
             }
-            let _ = write!(line, " tag {} steps {}", opt_tag(*tag), steps.len());
+            let _ = write!(
+                line,
+                " tag {} clearance {} steps {}",
+                opt_tag(*tag),
+                opt_hex(*clearance),
+                steps.len()
+            );
             for step in steps {
                 let _ = write!(line, " {}", hex(step.radius));
                 match step.end {
@@ -586,12 +598,14 @@ fn dump_kind(line: &mut String, kind: &NodeKind) {
             base,
             passages,
             tag,
+            clearance,
         } => {
             let _ = write!(
                 line,
-                "passages base {} tag {} count {}",
+                "passages base {} tag {} clearance {} count {}",
                 base.0,
                 opt_tag(*tag),
+                opt_hex(*clearance),
                 passages.len()
             );
             for passage in passages {
@@ -1975,6 +1989,8 @@ fn parse_node(builder: &mut RecipeBuilder, body: &str, line: usize) -> Result<()
             expect(&mut tokens, "tag", line)?;
             let tag = parse_opt_index(tokens.next().ok_or(TextError::Malformed { line })?, line)?
                 .map(SegTag);
+            expect(&mut tokens, "clearance", line)?;
+            let clearance = parse_opt_f64(&mut tokens, line)?;
             expect(&mut tokens, "steps", line)?;
             let count = next_u32(&mut tokens, line)? as usize;
             if count > crate::ir::MAX_BORE_STEPS {
@@ -1995,6 +2011,7 @@ fn parse_node(builder: &mut RecipeBuilder, body: &str, line: usize) -> Result<()
                 direction,
                 steps,
                 tag,
+                clearance,
             }
         }
         "passages" => {
@@ -2003,6 +2020,8 @@ fn parse_node(builder: &mut RecipeBuilder, body: &str, line: usize) -> Result<()
             expect(&mut tokens, "tag", line)?;
             let tag = parse_opt_index(tokens.next().ok_or(TextError::Malformed { line })?, line)?
                 .map(SegTag);
+            expect(&mut tokens, "clearance", line)?;
+            let clearance = parse_opt_f64(&mut tokens, line)?;
             expect(&mut tokens, "count", line)?;
             let count = next_u32(&mut tokens, line)? as usize;
             if count > crate::ir::MAX_PASSAGES {
@@ -2020,6 +2039,7 @@ fn parse_node(builder: &mut RecipeBuilder, body: &str, line: usize) -> Result<()
                 base,
                 passages,
                 tag,
+                clearance,
             }
         }
         "revolve" => {
@@ -2567,6 +2587,16 @@ fn split_suffix(body: &str, keyword: &str, line: usize) -> Result<(String, Strin
     Ok((String::from(&body[..position]), String::from(value)))
 }
 
+fn parse_opt_f64(
+    tokens: &mut core::str::SplitWhitespace<'_>,
+    line: usize,
+) -> Result<Option<f64>, TextError> {
+    match tokens.next().ok_or(TextError::Malformed { line })? {
+        "-" => Ok(None),
+        token => parse_f64(token, line).map(Some),
+    }
+}
+
 fn parse_opt_index(token: &str, line: usize) -> Result<Option<u32>, TextError> {
     if token == "-" {
         Ok(None)
@@ -2764,6 +2794,7 @@ pub(crate) mod tests_support {
                     },
                 ],
                 tag: Some(SegTag(10)),
+                clearance: Some(0.05),
             })
             .expect("valid");
         let passages = b
@@ -2775,6 +2806,7 @@ pub(crate) mod tests_support {
                     radius: 0.2,
                 }],
                 tag: None,
+                clearance: None,
             })
             .expect("valid");
         // A dome: a quarter disk about its axis, its arc about a center on

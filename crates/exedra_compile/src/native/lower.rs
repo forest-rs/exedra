@@ -63,6 +63,15 @@ pub struct NativeLoweringPolicy {
 }
 
 impl NativeLoweringPolicy {
+    /// The machining policy, with `clearance`, where a node authors one,
+    /// in place of its separation.
+    fn machining_with(&self, clearance: Option<f64>) -> MachiningPolicy {
+        MachiningPolicy {
+            separation: clearance.unwrap_or(self.machining.separation),
+            ..self.machining
+        }
+    }
+
     /// Profiles validated under `profile`, the default workplane, Boolean,
     /// machining and plane cut policies, and nesting 64 deep.
     #[must_use]
@@ -681,17 +690,22 @@ fn lower(
                 direction,
                 steps,
                 tag,
+                clearance,
             } => {
                 let base = lowered(*base, operations)?;
-                return here.bored(base, [*entry, *direction], steps, *tag, policy, operations);
+                let machining = policy.machining_with(*clearance);
+                let axis = [*entry, *direction];
+                return here.bored(base, axis, steps, *tag, &machining, operations);
             }
             NodeKind::Passages {
                 base,
                 passages,
                 tag,
+                clearance,
             } => {
                 let base = lowered(*base, operations)?;
-                return here.passed(base, passages, *tag, policy, operations);
+                let machining = policy.machining_with(*clearance);
+                return here.passed(base, passages, *tag, &machining, operations);
             }
             NodeKind::Csg { op, operands } => {
                 return here.combined(*op, operands, policy, depth, operations);
@@ -1008,7 +1022,7 @@ impl Located<'_> {
     }
 
     /// `base` drilled from `axis`'s entry along its direction in `steps`,
-    /// the faces made tagged `tag`.
+    /// the faces made tagged `tag`, keeping `machining`'s clearances.
     #[inline(never)]
     fn bored(
         self,
@@ -1016,7 +1030,7 @@ impl Located<'_> {
         axis: [[f64; 3]; 2],
         steps: &[exedra_constructive::ir::BoreStep],
         tag: Option<SegTag>,
-        policy: &NativeLoweringPolicy,
+        machining: &MachiningPolicy,
         operations: &mut Vec<NativeOperation>,
     ) -> Result<Lowered, NativeLoweringError> {
         let refused = |error| NativeLoweringError::Bore {
@@ -1045,7 +1059,7 @@ impl Located<'_> {
         let result = subtract_bore_with_roles(
             &base.source.to_body(),
             &tool,
-            &policy.machining,
+            machining,
             tag.into_iter().collect(),
             (),
         )
@@ -1086,14 +1100,15 @@ impl Located<'_> {
         })
     }
 
-    /// `base` cut through by `passages`, their walls tagged `tag`.
+    /// `base` cut through by `passages`, their walls tagged `tag`, keeping
+    /// `machining`'s clearances.
     #[inline(never)]
     fn passed(
         self,
         base: Lowered,
         passages: &[exedra_constructive::ir::Passage],
         tag: Option<SegTag>,
-        policy: &NativeLoweringPolicy,
+        machining: &MachiningPolicy,
         operations: &mut Vec<NativeOperation>,
     ) -> Result<Lowered, NativeLoweringError> {
         let refused = |error| NativeLoweringError::Passages {
@@ -1117,9 +1132,8 @@ impl Located<'_> {
         // One passage is a through cut, which also leaves through faces
         // oblique to it; several are cut together.
         let (body, faces, delta, operation) = if let [tool] = &tools[..] {
-            let result =
-                subtract_through_cylinder_with_roles(&body, tool, &policy.machining, tags, ())
-                    .map_err(|error| refused(error.into()))?;
+            let result = subtract_through_cylinder_with_roles(&body, tool, machining, tags, ())
+                .map_err(|error| refused(error.into()))?;
             let report = result.report;
             (
                 result.body,
@@ -1132,9 +1146,8 @@ impl Located<'_> {
                 },
             )
         } else {
-            let result =
-                subtract_parallel_passages_with_roles(&body, &tools, &policy.machining, tags, ())
-                    .map_err(refused)?;
+            let result = subtract_parallel_passages_with_roles(&body, &tools, machining, tags, ())
+                .map_err(refused)?;
             let report = result.report;
             (
                 result.body,
@@ -2631,6 +2644,7 @@ mod tests {
                     base,
                     passages,
                     tag: None,
+                    clearance: None,
                 })
                 .unwrap()
         };
@@ -2645,6 +2659,7 @@ mod tests {
                         end: BoreEnd::Through,
                     }],
                     tag: None,
+                    clearance: None,
                 })
                 .unwrap()
         };
@@ -3153,6 +3168,7 @@ mod tests {
                             },
                         ],
                         tag: Some(SegTag(5)),
+                        clearance: None,
                     })
                     .with_source(label),
                 )
@@ -3200,6 +3216,7 @@ mod tests {
                 base,
                 passages: passages.to_vec(),
                 tag: None,
+                clearance: None,
             })
             .unwrap();
         let recipe = builder.finish(root).unwrap();
@@ -3225,6 +3242,7 @@ mod tests {
                     radius: 0.5,
                 }],
                 tag: None,
+                clearance: None,
             })
             .unwrap();
         let recipe = builder.finish(root).unwrap();
@@ -3236,6 +3254,35 @@ mod tests {
         let across = at.transform_vector([1.0, 0.0, 0.0]);
         let wall = (at.transform_point([0.0, 0.0, 1.0]), across, 0.5);
         machined(recipe, 24.0 - PI * 0.25 * 4.0, &[wall]);
+        // A passage 0.25 from the block's side passes the default clearance
+        // and is refused where it asks for 0.5.
+        for (clearance, cut) in [(None, true), (Some(0.5), false)] {
+            let mut builder = RecipeBuilder::new();
+            let (base, at) = turned_block(&mut builder);
+            let root = builder
+                .add_node(NodeKind::Passages {
+                    base,
+                    passages: alloc::vec![Passage {
+                        point: at.transform_point([1.25, 0.0, 1.0]),
+                        direction: [0.0, 0.0, 1.0],
+                        radius: 0.5,
+                    }],
+                    tag: None,
+                    clearance,
+                })
+                .unwrap();
+            let lowered = NativeSource::from_recipe(&builder.finish(root).unwrap(), &lowering());
+            assert_eq!(lowered.is_ok(), cut, "{lowered:?}");
+            if !cut {
+                assert!(matches!(
+                    lowered,
+                    Err(NativeLoweringError::Passages {
+                        error: PassageError::Machining(MachiningError::Clearance { .. }),
+                        ..
+                    })
+                ));
+            }
+        }
         // A bore whose entry is off the block's surface.
         let mut builder = RecipeBuilder::new();
         let (base, at) = turned_block(&mut builder);
@@ -3249,6 +3296,7 @@ mod tests {
                     end: BoreEnd::Depth(0.5),
                 }],
                 tag: None,
+                clearance: None,
             })
             .unwrap();
         assert!(matches!(

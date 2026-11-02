@@ -338,7 +338,8 @@ body. `NodeKind::Passages` cuts infinite circular cylinders through a body,
 which may cross. Mesh evaluation subtracts cylinders reaching past the body's
 bounds, giving their surfaces the node's label and its shoulders and floor
 their own features; `exedra_compile` cuts both natively. Both take an optional
-tag for the faces they make.
+tag for the faces they make, and an optional clearance they must keep from the
+boundaries they do not cut, which native heads check.
 `NodeKind::PlaneCut` retains one capped half-space of a child. Planes use node-local
 coordinates after child transforms, before ancestor transforms. Surviving
 surfaces keep their origins, so a labelled cap stays selectable after a cut, and
