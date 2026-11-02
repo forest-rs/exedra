@@ -60,6 +60,18 @@ pub enum SegKind {
         /// Tangent of a quarter of the sweep angle.
         bulge: f64,
     },
+    /// Circular arc to the endpoint about an authored center.
+    ///
+    /// The center is kept exactly, so arcs that share one stay on one
+    /// circle and an arc about a revolution's axis stays on it; the radius
+    /// and sweep follow from the ends, whose distances from the center may
+    /// differ only by the rounding of their coordinates.
+    ArcCenter {
+        /// The circle's center.
+        center: Point,
+        /// Whether the arc travels clockwise about it.
+        clockwise: bool,
+    },
     /// Cubic Bézier to the endpoint with two control points.
     Cubic {
         /// First control point.
@@ -115,6 +127,20 @@ impl Seg2 {
         }
     }
 
+    /// An arc segment to `to` about `center`, travelling clockwise or
+    /// counter-clockwise.
+    #[must_use]
+    pub fn arc_centered(to: impl Into<Point>, center: impl Into<Point>, clockwise: bool) -> Self {
+        Self {
+            to: to.into(),
+            kind: SegKind::ArcCenter {
+                center: center.into(),
+                clockwise,
+            },
+            tag: None,
+        }
+    }
+
     /// A cubic segment to `to` with control points `c1`, `c2`.
     #[must_use]
     pub fn cubic(to: impl Into<Point>, c1: impl Into<Point>, c2: impl Into<Point>) -> Self {
@@ -165,7 +191,8 @@ impl Loop2 {
     /// Requirements: at least two segments; every coordinate finite (with
     /// `-0.0` normalized to `0.0`); consecutive endpoints distinct (no
     /// zero-length chords); arc bulges finite and nonzero, with a circle
-    /// whose radius and center `f64` holds.
+    /// whose radius and center `f64` holds; arc centers finite, with ends
+    /// as far from them as rounding allows.
     ///
     /// # Errors
     ///
@@ -189,6 +216,7 @@ impl Loop2 {
                         return Err(ProfileError::InvalidBulge { seg: index });
                     }
                 }
+                SegKind::ArcCenter { center, .. } => normalize_point(center),
                 SegKind::Cubic { c1, c2 } => {
                     normalize_point(c1);
                     normalize_point(c2);
@@ -206,6 +234,7 @@ impl Loop2 {
                             return Err(ProfileError::InvalidBulge { seg: index });
                         }
                     }
+                    SegKind::ArcCenter { center, .. } => normalize_point(center),
                     SegKind::Cubic { c1, c2 } => {
                         normalize_point(c1);
                         normalize_point(c2);
@@ -230,10 +259,14 @@ impl Loop2 {
             while let SegKind::PolicyTo { realized, .. } = kind {
                 kind = realized;
             }
-            if let SegKind::Arc { bulge } = kind
-                && bulge_arc(start, segs[index].to, *bulge).is_none()
-            {
-                return Err(ProfileError::InvalidBulge { seg: index });
+            match kind {
+                SegKind::Arc { bulge } if bulge_arc(start, segs[index].to, *bulge).is_none() => {
+                    return Err(ProfileError::InvalidBulge { seg: index });
+                }
+                SegKind::ArcCenter { .. } if kind_arc(start, segs[index].to, kind).is_none() => {
+                    return Err(ProfileError::InvalidArcCenter { seg: index });
+                }
+                _ => {}
             }
         }
         Ok(Self { segs })
@@ -417,6 +450,13 @@ fn append_kind(path: &mut BezPath, from: Point, to: Point, kind: &SegKind) {
         SegKind::Line => path.line_to(to),
         SegKind::Cubic { c1, c2 } => path.curve_to(*c1, *c2, to),
         SegKind::Arc { bulge } => append_bulge_arc(path, from, to, *bulge),
+        SegKind::ArcCenter { .. } => match kind_arc(from, to, kind) {
+            Some(arc) => append_arc(path, &arc),
+            None => {
+                debug_assert!(false, "validated loops resolve every arc");
+                path.line_to(to);
+            }
+        },
         SegKind::PolicyTo {
             policy: _,
             realized,
@@ -428,6 +468,10 @@ fn translate_kind(kind: &SegKind, offset: kurbo::Vec2) -> SegKind {
     match kind {
         SegKind::Line => SegKind::Line,
         SegKind::Arc { bulge } => SegKind::Arc { bulge: *bulge },
+        SegKind::ArcCenter { center, clockwise } => SegKind::ArcCenter {
+            center: *center + offset,
+            clockwise: *clockwise,
+        },
         SegKind::Cubic { c1, c2 } => SegKind::Cubic {
             c1: *c1 + offset,
             c2: *c2 + offset,
@@ -443,6 +487,10 @@ fn reverse_kind(kind: &SegKind) -> SegKind {
     match kind {
         SegKind::Line => SegKind::Line,
         SegKind::Arc { bulge } => SegKind::Arc { bulge: -bulge },
+        SegKind::ArcCenter { center, clockwise } => SegKind::ArcCenter {
+            center: *center,
+            clockwise: !clockwise,
+        },
         SegKind::Cubic { c1, c2 } => SegKind::Cubic { c1: *c2, c2: *c1 },
         SegKind::PolicyTo { policy, realized } => SegKind::PolicyTo {
             policy: *policy,
@@ -463,6 +511,11 @@ fn append_bulge_arc(path: &mut BezPath, from: Point, to: Point, bulge: f64) {
         path.line_to(to);
         return;
     };
+    append_arc(path, &resolved);
+}
+
+/// Appends the resolved arc `resolved` as kurbo cubics.
+fn append_arc(path: &mut BezPath, resolved: &Arc) {
     let radius = resolved.radius;
     let arc = kurbo::Arc {
         center: Point::new(resolved.center[0], resolved.center[1]),
@@ -486,6 +539,49 @@ fn append_bulge_arc(path: &mut BezPath, from: Point, to: Point, bulge: f64) {
 /// or center overflows `f64`, as for a bulge too slight for its chord.
 pub(crate) fn bulge_arc(from: Point, to: Point, bulge: f64) -> Option<Arc> {
     Arc::from_bulge([from.x, from.y], [to.x, to.y], bulge)
+}
+
+/// The circle an arc of either form from `from` to `to` lies on, its start
+/// angle and sweep, as `exedra_curves` resolves them; `None` for a kind
+/// that is no arc, or an arc whose circle does not resolve.
+pub(crate) fn kind_arc(from: Point, to: Point, kind: &SegKind) -> Option<Arc> {
+    use exedra_curves::profile::Curve;
+    let curve = match *kind {
+        SegKind::Arc { bulge } => Curve::Arc { bulge },
+        SegKind::ArcCenter { center, clockwise } => Curve::ArcCenter {
+            center: [center.x, center.y],
+            clockwise,
+        },
+        _ => return None,
+    };
+    Arc::resolve([from.x, from.y], [to.x, to.y], &curve)
+        .ok()
+        .flatten()
+}
+
+impl SegKind {
+    /// This kind with a center-defined arc from `from` to `to` replaced by
+    /// the bulge arc through the same ends, for geometry that samples or
+    /// offsets arcs rather than keeping them exactly. Validation resolves
+    /// every arc, so the replacement exists.
+    #[must_use]
+    pub(crate) fn bulged(&self, from: Point, to: Point) -> Self {
+        match self {
+            Self::ArcCenter { .. } => Self::Arc {
+                bulge: libm::tan(
+                    kind_arc(from, to, self)
+                        .expect("validated loops resolve every arc")
+                        .sweep
+                        * 0.25,
+                ),
+            },
+            Self::PolicyTo { policy, realized } => Self::PolicyTo {
+                policy: *policy,
+                realized: alloc::boxed::Box::new(realized.bulged(from, to)),
+            },
+            kind => kind.clone(),
+        }
+    }
 }
 
 /// A profile: one counter-clockwise outer loop plus clockwise hole loops.
@@ -668,9 +764,12 @@ impl Profile2 {
                 .enumerate()
                 .map(|(seg, s)| {
                     let to = [s.to.x, s.to.y];
-                    let segment = match s.kind {
+                    let segment = match s.kind.clone() {
                         SegKind::Line => Segment::line(to),
                         SegKind::Arc { bulge } => Segment::arc(to, bulge),
+                        SegKind::ArcCenter { center, clockwise } => {
+                            Segment::arc_centered(to, [center.x, center.y], clockwise)
+                        }
                         SegKind::Cubic { c1, c2 } => Segment::bezier(
                             to,
                             Bezier::new(alloc::vec![[c1.x, c1.y], [c2.x, c2.y]], None),
@@ -929,6 +1028,12 @@ pub enum ProfileError {
         /// Index of the offending segment.
         seg: usize,
     },
+    /// An arc's center is not finite, or its ends lie at distances from it
+    /// that differ by more than their rounding.
+    InvalidArcCenter {
+        /// Index of the offending segment.
+        seg: usize,
+    },
     /// Consecutive segment endpoints coincide.
     ZeroLengthChord {
         /// Index of the zero-length segment.
@@ -1090,6 +1195,12 @@ impl core::fmt::Display for ProfileError {
                     "segment {seg} has a zero or non-finite bulge, or one whose circle overflows"
                 )
             }
+            Self::InvalidArcCenter { seg } => {
+                write!(
+                    f,
+                    "segment {seg} has a non-finite center, or ends at different distances from it"
+                )
+            }
             Self::ZeroLengthChord { seg } => write!(f, "segment {seg} has zero length"),
             Self::WrongWinding { hole: None } => {
                 write!(f, "outer loop must wind counter-clockwise")
@@ -1247,6 +1358,11 @@ impl CanonBytes for Seg2 {
             SegKind::Arc { bulge } => {
                 out.push(1);
                 put_f64(out, *bulge);
+            }
+            SegKind::ArcCenter { center, clockwise } => {
+                out.push(4);
+                center.canon_bytes(out);
+                out.push(u8::from(*clockwise));
             }
             SegKind::Cubic { c1, c2 } => {
                 out.push(2);
@@ -1714,6 +1830,50 @@ mod tests {
             (arc.radius / (0.5 * tiny) - 1.0).abs() < 1e-15,
             "{}",
             arc.radius
+        );
+    }
+
+    #[test]
+    fn center_arcs_keep_their_centers() {
+        let disk = |center: (f64, f64), far: f64| {
+            Loop2::new(vec![
+                Seg2::arc_centered((center.0 - 1.0, center.1), center, false),
+                Seg2::arc_centered((center.0 + far, center.1), center, false),
+            ])
+        };
+        let unit = disk((0.0, 0.0), 1.0).unwrap();
+        assert!((unit.signed_area() - core::f64::consts::PI).abs() < 1e-6);
+        // Moving and reversing carry the center exactly.
+        let moved = unit.translated((2.0, 3.0)).unwrap();
+        let center_of = |kind: &SegKind| match *kind {
+            SegKind::ArcCenter { center, clockwise } => (center, clockwise),
+            _ => panic!("a center arc"),
+        };
+        assert_eq!(
+            center_of(&moved.segs()[0].kind),
+            (Point::new(2.0, 3.0), false)
+        );
+        assert!(center_of(&unit.reversed().segs()[0].kind).1);
+        // The shared profile keeps the center too.
+        let shared = Profile2::simple(unit)
+            .unwrap()
+            .to_profile(&exedra_curves::profile::ProfilePolicy::new(1e-9))
+            .unwrap();
+        assert!(shared.outer().segments().iter().all(|segment| matches!(
+            segment.curve,
+            exedra_curves::profile::Curve::ArcCenter {
+                center: [0.0, 0.0],
+                clockwise: false
+            }
+        )));
+        // Ends further from the center than rounding allows are refused.
+        assert_eq!(
+            disk((0.0, 0.0), 1.1).err(),
+            Some(ProfileError::InvalidArcCenter { seg: 0 })
+        );
+        assert_eq!(
+            disk((f64::NAN, 0.0), 1.0).err(),
+            Some(ProfileError::NonFinite { seg: 0 })
         );
     }
 }

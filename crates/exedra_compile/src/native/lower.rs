@@ -3232,6 +3232,54 @@ mod tests {
     }
 
     #[test]
+    fn domes_about_their_axis_lower_to_spheres() {
+        // A cap 1.5 tall of a sphere of radius 2, its arc about a center on
+        // the axis. Its rim is at radius sqrt(3.75), so the bulge arc
+        // between the same ends has its circle's center off the axis by
+        // rounding, and no regular revolution.
+        let profile = Profile2::simple(
+            Loop2::new(alloc::vec![
+                Seg2::line((3.75_f64.sqrt(), 0.0)),
+                Seg2::arc_centered((0.0, 1.5), (0.0, -0.5), false),
+                Seg2::line((0.0, 0.0)),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let mut builder = RecipeBuilder::new();
+        let profile = builder.add_profile(profile);
+        let root = builder
+            .add_node(NodeKind::Revolve {
+                profile,
+                placement: Placement3::translate(1.0, 2.0, 3.0),
+                sweep: core::f64::consts::TAU,
+                caps: CapMode::Both,
+            })
+            .unwrap();
+        let recipe = builder.finish(root).unwrap();
+        let native = NativeSource::from_recipe(&recipe, &lowering()).unwrap();
+        assert!(
+            native
+                .to_body()
+                .faces()
+                .iter()
+                .any(|face| matches!(face.surface, Surface::Sphere(_)))
+        );
+        let exact = core::f64::consts::PI * 1.5 * 1.5 * (3.0 * 2.0 - 1.5) / 3.0;
+        assert!((native.volume().unwrap() - exact).abs() < 1e-9 * exact);
+        // Both meshes chord the sphere and the turn.
+        let [(meshed, a), (realized, b)] = both_ways(recipe);
+        for volume in [meshed, realized] {
+            assert!((volume - exact).abs() < 2e-2 * exact, "{volume} {exact}");
+        }
+        for k in 0..2 {
+            for axis in 0..3 {
+                assert!((a[k][axis] - b[k][axis]).abs() < 0.1, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
     fn booleans_refuse_what_they_cannot_make_exactly() {
         let refusal = |build: &dyn Fn(&mut RecipeBuilder) -> NodeId| {
             let mut builder = RecipeBuilder::new();

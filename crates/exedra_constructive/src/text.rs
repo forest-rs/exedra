@@ -319,6 +319,11 @@ fn dump_seg_kind(line: &mut String, kind: &SegKind) {
         SegKind::Arc { bulge } => {
             let _ = write!(line, "arc {} to ", hex(*bulge));
         }
+        SegKind::ArcCenter { center, clockwise } => {
+            line.push_str("arc_center ");
+            put_point(line, *center);
+            line.push_str(if *clockwise { " cw to " } else { " ccw to " });
+        }
         SegKind::Cubic { c1, c2 } => {
             line.push_str("cubic ");
             put_point(line, *c1);
@@ -1463,6 +1468,17 @@ fn parse_seg(
             expect(tokens, "to", line)?;
             let to = parse_point(tokens, line)?;
             Seg2::arc(to, bulge)
+        }
+        "arc_center" => {
+            let center = parse_point(tokens, line)?;
+            let clockwise = match tokens.next() {
+                Some("cw") => true,
+                Some("ccw") => false,
+                _ => return Err(TextError::Malformed { line }),
+            };
+            expect(tokens, "to", line)?;
+            let to = parse_point(tokens, line)?;
+            Seg2::arc_centered(to, center, clockwise)
         }
         "cubic" => {
             let c1 = parse_point(tokens, line)?;
@@ -2719,11 +2735,32 @@ pub(crate) mod tests_support {
                 tag: None,
             })
             .expect("valid");
+        // A dome: a quarter disk about its axis, its arc about a center on
+        // the axis.
+        let dome = b.add_profile(
+            Profile2::simple(
+                Loop2::new(vec![
+                    Seg2::line((1.0, 0.0)),
+                    Seg2::arc_centered((0.0, 1.0), (0.0, 0.0), false),
+                    Seg2::line((0.0, 0.0)),
+                ])
+                .expect("dome"),
+            )
+            .expect("dome"),
+        );
+        let domed = b
+            .add_node(NodeKind::Revolve {
+                profile: dome,
+                placement: Placement3::translate(0.0, 0.0, 4.0),
+                sweep: core::f64::consts::TAU,
+                caps: CapMode::Both,
+            })
+            .expect("valid");
         let group = b
             .add_node(NodeKind::Group {
                 children: vec![
                     transform, mirror, instance, stretch, face, imported, grid, implicit, pocket,
-                    passages,
+                    passages, domed,
                 ],
             })
             .expect("valid");

@@ -41,6 +41,10 @@ impl MirrorLine {
         match kind {
             SegKind::Line => SegKind::Line,
             SegKind::Arc { bulge } => SegKind::Arc { bulge: -*bulge },
+            SegKind::ArcCenter { center, clockwise } => SegKind::ArcCenter {
+                center: self.reflect(*center),
+                clockwise: !clockwise,
+            },
             SegKind::Cubic { c1, c2 } => SegKind::Cubic {
                 c1: self.reflect(*c1),
                 c2: self.reflect(*c2),

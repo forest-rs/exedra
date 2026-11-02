@@ -544,6 +544,12 @@ fn trimmed_offsets_keep_their_bits() {
                 .iter()
                 .fold(digest(hash, 2), |h, v| digest(h, v.to_bits())),
             SegKind::PolicyTo { realized, .. } => hash_kind(digest(hash, 3), realized),
+            SegKind::ArcCenter { center, clockwise } => {
+                [center.x, center.y]
+                    .iter()
+                    .fold(digest(hash, 4), |h, v| digest(h, v.to_bits()))
+                    ^ u64::from(*clockwise)
+            }
         }
     }
     let corner = |top: Seg2| {

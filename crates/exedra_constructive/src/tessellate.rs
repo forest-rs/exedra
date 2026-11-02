@@ -1745,6 +1745,19 @@ fn kind_tangents(
             let end_t = [chord[0] * c - chord[1] * s, chord[0] * s + chord[1] * c];
             (start_t, end_t)
         }
+        SegKind::ArcCenter { center, clockwise } => {
+            // Each end's radius turned a quarter turn in the direction of
+            // travel.
+            let along = |p: kurbo::Point| {
+                let r = [p.x - center.x, p.y - center.y];
+                if *clockwise {
+                    [r[1], -r[0]]
+                } else {
+                    [-r[1], r[0]]
+                }
+            };
+            (along(start), along(to))
+        }
         SegKind::Cubic { c1, c2 } => {
             let s = [c1.x - start.x, c1.y - start.y];
             let e = [to.x - c2.x, to.y - c2.y];
@@ -1811,7 +1824,7 @@ fn segment_lies_on_revolve_axis(start: kurbo::Point, seg: &crate::profile::Seg2)
 fn kind_lies_on_revolve_axis(kind: &crate::profile::SegKind) -> bool {
     match kind {
         crate::profile::SegKind::Line => true,
-        crate::profile::SegKind::Arc { .. } => false,
+        crate::profile::SegKind::Arc { .. } | crate::profile::SegKind::ArcCenter { .. } => false,
         crate::profile::SegKind::Cubic { c1, c2 } => c1.x == 0.0 && c2.x == 0.0,
         crate::profile::SegKind::PolicyTo {
             policy: _,

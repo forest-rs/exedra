@@ -331,6 +331,7 @@ fn segment_edge_count(
     match kind {
         SegKind::Line => Ok(1),
         SegKind::Arc { bulge } => Ok(arc_geometry(start, to, *bulge, policy)?.edges),
+        SegKind::ArcCenter { .. } => segment_edge_count(start, to, &kind.bulged(start, to), policy),
         SegKind::Cubic { c1, c2 } => cubic_edges([start, *c1, *c2, to], policy),
         SegKind::PolicyTo {
             policy: _,
@@ -356,6 +357,15 @@ fn emit_kind_interior(
         SegKind::Arc { bulge } => {
             emit_arc_interior(out, start, to, *bulge, policy, seg_index, edges)
         }
+        SegKind::ArcCenter { .. } => emit_kind_interior(
+            out,
+            start,
+            to,
+            &kind.bulged(start, to),
+            policy,
+            seg_index,
+            edges,
+        ),
         SegKind::Cubic { c1, c2 } => {
             emit_cubic_interior(out, [start, *c1, *c2, to], policy, seg_index, edges)
         }

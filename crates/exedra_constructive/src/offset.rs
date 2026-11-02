@@ -107,8 +107,8 @@ pub use policy::{
 
 use crate::ir::PolicyId;
 use crate::profile::{
-    Loop2, Profile2, ProfileError, Seg2, SegKind, SegTag, bulge_arc, distance_to_ring,
-    flattened_ring, ring_self_intersects, rings_intersect,
+    Loop2, Profile2, ProfileError, Seg2, SegKind, SegTag, distance_to_ring, flattened_ring,
+    kind_arc, ring_self_intersects, rings_intersect,
 };
 
 /// Relative tolerance for fitting the offset of a cubic segment.
@@ -703,16 +703,20 @@ fn build_piece(
                 policy,
             })
         }
-        SegKind::Arc { bulge } => {
-            let Some(arc) = bulge_arc(from, to, *bulge).filter(|arc| positive_finite(arc.radius))
+        SegKind::Arc { .. } | SegKind::ArcCenter { .. } => {
+            let Some(arc) = kind_arc(from, to, kind).filter(|arc| positive_finite(arc.radius))
             else {
                 return Err(ProfileError::OffsetArcCollapsed { hole, seg: index });
+            };
+            let bulge = match kind {
+                SegKind::Arc { bulge } => *bulge,
+                _ => libm::tan(arc.sweep * 0.25),
             };
             let (center, radius) = (Point::new(arc.center[0], arc.center[1]), arc.radius);
             // A positive bulge sweeps counter-clockwise, which puts the
             // right normal on the far side of the center: offsetting grows
             // such an arc and shrinks a clockwise one.
-            let sign = if *bulge > 0.0 { 1.0 } else { -1.0 };
+            let sign = if bulge > 0.0 { 1.0 } else { -1.0 };
             let offset_radius = radius + sign * distance;
             if !positive_finite(offset_radius) {
                 return Err(ProfileError::OffsetArcCollapsed { hole, seg: index });
@@ -733,8 +737,8 @@ fn build_piece(
                 kind: PieceKind::Arc {
                     center,
                     radius: offset_radius,
-                    bulge: *bulge,
-                    sweep: 4.0 * libm::atan(*bulge),
+                    bulge,
+                    sweep: 4.0 * libm::atan(bulge),
                 },
                 tag: seg.tag,
                 policy,
@@ -1127,7 +1131,7 @@ fn trimmed_bulge(center: Point, start: Point, end: Point, sweep: f64) -> Option<
 mod tests {
     use super::*;
     use crate::builders;
-    use crate::profile::CanonBytes;
+    use crate::profile::{CanonBytes, bulge_arc};
 
     const MITER: CornerPolicy = CornerPolicy::Miter { limit: 4.0 };
 

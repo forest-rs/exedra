@@ -307,6 +307,16 @@ fn end_direction(from: Point, seg: &Seg2) -> Option<Vec2> {
             let (sin, cos) = (libm::sin(half), libm::cos(half));
             Vec2::new(chord.x * cos - chord.y * sin, chord.x * sin + chord.y * cos)
         }
+        SegKind::ArcCenter { center, clockwise } => {
+            // The end's radius, turned a quarter turn in the direction of
+            // travel.
+            let r = seg.to - center;
+            if clockwise {
+                Vec2::new(r.y, -r.x)
+            } else {
+                Vec2::new(-r.y, r.x)
+            }
+        }
         SegKind::Cubic { c1, c2 } => {
             let handle = if seg.to == c2 {
                 if seg.to == c1 { from } else { c1 }

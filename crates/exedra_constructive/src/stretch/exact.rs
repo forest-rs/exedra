@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use kurbo::Point;
 
 use crate::ir::{CapMode, NodeId, NodeKind, Placement3, Plane3, PrimitiveSpec, Recipe};
-use crate::profile::{Loop2, Profile2, Seg2, SegKind, bulge_arc};
+use crate::profile::{Loop2, Profile2, Seg2, SegKind, kind_arc};
 use crate::tessellate::{
     EvalPolicy, ExtrudeWallSource, REGION_WALL_BASE, TessellateError, TessellatedBody,
     tessellate_extrude_with_wall_sources, tessellate_primitive,
@@ -785,6 +785,10 @@ fn translate_kind(kind: &SegKind, displacement: [f64; 2]) -> SegKind {
     match kind {
         SegKind::Line => SegKind::Line,
         SegKind::Arc { bulge } => SegKind::Arc { bulge: *bulge },
+        SegKind::ArcCenter { center, clockwise } => SegKind::ArcCenter {
+            center: translate_point(*center, displacement),
+            clockwise: *clockwise,
+        },
         SegKind::Cubic { c1, c2 } => SegKind::Cubic {
             c1: translate_point(*c1, displacement),
             c2: translate_point(*c2, displacement),
@@ -803,15 +807,16 @@ fn curve_stays_on_side(
     distance: f64,
     side: f64,
 ) -> bool {
-    match realized_kind(&segment.kind) {
+    let kind = realized_kind(&segment.kind);
+    match kind {
         SegKind::Line => true,
         SegKind::Cubic { c1, c2 } => [*c1, *c2]
             .into_iter()
             .all(|point| signed_2d(point, normal, distance) * side > 0.0),
-        SegKind::Arc { bulge } => {
+        SegKind::Arc { .. } | SegKind::ArcCenter { .. } => {
             // An arc too slight for its chord to resolve is not shown to
             // stay on either side.
-            let Some(arc) = bulge_arc(start, segment.to, *bulge) else {
+            let Some(arc) = kind_arc(start, segment.to, kind) else {
                 return false;
             };
             let center = Point::new(arc.center[0], arc.center[1]);
@@ -835,7 +840,8 @@ fn curve_signed_bounds(
 ) -> Option<(f64, f64)> {
     let start_signed = signed_2d(start, normal, distance);
     let end_signed = signed_2d(segment.to, normal, distance);
-    let bounds = match realized_kind(&segment.kind) {
+    let kind = realized_kind(&segment.kind);
+    let bounds = match kind {
         SegKind::Line => (start_signed.min(end_signed), start_signed.max(end_signed)),
         SegKind::Cubic { c1, c2 } => {
             let values = [
@@ -849,9 +855,9 @@ fn curve_signed_bounds(
                 |(minimum, maximum), value| (minimum.min(value), maximum.max(value)),
             )
         }
-        SegKind::Arc { bulge } => {
+        SegKind::Arc { .. } | SegKind::ArcCenter { .. } => {
             // An arc too slight for its chord to resolve has no bounds.
-            let arc = bulge_arc(start, segment.to, *bulge)?;
+            let arc = kind_arc(start, segment.to, kind)?;
             let center = Point::new(arc.center[0], arc.center[1]);
             let radius = arc.radius;
             let center_signed = signed_2d(center, normal, distance);

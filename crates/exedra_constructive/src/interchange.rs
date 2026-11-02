@@ -105,6 +105,18 @@ pub enum SegDto {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tag: Option<u32>,
     },
+    /// Circular arc about an authored center.
+    ArcCenter {
+        /// Endpoint.
+        to: [f64; 2],
+        /// The circle's center.
+        center: [f64; 2],
+        /// Whether the arc travels clockwise about it.
+        clockwise: bool,
+        /// Optional provenance tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<u32>,
+    },
     /// Cubic Bézier.
     Cubic {
         /// Endpoint.
@@ -142,6 +154,13 @@ pub enum RealizedDto {
     Arc {
         /// Bulge value.
         bulge: f64,
+    },
+    /// Circular arc about an authored center.
+    ArcCenter {
+        /// The circle's center.
+        center: [f64; 2],
+        /// Whether the arc travels clockwise about it.
+        clockwise: bool,
     },
     /// Cubic Bézier.
     Cubic {
@@ -1490,6 +1509,12 @@ fn loop_dto(source: &Loop2) -> Vec<SegDto> {
                     bulge: *bulge,
                     tag,
                 },
+                SegKind::ArcCenter { center, clockwise } => SegDto::ArcCenter {
+                    to,
+                    center: [center.x, center.y],
+                    clockwise: *clockwise,
+                    tag,
+                },
                 SegKind::Cubic { c1, c2 } => SegDto::Cubic {
                     to,
                     c1: [c1.x, c1.y],
@@ -1502,6 +1527,10 @@ fn loop_dto(source: &Loop2) -> Vec<SegDto> {
                     realized: match realized.as_ref() {
                         SegKind::Line => RealizedDto::Line,
                         SegKind::Arc { bulge } => RealizedDto::Arc { bulge: *bulge },
+                        SegKind::ArcCenter { center, clockwise } => RealizedDto::ArcCenter {
+                            center: [center.x, center.y],
+                            clockwise: *clockwise,
+                        },
                         SegKind::Cubic { c1, c2 } => RealizedDto::Cubic {
                             c1: [c1.x, c1.y],
                             c2: [c2.x, c2.y],
@@ -1524,6 +1553,15 @@ fn loop_value(segs: &[SegDto]) -> Result<Loop2, InterchangeError> {
             let (seg, tag) = match dto {
                 SegDto::Line { to, tag } => (Seg2::line((to[0], to[1])), tag),
                 SegDto::Arc { to, bulge, tag } => (Seg2::arc((to[0], to[1]), *bulge), tag),
+                SegDto::ArcCenter {
+                    to,
+                    center,
+                    clockwise,
+                    tag,
+                } => (
+                    Seg2::arc_centered((to[0], to[1]), (center[0], center[1]), *clockwise),
+                    tag,
+                ),
                 SegDto::Cubic { to, c1, c2, tag } => (
                     Seg2::cubic((to[0], to[1]), (c1[0], c1[1]), (c2[0], c2[1])),
                     tag,
@@ -1537,6 +1575,10 @@ fn loop_value(segs: &[SegDto]) -> Result<Loop2, InterchangeError> {
                     let inner = match realized {
                         RealizedDto::Line => SegKind::Line,
                         RealizedDto::Arc { bulge } => SegKind::Arc { bulge: *bulge },
+                        RealizedDto::ArcCenter { center, clockwise } => SegKind::ArcCenter {
+                            center: kurbo::Point::new(center[0], center[1]),
+                            clockwise: *clockwise,
+                        },
                         RealizedDto::Cubic { c1, c2 } => SegKind::Cubic {
                             c1: kurbo::Point::new(c1[0], c1[1]),
                             c2: kurbo::Point::new(c2[0], c2[1]),

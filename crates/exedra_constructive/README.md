@@ -270,10 +270,14 @@ at once, replacing the builders' index tags, so a feature can be tagged once
 and then placed with `translated` as often as needed.
 `profile::SegTag` reexports the shared profile tag: the same constant can select
 the feature in analytic face roles after lowering, without a numeric conversion.
+`Seg2::arc_centered` draws an arc about an authored center, kept exactly: arcs
+sharing a center stay on one circle, and an arc about a revolution's axis stays
+on it, which a bulge arc through the same ends holds only to rounding. Its ends
+may lie at distances from the center that differ only by their rounding.
 
 `Profile2::to_profile` lowers a profile into the shared
 `exedra_curves::profile::Profile` that the analytic head builds exactly.
-Endpoints, bulges and tags carry over, cubic segments become polynomial
+Endpoints, bulges, arc centers and tags carry over, cubic segments become polynomial
 Bezier segments with the same controls, and the shared arrangement checks
 apply. Policy-defined segments are refused, because a policy is local to its
 recipe.
@@ -495,7 +499,7 @@ Design commitments (see the [constructive-domain scope](https://github.com/fores
   arcs, its `std` trig backend) could flip a borderline stretch between the
   two.
 - **Closed by construction.** Profiles are endpoint-chained cyclic segment
-  lists with bulge-parameterized arcs: both endpoints of every segment are
+  lists with arcs given by bulge or authored center: both endpoints of every segment are
   stored exactly, so loop closure is structural, not tolerance-based.
 - **Opaque source identity.** Frontends attach their own source references,
   policy ids, and issue ids; this crate round-trips them through source maps

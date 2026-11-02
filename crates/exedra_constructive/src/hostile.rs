@@ -100,9 +100,10 @@ fn small_u32(n: usize) -> u32 {
 
 fn hostile_seg(rng: &mut Rng) -> Seg2 {
     let to = rng.hostile_point();
-    match rng.range(4) {
+    match rng.range(5) {
         0 => Seg2::line(to),
         1 => Seg2::arc(to, rng.hostile_f64()),
+        3 => Seg2::arc_centered(to, rng.hostile_point(), rng.range(2) == 0),
         2 => Seg2::cubic(to, rng.hostile_point(), rng.hostile_point()),
         _ => Seg2::policy(
             to,
