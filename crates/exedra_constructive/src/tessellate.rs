@@ -216,6 +216,13 @@ pub enum Feature {
     /// The floor of a [`crate::ir::NodeKind::Pocket`]: its region at the
     /// pocket's depth.
     PocketFloor,
+    /// The floor of a [`crate::ir::NodeKind::Bore`] whose last step stops.
+    BoreFloor,
+    /// The annular shoulder where a bore narrows after a step.
+    BoreShoulder {
+        /// The step the shoulder ends.
+        step: u16,
+    },
     /// A vertex created where an evaluated-body plane cut crosses an edge.
     PlaneCutSeam,
 }

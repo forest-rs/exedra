@@ -113,6 +113,8 @@ pub mod interchange;
 pub mod ir;
 pub mod loft;
 #[cfg(test)]
+mod machining_tests;
+#[cfg(test)]
 mod material_tests;
 pub mod measure;
 pub mod offset;

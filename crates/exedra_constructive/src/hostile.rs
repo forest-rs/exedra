@@ -131,7 +131,7 @@ fn hostile_placement(rng: &mut Rng) -> Placement3 {
 fn hostile_kind(rng: &mut Rng, profiles: usize, nodes: usize) -> NodeKind {
     let profile = ProfileId(rng.hostile_u32() % (small_u32(profiles.max(1)) + 3));
     let node = NodeId(rng.hostile_u32() % (small_u32(nodes.max(1)) + 3));
-    match rng.range(14) {
+    match rng.range(16) {
         0 => NodeKind::Extrude {
             profile,
             placement: hostile_placement(rng),
@@ -211,15 +211,46 @@ fn hostile_kind(rng: &mut Rng, profiles: usize, nodes: usize) -> NodeKind {
                 crate::ir::ExtrusionEnd::End
             },
             depth: rng.hostile_f64(),
-            tag: (rng.range(2) == 0).then(|| {
-                crate::profile::SegTag(u32::try_from(rng.next() >> 32).expect("half fits"))
-            }),
+            tag: hostile_tag(rng),
+        },
+        13 => NodeKind::Bore {
+            base: node,
+            entry: [rng.hostile_f64(), rng.hostile_f64(), rng.hostile_f64()],
+            direction: [rng.hostile_f64(), rng.hostile_f64(), rng.hostile_f64()],
+            steps: (0..rng.range(4))
+                .map(|_| crate::ir::BoreStep {
+                    radius: rng.hostile_f64(),
+                    end: if rng.range(3) == 0 {
+                        crate::ir::BoreEnd::Through
+                    } else {
+                        crate::ir::BoreEnd::Depth(rng.hostile_f64())
+                    },
+                })
+                .collect(),
+            tag: hostile_tag(rng),
+        },
+        14 => NodeKind::Passages {
+            base: node,
+            passages: (0..rng.range(4))
+                .map(|_| crate::ir::Passage {
+                    point: [rng.hostile_f64(), rng.hostile_f64(), rng.hostile_f64()],
+                    direction: [rng.hostile_f64(), rng.hostile_f64(), rng.hostile_f64()],
+                    radius: rng.hostile_f64(),
+                })
+                .collect(),
+            tag: hostile_tag(rng),
         },
         _ => NodeKind::MeshImport {
             import: ImportId(rng.hostile_u32()),
             placement: hostile_placement(rng),
         },
     }
+}
+
+/// No tag, or any tag.
+fn hostile_tag(rng: &mut Rng) -> Option<crate::profile::SegTag> {
+    (rng.range(2) == 0)
+        .then(|| crate::profile::SegTag(u32::try_from(rng.next() >> 32).expect("half fits")))
 }
 
 /// A field from hostile parameters, as far as the field constructors take

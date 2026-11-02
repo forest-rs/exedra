@@ -28,8 +28,8 @@ use hashbrown::HashMap;
 use crate::cache::{CacheKey, EvalCache, policy_fingerprint};
 use crate::edge_finish::{EdgeSelection, finish_edges};
 use crate::ir::{
-    CapMode, CsgOp, ExtrusionEnd, NodeId, NodeKind, Placement3, PolicyId, ProfileId, Recipe,
-    SlotId, SourceId,
+    BoreEnd, CapMode, CsgOp, ExtrusionEnd, NodeId, NodeKind, Placement3, PolicyId, ProfileId,
+    Recipe, SlotId, SourceId,
 };
 use crate::source_map::SurfaceAncestry;
 use crate::tessellate::{
@@ -38,6 +38,7 @@ use crate::tessellate::{
     tessellate_planar_face, tessellate_primitive, tessellate_revolve,
     tessellate_revolve_with_chart,
 };
+use exedra_math::{add, cross, norm, normalize, scale, sub};
 
 /// How faithfully a node's output represents its constructive intent.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -847,6 +848,66 @@ impl EvalCx<'_> {
             } => {
                 let (base, profile, end, depth) = (*base, *profile, *end, *depth);
                 self.evaluate_pocket(node_id, base, profile, end, depth, world, emit, material)
+            }
+            NodeKind::Bore {
+                base,
+                entry,
+                direction,
+                steps,
+                tag: _,
+            } => {
+                let axis = normalize(*direction).expect("validated direction");
+                // Each step from inside the one before, so no two caps
+                // coincide; the first from back out of the base.
+                let (entry, steps) = (*entry, steps.clone());
+                self.evaluate_drilled(node_id, *base, world, emit, material, |reach| {
+                    let mut start = -reach(entry, axis, steps[0].radius);
+                    let mut cylinders = Vec::with_capacity(steps.len());
+                    for (index, step) in steps.iter().enumerate() {
+                        let (end, far) = match step.end {
+                            BoreEnd::Depth(depth) if index + 1 == steps.len() => {
+                                (depth, Some(Feature::BoreFloor))
+                            }
+                            BoreEnd::Depth(depth) => {
+                                let step = u16::try_from(index).expect("at most 256 steps");
+                                (depth, Some(Feature::BoreShoulder { step }))
+                            }
+                            BoreEnd::Through => (reach(entry, axis, step.radius), None),
+                        };
+                        cylinders.push(Cylinder {
+                            point: entry,
+                            axis,
+                            radius: step.radius,
+                            span: [start, end],
+                            far,
+                        });
+                        start = 0.5 * (start.max(0.0) + end);
+                    }
+                    cylinders
+                })
+            }
+            NodeKind::Passages {
+                base,
+                passages,
+                tag: _,
+            } => {
+                let passages = passages.clone();
+                self.evaluate_drilled(node_id, *base, world, emit, material, |reach| {
+                    passages
+                        .iter()
+                        .map(|passage| {
+                            let axis = normalize(passage.direction).expect("validated direction");
+                            let reach = reach(passage.point, axis, passage.radius);
+                            Cylinder {
+                                point: passage.point,
+                                axis,
+                                radius: passage.radius,
+                                span: [-reach, reach],
+                                far: None,
+                            }
+                        })
+                        .collect()
+                })
             }
             NodeKind::GridSurface {
                 points,
@@ -2079,6 +2140,117 @@ impl EvalCx<'_> {
         )
     }
 
+    /// Subtracts from `base` the cylinders `cylinders` lays out, given how
+    /// far along an axis from a point a cylinder of some radius must reach
+    /// to leave the base's bounds: a bore's steps or a node's passages.
+    /// The cylinders' surfaces belong to this node, under its label; a
+    /// cylinder's far cap, where it survives, is the feature it names.
+    fn evaluate_drilled(
+        &mut self,
+        node_id: NodeId,
+        base: NodeId,
+        world: &Placement3,
+        emit: bool,
+        material: Option<SlotId>,
+        cylinders: impl FnOnce(&dyn Fn([f64; 3], [f64; 3], f64) -> f64) -> Vec<Cylinder>,
+    ) -> Result<Aabb3, EvalError> {
+        let mut scratch = BooleanScratch::default();
+        let mut diagnostics = BooleanDiagnostics::default();
+        let collected =
+            self.collect_operand_mesh(node_id, 0, base, world, &mut scratch, &mut diagnostics)?;
+        let corners: Vec<[f64; 3]> = if collected.bounds.is_empty() {
+            Vec::new()
+        } else {
+            let [lo, hi] = [collected.bounds.min, collected.bounds.max];
+            (0..8)
+                .map(|k| core::array::from_fn(|i| if k >> i & 1 == 0 { lo[i] } else { hi[i] }))
+                .collect()
+        };
+        // A disk of `radius` about the axis, carried into world space, lies
+        // farther from the point than every corner of the bounds once its
+        // centre is as far as the farthest corner plus the disk's radius.
+        let linear = world.rows.iter().flat_map(|row| &row[..3]);
+        let stretch = libm::sqrt(linear.map(|v| v * v).sum::<f64>());
+        let reach = |point: [f64; 3], axis: [f64; 3], radius: f64| {
+            let origin = world.transform_point(point);
+            let farthest = corners
+                .iter()
+                .map(|&corner| norm(sub(corner, origin)))
+                .fold(0.0, f64::max);
+            (farthest + stretch * radius) / norm(world.transform_vector(axis)) + radius
+        };
+        let source: Option<alloc::sync::Arc<str>> =
+            self.recipe.source_of(node_id).map(alloc::sync::Arc::from);
+        let all_present = collected.mesh.is_some();
+        let mut meshes: Vec<_> = collected.mesh.into_iter().collect();
+        let mut bounds = collected.bounds;
+        for (index, cylinder) in cylinders(&reach).into_iter().enumerate() {
+            let [start, end] = cylinder.span;
+            if !(start.is_finite() && end.is_finite()) {
+                return Err(EvalError::new(node_id, TessellateError::NonFiniteGeometry));
+            }
+            let seed = if cylinder.axis[0].abs() < 0.8 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let x = normalize(cross(cylinder.axis, seed)).expect("the seed is off the axis");
+            let frame = Placement3::from_axes(
+                x,
+                cross(cylinder.axis, x),
+                cylinder.axis,
+                add(cylinder.point, scale(cylinder.axis, start)),
+            );
+            let disk = crate::builders::circle(cylinder.radius)
+                .map_err(|_| EvalError::new(node_id, TessellateError::NonFiniteGeometry))?;
+            let cutter = tessellate_extrude(
+                &disk,
+                &(*world * frame),
+                end - start,
+                CapMode::Both,
+                self.policy,
+            )
+            .map_err(|error| EvalError::new(node_id, error))?;
+            let surface_origins = cutter
+                .mesh
+                .faces()
+                .filter_map(|face| {
+                    let mut ancestry = cutter.source_map.surface_ancestry(face)?.clone();
+                    if ancestry.origin.feature == Feature::CapEnd
+                        && let Some(far) = cylinder.far
+                    {
+                        ancestry.origin.feature = far;
+                    }
+                    ancestry.origin.source.clone_from(&source);
+                    Some((face, ancestry))
+                })
+                .collect();
+            let mut cutter = CsgMesh::operand(cutter.mesh, index + 1);
+            cutter.surface_origins = surface_origins;
+            bounds.union(&mesh_bounds(&cutter.mesh));
+            meshes.push(cutter);
+        }
+        self.combine_csg(
+            node_id,
+            CsgOp::Difference,
+            CsgOperands {
+                meshes,
+                incomplete: if collected.complete {
+                    Vec::new()
+                } else {
+                    vec![0]
+                },
+                all_present,
+                bounds,
+            },
+            world,
+            emit,
+            material,
+            scratch,
+            diagnostics,
+        )
+    }
+
     fn record_csg_failure(
         &mut self,
         node: NodeId,
@@ -2356,10 +2528,7 @@ fn fan_covers_face(mesh: &Mesh, face: FaceId) -> bool {
         return false;
     }
     points.windows(2).skip(1).all(|pair| {
-        let winding = exedra_math::cross(
-            exedra_math::sub(pair[0], points[0]),
-            exedra_math::sub(pair[1], points[0]),
-        );
+        let winding = cross(sub(pair[0], points[0]), sub(pair[1], points[0]));
         exedra_math::dot(winding, normal) >= 0.0
     })
 }
@@ -2403,6 +2572,19 @@ fn placed_bounds(local: Aabb3, world: &Placement3) -> Aabb3 {
 }
 
 /// World-space bounds of a mesh (f32 positions promoted).
+/// One cylinder a bore or passage subtracts, in its node's coordinates.
+struct Cylinder {
+    /// A point on the axis.
+    point: [f64; 3],
+    /// The unit axis.
+    axis: [f64; 3],
+    radius: f64,
+    /// Where it starts and ends, along the axis from `point`.
+    span: [f64; 2],
+    /// What its far cap is, where that survives.
+    far: Option<Feature>,
+}
+
 pub(crate) fn mesh_bounds(mesh: &Mesh) -> Aabb3 {
     let mut bounds = Aabb3::EMPTY;
     for vertex in mesh.vertices() {
@@ -2573,7 +2755,7 @@ mod tests {
                         .expect("vertex has a position")
                         .map(f64::from)
                 });
-                six_volume += exedra_math::dot(points[0], exedra_math::cross(points[1], points[2]));
+                six_volume += exedra_math::dot(points[0], cross(points[1], points[2]));
             }
         }
         six_volume / 6.0

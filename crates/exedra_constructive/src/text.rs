@@ -532,6 +532,51 @@ fn dump_kind(line: &mut String, kind: &NodeKind) {
                 opt_tag(*tag),
             );
         }
+        NodeKind::Bore {
+            base,
+            entry,
+            direction,
+            steps,
+            tag,
+        } => {
+            let _ = write!(line, "bore base {} entry", base.0);
+            for value in entry {
+                let _ = write!(line, " {}", hex(*value));
+            }
+            line.push_str(" direction");
+            for value in direction {
+                let _ = write!(line, " {}", hex(*value));
+            }
+            let _ = write!(line, " tag {} steps {}", opt_tag(*tag), steps.len());
+            for step in steps {
+                let _ = write!(line, " {}", hex(step.radius));
+                match step.end {
+                    crate::ir::BoreEnd::Depth(depth) => {
+                        let _ = write!(line, " {}", hex(depth));
+                    }
+                    crate::ir::BoreEnd::Through => line.push_str(" through"),
+                }
+            }
+        }
+        NodeKind::Passages {
+            base,
+            passages,
+            tag,
+        } => {
+            let _ = write!(
+                line,
+                "passages base {} tag {} count {}",
+                base.0,
+                opt_tag(*tag),
+                passages.len()
+            );
+            for passage in passages {
+                for value in passage.point.iter().chain(&passage.direction) {
+                    let _ = write!(line, " {}", hex(*value));
+                }
+                let _ = write!(line, " {}", hex(passage.radius));
+            }
+        }
         NodeKind::Revolve {
             profile,
             placement,
@@ -1862,6 +1907,63 @@ fn parse_node(builder: &mut RecipeBuilder, body: &str, line: usize) -> Result<()
                 tag,
             }
         }
+        "bore" => {
+            expect(&mut tokens, "base", line)?;
+            let base = NodeId(next_u32(&mut tokens, line)?);
+            expect(&mut tokens, "entry", line)?;
+            let entry = next_f64s::<3>(&mut tokens, line)?;
+            expect(&mut tokens, "direction", line)?;
+            let direction = next_f64s::<3>(&mut tokens, line)?;
+            expect(&mut tokens, "tag", line)?;
+            let tag = parse_opt_index(tokens.next().ok_or(TextError::Malformed { line })?, line)?
+                .map(SegTag);
+            expect(&mut tokens, "steps", line)?;
+            let count = next_u32(&mut tokens, line)? as usize;
+            if count > crate::ir::MAX_BORE_STEPS {
+                return Err(TextError::Malformed { line });
+            }
+            let mut steps = Vec::with_capacity(count);
+            for _ in 0..count {
+                let radius = next_f64(&mut tokens, line)?;
+                let end = match tokens.next().ok_or(TextError::Malformed { line })? {
+                    "through" => crate::ir::BoreEnd::Through,
+                    token => crate::ir::BoreEnd::Depth(parse_f64(token, line)?),
+                };
+                steps.push(crate::ir::BoreStep { radius, end });
+            }
+            NodeKind::Bore {
+                base,
+                entry,
+                direction,
+                steps,
+                tag,
+            }
+        }
+        "passages" => {
+            expect(&mut tokens, "base", line)?;
+            let base = NodeId(next_u32(&mut tokens, line)?);
+            expect(&mut tokens, "tag", line)?;
+            let tag = parse_opt_index(tokens.next().ok_or(TextError::Malformed { line })?, line)?
+                .map(SegTag);
+            expect(&mut tokens, "count", line)?;
+            let count = next_u32(&mut tokens, line)? as usize;
+            if count > crate::ir::MAX_PASSAGES {
+                return Err(TextError::Malformed { line });
+            }
+            let mut passages = Vec::with_capacity(count);
+            for _ in 0..count {
+                passages.push(crate::ir::Passage {
+                    point: next_f64s::<3>(&mut tokens, line)?,
+                    direction: next_f64s::<3>(&mut tokens, line)?,
+                    radius: next_f64(&mut tokens, line)?,
+                });
+            }
+            NodeKind::Passages {
+                base,
+                passages,
+                tag,
+            }
+        }
         "revolve" => {
             expect(&mut tokens, "profile", line)?;
             let profile = ProfileId(next_u32(&mut tokens, line)?);
@@ -2588,10 +2690,40 @@ pub(crate) mod tests_support {
                 tag: Some(SegTag(9)),
             })
             .expect("valid");
+        let bore = b
+            .add_node(NodeKind::Bore {
+                base: extrude,
+                entry: [0.5, 0.5, 2.0],
+                direction: [0.0, 0.0, -1.0],
+                steps: vec![
+                    crate::ir::BoreStep {
+                        radius: 0.3,
+                        end: crate::ir::BoreEnd::Depth(0.25),
+                    },
+                    crate::ir::BoreStep {
+                        radius: 0.1,
+                        end: crate::ir::BoreEnd::Through,
+                    },
+                ],
+                tag: Some(SegTag(10)),
+            })
+            .expect("valid");
+        let passages = b
+            .add_node(NodeKind::Passages {
+                base: bore,
+                passages: vec![crate::ir::Passage {
+                    point: [0.0, 0.5, 1.0],
+                    direction: [1.0, 0.0, 0.0],
+                    radius: 0.2,
+                }],
+                tag: None,
+            })
+            .expect("valid");
         let group = b
             .add_node(NodeKind::Group {
                 children: vec![
                     transform, mirror, instance, stretch, face, imported, grid, implicit, pocket,
+                    passages,
                 ],
             })
             .expect("valid");

@@ -771,6 +771,28 @@ pub type PlacementDto = [[f64; 4]; 3];
 /// Plane as `[nx, ny, nz, d]` (`dot(n, p) = d`).
 pub type PlaneDto = [f64; 4];
 
+/// One coaxial part of a bore, from the entry inward.
+#[derive(Copy, Clone, Debug, Serialize, Deserialize)]
+pub struct BoreStepDto {
+    /// Positive radius, smaller than the part before's.
+    pub radius: f64,
+    /// Distance from the entry where the part ends; absent for a last part
+    /// that goes through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
+}
+
+/// One circular passage: the infinite cylinder about a line.
+#[derive(Copy, Clone, Debug, Serialize, Deserialize)]
+pub struct PassageDto {
+    /// A point on the axis.
+    pub point: [f64; 3],
+    /// The axis's direction.
+    pub direction: [f64; 3],
+    /// Positive radius.
+    pub radius: f64,
+}
+
 /// One ordered plane-selected vertex displacement.
 #[derive(Copy, Clone, Debug, Serialize, Deserialize)]
 pub struct VertexStretchStepDto {
@@ -948,6 +970,30 @@ pub enum NodeKindDto {
         /// Depth from that cap.
         depth: f64,
         /// Optional provenance tag of the pocket's floor and walls.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<u32>,
+    },
+    /// A coaxial, possibly stepped, hole drilled into a closed body.
+    Bore {
+        /// The drilled node.
+        base: u32,
+        /// Where the bore enters the base.
+        entry: [f64; 3],
+        /// The bore's direction into material.
+        direction: [f64; 3],
+        /// Its parts, from the entry inward.
+        steps: Vec<BoreStepDto>,
+        /// Optional provenance tag of the faces the bore makes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<u32>,
+    },
+    /// Circular passages cut through a closed body.
+    Passages {
+        /// The node cut.
+        base: u32,
+        /// Its passages.
+        passages: Vec<PassageDto>,
+        /// Optional provenance tag of the passages' walls.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tag: Option<u32>,
     },
@@ -1627,6 +1673,44 @@ fn kind_dto(kind: &NodeKind) -> NodeKindDto {
             depth: *depth,
             tag: tag.map(|SegTag(tag)| tag),
         },
+        NodeKind::Bore {
+            base,
+            entry,
+            direction,
+            steps,
+            tag,
+        } => NodeKindDto::Bore {
+            base: base.0,
+            entry: *entry,
+            direction: *direction,
+            steps: steps
+                .iter()
+                .map(|step| BoreStepDto {
+                    radius: step.radius,
+                    depth: match step.end {
+                        crate::ir::BoreEnd::Depth(depth) => Some(depth),
+                        crate::ir::BoreEnd::Through => None,
+                    },
+                })
+                .collect(),
+            tag: tag.map(|SegTag(tag)| tag),
+        },
+        NodeKind::Passages {
+            base,
+            passages,
+            tag,
+        } => NodeKindDto::Passages {
+            base: base.0,
+            passages: passages
+                .iter()
+                .map(|passage| PassageDto {
+                    point: passage.point,
+                    direction: passage.direction,
+                    radius: passage.radius,
+                })
+                .collect(),
+            tag: tag.map(|SegTag(tag)| tag),
+        },
         NodeKind::Revolve {
             profile,
             placement,
@@ -2218,6 +2302,43 @@ fn kind_value(dto: &NodeKindDto) -> Result<NodeKind, InterchangeError> {
                 _ => return Err(InterchangeError::UnknownValue { field: "end" }),
             },
             depth: *depth,
+            tag: tag.map(SegTag),
+        },
+        NodeKindDto::Bore {
+            base,
+            entry,
+            direction,
+            steps,
+            tag,
+        } => NodeKind::Bore {
+            base: NodeId(*base),
+            entry: *entry,
+            direction: *direction,
+            steps: steps
+                .iter()
+                .map(|step| crate::ir::BoreStep {
+                    radius: step.radius,
+                    end: step
+                        .depth
+                        .map_or(crate::ir::BoreEnd::Through, crate::ir::BoreEnd::Depth),
+                })
+                .collect(),
+            tag: tag.map(SegTag),
+        },
+        NodeKindDto::Passages {
+            base,
+            passages,
+            tag,
+        } => NodeKind::Passages {
+            base: NodeId(*base),
+            passages: passages
+                .iter()
+                .map(|passage| crate::ir::Passage {
+                    point: passage.point,
+                    direction: passage.direction,
+                    radius: passage.radius,
+                })
+                .collect(),
             tag: tag.map(SegTag),
         },
         NodeKindDto::Revolve {

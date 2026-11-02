@@ -444,6 +444,8 @@ impl core::fmt::Display for FeatureLabel {
             Feature::StretchSeam { rim } => write!(f, "stretch_seam {rim}"),
             Feature::PlaneCutCap => write!(f, "plane_cut_cap"),
             Feature::PocketFloor => write!(f, "pocket_floor"),
+            Feature::BoreFloor => write!(f, "bore_floor"),
+            Feature::BoreShoulder { step } => write!(f, "bore_shoulder {step}"),
             Feature::PlaneCutSeam => write!(f, "plane_cut_seam"),
         }
     }

@@ -82,6 +82,43 @@ pub enum ExtrusionEnd {
     End,
 }
 
+/// Where one part of a [`NodeKind::Bore`] ends, along the bore from its
+/// entry.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum BoreEnd {
+    /// At this distance from the entry, beyond the part before.
+    Depth(f64),
+    /// Through the far side of the body; only the last part ends so.
+    Through,
+}
+
+/// One coaxial part of a [`NodeKind::Bore`], from the entry inward.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct BoreStep {
+    /// Positive radius, smaller than the part before's.
+    pub radius: f64,
+    /// Where the part ends.
+    pub end: BoreEnd,
+}
+
+/// One circular passage of a [`NodeKind::Passages`]: the infinite
+/// cylinder about a line.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Passage {
+    /// A point on the axis.
+    pub point: [f64; 3],
+    /// The axis's direction, of any length.
+    pub direction: [f64; 3],
+    /// Positive radius.
+    pub radius: f64,
+}
+
+/// The most parts a [`NodeKind::Bore`] has.
+pub const MAX_BORE_STEPS: usize = 256;
+
+/// The most cylinders a [`NodeKind::Passages`] cuts.
+pub const MAX_PASSAGES: usize = 32;
+
 /// Which caps an extrusion or revolution closes.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum CapMode {
@@ -313,6 +350,46 @@ pub enum NodeKind {
         depth: f64,
         /// Provenance tag of the pocket's floor and walls, in place of its
         /// profile's segment tags: native heads tag those faces with it.
+        tag: Option<crate::profile::SegTag>,
+    },
+    /// A coaxial hole drilled into a closed body, in this node's coordinates
+    /// after its base's transforms.
+    ///
+    /// The bore enters at `entry`, on the base's surface, and runs along
+    /// `direction` into material in `steps`, each narrower and deeper than
+    /// the one before, the last perhaps through the far side; between steps
+    /// it leaves annular shoulders, and a last step that stops leaves a
+    /// floor. A drill reaches its entry from outside, so the first step's
+    /// cylinder continues back out of the base. Mesh evaluation subtracts
+    /// the steps' cylinders; the native head cuts the bore exactly.
+    Bore {
+        /// The drilled body.
+        base: NodeId,
+        /// Where the bore enters the base.
+        entry: [f64; 3],
+        /// The bore's direction into material, of any length.
+        direction: [f64; 3],
+        /// Its parts, from the entry inward; at most [`MAX_BORE_STEPS`].
+        steps: Vec<BoreStep>,
+        /// Provenance tag of the faces the bore makes: native heads tag
+        /// its walls, shoulders and floor with it.
+        tag: Option<crate::profile::SegTag>,
+    },
+    /// Circular passages cut through a closed body, in this node's
+    /// coordinates after its base's transforms.
+    ///
+    /// Each passage removes the infinite cylinder about its axis, so it
+    /// runs through the body wherever the cylinder meets it, and parallel
+    /// passages may cross one another. Mesh evaluation subtracts cylinders
+    /// reaching past the base; the native head cuts parallel passages
+    /// exactly.
+    Passages {
+        /// The body cut.
+        base: NodeId,
+        /// Its passages; at least one and at most [`MAX_PASSAGES`].
+        passages: Vec<Passage>,
+        /// Provenance tag of the passages' walls: native heads tag them
+        /// with it.
         tag: Option<crate::profile::SegTag>,
     },
     /// Revolve a profile by right-handed positive rotation about local +Y:
@@ -1490,6 +1567,59 @@ impl RecipeBuilder {
                 }
                 Ok(())
             }
+            NodeKind::Bore {
+                base,
+                entry,
+                direction,
+                steps,
+                tag: _,
+            } => {
+                self.check_node(*base)?;
+                if !entry.iter().all(|v| v.is_finite()) {
+                    return Err(RecipeError::InvalidParameter { what: "entry" });
+                }
+                if exedra_math::normalize(*direction).is_none() {
+                    return Err(RecipeError::InvalidParameter { what: "direction" });
+                }
+                if steps.is_empty() || steps.len() > MAX_BORE_STEPS {
+                    return Err(RecipeError::InvalidParameter { what: "bore steps" });
+                }
+                let (mut radius, mut depth) = (f64::INFINITY, 0.0);
+                for (index, step) in steps.iter().enumerate() {
+                    if !(step.radius.is_finite() && step.radius > 0.0 && step.radius < radius) {
+                        return Err(RecipeError::InvalidParameter { what: "radius" });
+                    }
+                    radius = step.radius;
+                    match step.end {
+                        BoreEnd::Depth(end) if end.is_finite() && end > depth => depth = end,
+                        BoreEnd::Through if index + 1 == steps.len() => {}
+                        _ => return Err(RecipeError::InvalidParameter { what: "depth" }),
+                    }
+                }
+                Ok(())
+            }
+            NodeKind::Passages {
+                base,
+                passages,
+                tag: _,
+            } => {
+                self.check_node(*base)?;
+                if passages.is_empty() || passages.len() > MAX_PASSAGES {
+                    return Err(RecipeError::InvalidParameter { what: "passages" });
+                }
+                for passage in passages {
+                    if !passage.point.iter().all(|v| v.is_finite()) {
+                        return Err(RecipeError::InvalidParameter { what: "point" });
+                    }
+                    if exedra_math::normalize(passage.direction).is_none() {
+                        return Err(RecipeError::InvalidParameter { what: "direction" });
+                    }
+                    if !(passage.radius.is_finite() && passage.radius > 0.0) {
+                        return Err(RecipeError::InvalidParameter { what: "radius" });
+                    }
+                }
+                Ok(())
+            }
             NodeKind::Revolve {
                 profile,
                 placement,
@@ -2137,7 +2267,9 @@ fn ambiguous_sources(nodes: &[Node], sources: &[String], root: NodeId) -> Vec<St
             | NodeKind::Stretch { child, .. }
             | NodeKind::StretchVertices { child, .. } => visit(*child),
             NodeKind::Instance { of, .. } => visit(*of),
-            NodeKind::Pocket { base, .. } => visit(*base),
+            NodeKind::Pocket { base, .. }
+            | NodeKind::Bore { base, .. }
+            | NodeKind::Passages { base, .. } => visit(*base),
             NodeKind::Group { children }
             | NodeKind::Csg {
                 operands: children, ..
@@ -2738,6 +2870,47 @@ fn node_canon_bytes(
                 ExtrusionEnd::End => 1,
             });
             put_f64(out, *depth);
+            put_tag(out, *tag);
+        }
+        NodeKind::Bore {
+            base,
+            entry,
+            direction,
+            steps,
+            tag,
+        } => {
+            out.push(22);
+            child(out, *base);
+            for value in entry.iter().chain(direction) {
+                put_f64(out, *value);
+            }
+            put_u32(out, len_u32(steps.len()));
+            for step in steps {
+                put_f64(out, step.radius);
+                match step.end {
+                    BoreEnd::Depth(depth) => {
+                        out.push(0);
+                        put_f64(out, depth);
+                    }
+                    BoreEnd::Through => out.push(1),
+                }
+            }
+            put_tag(out, *tag);
+        }
+        NodeKind::Passages {
+            base,
+            passages,
+            tag,
+        } => {
+            out.push(23);
+            child(out, *base);
+            put_u32(out, len_u32(passages.len()));
+            for passage in passages {
+                for value in passage.point.iter().chain(&passage.direction) {
+                    put_f64(out, *value);
+                }
+                put_f64(out, passage.radius);
+            }
             put_tag(out, *tag);
         }
         NodeKind::Implicit {

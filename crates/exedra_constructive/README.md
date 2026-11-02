@@ -318,6 +318,15 @@ extrusion's profile coordinates, removed from its start or end cap to a depth
 below its height. Pockets chain, each taking the previous as its base. Mesh
 evaluation subtracts the region's extrusion, reaching past the cap so the cut
 never shares its plane; `exedra_compile` builds the same pockets natively.
+`NodeKind::Bore` drills a coaxial hole into a closed body from an entry on its
+surface, in steps each narrower and deeper than the last, the last perhaps
+through, leaving shoulders between steps and a floor where it stops; the drill
+reaches its entry from outside, so the first step continues back out of the
+body. `NodeKind::Passages` cuts infinite circular cylinders through a body,
+which may cross. Mesh evaluation subtracts cylinders reaching past the body's
+bounds, giving their surfaces the node's label and its shoulders and floor
+their own features; `exedra_compile` cuts both natively. Both take an optional
+tag for the faces they make.
 `NodeKind::PlaneCut` retains one capped half-space of a child. Planes use node-local
 coordinates after child transforms, before ancestor transforms. Surviving
 surfaces keep their origins, so a labelled cap stays selectable after a cut, and
