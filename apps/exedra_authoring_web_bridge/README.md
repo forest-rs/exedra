@@ -12,9 +12,21 @@ request display quality, own transferred arrays and explicitly release documents
 The request graph is a private application wire seam, not a persistent format.
 
 `AuthoringKernel` creates at most eight immutable documents and caches at most
-eight realizations. It preflights references/depth/work limits, lowers shared
-profile and construction nodes once, then atomically registers named root
-sources after metadata is validated. Refusals leave older documents intact.
+eight realizations. It preflights references/depth/work limits, evaluates
+profile and path expressions once, writes the construction nodes as one
+constructive recipe and builds each named root from it with `exedra_compile`'s
+native recipe lowering, then atomically registers the root sources after
+metadata is validated. Each root, and each host a face workplane is found on,
+is built once and reused; the work budget counts each of those builds. A part's
+evidence is the operations that built it, and its faces keep the caps and
+floors lowering followed to them. A solid is written in its own construction
+coordinates beneath the placement or attachment that moves it, so an
+operation's local coordinates, such as a bore's axis or a half-space's plane,
+reach lowering as authored. A Boolean's result has no such form: an operation
+on it is turned by its construction frame's turn, and moved by a translation
+lowering takes back out exactly, so its coordinates round only as that turn
+does, never by where the result lies. Reports stay in that frame.
+Refusals leave older documents intact.
 Releasing the final document clears the compiler cache. Metadata preserves
 fingerprints as strings and native IDs as bounded u32 numbers.
 
@@ -34,11 +46,14 @@ Build the browser package with the demo's `npm run prepare:sdk` command. The
 bridge is a Wasm host adapter; portable native/core checks remain on their owning
 crates.
 
-Retained solid nodes lower to the analytic rectilinear Boolean and convex planar
-halfspace kernels. The SDK exposes `union`, `intersect`, `subtract` and
-`intersectHalfSpace`; their support, frame, budget and empty-result contracts are
-documented in the [SDK guide](../../packages/exedra/README.md). Typed operation
-reports retain source correspondence in intermediate authoring-node scope.
+Set operations, half-space cuts, bores and passages lower to the analytic
+rectilinear Boolean, convex planar half-space and machining kernels. The SDK
+exposes them as `union`, `intersect`, `subtract`, `intersectHalfSpace`,
+`throughBore`, `subtractThroughCylinder`, `subtractBore` and
+`subtractParallelPassages`; their support, frame, budget and empty-result
+contracts are documented in the [SDK guide](../../packages/exedra/README.md).
+Typed operation reports, the lowering's own, retain source correspondence in
+intermediate authoring-node scope.
 
 After building the SDK and Wasm, verify the actual public boundary with:
 

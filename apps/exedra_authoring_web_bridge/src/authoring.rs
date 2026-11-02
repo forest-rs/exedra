@@ -1,24 +1,20 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Bounded acyclic authoring requests lowered once into native constructors.
+//! Bounded acyclic authoring requests, built as constructive recipes.
+//!
+//! Profile and path expressions are evaluated here; solid nodes become
+//! recipe nodes, and each root is lowered natively by `exedra_compile`.
 
 use crate::{CornerLocation, Error};
 use alloc::{
-    boxed::Box,
     collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
     vec::Vec,
 };
-use exedra_analytic::{
-    bore::{Bore, BoreError, BorePolicy, BoredPlate},
-    extrusion::{End, Extrusion, Pocket, Workplane},
-    loft::{Loft, LoftPolicy},
-    revolve::{Revolution, SphericalCapError},
-    sweep::Sweep,
-};
-use exedra_compile::{NativeGeometryRef, NativeSource};
+use exedra_analytic::revolve::{Revolution, SphericalCapError};
+use exedra_compile::NativeSource;
 use exedra_constructive::{
     builders,
     path::PathCursor3,
@@ -31,8 +27,8 @@ use exedra_curves::profile::{
 use exedra_math::Placement3;
 use serde::Deserialize;
 
-#[path = "solid_operations.rs"]
-mod solid_operations;
+#[path = "recipe.rs"]
+mod recipe;
 
 const UNNAMED: SegTag = SegTag(u32::MAX);
 const MAX_PROFILES: usize = 256;
@@ -52,14 +48,6 @@ pub(crate) enum Units {
 pub(crate) enum InputEnd {
     Start,
     End,
-}
-impl From<InputEnd> for End {
-    fn from(end: InputEnd) -> Self {
-        match end {
-            InputEnd::Start => Self::Start,
-            InputEnd::End => Self::End,
-        }
-    }
 }
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -166,70 +154,6 @@ impl InputPlacement {
         Placement3::euler_extrinsic_xyz_then_translate(x, y, z, self.translation)
     }
 }
-#[derive(Debug)]
-enum Model {
-    Extrusion(Extrusion),
-    Revolution(Revolution),
-    Sweep(Sweep),
-    Loft(Loft),
-    BoredPlate(Box<BoredPlate>),
-    Body {
-        body: exedra_analytic::body::Body<Vec<SegTag>>,
-        frame: Placement3,
-        machining: Vec<AuthoredMachining>,
-        operations: Vec<AuthoredSolidOperation>,
-        integrals: Option<[f64; 2]>,
-    },
-}
-impl Model {
-    fn integral_values(&self) -> Option<[f64; 2]> {
-        match self {
-            Self::Extrusion(v) => Some([v.volume(), v.surface_area()]),
-            Self::Revolution(v) => Some([v.volume(), v.surface_area()]),
-            Self::Sweep(v) => Some([v.volume(), v.surface_area()]),
-            Self::BoredPlate(v) => Some([v.volume(), v.surface_area()]),
-            Self::Loft(_) => None,
-            Self::Body { integrals, .. } => *integrals,
-        }
-        .filter(|values| values.iter().all(|v| v.is_finite() && *v > 0.0))
-    }
-    fn geometry(&self) -> NativeGeometryRef<'_> {
-        match self {
-            Self::Extrusion(v) => NativeGeometryRef::Extrusion(v),
-            Self::Revolution(v) => NativeGeometryRef::Revolution(v),
-            Self::Sweep(v) => NativeGeometryRef::Sweep(v),
-            Self::Loft(v) => NativeGeometryRef::Loft(v),
-            Self::BoredPlate(v) => NativeGeometryRef::BoredPlate(v),
-            Self::Body { body, frame, .. } => NativeGeometryRef::Body {
-                body,
-                frame: *frame,
-            },
-        }
-    }
-    fn extrusion(&self) -> Result<&Extrusion, Error> {
-        if let Self::Extrusion(v) = self {
-            Ok(v)
-        } else {
-            Err(Error::new(
-                "operation.unsupportedFamily",
-                "solid.extrusionFeature",
-                "This operation requires an extrusion source",
-            ))
-        }
-    }
-    fn install(self) -> NativeSource {
-        match self {
-            Self::Extrusion(v) => NativeSource::from(v),
-            Self::Revolution(v) => NativeSource::from(v),
-            Self::Sweep(v) => NativeSource::from(v),
-            Self::Loft(v) => NativeSource::from(v),
-            Self::BoredPlate(v) => NativeSource::from(*v),
-            Self::Body { body, frame, .. } => {
-                NativeSource::from_body(body, frame).expect("authoring checked body placement")
-            }
-        }
-    }
-}
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum PathStep {
@@ -285,11 +209,6 @@ enum Node {
         point: [f64; 3],
         normal: [f64; 3],
         feature: Option<String>,
-    },
-    Body {
-        body: crate::body::InputBody,
-        #[serde(default)]
-        placement: InputPlacement,
     },
     SphericalCap {
         radius: f64,
@@ -430,7 +349,7 @@ pub(crate) enum AuthoredSolidOperation {
         base: u32,
         tools: Vec<InputCylinder>,
         feature: Option<String>,
-        report: exedra_analytic::machining::PassageReport,
+        report: PassagesReport,
     },
     Bore {
         node: usize,
@@ -456,15 +375,12 @@ pub(crate) enum AuthoredSolidOperation {
         report: exedra_analytic::halfspace::ClipReport,
     },
 }
-impl AuthoredSolidOperation {
-    fn node(&self) -> usize {
-        match self {
-            Self::Rectilinear { node, .. }
-            | Self::HalfSpace { node, .. }
-            | Self::Bore { node, .. }
-            | Self::Passages { node, .. } => *node,
-        }
-    }
+/// What cutting authored parallel passages did: one is cut through alone,
+/// which also leaves exits oblique to it, and several together.
+#[derive(Clone, Debug)]
+pub(crate) enum PassagesReport {
+    Lone(exedra_analytic::machining::MachiningReport),
+    Joint(exedra_analytic::machining::PassageReport),
 }
 #[derive(Clone, Debug)]
 pub(crate) struct MachiningEvidence {
@@ -476,9 +392,14 @@ pub(crate) struct MachiningEvidence {
 pub(crate) struct Built {
     pub units: Units,
     pub separation: f64,
-    pub roots: Vec<(String, NativeSource)>,
+    pub parts: Vec<recipe::BuiltPart>,
     pub names: BTreeMap<u32, String>,
-    pub machining: BTreeMap<String, MachiningEvidence>,
+}
+/// An evaluated authored profile, with its feature tag.
+#[derive(Debug)]
+struct AuthoredProfile {
+    geometry: SharedProfile,
+    feature: Option<SegTag>,
 }
 fn label(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 128
@@ -609,6 +530,17 @@ fn spherical_cap_error(error: SphericalCapError, index: usize, radius: f64, heig
         _ => {}
     }
     diagnostic
+}
+
+/// The native-segment work a document's builds may do, together.
+const NATIVE_WORK: usize = 8192;
+
+fn native_work_error() -> Error {
+    Error::new(
+        "budget.nativeSegments",
+        "document.validate",
+        "Construction exceeds the 8192 transient native-segment work budget",
+    )
 }
 
 impl Request {
@@ -770,24 +702,13 @@ impl Request {
             depths.push(depth);
         }
         let mut body_counts: Vec<usize> = Vec::with_capacity(self.nodes.len());
+        // The work of every native build, each node built once whatever
+        // asks for it.
         let mut native_work = 0_usize;
+        let mut built = BTreeSet::new();
         let mut depths: Vec<u16> = Vec::with_capacity(self.nodes.len());
         for (i, node) in self.nodes.iter().enumerate() {
             let (profile_ids, parent, multiplier): (Vec<u32>, Option<u32>, usize) = match node {
-                Node::Body { body, .. } => {
-                    for feature in body.feature_names() {
-                        if !label(feature) {
-                            return Err(Error::new(
-                                "input.name",
-                                "document.validate",
-                                "Body feature names must contain text and fit in 128 UTF-8 bytes",
-                            )
-                            .node(i));
-                        }
-                        labels.insert(feature.to_string());
-                    }
-                    (Vec::new(), None, 1)
-                }
                 Node::SphericalCap { .. } => (Vec::new(), None, 1),
                 Node::Union { base, other }
                 | Node::Intersect { base, other }
@@ -916,11 +837,6 @@ impl Request {
                 .iter()
                 .fold(0_usize, |sum, id| sum.saturating_add(counts[*id as usize]))
                 .saturating_mul(multiplier)
-                .saturating_add(if let Node::Body { body, .. } = node {
-                    body.work()
-                } else {
-                    0
-                })
                 .saturating_add(if matches!(node, Node::SphericalCap { .. }) {
                     3
                 } else {
@@ -939,7 +855,10 @@ impl Request {
                             | Node::SubtractThroughCylinder { .. }
                             | Node::SubtractBore { .. }
                             | Node::SubtractParallelPassages { .. }
+                            | Node::OnFace { .. }
                     ) {
+                        // Building the node builds its base, or the host
+                        // it stands on, again.
                         body_counts[parent.expect("feature parent") as usize]
                     } else {
                         0
@@ -982,14 +901,19 @@ impl Request {
                     0
                 },
             );
-            native_work = native_work.saturating_add(count);
-            if native_work > 8192 {
-                return Err(Error::new(
-                    "budget.nativeSegments",
-                    "document.validate",
-                    "Construction exceeds the 8192 transient native-segment work budget",
-                )
-                .node(i));
+            // A node's count is the work of building it once, its operands
+            // and the host it stands on included.
+            if count > NATIVE_WORK {
+                return Err(native_work_error().node(i));
+            }
+            // A face's host is built to find its plane.
+            if let Node::OnFace { host, .. } = node
+                && built.insert(*host)
+            {
+                native_work = native_work.saturating_add(body_counts[*host as usize]);
+                if native_work > NATIVE_WORK {
+                    return Err(native_work_error().node(i));
+                }
             }
             body_counts.push(count);
             depths.push(depth);
@@ -1006,6 +930,12 @@ impl Request {
                     "Root names must be unique and reference existing operations",
                 ));
             }
+            if built.insert(root.node) {
+                native_work = native_work.saturating_add(body_counts[root.node as usize]);
+                if native_work > NATIVE_WORK {
+                    return Err(native_work_error().node(root.node as usize));
+                }
+            }
         }
         Ok(labels
             .into_iter()
@@ -1016,10 +946,6 @@ impl Request {
     pub(crate) fn build(self) -> Result<Built, Error> {
         let labels = self.validate()?;
         let policy = ProfilePolicy::new(self.separation);
-        struct AuthoredProfile {
-            geometry: SharedProfile,
-            feature: Option<SegTag>,
-        }
         let mut profiles: Vec<AuthoredProfile> = Vec::with_capacity(self.profiles.len());
         for (i, node) in self.profiles.into_iter().enumerate() {
             let failure = |message: String| {
@@ -1211,505 +1137,18 @@ impl Request {
                     .map_err(|e| Error::new("sweep.path", "path.build", format!("Path {i}: {e}")))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let mut models: Vec<Model> = Vec::with_capacity(self.nodes.len());
-        for (i, node) in self.nodes.into_iter().enumerate() {
-            let failure = |code: &'static str, operation: &'static str, message: String| {
-                Error::new(code, operation, message).node(i)
-            };
-            let solid = match node {
-                Node::Body { body, placement } => {
-                    let frame = placement.frame();
-                    exedra_analytic::geometry::Surface::plane(frame)
-                        .map_err(|e| failure("body.placement", "solid.body", e.to_string()))?;
-                    Model::Body {
-                        body: body
-                            .lower(&labels, self.separation)
-                            .map_err(|e| failure(e.code, e.operation, e.message))?,
-                        frame,
-                        machining: Vec::new(),
-                        operations: Vec::new(),
-                        integrals: None,
-                    }
-                }
-
-                Node::Union { base, other } => solid_operations::boolean(
-                    &models,
-                    base,
-                    other,
-                    exedra_analytic::rectilinear::BooleanOperation::Union,
-                    self.separation,
-                    i,
-                )?,
-                Node::Intersect { base, other } => solid_operations::boolean(
-                    &models,
-                    base,
-                    other,
-                    exedra_analytic::rectilinear::BooleanOperation::Intersection,
-                    self.separation,
-                    i,
-                )?,
-                Node::Subtract { base, other } => solid_operations::boolean(
-                    &models,
-                    base,
-                    other,
-                    exedra_analytic::rectilinear::BooleanOperation::Difference,
-                    self.separation,
-                    i,
-                )?,
-                Node::IntersectHalfSpace {
-                    base,
-                    point,
-                    normal,
-                    feature,
-                } => solid_operations::halfspace(
-                    &models[base as usize],
-                    base,
-                    point,
-                    normal,
-                    feature,
-                    &labels,
-                    self.separation,
-                    i,
-                )?,
-                Node::ThroughBore {
-                    base,
-                    point,
-                    direction,
-                    radius,
-                    separation,
-                    feature,
-                } => {
-                    let refusal = |error: BoreError| {
-                        let code = match &error {
-                            BoreError::Input => "bore.input",
-                            BoreError::InvalidPolicy => "bore.policy",
-                            BoreError::UnsupportedPlate => "bore.unsupportedPlate",
-                            BoreError::Sidewall { .. } => "bore.clearance",
-                            BoreError::NumericLimit => "bore.numericLimit",
-                            BoreError::Section(
-                                exedra_analytic::geometry::intersection::SectionError::NearParallel {
-                                    ..
-                                },
-                            ) => "bore.nearParallel",
-                            _ => "bore.invalid",
-                        };
-                        {
-                            let mut diagnostic =
-                                failure(code, "solid.throughBore", error.to_string());
-                            let context = diagnostic.context_mut();
-                            context.feature = feature.clone();
-                            match &error {
-                                BoreError::Sidewall { end, clearance, required } => {
-                                    context.end = Some(match end {
-                                        End::Start => "start",
-                                        End::End => "end",
-                                    });
-                                    context.clearance = Some(*clearance);
-                                    context.required_clearance = Some(*required);
-                                }
-                                BoreError::Section(
-                                    exedra_analytic::geometry::intersection::SectionError::NearParallel {
-                                        axis_dot, minimum,
-                                    },
-                                ) => {
-                                    context.axis_dot = Some(*axis_dot);
-                                    context.minimum_axis_dot = Some(*minimum);
-                                }
-                                _ => {}
-                            }
-                            diagnostic
-                        }
-                    };
-                    let mut bore = Bore::new(point, direction, radius).map_err(refusal)?;
-                    if let Some(feature) = &feature {
-                        bore = bore.tagged(labels[feature]);
-                    }
-                    let source = models[base as usize]
-                        .extrusion()
-                        .map_err(|e| failure(e.code, "solid.throughBore", e.message))?;
-                    Model::BoredPlate(Box::new(
-                        source
-                            .with_through_bore(
-                                bore,
-                                &BorePolicy {
-                                    separation,
-                                    geometry_gap: self.separation,
-                                    min_axis_dot: 0.05,
-                                },
-                            )
-                            .map_err(refusal)?,
-                    ))
-                }
-
-                Node::SubtractParallelPassages {
-                    base,
-                    tools,
-                    separation,
-                    feature,
-                } => solid_operations::passages(
-                    &models[base as usize],
-                    base,
-                    tools,
-                    separation,
-                    feature,
-                    &labels,
-                    self.separation,
-                    i,
-                )?,
-                Node::SubtractBore {
-                    base,
-                    entry,
-                    direction,
-                    steps,
-                    separation,
-                    feature,
-                } => solid_operations::bore(
-                    &models[base as usize],
-                    base,
-                    entry,
-                    direction,
-                    steps,
-                    separation,
-                    feature,
-                    &labels,
-                    self.separation,
-                    i,
-                )?,
-
-                Node::SubtractThroughCylinder {
-                    base,
-                    point,
-                    direction,
-                    radius,
-                    separation,
-                    feature,
-                } => {
-                    let source = &models[base as usize];
-                    use exedra_analytic::machining::{
-                        CylinderTool, MachiningError, MachiningPolicy,
-                        subtract_through_cylinder_with_roles,
-                    };
-                    let refusal = |error: MachiningError| {
-                        let code=match &error {
-                                MachiningError::InvalidPolicy=>"machining.policy",
-                                MachiningError::OpenBoundary=>"machining.openBoundary",
-                                MachiningError::UnsupportedFace{..}=>"machining.unsupportedFace",
-                                MachiningError::Clearance{..}=>"machining.clearance",
-                                MachiningError::ExitCount{..}=>"machining.exitCount",
-                                MachiningError::NumericLimit=>"machining.numericLimit",
-                                MachiningError::Section(exedra_analytic::geometry::intersection::SectionError::NearParallel{..})=>"machining.nearParallel",
-                                _=>"machining.invalid",
-                            };
-                        let mut error_context =
-                            failure(code, "solid.subtractThroughCylinder", error.to_string());
-                        error_context.context_mut().feature = feature.clone();
-                        match error {
-                                MachiningError::UnsupportedFace{face}=>error_context.context_mut().face=Some(face.0),
-                                MachiningError::Clearance{face,bound,required}=>{let context=error_context.context_mut();context.face=Some(face.0);context.clearance=Some(bound);context.required_clearance=Some(required);},
-                                MachiningError::Section(exedra_analytic::geometry::intersection::SectionError::NearParallel{axis_dot,minimum})=>{let context=error_context.context_mut();context.axis_dot=Some(axis_dot);context.minimum_axis_dot=Some(minimum);},
-                                _=>{},
-                            }
-                        error_context
-                    };
-                    let tool = CylinderTool::new(point, direction, radius).map_err(|error| {
-                        failure(
-                            "machining.tool",
-                            "solid.subtractThroughCylinder",
-                            error.to_string(),
-                        )
-                    })?;
-                    let role = feature
-                        .as_ref()
-                        .map(|name| labels[name])
-                        .into_iter()
-                        .collect();
-                    let result = subtract_through_cylinder_with_roles(
-                        &source.geometry().to_body(),
-                        &tool,
-                        &MachiningPolicy {
-                            separation,
-                            geometry_gap: self.separation,
-                            min_axis_dot: 0.05,
-                        },
-                        role,
-                        (),
-                    )
-                    .map_err(refusal)?;
-                    let integrals = source
-                        .integral_values()
-                        .map(|[volume, area]| {
-                            [
-                                volume - result.report.removed_volume,
-                                area + result.report.surface_area_delta,
-                            ]
-                        })
-                        .filter(|values| values.iter().all(|v| v.is_finite() && *v > 0.0));
-                    let mut machining = if let Model::Body { machining, .. } = source {
-                        machining.clone()
-                    } else {
-                        Vec::new()
-                    };
-                    machining.push(AuthoredMachining {
-                        report: result.report,
-                        point,
-                        direction: tool.surface().frame().rows.map(|row| row[2]),
-                        radius,
-                        feature,
-                    });
-                    Model::Body {
-                        body: result.body,
-                        frame: source.geometry().frame(),
-                        machining,
-                        operations: if let Model::Body { operations, .. } = source {
-                            operations.clone()
-                        } else {
-                            Vec::new()
-                        },
-                        integrals,
-                    }
-                }
-
-                Node::Sweep {
-                    profile,
-                    path,
-                    placement,
-                } => Model::Sweep(
-                    Sweep::from_profile(
-                        &profiles[profile as usize].geometry,
-                        &paths[path as usize],
-                        placement.frame(),
-                        &policy,
-                    )
-                    .map_err(|e| failure("sweep.invalid", "solid.sweep", e.to_string()))?,
-                ),
-                Node::Loft {
-                    sections,
-                    placement,
-                } => Model::Loft(
-                    Loft::from_profiles(
-                        sections
-                            .iter()
-                            .map(|s| (s.placement.frame(), &profiles[s.profile as usize].geometry)),
-                        placement.frame(),
-                        &LoftPolicy::new(policy),
-                    )
-                    .map_err(|e| failure("loft.invalid", "solid.loft", e.to_string()))?,
-                ),
-                Node::AxialFinish {
-                    base,
-                    feature,
-                    treatment,
-                    size,
-                    transition,
-                } => {
-                    let tag = labels.get(&feature).ok_or_else(|| {
-                        failure(
-                            "selection.missing",
-                            "solid.axialFinish",
-                            format!("No feature named '{feature}' was authored"),
-                        )
-                    })?;
-                    let source = models[base as usize]
-                        .extrusion()
-                        .map_err(|e| failure(e.code, "solid.axialFinish", e.message))?;
-                    let edges: Vec<_> = source
-                        .profile_axial_edges_tagged(*tag)
-                        .map(|(id, _)| id)
-                        .collect();
-                    if edges.is_empty() {
-                        return Err(failure(
-                            "selection.missing",
-                            "solid.axialFinish",
-                            format!("No profile axial edges named '{feature}' exist"),
-                        ));
-                    }
-                    let treatment = match treatment {
-                        FinishKind::Fillet => CornerTreatment::fillet(size),
-                        FinishKind::Chamfer => CornerTreatment::chamfer(size),
-                    }
-                    .tagged(labels[&transition]);
-                    Model::Extrusion(
-                        source
-                            .with_axial_corners(edges, treatment, &policy)
-                            .map_err(|e| {
-                                failure("finish.invalid", "solid.axialFinish", e.to_string())
-                            })?
-                            .solid,
-                    )
-                }
-                Node::Extrude {
-                    profile,
-                    height,
-                    placement,
-                } => Model::Extrusion(
-                    Extrusion::from_profile(
-                        &profiles[profile as usize].geometry,
-                        placement.frame(),
-                        height,
-                        &policy,
-                    )
-                    .map_err(|e| failure("extrude.invalid", "solid.extrude", e.to_string()))?,
-                ),
-                Node::SphericalCap {
-                    radius,
-                    height,
-                    placement,
-                } => Model::Revolution(
-                    Revolution::spherical_cap(radius, height, placement.frame(), &policy)
-                        .map_err(|error| spherical_cap_error(error, i, radius, height))?,
-                ),
-                Node::Revolve {
-                    profile,
-                    angle,
-                    placement,
-                } => Model::Revolution(
-                    Revolution::new(
-                        profiles[profile as usize].geometry.clone(),
-                        placement.frame(),
-                        angle,
-                    )
-                    .map_err(|e| failure("revolve.invalid", "solid.revolve", e.to_string()))?,
-                ),
-                Node::Pocket {
-                    base,
-                    profile,
-                    end,
-                    depth,
-                    at,
-                } => {
-                    let feature = profiles[profile as usize].feature;
-                    let profile = profiles[profile as usize]
-                        .geometry
-                        .translated(at, &policy)
-                        .map_err(|e| failure("pocket.profile", "solid.pocket", e.to_string()))?;
-                    let mut pocket = Pocket::from_profile(&profile, end.into(), depth)
-                        .map_err(|e| failure("pocket.profile", "solid.pocket", e.to_string()))?;
-                    if let Some(feature) = feature {
-                        pocket = pocket.tagged(feature);
-                    }
-                    Model::Extrusion(
-                        models[base as usize]
-                            .extrusion()
-                            .map_err(|e| failure(e.code, "solid.pocket", e.message))?
-                            .clone()
-                            .with_pocket(pocket, &policy)
-                            .map_err(|e| {
-                                failure("pocket.invalid", "solid.pocket", e.to_string())
-                            })?,
-                    )
-                }
-                Node::OnFace {
-                    host,
-                    face,
-                    profile,
-                    height,
-                    offset,
-                    at,
-                } => {
-                    let geometry = models[host as usize].geometry();
-                    let face = match face {
-                        FaceSelector::Cap { end } => geometry.cap(end.into()).ok_or_else(|| {
-                            failure(
-                                "selection.missingCap",
-                                "workplane.cap",
-                                "This construction end has no cap".into(),
-                            )
-                        })?,
-                        FaceSelector::Floor { feature } => {
-                            let Some(tag) = labels.get(&feature) else {
-                                return Err(failure(
-                                    "selection.missing",
-                                    "workplane.floor",
-                                    format!("No feature named '{feature}' was authored"),
-                                ));
-                            };
-                            models[host as usize]
-                                .extrusion()
-                                .map_err(|e| failure(e.code, "workplane.floor", e.message))?
-                                .floor_tagged(*tag)
-                                .map_err(|e| {
-                                    failure(
-                                        "selection.floor",
-                                        "workplane.floor",
-                                        format!("Feature '{feature}': {e}"),
-                                    )
-                                })?
-                        }
-                    };
-                    let frame = geometry
-                        .planar_frame(face)
-                        .map_err(|e| failure("workplane.invalid", "workplane", e.to_string()))?;
-                    let plane = Workplane::new(frame)
-                        .map_err(|e| failure("workplane.invalid", "workplane", e.to_string()))?
-                        .offset(offset)
-                        .map_err(|e| {
-                            failure("workplane.invalid", "workplane.offset", e.to_string())
-                        })?
-                        .translated(at)
-                        .map_err(|e| {
-                            failure("workplane.invalid", "workplane.translated", e.to_string())
-                        })?;
-                    Model::Extrusion(
-                        plane
-                            .extrude_profile(&profiles[profile as usize].geometry, height, &policy)
-                            .map_err(|e| {
-                                failure("extrude.invalid", "workplane.extrude", e.to_string())
-                            })?,
-                    )
-                }
-            };
-            models.push(solid);
-        }
-        let machining_by_node: BTreeMap<_, _> = models
-            .iter()
-            .enumerate()
-            .filter_map(|(id, model)| {
-                if let Model::Body {
-                    machining,
-                    operations,
-                    integrals,
-                    ..
-                } = model
-                    && (!machining.is_empty() || !operations.is_empty())
-                {
-                    return Some((
-                        id,
-                        MachiningEvidence {
-                            reports: machining.clone(),
-                            operations: operations.clone(),
-                            integrals: *integrals,
-                        },
-                    ));
-                }
-                None
-            })
-            .collect();
-        let machining = self
-            .roots
-            .iter()
-            .filter_map(|root| {
-                machining_by_node
-                    .get(&(root.node as usize))
-                    .map(|evidence| (root.name.clone(), evidence.clone()))
-            })
-            .collect();
-        let wanted: BTreeSet<_> = self.roots.iter().map(|r| r.node as usize).collect();
-        let retained: BTreeMap<_, _> = models
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| wanted.contains(i))
-            .map(|(i, solid)| (i, solid.install()))
-            .collect();
-        let roots = self
-            .roots
-            .into_iter()
-            .map(|root| (root.name, retained[&(root.node as usize)].clone()))
-            .collect();
+        let parts = recipe::build(
+            &self.nodes,
+            &self.roots,
+            &profiles,
+            &paths,
+            &labels,
+            self.separation,
+        )?;
         Ok(Built {
             units: self.units,
             separation: self.separation,
-            roots,
-            machining,
+            parts,
             names: labels
                 .into_iter()
                 .map(|(name, tag)| (tag.0, name))
@@ -1721,6 +1160,7 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use exedra_compile::NativeGeometryRef;
     fn set_operation_request(kind: &str, translation: [f64; 3]) -> serde_json::Value {
         serde_json::json!({"units":"mm","separation":1e-9,
             "profiles":[{"kind":"rectangle","width":10.,"height":10.},{"kind":"tagged","profile":0,"name":"left"},{"kind":"tagged","profile":0,"name":"right"}],
@@ -1737,7 +1177,7 @@ mod tests {
             let request: Request =
                 serde_json::from_value(set_operation_request(kind, [5., 0., 0.])).unwrap();
             let built = request.build().unwrap();
-            let evidence = &built.machining["result"];
+            let evidence = &built.parts[0].evidence.as_ref().unwrap();
             assert_eq!(evidence.integrals, Some([volume, area]));
             let AuthoredSolidOperation::Rectilinear {
                 node,
@@ -1751,7 +1191,7 @@ mod tests {
             assert_eq!((*node, *left, *right), (2, 0, 1));
             assert_eq!(report.material_components, 1);
             assert_eq!(report.cavities, 0);
-            let body = built.roots[0].1.geometry().to_body();
+            let body = built.parts[0].source.geometry().to_body();
             for (face, sources) in body.faces().iter().zip(&report.face_sources) {
                 let expected: BTreeSet<_> = sources
                     .iter()
@@ -1776,10 +1216,13 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
-        assert_eq!(built.machining["result"].integrals, Some([1500., 800.]));
-        let frame = built.roots[0].1.geometry().frame();
+        assert_eq!(
+            built.parts[0].evidence.as_ref().unwrap().integrals,
+            Some([1500., 800.])
+        );
+        let frame = built.parts[0].source.geometry().frame();
         assert_eq!(frame.rows.map(|row| row[3]), [20., 30., 40.]);
-        let body = built.roots[0].1.geometry().to_body();
+        let body = built.parts[0].source.geometry().to_body();
         assert_eq!(
             body.vertices()
                 .iter()
@@ -1823,7 +1266,7 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
-        let evidence = &built.machining["result"];
+        let evidence = &built.parts[0].evidence.as_ref().unwrap();
         assert_eq!(evidence.integrals, None);
         let AuthoredSolidOperation::HalfSpace { report, .. } = &evidence.operations[0] else {
             panic!("halfspace report")
@@ -1832,7 +1275,7 @@ mod tests {
             report.outcome,
             exedra_analytic::halfspace::ClipOutcome::Clipped
         );
-        let body = built.roots[0].1.geometry().to_body();
+        let body = built.parts[0].source.geometry().to_body();
         let cap = report.cap.unwrap();
         assert_eq!(body.faces()[cap.index()].role, alloc::vec![SegTag(1)]);
         for face in &report.faces {
@@ -1877,7 +1320,7 @@ mod tests {
                     continue;
                 }
             };
-            let NativeGeometryRef::Revolution(cap) = built.roots[0].1.geometry() else {
+            let NativeGeometryRef::Revolution(cap) = built.parts[0].source.geometry() else {
                 panic!("cap is an ordinary native revolution")
             };
             assert!(cap.body().is_closed());
@@ -1922,7 +1365,7 @@ mod tests {
         };
         let request: Request = serde_json::from_value(input(1.0)).unwrap();
         let built = request.build().unwrap();
-        assert_eq!(built.roots.len(), 2);
+        assert_eq!(built.parts.len(), 2);
         let tag = SegTag(
             *built
                 .names
@@ -1931,7 +1374,7 @@ mod tests {
                 .unwrap()
                 .0,
         );
-        for (_, source) in &built.roots {
+        for source in built.parts.iter().map(|part| &part.source) {
             assert_eq!(
                 source
                     .face_tags(match source.geometry() {
@@ -1969,7 +1412,10 @@ mod tests {
         let built = request(serde_json::json!([{"kind":"extrude","profile":0,"height":3}]))
             .build()
             .unwrap();
-        assert_eq!(built.roots[0].1.as_extrusion().unwrap().volume(), 3600.0);
+        assert_eq!(
+            built.parts[0].source.as_extrusion().unwrap().volume(),
+            3600.0
+        );
     }
     #[test]
     fn sweep_loft_and_named_finishes_lower_to_existing_native_constructors() {
@@ -1987,18 +1433,18 @@ mod tests {
         })).unwrap();
         let built = value.build().unwrap();
         assert!(matches!(
-            built.roots[0].1.geometry(),
+            built.parts[0].source.geometry(),
             NativeGeometryRef::Sweep(_)
         ));
         assert!(matches!(
-            built.roots[1].1.geometry(),
+            built.parts[1].source.geometry(),
             NativeGeometryRef::Loft(_)
         ));
         assert!(matches!(
-            built.roots[1].1.volume(),
+            built.parts[1].source.volume(),
             Err(exedra_compile::NativeMeasureError::Unavailable { .. })
         ));
-        let solid = built.roots[2].1.as_extrusion().unwrap();
+        let solid = built.parts[2].source.as_extrusion().unwrap();
         let tag = built
             .names
             .iter()
@@ -2032,8 +1478,8 @@ mod tests {
                 "roots":[{"name":"attached","node":1}]
             })).unwrap();
             let built = value.build().unwrap();
-            assert_eq!(built.roots.len(), 1);
-            let part = built.roots[0].1.as_extrusion().unwrap();
+            assert_eq!(built.parts.len(), 1);
+            let part = built.parts[0].source.as_extrusion().unwrap();
             assert_eq!(part.frame().transform_point([0.0; 3]), origin);
             assert!((part.volume() - 5.0 * core::f64::consts::PI).abs() < 1e-12);
         }
@@ -2072,24 +1518,37 @@ mod tests {
             let request: Request =
                 serde_json::from_value(corner_request(treatment, 2.0, [18.0, 5.0])).unwrap();
             let built = request.build().unwrap();
-            assert_eq!(built.roots.len(), 5);
+            assert_eq!(built.parts.len(), 5);
             let area = 350.0
                 + if treatment == "fillet" {
                     4.0 - core::f64::consts::PI
                 } else {
                     2.0
                 };
-            assert!((built.roots[0].1.volume().unwrap() - 5.0 * area).abs() < 1e-8);
-            assert!((built.roots[2].1.volume().unwrap() - 20.0 * area).abs() < 1e-8);
+            assert!((built.parts[0].source.volume().unwrap() - 5.0 * area).abs() < 1e-8);
+            assert!((built.parts[2].source.volume().unwrap() - 20.0 * area).abs() < 1e-8);
             assert!(
-                (built.roots[4].1.volume().unwrap() - 3.0 * (10000.0 - 2.0 * area)).abs() < 1e-8
+                (built.parts[4].source.volume().unwrap() - 3.0 * (10000.0 - 2.0 * area)).abs()
+                    < 1e-8
             );
-            for ((_, native), surface) in built.roots.iter().take(4).zip(if treatment == "fillet" {
-                ["cylinder", "torus", "cylinder", "ruled"]
-            } else {
-                ["plane", "cone", "plane", "ruled"]
-            }) {
-                let metadata = crate::inspect::metadata(native, &built.names).unwrap();
+            for (native, surface) in
+                built
+                    .parts
+                    .iter()
+                    .map(|part| &part.source)
+                    .take(4)
+                    .zip(if treatment == "fillet" {
+                        ["cylinder", "torus", "cylinder", "ruled"]
+                    } else {
+                        ["plane", "cone", "plane", "ruled"]
+                    })
+            {
+                let metadata = crate::inspect::metadata(
+                    native,
+                    &built.names,
+                    crate::inspect::FaceOrigins::default(),
+                )
+                .unwrap();
                 let generated: Vec<_> = metadata["faces"]
                     .as_array()
                     .unwrap()
@@ -2110,7 +1569,7 @@ mod tests {
                 assert_eq!(generated[0]["surface"], surface);
             }
             if treatment == "fillet" {
-                let NativeGeometryRef::Revolution(turn) = built.roots[1].1.geometry() else {
+                let NativeGeometryRef::Revolution(turn) = built.parts[1].source.geometry() else {
                     panic!("native revolution")
                 };
                 let torus = turn
@@ -2175,5 +1634,452 @@ mod tests {
         request["profiles"][2]["at"] = serde_json::json!([[18, 5], [18, 5]]);
         let request: Request = serde_json::from_value(request).unwrap();
         assert_eq!(request.build().unwrap_err().code, "profile.corner.repeated");
+    }
+    #[test]
+    fn finishes_authored_over_pockets_treat_the_extrusion_beneath_them() {
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "units":"mm","separation":1e-6,
+            "profiles":[
+                {"kind":"rectangle","width":20,"height":16},
+                {"kind":"tagged","profile":0,"name":"body"},
+                {"kind":"rectangle","width":4,"height":4},
+                {"kind":"tagged","profile":2,"name":"recess"}
+            ],
+            "nodes":[
+                {"kind":"extrude","profile":1,"height":12},
+                {"kind":"pocket","base":0,"profile":3,"end":"end","depth":3,"at":[2,1]},
+                {"kind":"axialFinish","base":1,"feature":"body","treatment":"chamfer","size":2,"transition":"bevel"},
+                {"kind":"onFace","host":2,"face":{"kind":"floor","feature":"recess"},"profile":2,"height":1,"offset":0,"at":[2,1]}
+            ],
+            "roots":[{"name":"finished","node":2},{"name":"peg","node":3}]
+        }))
+        .unwrap();
+        let built = request.build().unwrap();
+        let finished = &built.parts[0].source;
+        // Four corners lose 2 each, and the pocket 48.
+        assert!((finished.volume().unwrap() - ((320.0 - 8.0) * 12.0 - 48.0)).abs() < 1e-9);
+        let solid = finished.as_extrusion().unwrap();
+        let bevel = built
+            .names
+            .iter()
+            .find(|(_, name)| name.as_str() == "bevel")
+            .unwrap()
+            .0;
+        assert_eq!(solid.faces_tagged(SegTag(*bevel)).count(), 4);
+        // The peg stands on the pocket's floor, 3 below the top.
+        let peg = built.parts[1].source.as_extrusion().unwrap();
+        assert_eq!(peg.frame().transform_point([0.0; 3]), [2.0, 1.0, 9.0]);
+    }
+    #[test]
+    fn face_mounted_extrusions_take_pockets_and_finishes() {
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "units":"mm","separation":1e-6,
+            "profiles":[
+                {"kind":"rectangle","width":20,"height":16},
+                {"kind":"rectangle","width":8,"height":6},
+                {"kind":"tagged","profile":1,"name":"boss"},
+                {"kind":"rectangle","width":2,"height":2},
+                {"kind":"tagged","profile":3,"name":"socket"}
+            ],
+            "nodes":[
+                {"kind":"extrude","profile":0,"height":4},
+                {"kind":"onFace","host":0,"face":{"kind":"cap","end":"end"},"profile":2,"height":5,"offset":0,"at":[0,0]},
+                {"kind":"pocket","base":1,"profile":4,"end":"end","depth":2,"at":[0,0]},
+                {"kind":"axialFinish","base":2,"feature":"boss","treatment":"chamfer","size":1,"transition":"bevel"}
+            ],
+            "roots":[{"name":"boss","node":3}]
+        }))
+        .unwrap();
+        let built = request.build().unwrap();
+        let boss = &built.parts[0].source;
+        // The boss, its corners chamfered by 1, less the socket.
+        assert!((boss.volume().unwrap() - ((48.0 - 2.0) * 5.0 - 8.0)).abs() < 1e-9);
+        assert_eq!(boss.frame().transform_point([0.0; 3]), [0.0, 0.0, 4.0]);
+    }
+    #[test]
+    fn malformed_cuts_keep_their_operations_diagnostics() {
+        let cut = |node: serde_json::Value| {
+            let mut nodes =
+                alloc::vec![serde_json::json!({"kind":"extrude","profile":0,"height":20})];
+            nodes.push(node);
+            let request: Request = serde_json::from_value(serde_json::json!({
+                "units":"mm","separation":1e-6,
+                "profiles":[{"kind":"rectangle","width":100,"height":70}],
+                "nodes":nodes,"roots":[{"name":"part","node":1}]
+            }))
+            .unwrap();
+            request.build().unwrap_err().code
+        };
+        let cylinder = |kind: &str, radius: f64, separation: f64| serde_json::json!({"kind":kind,"base":0,"point":[0,0,10],"direction":[0,0,1],"radius":radius,"separation":separation});
+        assert_eq!(cut(cylinder("throughBore", -1.0, 1.0)), "bore.input");
+        assert_eq!(cut(cylinder("throughBore", 5.0, 0.0)), "bore.policy");
+        assert_eq!(
+            cut(cylinder("subtractThroughCylinder", -1.0, 1.0)),
+            "machining.tool"
+        );
+        assert_eq!(
+            cut(cylinder("subtractThroughCylinder", 5.0, 0.0)),
+            "machining.policy"
+        );
+        assert_eq!(
+            cut(
+                serde_json::json!({"kind":"intersectHalfSpace","base":0,"point":[0,0,5],"normal":[0,0,0]})
+            ),
+            "halfspace.input"
+        );
+        assert_eq!(
+            cut(
+                serde_json::json!({"kind":"subtractParallelPassages","base":0,"tools":[{"point":[0,0,0],"direction":[0,0,1],"radius":-1}],"separation":1})
+            ),
+            "passages.tool"
+        );
+    }
+    /// A 20 x 16 x 4 block placed by `rotation` about X, Y and Z, and a
+    /// 4 x 4 square extruded 5 from its end cap, combined by `kind`.
+    fn boss_on_turned_block(rotation: [f64; 3], kind: &str) -> Result<Built, Error> {
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "units":"mm","separation":1e-6,
+            "profiles":[{"kind":"rectangle","width":20,"height":16},{"kind":"rectangle","width":4,"height":4}],
+            "nodes":[
+                {"kind":"extrude","profile":0,"height":4,"placement":{"translation":[1,2,3],"rotationXYZ":rotation}},
+                {"kind":"onFace","host":0,"face":{"kind":"cap","end":"end"},"profile":1,"height":5,"offset":0,"at":[0,0]},
+                {"kind":kind,"base":0,"other":1}
+            ],
+            "roots":[{"name":"part","node":2}]
+        }))
+        .unwrap();
+        request.build()
+    }
+    #[test]
+    fn bosses_on_turned_blocks_combine_with_them_exactly() {
+        for rotation in [
+            [0.0, 0.0, 0.0],
+            [0.3, 0.0, 0.0],
+            [0.7, 0.0, 0.0],
+            [0.0, 0.0, 0.3],
+            [0.2, 0.3, 0.4],
+            [-1.1, 0.6, 2.9],
+        ] {
+            for (kind, volume) in [("union", 1280.0 + 80.0), ("subtract", 1280.0)] {
+                let built = boss_on_turned_block(rotation, kind)
+                    .unwrap_or_else(|error| panic!("{rotation:?} {kind}: {error:?}"));
+                let measured = built.parts[0].source.volume().unwrap();
+                assert!((measured - volume).abs() < 1e-9, "{rotation:?} {kind}");
+            }
+        }
+    }
+    #[test]
+    fn operations_keep_the_local_coordinates_they_were_authored_in() {
+        let far = 2.0_f64.powi(53);
+        let build = |nodes: serde_json::Value| {
+            let request: Request = serde_json::from_value(serde_json::json!({
+                "units":"mm","separation":1e-6,
+                "profiles":[{"kind":"rectangle","width":10,"height":10},{"kind":"circle","radius":1}],
+                "nodes":nodes,"roots":[{"name":"part","node":nodes.as_array().unwrap().len() - 1}]
+            }))
+            .unwrap();
+            request.build().unwrap().parts.remove(0)
+        };
+        // A block cut and drilled in its own coordinates, at a height a
+        // world coordinate this far out cannot hold, is the same body
+        // there as at the origin, in those coordinates.
+        let machined = |translation: [f64; 3]| {
+            let part = build(serde_json::json!([
+                {"kind":"extrude","profile":0,"height":10,"placement":{"translation":translation}},
+                {"kind":"intersectHalfSpace","base":0,"point":[0,0,5],"normal":[0,0,1]},
+                {"kind":"subtractBore","base":1,"entry":[0,0,5],"direction":[0,0,-1],
+                    "steps":[{"radius":2,"depth":1.5},{"radius":1,"depth":"through"}],"separation":1e-3}
+            ]));
+            assert_eq!(
+                part.source.frame(),
+                Placement3::translate(translation[0], translation[1], translation[2])
+            );
+            part.source.to_body().vertices().to_vec()
+        };
+        let near = machined([0.0; 3]);
+        assert!(near.iter().any(|p| p[2] == 5.0));
+        assert_eq!(machined([0.0, 0.0, far]), near);
+        assert_eq!(machined([far, -far, far]), near);
+        // So is a Boolean's result, in its first operand's coordinates, and
+        // under a turn, the same body wherever the turned solid lies.
+        let combined = |translation: [f64; 3], rotation: [f64; 3], offset: f64, kind: &str| {
+            let other = [translation[0] + offset, translation[1], translation[2]];
+            let part = build(serde_json::json!([
+                {"kind":"extrude","profile":0,"height":10,"placement":{"translation":translation,"rotationXYZ":rotation}},
+                {"kind":"extrude","profile":0,"height":10,"placement":{"translation":other,"rotationXYZ":rotation}},
+                {"kind":kind,"base":0,"other":1},
+                {"kind":"intersectHalfSpace","base":2,"point":[0,0,5],"normal":[0,0,1]},
+                {"kind":"subtractBore","base":3,"entry":[0,0,5],"direction":[0,0,-1],
+                    "steps":[{"radius":2,"depth":1.5},{"radius":1,"depth":"through"}],"separation":1e-3}
+            ]));
+            let frame = Placement3::euler_extrinsic_xyz_then_translate(
+                rotation[0],
+                rotation[1],
+                rotation[2],
+                translation,
+            );
+            assert_eq!(part.source.frame(), frame);
+            part.source.to_body().vertices().to_vec()
+        };
+        let near = combined([0.0; 3], [0.0; 3], 0.0, "union");
+        assert!(near.iter().any(|p| p[2] == 5.0));
+        assert_eq!(combined([0.0, 0.0, far], [0.0; 3], 0.0, "union"), near);
+        assert_eq!(combined([far, -far, far], [0.0; 3], 0.0, "union"), near);
+        let near = combined([0.0; 3], [0.0; 3], 2.0, "intersect");
+        assert_eq!(combined([0.0, 0.0, far], [0.0; 3], 2.0, "intersect"), near);
+        let turned = [0.0, 0.0, 0.3];
+        let near = combined([0.0; 3], turned, 0.0, "union");
+        assert_eq!(combined([0.0, 0.0, far], turned, 0.0, "union"), near);
+        assert_eq!(combined([far, -far, far], turned, 0.0, "union"), near);
+        // A boss on a block's cap united with the block stands in the
+        // boss's coordinates, which the block's face places, and is cut
+        // through in them.
+        let boss_first = |height: f64| {
+            let part = build(serde_json::json!([
+                {"kind":"extrude","profile":0,"height":4,"placement":{"translation":[0,0,height]}},
+                {"kind":"onFace","host":0,"face":{"kind":"cap","end":"end"},"profile":0,"height":5,"offset":0,"at":[0,0]},
+                {"kind":"union","base":1,"other":0},
+                {"kind":"subtractThroughCylinder","base":2,"point":[0,0,2.5],"direction":[1,0,0],"radius":1,"separation":1e-3}
+            ]));
+            part.source.to_body().vertices().to_vec()
+        };
+        let near = boss_first(0.0);
+        assert!(near.contains(&[5.0, 1.0, 2.5]), "{near:?}");
+        assert_eq!(boss_first(far), near);
+        // So is a boss on a far block's cap, cut at half its height, and
+        // it stands on the cap exactly, to be united with the block.
+        let part = build(serde_json::json!([
+            {"kind":"extrude","profile":0,"height":4,"placement":{"translation":[0,0,far]}},
+            {"kind":"onFace","host":0,"face":{"kind":"cap","end":"end"},"profile":0,"height":5,"offset":0,"at":[0,0]},
+            {"kind":"intersectHalfSpace","base":1,"point":[0,0,2.5],"normal":[0,0,1]},
+            {"kind":"union","base":0,"other":2}
+        ]));
+        assert_eq!(part.source.volume().unwrap(), 400.0 + 250.0);
+    }
+    #[test]
+    fn passages_report_their_authoring_whatever_cuts_them() {
+        // One passage is cut through alone, two together; either is the
+        // authored passages operation, under its feature.
+        for (tools, walls) in [
+            (
+                serde_json::json!([{"point":[0.,0.,0.],"direction":[0.,0.,1.],"radius":2.}]),
+                1,
+            ),
+            (
+                serde_json::json!([
+                    {"point":[-3.,0.,0.],"direction":[0.,0.,1.],"radius":2.},
+                    {"point":[3.,0.,0.],"direction":[0.,0.,1.],"radius":2.}
+                ]),
+                2,
+            ),
+        ] {
+            let request: Request = serde_json::from_value(serde_json::json!({
+                "units":"mm","separation":1e-6,
+                "profiles":[{"kind":"rectangle","width":20,"height":16}],
+                "nodes":[
+                    {"kind":"extrude","profile":0,"height":4},
+                    {"kind":"subtractParallelPassages","base":0,"tools":tools,"separation":1e-3,"feature":"hole"}
+                ],
+                "roots":[{"name":"part","node":1}]
+            }))
+            .unwrap();
+            let mut session = crate::Session::new();
+            let metadata: serde_json::Value =
+                serde_json::from_str(&session.build(request).unwrap()).unwrap();
+            let part = &metadata["parts"][0];
+            assert!(part.get("machining").is_none(), "{part}");
+            let operations = part["solidOperations"]["operations"].as_array().unwrap();
+            let [passages] = &operations[..] else {
+                panic!("{operations:?}")
+            };
+            assert_eq!(passages["kind"], "subtractParallelPassages");
+            assert_eq!(passages["node"], 1);
+            assert_eq!(passages["base"], 0);
+            assert_eq!(passages["feature"], "hole");
+            assert_eq!(passages["tools"], tools);
+            assert_eq!(passages["walls"].as_array().unwrap().len(), walls);
+            assert_eq!(passages["wallTools"].as_array().unwrap().len(), walls);
+            assert_eq!(passages["openingComponents"], walls);
+            let area = passages["removedSectionArea"].as_f64().unwrap();
+            let volume = passages["removedVolume"].as_f64().unwrap();
+            assert!((area - 4.0 * core::f64::consts::PI * walls as f64).abs() < 1e-9);
+            assert!((volume - 4.0 * area).abs() < 1e-9);
+        }
+    }
+    #[test]
+    fn a_part_reports_only_the_operations_that_built_it() {
+        // A boss on a plate bored through: the bore built the plate, which
+        // is not the boss's.
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "units":"mm","separation":1e-6,
+            "profiles":[{"kind":"rectangle","width":100,"height":70},{"kind":"rectangle","width":10,"height":10}],
+            "nodes":[
+                {"kind":"extrude","profile":0,"height":20},
+                {"kind":"subtractThroughCylinder","base":0,"point":[30,0,10],"direction":[0,0,1],"radius":5,"separation":1,"feature":"hole"},
+                {"kind":"onFace","host":1,"face":{"kind":"cap","end":"end"},"profile":1,"height":5,"offset":0,"at":[0,0]}
+            ],
+            "roots":[{"name":"boss","node":2},{"name":"plate","node":1}]
+        }))
+        .unwrap();
+        let mut session = crate::Session::new();
+        let metadata: serde_json::Value =
+            serde_json::from_str(&session.build(request).unwrap()).unwrap();
+        let [boss, plate] = [0, 1].map(|part| &metadata["parts"][part]);
+        assert!(boss.get("machining").is_none(), "{boss}");
+        assert_eq!(boss["family"], "extrusion");
+        assert!(boss["measurements"]["volume"].get("basis").is_none());
+        assert_eq!(
+            plate["machining"]["operations"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(
+            plate["measurements"]["volume"]["basis"],
+            "constructorAndAnalyticMachining"
+        );
+    }
+    #[test]
+    fn bored_parts_keep_their_caps() {
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "units":"mm","separation":1e-6,
+            "profiles":[{"kind":"rectangle","width":100,"height":70}],
+            "nodes":[
+                {"kind":"extrude","profile":0,"height":20},
+                {"kind":"throughBore","base":0,"point":[0,0,10],"direction":[1,0,1],"radius":8,"separation":2,"feature":"bore"}
+            ],
+            "roots":[{"name":"plate","node":1}]
+        }))
+        .unwrap();
+        let mut session = crate::Session::new();
+        let metadata: serde_json::Value =
+            serde_json::from_str(&session.build(request).unwrap()).unwrap();
+        let faces = metadata["parts"][0]["faces"].as_array().unwrap();
+        for end in ["start", "end"] {
+            let caps: Vec<_> = faces.iter().filter(|face| face["end"] == end).collect();
+            assert_eq!(caps.len(), 1, "{end}");
+            assert_eq!(caps[0]["role"], "cap");
+        }
+        let bore: Vec<_> = faces
+            .iter()
+            .filter(|face| face["feature"] == "bore")
+            .collect();
+        assert_eq!(bore.len(), 1);
+        assert_eq!(bore[0]["role"], "boundary");
+        assert_eq!(bore[0]["surface"], "cylinder");
+        // A union of two blocks has two end caps, so neither is the part's
+        // end cap.
+        let request: Request =
+            serde_json::from_value(set_operation_request("union", [5., 0., 3.])).unwrap();
+        let metadata: serde_json::Value =
+            serde_json::from_str(&session.build(request).unwrap()).unwrap();
+        let faces = metadata["parts"][0]["faces"].as_array().unwrap();
+        assert!(faces.iter().all(|face| face.get("end").is_none()));
+        assert_eq!(faces.iter().filter(|face| face["role"] == "cap").count(), 4);
+    }
+    #[test]
+    fn pocket_and_floor_refusals_name_what_is_wrong() {
+        let refusal = |profiles: serde_json::Value, nodes: serde_json::Value| {
+            let request: Request = serde_json::from_value(serde_json::json!({
+                "units":"mm","separation":1e-6,"profiles":profiles,"nodes":nodes,
+                "roots":[{"name":"part","node":1}]
+            }))
+            .unwrap();
+            let error = request.build().unwrap_err();
+            (error.code, error.operation)
+        };
+        let plate = serde_json::json!({"kind":"rectangle","width":40,"height":30});
+        // A pocket region with a hole is refused for its profile.
+        let profiles = serde_json::json!([
+            plate,
+            {"kind":"rectangle","width":10,"height":10},
+            {"kind":"circle","radius":2},
+            {"kind":"cutouts","profile":1,"template":2,"positions":[[0,0]]}
+        ]);
+        let pocket = |profile: u32, depth: f64| {
+            serde_json::json!([
+                {"kind":"extrude","profile":0,"height":10},
+                {"kind":"pocket","base":0,"profile":profile,"end":"end","depth":depth,"at":[0,0]}
+            ])
+        };
+        assert_eq!(
+            refusal(profiles.clone(), pocket(3, 2.0)),
+            ("pocket.profile", "solid.pocket")
+        );
+        // Too deep, it is refused as the pocket.
+        assert_eq!(
+            refusal(profiles.clone(), pocket(1, 12.0)),
+            ("pocket.invalid", "solid.pocket")
+        );
+        // A pocket only an extrusion takes.
+        let turned = serde_json::json!([
+            {"kind":"revolve","profile":1,"angle":3.0},
+            {"kind":"pocket","base":0,"profile":1,"end":"end","depth":1,"at":[0,0]}
+        ]);
+        assert_eq!(
+            refusal(profiles, turned),
+            ("operation.unsupportedFamily", "solid.pocket")
+        );
+        // A floor of a feature never authored, and of one that is no floor.
+        let floor = |feature: &str| {
+            serde_json::json!([
+                {"kind":"extrude","profile":0,"height":10},
+                {"kind":"onFace","host":0,"face":{"kind":"floor","feature":feature},"profile":2,"height":1,"offset":0,"at":[0,0]}
+            ])
+        };
+        let named = serde_json::json!([
+            plate,
+            {"kind":"tagged","profile":0,"name":"rim"},
+            {"kind":"rectangle","width":2,"height":2}
+        ]);
+        assert_eq!(
+            refusal(named.clone(), floor("recess")),
+            ("selection.missing", "workplane.floor")
+        );
+        assert_eq!(
+            refusal(named, floor("rim")),
+            ("selection.floor", "workplane.floor")
+        );
+    }
+    #[test]
+    fn native_work_counts_every_build() {
+        // A block of a 66-sided comb, and `bosses` of it on its end cap,
+        // each a root, or the block alone.
+        let request = |bosses: u32| -> Request {
+            let mut points: Vec<_> = (0..64_u32)
+                .map(|k| [f64::from(k), f64::from(1 + k % 2)])
+                .collect();
+            points.extend([[63.0, 0.0], [0.0, 0.0]]);
+            let mut nodes =
+                alloc::vec![serde_json::json!({"kind":"extrude","profile":0,"height":4})];
+            let mut roots = alloc::vec![];
+            for k in 1..=bosses {
+                nodes.push(serde_json::json!({"kind":"onFace","host":0,"face":{"kind":"cap","end":"end"},"profile":0,"height":1,"offset":0,"at":[0,0]}));
+                roots.push(serde_json::json!({"name":format!("boss {k}"),"node":k}));
+            }
+            if roots.is_empty() {
+                roots.push(serde_json::json!({"name":"block","node":0}));
+            }
+            serde_json::from_value(serde_json::json!({
+                "units":"mm","separation":1e-6,
+                "profiles":[{"kind":"polygon","points":points}],
+                "nodes":nodes,"roots":roots
+            }))
+            .unwrap()
+        };
+        assert!(request(0).validate().is_ok());
+        // The same root twice is built once.
+        let mut twice = request(0);
+        twice.roots.push(Root {
+            name: "again".into(),
+            node: 0,
+        });
+        assert!(twice.validate().is_ok());
+        // Each boss builds the block again as its support, and the block is
+        // built once more to find its cap: 63 of them are past the budget,
+        // though no one node is.
+        assert!(request(30).validate().is_ok());
+        assert_eq!(
+            request(63).validate().unwrap_err().code,
+            "budget.nativeSegments"
+        );
     }
 }

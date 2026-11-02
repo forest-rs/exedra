@@ -1905,11 +1905,6 @@ function evidence() {
     const floors = bores.filter((bore) => bore.floor !== null).length;
     element("attachment").textContent =
       `${panel.solidOperations.operations.some((operation) => operation.kind === "subtractParallelPassages") ? "Joined chamber + " : ""}${bores.length} native bore operations · ${shoulders} annular shoulder · ${floors} blind floors. Minimum certified clearance ${format(Math.min(...bores.map((bore) => bore.minimumClearance)), 3)} mm. Select the port or fasteners to inspect their walls and floors.`;
-  } else if (panel.bore) {
-    const bore = panel.bore;
-    element("workplane-time").textContent = "—";
-    element("attachment").textContent =
-      `Native ellipse rims: ${bore.rims.map((r) => `${format(r.semiMajor, 3)} × ${format(r.semiMinor, 3)} mm semiaxes`).join(" / ")}. Minimum sidewall clearance ${format(bore.minimumClearance, 3)} mm. Axis inputs are in plate construction space.`;
   } else {
     element("workplane-time").textContent = "—";
     element("attachment").textContent =

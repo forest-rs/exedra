@@ -1,7 +1,10 @@
 # Exedra authoring for TypeScript
 
 Describe reusable profiles and native construction in TypeScript; Rust validates,
-constructs, queries and realizes the geometry. The SDK supports native extrusions,
+constructs, queries and realizes the geometry. Each build becomes a constructive
+recipe, the one authoring format both of Exedra's evaluation paths read: profile
+helpers are evaluated into recipe profiles, solids map onto recipe nodes, and
+`exedra_compile` builds each part natively from its recipe. The SDK supports native extrusions,
 through cutouts, blind pockets, planar native-face attachments, line/arc profile
 revolutions, smooth sweeps, corresponding-section ruled lofts and selected axial
 finishes. Capabilities and measurement availability are explicit.
@@ -47,7 +50,11 @@ not depend on render triangles.
 `ExedraError`, inspect `diagnostic.code`, `operation`, `message` and optional
 node/profile index. Earlier documents remain usable. A missing or ambiguous
 named floor, curved workplane, invalid pocket or exceeded work budget produces a
-typed refusal rather than a fabricated result. Native measurements have explicit
+typed refusal rather than a fabricated result: a floor of a feature never
+authored is `selection.missing`, and one no single floor carries is
+`selection.floor`; a pocket region that is no single outline is `pocket.profile`,
+and one the extrusion cannot take is `pocket.invalid`. The work budget counts
+each native build: every part, and every host a face workplane is found on. Native measurements have explicit
 `available` values or `unavailable` / `numericLimit` diagnoses. Unavailable
 integrals do not prevent a valid source from being installed. Available values
 are positive and finite; numeric failures are never labelled as unsupported.
@@ -206,12 +213,16 @@ const nativePlane = document.parts.rail.cap("end").workplane();
 ```
 
 Authoring selectors and installed native selections remain distinct. A full
-revolution has no end caps and reports `selection.missingCap`. Queried workplanes
+revolution has no end caps and reports `selection.missingCap`. A machined or
+combined part keeps the caps and floors of the extrusions it was built from, as
+`cap` and `floor` faces, its other faces being `boundary`; a cap is the part's
+`cap(end)` only where one face carries it, so a union of two extrusions has no
+end cap of its own. Queried workplanes
 come from exact supporting geometry; their datum is parameter zero, independent
 of display triangles and texture coordinates.
 
 
-A plain rectangular extrusion can retain an exact angled through bore:
+An exact angled through bore:
 
 ```ts
 const plate = extrude(profiles.rectangle({ width: 100, height: 70 }), { height: 20 })
@@ -220,18 +231,20 @@ const plate = extrude(profiles.rectangle({ width: 100, height: 70 }), { height: 
     separation: 2, feature: "bore",
   });
 const document = session.build({ plate });
-const bore = document.parts.plate.bore;
+const [bore] = document.parts.plate.machining.operations;
 ```
 
 `point` and `direction` use the source construction frame, before its authored
 placement. Inputs are snapshotted; subsequent caller mutations do not alter the
-descriptor. `separation` is minimum remaining material to the plate sidewalls,
-separate from session numeric separation and display tolerance. The first bore
-operation accepts an unpocketed rectangular plate; unsupported plates, near-parallel
-axes and insufficient clearance return distinct diagnostics with the failed node
-and relevant numeric evidence. Elliptical rims and the cylindrical wall remain
-native, including in supported STEP export. `part.bore` reports local axis inputs,
-document-space evidence, rim semiaxes and native wall identity.
+descriptor. `separation` is minimum remaining material to the faces the bore
+passes, separate from session numeric separation and display tolerance. Any
+planar solid takes the bore, not only a plate. Near-parallel axes and
+insufficient clearance return distinct `bore.*` diagnostics with the failed node
+and relevant numeric evidence; `bore.clearance` names the `face` too near the
+bore. Elliptical rims and the cylindrical
+wall remain native, including in supported STEP export. The bore is reported
+with the machining evidence of `subtractThroughCylinder`, below: its local
+axis, radius, rims, wall and clearance.
 
 Closed outlines can preserve exact construction centers:
 
@@ -285,26 +298,14 @@ distinct `profile.corner.*` diagnostics. Errors identify the profile, selected
 position or local segment and available numeric trim evidence. Corner evidence
 is immutable; invalid edits never register a partial native document.
 
-`nativeBody(description, { placement })` authors exact boundary tables directly,
-without choosing a constructor family. The description includes f64 vertices,
-shared bounded line/circle/ellipse edges, oriented loops and trimmed analytic
-surfaces, with optional per-face feature names. Supporting frames are explicit
-3×4 rigid matrices. Inputs are copied immediately; Rust validates references,
-closure and support agreement when building a document. Such installed parts
-report `family: "body"` and neutral `boundary` face roles. Native selections,
-conservative bounds, display realization and supported STEP export remain
-available. Constructor charts, cap selectors and exact integrals are explicitly
-unavailable. Boundary validation does not certify global self-intersection or
-nested-shell containment.
-
 `solid.subtractThroughCylinder(options)` applies the generic retained-body
 machining operation. It supports two parallel planar exits, polygonal and full
 conic exit trims, and separated planar/cylindrical boundaries. Repeated cuts
 preserve existing native IDs and feature tags; conservative checks explicitly
 refuse tangency, intersecting cuts and unsupported boundaries. Tool points and
 directions use the stock's body-local coordinates; its occurrence placement is
-applied once to display, queries and STEP. `throughBore` retains the earlier
-rectangular-plate constructor convenience.
+applied once to display, queries and STEP. `throughBore` is the same cut, with
+`bore.*` diagnostics.
 
 `part.machining.operations` exposes each tool's local axis/radius, generated
 wall/rim/seam IDs, source-to-result face correspondence, certified clearance,
@@ -312,9 +313,7 @@ native support gap, removed volume and surface-area delta. All nested SDK
 metadata is immutable. When authoring started from a constructor with known
 exact integrals, `part.measurements` carries
 `basis: "constructorAndAnalyticMachining"`: its value is the constructor integral
-plus the validated analytic operation deltas. A generic `NativeSource` by itself
-has no construction-history evidence and continues to report those integrals as
-unavailable; importing arbitrary `nativeBody` tables does not fabricate them.
+plus the validated analytic operation deltas.
 
 Retained planar solids support exact native set operations:
 
@@ -335,10 +334,15 @@ const evidence = document.parts.fused.solidOperations;
 
 `union`, `intersect` and `subtract` operate on axis-aligned orthogonal planar
 polygons with line boundaries in the left operand's construction space. Both
-operands must have exactly equal orientation matrices; independent translations
-are converted into that space once. A shared placement is applied once to the
-result. Different orientations return `boolean.frameMismatch`, including
-near-axis trigonometric rotations; no coordinate is snapped. Curves, oblique
+operands must have the same axes exactly, each possibly reversed, as a solid
+standing on a start cap has them; independent translations are converted into
+that space once. A solid extruded from a face's workplane is placed on its host
+exactly, in the host's own coordinates, so it stands on the host's face however
+the host is turned or wherever it lies; nothing is snapped, and a solid lifted
+off a face by less than the session separation is refused as too close. A
+shared placement is applied once to the result.
+Different orientations return `boolean.frameMismatch`, including near-axis
+trigonometric rotations. Curves, oblique
 faces, insufficient distinct-plane spacing and nonmanifold contacts are explicit
 refusals. Input bodies must already represent embedded, outward-oriented regular
 solids. The bridge admits at most 32,768 arrangement cells and 4,000,000 source
@@ -355,7 +359,9 @@ returns `boolean.empty`, because document parts require positive geometry.
 Failed builds leave previously installed documents usable.
 
 `part.solidOperations` exposes native work, outcome and typed source
-correspondence. Each entry identifies its authoring graph node and operands;
+correspondence of the operations that built the part; a host a part stands on
+is not part of it, so its operations are not the part's. Each entry identifies
+its authoring graph node and operands;
 face/edge/vertex IDs belong to those intermediate operation bodies, not
 necessarily the final part. Boolean evidence includes material components,
 cavities, shells, exact volume/area and outward-rounded arithmetic bounds.

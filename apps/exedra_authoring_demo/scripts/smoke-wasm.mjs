@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { AuthoringSession, ExedraError, nativeBody, extrude, revolve, placement, profiles, charts, uvTransform } from "@exedra/authoring";
+import { AuthoringSession, ExedraError, extrude, revolve, placement, profiles, charts, uvTransform } from "@exedra/authoring";
 import { AuthoringKernel, default as initialize } from "../../../packages/exedra/dist/wasm_pkg/exedra_authoring_web_bridge.js";
 import { authorPanel, authorFlangedSleeve, authorSphere, authorDome, authorPointedCone, authorHousing } from "../src/sample.ts";
 import { galleryCases } from "./gallery-cases.mjs";
@@ -199,7 +199,7 @@ try {
  }
  const document=chartSession.build(galleryCases.find(sample=>sample.id==="bore").make());
  try {
-  const part=document.parts.plate;assert.equal(part.chartKind,null);assert.equal(part.bore.coordinateSpace,"construction");assert.ok(Math.abs(part.bore.rims[0].semiMajor-16)<1e-10);assert.equal(part.bore.rims[0].semiMinor,8);
+  const part=document.parts.plate;assert.equal(part.chartKind,null);assert.equal(part.machining.coordinateSpace,"construction");assert.equal(part.machining.operations.length,1);assert.equal(part.machining.operations[0].radius,8);
   assert.ok(part.exportStep({timestamp}).text.includes("ELLIPSE("));assert.throws(()=>part.realize({...policy,chart:charts.extrude()}),error=>error instanceof ExedraError&&error.diagnostic.code==="chart.unavailable");
  } finally {document.dispose();}
  assert.equal(chartSession.stats().documents,0);assert.equal(chartSession.stats().cacheEntries,0);
@@ -233,53 +233,6 @@ try {
  assert.equal(centerSession.stats().documents,0);assert.equal(centerSession.stats().cacheEntries,0);
  results.push({sample:"center-defined-profile",outcome:"success",nativeFamilies:2,refusedMismatch:"2 vs 4 at datum 1e16"});
 }finally{centerSession.dispose();}
-
-// A generic imported boundary follows the same authoring, selection and export path.
-const importedSession=new AuthoringSession(new AuthoringKernel(),{units:"mm"});
-try {
- const tau=2*Math.PI,radius=8,height=10;
- const frame=z=>[[1,0,0,0],[0,1,0,0],[0,0,1,z]];
- const line=(start,end)=>({kind:"line",start,end});
- const description={
-  vertices:[[radius,0,0],[radius,0,height]],
-  edges:[{kind:"curve",curve:{kind:"circle",frame:frame(0),radius},range:[0,tau],start:0,end:0},{kind:"curve",curve:{kind:"circle",frame:frame(height),radius},range:[0,tau],start:1,end:1},{kind:"curve",curve:{kind:"line",origin:[radius,0,0],direction:[0,0,1]},range:[0,height],start:0,end:1}],
-  loops:[[{edge:0},{edge:2},{edge:1,reversed:true},{edge:2,reversed:true}],[{edge:0,reversed:true}],[{edge:1}]],
-  faces:[{surface:{kind:"cylinder",frame:frame(0),radius},u:[0,tau],v:[0,height],sense:"forward",loops:[0],features:["imported shell","stock"]},{surface:{kind:"plane",frame:frame(0)},u:[-radius,radius],v:[-radius,radius],sense:"reverse",loops:[1]},{surface:{kind:"plane",frame:frame(height)},u:[-radius,radius],v:[-radius,radius],sense:"forward",loops:[2]}],
-  trims:[{loop:0,curves:[line([0,0],[tau,0]),line([tau,0],[tau,height]),line([0,height],[tau,height]),line([0,0],[0,height])]}],
- };
- const intent=nativeBody(description),document=importedSession.build({stock:intent});
- try {
-  const part=document.parts.stock,selection=part.faces("imported shell")[0];
-  assert.equal(part.family,"body");assert.equal(selection.role,"boundary");assert.equal(part.measurements.volume.status,"unavailable");
-  for(const tolerance of [.45,.035]){const display=part.realize({tolerance});within(display);closedDisplay(display);part.requireSelection(selection);}
-  assert.ok(part.exportStep({timestamp}).text.includes("MANIFOLD_SOLID_BREP("));
-  const drilled=importedSession.build({stock:intent.subtractThroughCylinder({point:[3,0,5],direction:[0,0,1],radius:1,separation:.5,feature:"imported cut"})});
-  try {assert.equal(drilled.parts.stock.machining.operations.length,1);assert.equal(drilled.parts.stock.measurements.volume.status,"unavailable");assert.equal(drilled.parts.stock.faces("imported shell").length,1);closedDisplay(drilled.parts.stock.realize(policy));drilled.parts.stock.exportStep({timestamp});}finally{drilled.dispose();}
-  const malformed=structuredClone(description);malformed.edges[2].end=999;
-  assert.throws(()=>importedSession.build({stock:nativeBody(malformed)}),error=>error instanceof ExedraError&&error.diagnostic.code==="body.invalid");
-  part.requireSelection(selection);within(part.realize(policy));
- }finally{document.dispose();}
- assert.equal(importedSession.stats().documents,0);assert.equal(importedSession.stats().cacheEntries,0);
- results.push({sample:"generic-native-boundary-import",outcome:"success",explicitTrims:true,machining:true,step:true,invalidImportRetainedPrevious:true});
-}finally{importedSession.dispose();}
-
-// Generic face refinement exposes actual kernel work, including retained cache evidence.
-const trimSession=new AuthoringSession(new AuthoringKernel(),{units:"mm"});
-try {
- const radius=2,u=[.2,1],v=[-.3,.4],corners=[[u[0],v[0]],[u[1],v[0]],[u[1],v[1]],[u[0],v[1]]];
- const frame=z=>[[1,0,0,0],[0,1,0,0],[0,0,1,z]],point=([u,v])=>[radius*Math.cos(v)*Math.cos(u),radius*Math.cos(v)*Math.sin(u),radius*Math.sin(v)];
- const latitude=angle=>({kind:"circle",frame:frame(radius*Math.sin(angle)),radius:radius*Math.cos(angle)});
- const meridian=angle=>({kind:"circle",frame:[[Math.cos(angle),0,Math.sin(angle),0],[Math.sin(angle),0,-Math.cos(angle),0],[0,1,0,0]],radius});
- const edge=(curve,range,start,end)=>({kind:"curve",curve,range,start,end}),line=(start,end)=>({kind:"line",start,end});
- const document=trimSession.build({patch:nativeBody({vertices:corners.map(point),edges:[edge(latitude(v[0]),u,0,1),edge(meridian(u[1]),v,1,2),edge(latitude(v[1]),u,3,2),edge(meridian(u[0]),v,0,3)],loops:[[{edge:0},{edge:1},{edge:2,reversed:true},{edge:3,reversed:true}]],faces:[{surface:{kind:"sphere",frame:frame(0),radius},u,v,sense:"forward",loops:[0],features:["patch"]}],trims:[{loop:0,curves:[line(corners[0],corners[1]),line(corners[1],corners[2]),line(corners[3],corners[2]),line(corners[0],corners[3])]}]})});
- try {
-  const first=document.parts.patch.realize({tolerance:.025}),cached=document.parts.patch.realize({tolerance:.025});within(first);equalDisplay(first,cached);
-  assert.ok(first.report.work.trimRefinementBatches>0);assert.ok(first.report.work.trimTriangleTests>0);assert.ok(first.report.work.trimGeneratedVertices>0);assert.ok(first.report.work.trimNormalCorners>=3*first.report.triangles);assert.ok(first.report.work.trimNormalScratchBytes>0);
-  for(let i=0;i<first.positions.length;i+=3){const position=Array.from(first.positions.slice(i,i+3)),length=Math.hypot(...position);assert.ok(Math.hypot(...position.map((value,axis)=>first.normals[i+axis]-value/length))<2e-6,"trimmed sphere normals must follow its analytic support");}
-  assert.deepEqual(cached.report.work,first.report.work);assert.equal(cached.report.cacheHits,1);
-  results.push({sample:"generic-trim-refinement-work",outcome:"success",work:first.report.work});
- }finally{document.dispose();}
-}finally{trimSession.dispose();}
 
 // Independent housing dimensions, scoped features and failed drafts on release Wasm.
 const housingSession=new AuthoringSession(new AuthoringKernel(),{units:"mm"});
