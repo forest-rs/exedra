@@ -4,7 +4,7 @@
 //! Native construction of constructive recipes.
 
 use super::NativeSource;
-use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, sync::Arc, vec::Vec};
 use exedra_analytic::{
     End,
     body::{Body, BodyError, EdgeGeometry, FaceId, ValidationPolicy},
@@ -12,10 +12,12 @@ use exedra_analytic::{
     geometry::{Curve, GeometryError, Surface},
     loft::{Loft, LoftError, LoftPolicy},
     machining::{
-        CylinderTool, MachiningError, MachiningPolicy, subtract_through_cylinder_with_roles,
+        CylinderTool, MachiningError, MachiningPolicy, MachiningReport,
+        subtract_through_cylinder_with_roles,
     },
     rectilinear::{
-        BooleanOperation, Operand, RectilinearError, RectilinearPolicy, boolean_rectilinear,
+        BooleanOperation, Operand, RectilinearError, RectilinearPolicy, RectilinearReport,
+        boolean_rectilinear,
     },
     revolve::{Revolution, RevolutionError},
     sweep::{Sweep, SweepError},
@@ -27,6 +29,8 @@ use exedra_constructive::{
     },
     profile::ToProfileError,
     section_law::SectionLaw,
+    source_map::SurfaceOrigin,
+    tessellate::Feature,
     workplane::{SurfaceSelector, WorkplaneAttachment, WorkplaneError, WorkplanePolicy},
 };
 use exedra_curves::profile::{Profile, ProfilePolicy, SegTag};
@@ -177,6 +181,9 @@ pub enum UnkeptRequest {
     /// An attachment's region selection, which names mesh regions that
     /// native faces lack.
     RegionSelection,
+    /// The surface an attachment selects, which a Boolean merged into one
+    /// native face with others, keeping no boundary between them.
+    MergedSurface,
 }
 
 impl core::fmt::Display for UnkeptRequest {
@@ -189,6 +196,7 @@ impl core::fmt::Display for UnkeptRequest {
             Self::SectionLaw => "varying section",
             Self::SmoothInterpolation => "smooth interpolation",
             Self::RegionSelection => "region selection",
+            Self::MergedSurface => "surface merged with others",
         })
     }
 }
@@ -284,6 +292,60 @@ impl core::fmt::Display for NativeBooleanError {
 
 impl core::error::Error for NativeBooleanError {}
 
+/// A recipe built natively, with what lowering did to build it.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct LoweredRecipe {
+    /// The built solid.
+    pub source: NativeSource,
+    /// The origin of each face a surface selector can name, ordered by
+    /// face: caps and pocket floors, followed through every later
+    /// operation, under the labels of the nodes that generated them, as
+    /// mesh evaluation records them. A face that merges surfaces of
+    /// several operands appears once for each.
+    pub surfaces: Vec<(FaceId, SurfaceOrigin)>,
+    /// The faces, ordered, where a Boolean merged surfaces of different
+    /// origins, or one a selector names with others: a native face keeps
+    /// no boundary between them, so it cannot stand for any one of them.
+    pub merged: Vec<FaceId>,
+    /// Each native operation that built the solid, in order. An
+    /// attachment's support is not emitted, so the operations that built
+    /// it are not among them.
+    pub operations: Vec<NativeOperation>,
+}
+
+/// One native operation that combined natively built bodies, with the
+/// analytic report of what it did.
+///
+/// Face, edge and vertex IDs in a report are local to that operation's
+/// input and output bodies, in the coordinates of its first operand's
+/// frame; later operations renumber them.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum NativeOperation {
+    /// A Boolean operand arranged exactly with those before it.
+    Arrangement {
+        /// The Boolean node.
+        node: NodeId,
+        /// The operand.
+        operand: usize,
+        /// What the arrangement did.
+        report: RectilinearReport,
+    },
+    /// A difference's operand cut through those before it as the cylinder
+    /// it sweeps.
+    ThroughCut {
+        /// The Boolean node.
+        node: NodeId,
+        /// The operand.
+        operand: usize,
+        /// The cylinder, in the first operand's frame.
+        tool: CylinderTool,
+        /// What the cut did.
+        report: MachiningReport,
+    },
+}
+
 impl NativeSource {
     /// The recipe's root built natively, so that its measures, selections
     /// and exchange are exact: an extrusion of a profile with any pockets
@@ -327,29 +389,47 @@ impl NativeSource {
         recipe: &Recipe,
         policy: &NativeLoweringPolicy,
     ) -> Result<Self, NativeLoweringError> {
-        let lowered = lower(recipe, recipe.root(), policy, 0)?;
-        Ok(match recipe.source_of(lowered.producer) {
-            Some(label) => lowered.source.labelled(label),
-            None => lowered.source,
+        Self::lower_recipe(recipe, policy).map(|lowered| lowered.source)
+    }
+
+    /// The recipe's root built natively as [`Self::from_recipe`] builds it,
+    /// with the origins of its caps and floors and the operations that
+    /// combined its bodies.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_recipe`].
+    pub fn lower_recipe(
+        recipe: &Recipe,
+        policy: &NativeLoweringPolicy,
+    ) -> Result<LoweredRecipe, NativeLoweringError> {
+        let mut operations = Vec::new();
+        let lowered = lower(recipe, recipe.root(), policy, 0, &mut operations)?;
+        let mut surfaces = lowered.surfaces;
+        surfaces.sort_by_key(|(face, _)| face.0);
+        let mut merged = lowered.merged;
+        merged.sort_unstable_by_key(|face| face.0);
+        Ok(LoweredRecipe {
+            source: match recipe.source_of(lowered.producer) {
+                Some(label) => lowered.source.labelled(label),
+                None => lowered.source,
+            },
+            surfaces,
+            merged,
+            operations,
         })
     }
 }
 
-/// A surface an attachment can name by its node's label.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Named {
-    StartCap,
-    EndCap,
-    Floor,
-}
-
 /// A natively built subtree, with the node that produced its body, as
-/// mesh evaluation attributes the body, and the faces its labelled nodes
-/// made.
-struct Lowered<'r> {
+/// mesh evaluation attributes the body, the origins of the faces a
+/// selector can name, and the faces that merge surfaces.
+#[derive(Clone)]
+struct Lowered {
     source: NativeSource,
     producer: NodeId,
-    named: Vec<(&'r str, Named, FaceId)>,
+    surfaces: Vec<(FaceId, SurfaceOrigin)>,
+    merged: Vec<FaceId>,
     /// Where an attached body lies on its support, exactly; boxed, as
     /// lowering keeps one on its stack for each level it nests.
     placed: Option<Box<Placed>>,
@@ -369,12 +449,13 @@ struct Placed {
     local: Placement3,
 }
 
-fn lower<'r>(
-    recipe: &'r Recipe,
+fn lower(
+    recipe: &Recipe,
     mut id: NodeId,
     policy: &NativeLoweringPolicy,
     depth: u32,
-) -> Result<Lowered<'r>, NativeLoweringError> {
+    operations: &mut Vec<NativeOperation>,
+) -> Result<Lowered, NativeLoweringError> {
     if depth > policy.max_depth {
         return Err(NativeLoweringError::Depth {
             node: id,
@@ -406,22 +487,24 @@ fn lower<'r>(
                 .map_err(|error| NativeLoweringError::Profile { node: id, error })
         };
         // A leaf's caps, under its label, and, for an extrusion or
-        // revolution, which `own` places, where it lies on its support.
-        let here = placed;
-        let leaf = |source: NativeSource, own: Option<Placement3>| {
-            let mut named = Vec::new();
-            if let Some(label) = recipe.source_of(id) {
-                for (end, which) in [(End::Start, Named::StartCap), (End::End, Named::EndCap)] {
-                    if let Some(face) = source.cap(end) {
-                        named.push((label, which, face));
-                    }
-                }
-            }
+        // revolution, which `own` places, where it lies on its support,
+        // `placed` there.
+        let leaf = |source: NativeSource, own: Option<Placement3>, placed: Option<Placed>| {
+            let label: Option<Arc<str>> = recipe.source_of(id).map(Arc::from);
+            let surfaces = [(End::Start, Feature::CapStart), (End::End, Feature::CapEnd)]
+                .into_iter()
+                .filter_map(|(end, feature)| {
+                    let face = source.cap(end)?;
+                    let source = label.clone();
+                    Some((face, SurfaceOrigin { feature, source }))
+                })
+                .collect();
             Lowered {
                 source,
                 producer: id,
-                named,
-                placed: here.zip(own).map(|(placed, own)| {
+                surfaces,
+                merged: Vec::new(),
+                placed: placed.zip(own).map(|(placed, own)| {
                     Box::new(Placed {
                         local: placed.local * own,
                         ..placed
@@ -461,10 +544,10 @@ fn lower<'r>(
                     // Regions are mesh attributes, which native faces lack.
                     return unkept(UnkeptRequest::RegionSelection);
                 }
-                // The support stands in this node's coordinates, unemitted.
-                let support = lower(recipe, *support, policy, depth + 1)?;
-                let (frame, local) = attach(recipe, &support, attachment, &policy.workplane)
-                    .map_err(|error| NativeLoweringError::Attachment { node: id, error })?;
+                // The support stands in this node's coordinates, unemitted,
+                // so what built it did not build this node's solid.
+                let support = lower(recipe, *support, policy, depth + 1, &mut Vec::new())?;
+                let (frame, local) = attach(recipe, id, &support, attachment, &policy.workplane)?;
                 placed = Some(Placed {
                     support: outer * support.source.frame(),
                     local,
@@ -509,9 +592,7 @@ fn lower<'r>(
                     solid = solid
                         .with_pocket(pocket, &policy.profile)
                         .map_err(refused)?;
-                    if let Some(label) = recipe.source_of(node) {
-                        floors.push((label, index));
-                    }
+                    floors.push((recipe.source_of(node).map(Arc::from), index));
                 }
                 let floor = |pocket| {
                     let at = solid
@@ -524,10 +605,13 @@ fn lower<'r>(
                 };
                 let floors: Vec<_> = floors
                     .into_iter()
-                    .map(|(label, pocket)| (label, Named::Floor, floor(pocket)))
+                    .map(|(source, pocket)| {
+                        let feature = Feature::PocketFloor;
+                        (floor(pocket), SurfaceOrigin { feature, source })
+                    })
                     .collect();
-                let mut lowered = leaf(NativeSource::from(solid), Some(*placement));
-                lowered.named.extend(floors);
+                let mut lowered = leaf(NativeSource::from(solid), Some(*placement), placed);
+                lowered.surfaces.extend(floors);
                 // The outermost pocket produced the body.
                 lowered.producer = outermost.unwrap_or(id);
                 return Ok(lowered);
@@ -542,7 +626,7 @@ fn lower<'r>(
                     return unkept(UnkeptRequest::OpenCaps);
                 }
                 return Revolution::new(profile(*p)?, outer * *placement, *sweep)
-                    .map(|solid| leaf(NativeSource::from(solid), Some(*placement)))
+                    .map(|solid| leaf(NativeSource::from(solid), Some(*placement), placed))
                     .map_err(|error| NativeLoweringError::Revolution { node: id, error });
             }
             NodeKind::Sweep {
@@ -558,7 +642,7 @@ fn lower<'r>(
                     return unkept(UnkeptRequest::SectionLaw);
                 }
                 return Sweep::new(profile(*p)?, path, outer)
-                    .map(|solid| leaf(NativeSource::from(solid), None))
+                    .map(|solid| leaf(NativeSource::from(solid), None, None))
                     .map_err(|error| NativeLoweringError::Sweep { node: id, error });
             }
             NodeKind::Loft {
@@ -579,7 +663,7 @@ fn lower<'r>(
                     (section.placement, profile)
                 });
                 return Loft::from_profiles(sections, outer, &LoftPolicy::new(policy.profile))
-                    .map(|solid| leaf(NativeSource::from(solid), None))
+                    .map(|solid| leaf(NativeSource::from(solid), None, None))
                     .map_err(|error| NativeLoweringError::Loft { node: id, error });
             }
             NodeKind::Csg { op, operands } => {
@@ -588,12 +672,15 @@ fn lower<'r>(
                     operand,
                     error,
                 };
-                let mut combined = Combined::from(&lower(recipe, operands[0], policy, depth + 1)?);
+                let mut combined =
+                    Combined::from(lower(recipe, operands[0], policy, depth + 1, operations)?);
                 for (index, &operand) in operands.iter().enumerate().skip(1) {
-                    let other = lower(recipe, operand, policy, depth + 1)?;
-                    combined = combined
-                        .with(*op, &other, policy)
+                    let other = lower(recipe, operand, policy, depth + 1, operations)?;
+                    let operation;
+                    (combined, operation) = combined
+                        .with(*op, other, policy)
                         .map_err(|error| refused(index, error))?;
+                    operations.push(operation.at(id, index));
                 }
                 let source = NativeSource::from_measured_body(
                     combined.body,
@@ -622,7 +709,8 @@ fn lower<'r>(
                 return Ok(Lowered {
                     source,
                     producer: id,
-                    named: Vec::new(),
+                    surfaces: combined.surfaces,
+                    merged: combined.merged,
                     placed,
                 });
             }
@@ -632,47 +720,109 @@ fn lower<'r>(
 }
 
 /// The frame `attachment` resolves to on its native support: on the
-/// selected face's plane, where the authored line meets it, with +Z the
-/// face's outward normal and X the authored direction projected into the
-/// plane, as mesh evaluation resolves it; with it, the same frame in the
-/// support's body's coordinates, composed there exactly.
+/// selected faces' plane, where the authored line meets it, with +Z their
+/// outward normal and X the authored direction projected into the plane,
+/// as mesh evaluation resolves it. The selected faces must form one
+/// connected patch on one plane, within the policy's distance tolerance,
+/// and none may merge the selected surface with others, whose boundary
+/// it would not keep: `node` refuses that as unkept.
 fn attach(
     recipe: &Recipe,
-    support: &Lowered<'_>,
+    node: NodeId,
+    support: &Lowered,
     attachment: &WorkplaneAttachment,
     policy: &WorkplanePolicy,
-) -> Result<(Placement3, Placement3), WorkplaneError> {
+) -> Result<(Placement3, Placement3), NativeLoweringError> {
+    let faces = selected(recipe, support, attachment, policy)
+        .map_err(|error| NativeLoweringError::Attachment { node, error })?;
+    if faces.iter().any(|face| support.merged.contains(face)) {
+        return Err(NativeLoweringError::Unkept {
+            node,
+            request: UnkeptRequest::MergedSurface,
+        });
+    }
+    frame_on(support, &faces, attachment, policy)
+        .map_err(|error| NativeLoweringError::Attachment { node, error })
+}
+
+/// The faces, sorted, that `attachment` selects on `support`, connected.
+fn selected(
+    recipe: &Recipe,
+    support: &Lowered,
+    attachment: &WorkplaneAttachment,
+    policy: &WorkplanePolicy,
+) -> Result<Vec<FaceId>, WorkplaneError> {
     if !policy.is_valid() {
         return Err(WorkplaneError::InvalidInput);
     }
-    let named = |label: &str, wanted| {
-        if recipe.source_is_ambiguous(label) {
-            return Err(WorkplaneError::AmbiguousSelection);
+    let (feature, label) = match &attachment.surface {
+        SurfaceSelector::StartCap => (Feature::CapStart, None),
+        SurfaceSelector::EndCap => (Feature::CapEnd, None),
+        SurfaceSelector::SourceStartCap(label) => (Feature::CapStart, Some(label.as_str())),
+        SurfaceSelector::SourceEndCap(label) => (Feature::CapEnd, Some(label.as_str())),
+        SurfaceSelector::SourceFloor(label) => (Feature::PocketFloor, Some(label.as_str())),
+        SurfaceSelector::Region(_) | SurfaceSelector::OperandRegion(_) => {
+            return Err(WorkplaneError::EmptySelection);
         }
-        Ok(support
-            .named
-            .iter()
-            .find(|(l, n, _)| *l == label && *n == wanted)
-            .map(|&(.., face)| face))
     };
-    let face = match &attachment.surface {
-        SurfaceSelector::StartCap => support.source.cap(End::Start),
-        SurfaceSelector::EndCap => support.source.cap(End::End),
-        SurfaceSelector::SourceStartCap(label) => named(label, Named::StartCap)?,
-        SurfaceSelector::SourceEndCap(label) => named(label, Named::EndCap)?,
-        SurfaceSelector::SourceFloor(label) => named(label, Named::Floor)?,
-        SurfaceSelector::Region(_) | SurfaceSelector::OperandRegion(_) => None,
+    if label.is_some_and(|label| recipe.source_is_ambiguous(label)) {
+        return Err(WorkplaneError::AmbiguousSelection);
     }
-    .ok_or(WorkplaneError::EmptySelection)?;
-    let frame = support
-        .source
-        .planar_frame(face)
-        .map_err(|_| WorkplaneError::NonPlanar)?;
+    let mut faces: Vec<FaceId> = support
+        .surfaces
+        .iter()
+        .filter(|(_, origin)| {
+            origin.feature == feature
+                && label.is_none_or(|label| origin.source.as_deref() == Some(label))
+        })
+        .map(|&(face, _)| face)
+        .collect();
+    faces.sort_unstable_by_key(|face| face.0);
+    faces.dedup();
+    if faces.len() > policy.max_faces as usize {
+        return Err(WorkplaneError::BudgetExceeded);
+    }
+    if faces.is_empty() {
+        return Err(WorkplaneError::EmptySelection);
+    }
+    if faces.len() > 1 && !connected(&support.source.to_body(), &faces) {
+        return Err(WorkplaneError::AmbiguousSelection);
+    }
+    Ok(faces)
+}
+
+/// The frame of `attachment` on the plane of `faces`, selected on
+/// `support`: on the first face's own frame. With it, the same frame in
+/// the support's body's coordinates, composed there exactly.
+fn frame_on(
+    support: &Lowered,
+    faces: &[FaceId],
+    attachment: &WorkplaneAttachment,
+    policy: &WorkplanePolicy,
+) -> Result<(Placement3, Placement3), WorkplaneError> {
+    let (&first, rest) = faces.split_first().ok_or(WorkplaneError::EmptySelection)?;
+    let plane = |face| {
+        support
+            .source
+            .planar_frame(face)
+            .map_err(|_| WorkplaneError::NonPlanar)
+    };
+    let column = |frame: Placement3, k: usize| frame.rows.map(|row| row[k]);
+    let frame = plane(first)?;
+    let (normal, point) = (column(frame, 2), column(frame, 3));
+    for &face in rest {
+        let other = plane(face)?;
+        if norm(sub(column(other, 2), normal)) > policy.distance_tolerance
+            || dot(normal, sub(column(other, 3), point)).abs() > policy.distance_tolerance
+        {
+            return Err(WorkplaneError::NonPlanar);
+        }
+    }
     let turn = on_plane(frame, attachment, policy)?;
     let local = support
         .source
         .geometry()
-        .body_planar_frame(face)
+        .body_planar_frame(first)
         .map_err(|_| WorkplaneError::NonPlanar)?;
     Ok((frame * turn, local * turn))
 }
@@ -732,20 +882,95 @@ fn local(frame: Placement3, p: [f64; 3], w: f64) -> [f64; 3] {
     core::array::from_fn(|i| (0..3).map(|j| frame.rows[j][i] * d[j]).sum())
 }
 
-/// Operands combined so far: a body in its own frame, and its exact
-/// volume and area where every step carried them.
+/// Whether `faces`, sorted, form one patch of `body` connected through
+/// the edges they share.
+fn connected(body: &Body<Vec<SegTag>>, faces: &[FaceId]) -> bool {
+    let edges = |face: FaceId| {
+        body.faces()[face.index()]
+            .loops
+            .iter()
+            .flat_map(|id| body.loops()[id.index()].coedges.iter().map(|c| c.edge))
+    };
+    let mut by_edge = alloc::collections::BTreeMap::<_, Vec<usize>>::new();
+    for (index, &face) in faces.iter().enumerate() {
+        for edge in edges(face) {
+            by_edge.entry(edge.0).or_default().push(index);
+        }
+    }
+    let mut reached = alloc::vec![false; faces.len()];
+    let mut stack = alloc::vec![0];
+    reached[0] = true;
+    while let Some(index) = stack.pop() {
+        for edge in edges(faces[index]) {
+            for &next in &by_edge[&edge.0] {
+                if !core::mem::replace(&mut reached[next], true) {
+                    stack.push(next);
+                }
+            }
+        }
+    }
+    reached.into_iter().all(|reached| reached)
+}
+
+/// Operands combined so far: a body in its own frame, its exact volume
+/// and area where every step carried them, and the origins of its faces
+/// a selector can name.
 struct Combined {
     body: Body<Vec<SegTag>>,
     frame: Placement3,
     integrals: Option<[f64; 2]>,
+    surfaces: Vec<(FaceId, SurfaceOrigin)>,
+    merged: Vec<FaceId>,
     /// Where the first operand, whose frame these keep, lies on its
     /// support.
     placed: Option<Box<Placed>>,
 }
 
+/// What combining one more operand did, before it is attributed to its
+/// node.
+enum Step {
+    Arrangement(RectilinearReport),
+    ThroughCut(CylinderTool, MachiningReport),
+}
+
+impl Step {
+    fn at(self, node: NodeId, operand: usize) -> NativeOperation {
+        match self {
+            Self::Arrangement(report) => NativeOperation::Arrangement {
+                node,
+                operand,
+                report,
+            },
+            Self::ThroughCut(tool, report) => NativeOperation::ThroughCut {
+                node,
+                operand,
+                tool,
+                report,
+            },
+        }
+    }
+}
+
+/// The faces `faces` become, given each one's images.
+fn moved(faces: Vec<FaceId>, images: impl Fn(FaceId) -> Vec<FaceId>) -> Vec<FaceId> {
+    faces.into_iter().flat_map(images).collect()
+}
+
+/// The origins `surfaces` pass to their faces' images.
+fn carried(
+    surfaces: Vec<(FaceId, SurfaceOrigin)>,
+    images: impl Fn(FaceId) -> Vec<FaceId>,
+) -> impl Iterator<Item = (FaceId, SurfaceOrigin)> {
+    surfaces.into_iter().flat_map(move |(face, origin)| {
+        images(face)
+            .into_iter()
+            .map(move |image| (image, origin.clone()))
+    })
+}
+
 impl Combined {
-    fn from(lowered: &Lowered<'_>) -> Self {
-        let source = &lowered.source;
+    fn from(lowered: Lowered) -> Self {
+        let source = lowered.source;
         Self {
             body: source.to_body(),
             frame: source.frame(),
@@ -754,7 +979,9 @@ impl Combined {
                 .ok()
                 .zip(source.surface_area().ok())
                 .map(Into::into),
-            placed: lowered.placed.clone(),
+            surfaces: lowered.surfaces,
+            merged: lowered.merged,
+            placed: lowered.placed,
         }
     }
 
@@ -764,9 +991,9 @@ impl Combined {
     fn with(
         self,
         op: CsgOp,
-        other: &Lowered<'_>,
+        other: Lowered,
         policy: &NativeLoweringPolicy,
-    ) -> Result<Self, NativeBooleanError> {
+    ) -> Result<(Self, Step), NativeBooleanError> {
         if op == CsgOp::Difference
             && let Some((tool, tags)) = self.through_cylinder(&other.source)?
         {
@@ -778,22 +1005,36 @@ impl Combined {
                 (),
             )
             .map_err(NativeBooleanError::Machining)?;
+            let report = result.report;
             let integrals = self.integrals.map(|[volume, area]| {
                 [
-                    volume - result.report.removed_volume,
-                    area + result.report.surface_area_delta,
+                    volume - report.removed_volume,
+                    area + report.surface_area_delta,
                 ]
             });
-            return Ok(Self {
+            // The cutter leaves only its wall, which carries its tags.
+            let images = |face| {
+                report
+                    .faces
+                    .iter()
+                    .filter(|change| change.source == face)
+                    .map(|change| change.result)
+                    .collect()
+            };
+            let surfaces = carried(self.surfaces, images).collect();
+            let combined = Self {
                 body: result.body,
                 frame: self.frame,
                 integrals,
+                surfaces,
+                merged: moved(self.merged, images),
                 placed: self.placed,
-            });
+            };
+            return Ok((combined, Step::ThroughCut(tool, report)));
         }
         let right = into_frame(
             other.source.to_body(),
-            self.relative(other)?,
+            self.relative(&other)?,
             policy.boolean.geometry_gap,
         )?;
         let operation = match op {
@@ -803,10 +1044,11 @@ impl Combined {
         };
         let result = boolean_rectilinear(&self.body, &right, operation, &policy.boolean)
             .map_err(NativeBooleanError::Rectilinear)?;
-        if result.report.material_cells == 0 {
+        let report = result.report;
+        if report.material_cells == 0 {
             return Err(NativeBooleanError::Empty);
         }
-        let mut sources = result.report.face_sources.iter();
+        let mut sources = report.face_sources.iter();
         let body = result.body.map_roles(
             |()| {
                 let mut tags = BTreeSet::new();
@@ -821,12 +1063,52 @@ impl Combined {
             },
             |()| (),
         );
-        Ok(Self {
+        // An output face that merges input faces of different origins, or
+        // already merged ones, stands for none of them alone.
+        let origins = |operand: Operand, face: FaceId| {
+            let surfaces = match operand {
+                Operand::Left => &self.surfaces,
+                Operand::Right => &other.surfaces,
+            };
+            let mut origins: Vec<_> = surfaces
+                .iter()
+                .filter(|(at, _)| *at == face)
+                .map(|(_, origin)| origin)
+                .collect();
+            origins.sort_unstable();
+            origins
+        };
+        let was_merged = |operand: Operand, face: FaceId| match operand {
+            Operand::Left => self.merged.contains(&face),
+            Operand::Right => other.merged.contains(&face),
+        };
+        let merged = report
+            .face_sources
+            .iter()
+            .enumerate()
+            .filter(|(_, sources)| {
+                let first = sources.first().map(|s| origins(s.operand, s.face));
+                sources.iter().any(|s| {
+                    was_merged(s.operand, s.face) || Some(origins(s.operand, s.face)) != first
+                })
+            })
+            .map(|(face, _)| FaceId(u32::try_from(face).expect("native face ids fit u32")))
+            .collect();
+        let images = |faces: &[Vec<FaceId>], face: FaceId| faces[face.index()].clone();
+        let surfaces = carried(self.surfaces, |face| images(&report.left_faces, face))
+            .chain(carried(other.surfaces, |face| {
+                images(&report.right_faces, face)
+            }))
+            .collect();
+        let combined = Self {
             body,
             frame: self.frame,
+            integrals: Some([report.volume, report.surface_area]),
+            surfaces,
+            merged,
             placed: self.placed,
-            integrals: Some([result.report.volume, result.report.surface_area]),
-        })
+        };
+        Ok((combined, Step::Arrangement(report)))
     }
 
     /// The placement taking `other`'s body into these operands'
@@ -835,7 +1117,7 @@ impl Combined {
     /// both exact; otherwise it is composed from the two frames, which
     /// must share their axes, each possibly reversed, and whose
     /// translation rounds.
-    fn relative(&self, other: &Lowered<'_>) -> Result<Placement3, NativeBooleanError> {
+    fn relative(&self, other: &Lowered) -> Result<Placement3, NativeBooleanError> {
         let other_frame = other.source.frame();
         if let Some(placed) = other.placed.as_deref()
             && placed.support == self.frame
@@ -1815,6 +2097,175 @@ mod tests {
             "the bore's wall carries the cutter's tag"
         );
         agree(both_ways(recipe), 2e-3);
+    }
+
+    /// A 0.2 square peg 0.3 tall on `support`, by `surface`, through
+    /// `anchor` along +Z.
+    fn peg_on(
+        builder: &mut RecipeBuilder,
+        support: NodeId,
+        surface: SurfaceSelector,
+        anchor: [f64; 2],
+    ) -> NodeId {
+        let square = builder.add_profile(builders::rect_centered(0.2, 0.2).unwrap());
+        let child = builder
+            .add_node(NodeKind::Extrude {
+                profile: square,
+                placement: Placement3::IDENTITY,
+                height: 0.3,
+                caps: CapMode::Both,
+            })
+            .unwrap();
+        builder
+            .add_node(NodeKind::OnWorkplane {
+                support,
+                child,
+                attachment: WorkplaneAttachment {
+                    surface,
+                    anchor: [anchor[0], anchor[1], 0.0],
+                    projection: [0.0, 0.0, 1.0],
+                    x_direction: [1.0, 0.0, 0.0],
+                },
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn caps_are_followed_through_booleans() {
+        // A labelled block bored through its caps.
+        let bored = |builder: &mut RecipeBuilder| {
+            let profile = builder.add_profile(builders::rect_centered(6.0, 4.0).unwrap());
+            let label = builder.source_ref("block");
+            let slab = builder
+                .add_node(
+                    Node::new(NodeKind::Extrude {
+                        profile,
+                        placement: Placement3::IDENTITY,
+                        height: 2.0,
+                        caps: CapMode::Both,
+                    })
+                    .with_source(label),
+                )
+                .unwrap();
+            let bore = builder.add_profile(builders::circle(1.0).unwrap());
+            let cutter = builder
+                .add_node(NodeKind::Extrude {
+                    profile: bore,
+                    placement: Placement3::translate(1.0, 0.5, -1.0),
+                    height: 4.0,
+                    caps: CapMode::Both,
+                })
+                .unwrap();
+            csg(builder, CsgOp::Difference, alloc::vec![slab, cutter])
+        };
+        let mut builder = RecipeBuilder::new();
+        let root = bored(&mut builder);
+        let lowered =
+            NativeSource::lower_recipe(&builder.finish(root).unwrap(), &lowering()).unwrap();
+        assert!(matches!(
+            lowered.operations[..],
+            [NativeOperation::ThroughCut { node, operand: 1, .. }] if node == root
+        ));
+        let labelled = |feature| {
+            lowered
+                .surfaces
+                .iter()
+                .filter(|(_, origin)| {
+                    origin.feature == feature && origin.source.as_deref() == Some("block")
+                })
+                .count()
+        };
+        assert_eq!(
+            [labelled(Feature::CapStart), labelled(Feature::CapEnd)],
+            [1, 1]
+        );
+
+        // A peg on what remains of the end cap.
+        let mut builder = RecipeBuilder::new();
+        let support = bored(&mut builder);
+        let surface = SurfaceSelector::SourceEndCap("block".into());
+        let root = peg_on(&mut builder, support, surface, [-2.0, 0.0]);
+        let recipe = builder.finish(root).unwrap();
+        let lowered = NativeSource::lower_recipe(&recipe, &lowering()).unwrap();
+        assert!(
+            lowered.operations.is_empty(),
+            "the block's cut built no peg"
+        );
+        let both = both_ways(recipe);
+        assert!((both[1].1[0][2] - 2.0).abs() < 1e-12, "{both:?}");
+        agree(both, 1e-6);
+
+        // Two blocks side by side share one end cap plane, connected.
+        let mut builder = RecipeBuilder::new();
+        let left = cuboid(&mut builder, [2.0, 2.0, 1.0], [0.0, 0.0, 0.0], 3);
+        let right = cuboid(&mut builder, [2.0, 2.0, 1.0], [2.0, 0.0, 0.0], 4);
+        let support = csg(&mut builder, CsgOp::Union, alloc::vec![left, right]);
+        let root = peg_on(&mut builder, support, SurfaceSelector::EndCap, [1.0, 0.5]);
+        agree(both_ways(builder.finish(root).unwrap()), 1e-6);
+
+        // Apart, their end caps are two patches, which neither way picks
+        // between.
+        let mut builder = RecipeBuilder::new();
+        let left = cuboid(&mut builder, [2.0, 2.0, 1.0], [0.0, 0.0, 0.0], 3);
+        let right = cuboid(&mut builder, [2.0, 2.0, 1.0], [3.0, 0.0, 0.0], 4);
+        let support = csg(&mut builder, CsgOp::Union, alloc::vec![left, right]);
+        let root = peg_on(&mut builder, support, SurfaceSelector::EndCap, [0.0, 0.0]);
+        let recipe = builder.finish(root).unwrap();
+        assert!(matches!(
+            NativeSource::from_recipe(&recipe, &lowering()),
+            Err(NativeLoweringError::Attachment {
+                error: WorkplaneError::AmbiguousSelection,
+                ..
+            })
+        ));
+        let meshed = exedra_constructive::evaluate::evaluate(
+            &recipe,
+            &exedra_constructive::tessellate::EvalPolicy::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            meshed.error,
+            exedra_constructive::tessellate::TessellateError::Attachment(failure)
+                if failure.kind == WorkplaneError::AmbiguousSelection
+        ));
+    }
+
+    #[test]
+    fn caps_merged_into_one_face_are_not_selected_alone() {
+        // Two labelled blocks side by side: their end caps merge into one
+        // native face, which cannot stand for either cap.
+        let union = |builder: &mut RecipeBuilder| {
+            let mut blocks = alloc::vec![];
+            for (label, x) in [("left", 0.0), ("right", 2.0)] {
+                let profile = builder.add_profile(builders::rect_centered(2.0, 2.0).unwrap());
+                let source = builder.source_ref(label);
+                let block = Node::new(NodeKind::Extrude {
+                    profile,
+                    placement: Placement3::translate(x, 0.0, 0.0),
+                    height: 1.0,
+                    caps: CapMode::Both,
+                });
+                blocks.push(builder.add_node(block.with_source(source)).unwrap());
+            }
+            csg(builder, CsgOp::Union, blocks)
+        };
+        let mut builder = RecipeBuilder::new();
+        let root = union(&mut builder);
+        let lowered =
+            NativeSource::lower_recipe(&builder.finish(root).unwrap(), &lowering()).unwrap();
+        // Their end caps, and their start caps.
+        assert_eq!(lowered.merged.len(), 2);
+        let mut builder = RecipeBuilder::new();
+        let support = union(&mut builder);
+        let surface = SurfaceSelector::SourceEndCap("left".into());
+        let root = peg_on(&mut builder, support, surface, [0.0, 0.0]);
+        assert_eq!(
+            NativeSource::from_recipe(&builder.finish(root).unwrap(), &lowering()).err(),
+            Some(NativeLoweringError::Unkept {
+                node: root,
+                request: UnkeptRequest::MergedSurface
+            })
+        );
     }
 
     #[test]

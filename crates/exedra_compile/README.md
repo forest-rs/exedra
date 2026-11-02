@@ -116,6 +116,15 @@ reports the exact volume and area its operations carry; anything else is a
 `NativeBooleanError` naming the operand. The lowered source takes the label of
 the node that produced its body, as mesh evaluation attributes it, so a snapshot
 resolves it by that label either way. Lowering is the caller's explicit choice.
+`NativeSource::lower_recipe` returns the same source as a `LoweredRecipe`, with
+the origin of each cap and pocket floor, followed through every later operation
+under the label of the node that generated it, and each `NativeOperation` that
+combined bodies, with its analytic report. Attachments select by those origins,
+so a cap trimmed by a Boolean is still its node's cap; the selected faces must
+form one connected patch on one plane, as mesh evaluation requires. Where a
+Boolean merged surfaces of different origins into one native face, which keeps no
+boundary between them, the face stands for none of them: `LoweredRecipe::merged`
+lists such faces, and attaching to one is refused as unkept.
 A caller that requires exact geometry propagates `NativeLoweringError`, which
 names the first node that has no native construction, asks for something native
 construction would not keep (a material, chart, issue, open caps, a varying

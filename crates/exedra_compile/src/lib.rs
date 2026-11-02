@@ -42,9 +42,10 @@ pub use compile::{
 };
 pub use exedra_mesh::NormalsSource;
 pub use native::{
-    NativeBooleanError, NativeBoundaryStorage, NativeChartError, NativeFaceSelection, NativeFamily,
-    NativeGeometryRef, NativeLoweringError, NativeLoweringPolicy, NativeMeasure,
-    NativeMeasureError, NativeRealization, NativeSelectionError, NativeSource, UnkeptRequest,
+    LoweredRecipe, NativeBooleanError, NativeBoundaryStorage, NativeChartError,
+    NativeFaceSelection, NativeFamily, NativeGeometryRef, NativeLoweringError,
+    NativeLoweringPolicy, NativeMeasure, NativeMeasureError, NativeOperation, NativeRealization,
+    NativeSelectionError, NativeSource, UnkeptRequest,
 };
 
 /// Index in one explicit compilation input list.
