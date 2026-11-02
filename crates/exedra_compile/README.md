@@ -113,13 +113,17 @@ snapped, and planes left apart are refused as too close. And differences whose
 cutter is a circular extrusion reaching past the base's conservative bounds at
 both ends, by a through cut. Faces keep their operands' tags, and the result
 reports the exact volume and area its operations carry; anything else is a
-`NativeBooleanError` naming the operand. The lowered source takes the label of
+`NativeBooleanError` naming the operand. A `PlaneCut` lowers onto the exact
+half-space cut where its child is a convex polyhedron, keeping the half it asks
+for; its cap originates from the cut under the cut's label, a cap material is
+refused as unkept, an empty half as `NativeLoweringError::Empty`, and the cut
+body's measures are unavailable, since the cut reports none. The lowered source takes the label of
 the node that produced its body, as mesh evaluation attributes it, so a snapshot
 resolves it by that label either way. Lowering is the caller's explicit choice.
 `NativeSource::lower_recipe` returns the same source as a `LoweredRecipe`, with
-the origin of each cap and pocket floor, followed through every later operation
+the origin of each cap, pocket floor and cut cap, followed through every later operation
 under the label of the node that generated it, and each `NativeOperation` that
-combined bodies, with its analytic report. Attachments select by those origins,
+combined or cut bodies, with its analytic report. Attachments select by those origins,
 so a cap trimmed by a Boolean is still its node's cap; the selected faces must
 form one connected patch on one plane, as mesh evaluation requires. Where a
 Boolean merged surfaces of different origins into one native face, which keeps no

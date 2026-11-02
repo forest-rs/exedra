@@ -10,6 +10,9 @@ use exedra_analytic::{
     body::{Body, BodyError, EdgeGeometry, FaceId, ValidationPolicy},
     extrusion::{Extrusion, ExtrusionError, FRAME_TOLERANCE, FaceRole, Pocket},
     geometry::{Curve, GeometryError, Surface},
+    halfspace::{
+        ClipError, ClipOutcome, ClipPolicy, ClipReport, HalfSpace, intersect_half_space_with_roles,
+    },
     loft::{Loft, LoftError, LoftPolicy},
     machining::{
         CylinderTool, MachiningError, MachiningPolicy, MachiningReport,
@@ -25,7 +28,7 @@ use exedra_analytic::{
 use exedra_constructive::{
     ir::{
         CapMode, CsgOp, ExtrusionEnd, LoftPolicy as Interpolation, NodeId, NodeKind, Placement3,
-        ProfileId, Recipe,
+        Plane3, PlaneSide, ProfileId, Recipe,
     },
     profile::ToProfileError,
     section_law::SectionLaw,
@@ -34,7 +37,7 @@ use exedra_constructive::{
     workplane::{SurfaceSelector, WorkplaneAttachment, WorkplaneError, WorkplanePolicy},
 };
 use exedra_curves::profile::{Profile, ProfilePolicy, SegTag};
-use exedra_math::{FrameError, add, dot, norm, normalize, sub};
+use exedra_math::{FrameError, add, dot, norm, normalize, scale, sub};
 
 /// What lowering holds a recipe's native constructions to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,6 +51,8 @@ pub struct NativeLoweringPolicy {
     pub boolean: RectilinearPolicy,
     /// Clearances of exact through cuts.
     pub machining: MachiningPolicy,
+    /// Gap and vertex clearance of exact plane cuts.
+    pub clip: ClipPolicy,
     /// How deeply Boolean operands and attachment supports may nest, so
     /// that lowering a hostile recipe ends in a refusal, not an exhausted
     /// stack.
@@ -55,8 +60,8 @@ pub struct NativeLoweringPolicy {
 }
 
 impl NativeLoweringPolicy {
-    /// Profiles validated under `profile`, the default workplane, Boolean
-    /// and machining policies, and nesting 64 deep.
+    /// Profiles validated under `profile`, the default workplane, Boolean,
+    /// machining and plane cut policies, and nesting 64 deep.
     #[must_use]
     pub fn new(profile: ProfilePolicy) -> Self {
         Self {
@@ -64,6 +69,7 @@ impl NativeLoweringPolicy {
             workplane: WorkplanePolicy::default(),
             boolean: RectilinearPolicy::default(),
             machining: MachiningPolicy::default(),
+            clip: ClipPolicy::default(),
             max_depth: 64,
         }
     }
@@ -124,6 +130,19 @@ pub enum NativeLoweringError {
         node: NodeId,
         /// Why.
         error: LoftError<ToProfileError>,
+    },
+    /// The plane cut refused its child.
+    PlaneCut {
+        /// The node.
+        node: NodeId,
+        /// Why.
+        error: ClipError,
+    },
+    /// The node's exact result has no material. Mesh evaluation emits no
+    /// body for it, and a native source is one solid.
+    Empty {
+        /// The node.
+        node: NodeId,
     },
     /// A Boolean's operand could not be combined natively.
     Boolean {
@@ -225,6 +244,8 @@ impl core::fmt::Display for NativeLoweringError {
             Self::Transform { node, error } => {
                 write!(f, "node {}: the transform is not rigid: {error}", node.0)
             }
+            Self::PlaneCut { node, error } => write!(f, "node {}: {error}", node.0),
+            Self::Empty { node } => write!(f, "node {}: the exact result is empty", node.0),
             Self::Depth { node, maximum } => {
                 write!(f, "node {}: nested more than {maximum} deep", node.0)
             }
@@ -240,7 +261,10 @@ impl core::fmt::Display for NativeLoweringError {
 impl core::error::Error for NativeLoweringError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
-            Self::Unsupported { .. } | Self::Unkept { .. } | Self::Depth { .. } => None,
+            Self::Unsupported { .. }
+            | Self::Unkept { .. }
+            | Self::Depth { .. }
+            | Self::Empty { .. } => None,
             Self::Profile { error, .. } => Some(error),
             Self::Extrusion { error, .. } => Some(error),
             Self::Revolution { error, .. } => Some(error),
@@ -248,6 +272,7 @@ impl core::error::Error for NativeLoweringError {
             Self::Loft { error, .. } => Some(error),
             Self::Attachment { error, .. } => Some(error),
             Self::Transform { error, .. } => Some(error),
+            Self::PlaneCut { error, .. } => Some(error),
             Self::Boolean { error, .. } => Some(error),
         }
     }
@@ -299,7 +324,7 @@ pub struct LoweredRecipe {
     /// The built solid.
     pub source: NativeSource,
     /// The origin of each face a surface selector can name, ordered by
-    /// face: caps and pocket floors, followed through every later
+    /// face: caps, pocket floors and plane cut caps, followed through every later
     /// operation, under the labels of the nodes that generated them, as
     /// mesh evaluation records them. A face that merges surfaces of
     /// several operands appears once for each.
@@ -314,12 +339,12 @@ pub struct LoweredRecipe {
     pub operations: Vec<NativeOperation>,
 }
 
-/// One native operation that combined natively built bodies, with the
-/// analytic report of what it did.
+/// One native operation that combined or cut natively built bodies, with
+/// the analytic report of what it did.
 ///
 /// Face, edge and vertex IDs in a report are local to that operation's
-/// input and output bodies, in the coordinates of its first operand's
-/// frame; later operations renumber them.
+/// input and output bodies, and geometry is in the frame of the body it
+/// cut or the first operand it combined; later operations renumber them.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum NativeOperation {
@@ -344,6 +369,15 @@ pub enum NativeOperation {
         /// What the cut did.
         report: MachiningReport,
     },
+    /// A body cut by a plane, keeping the half the recipe asks for.
+    PlaneCut {
+        /// The plane cut node.
+        node: NodeId,
+        /// The material kept, in the cut body's frame.
+        halfspace: HalfSpace,
+        /// What the cut did.
+        report: ClipReport,
+    },
 }
 
 impl NativeSource {
@@ -351,9 +385,10 @@ impl NativeSource {
     /// and exchange are exact: an extrusion of a profile with any pockets
     /// cut into it, a revolution, a constant-section sweep or a ruled loft,
     /// under any rigid transforms, placed on a workplane attached to another
-    /// such solid's cap or pocket floor, which is not emitted, and combined
-    /// by Booleans that are exact on axis-aligned bodies or cut circular
-    /// extrusions through them. Profiles are validated under `policy`;
+    /// such solid's cap or pocket floor, which is not emitted, combined by
+    /// Booleans that are exact on axis-aligned bodies or cut circular
+    /// extrusions through them, and cut by planes where they are convex
+    /// polyhedra. Profiles are validated under `policy`;
     /// segment tags become the solid's face tags.
     ///
     /// Lowering is the caller's explicit choice. A caller that requires
@@ -394,7 +429,7 @@ impl NativeSource {
 
     /// The recipe's root built natively as [`Self::from_recipe`] builds it,
     /// with the origins of its caps and floors and the operations that
-    /// combined its bodies.
+    /// combined and cut its bodies.
     ///
     /// # Errors
     ///
@@ -666,6 +701,61 @@ fn lower(
                     .map(|solid| leaf(NativeSource::from(solid), None, None))
                     .map_err(|error| NativeLoweringError::Loft { node: id, error });
             }
+            NodeKind::PlaneCut {
+                child,
+                plane,
+                side,
+                cap,
+            } => {
+                // The cap's region is a mesh attribute, as every native
+                // face's is; its material would be lost.
+                if cap.material.is_some() {
+                    return unkept(UnkeptRequest::Material);
+                }
+                let lowered = lower(recipe, *child, policy, depth + 1, operations)?;
+                let refused = |error| NativeLoweringError::PlaneCut { node: id, error };
+                let frame = lowered.source.frame();
+                let halfspace = kept_half(frame, *plane, *side)
+                    .map_err(|error| refused(ClipError::Geometry(error)))?;
+                let result = intersect_half_space_with_roles(
+                    &lowered.source.to_body(),
+                    &halfspace,
+                    &policy.clip,
+                    Vec::new(),
+                    (),
+                )
+                .map_err(refused)?;
+                let report = result.report;
+                if report.outcome == ClipOutcome::Empty {
+                    return Err(NativeLoweringError::Empty { node: id });
+                }
+                let mut surfaces: Vec<_> = carried(lowered.surfaces, |face| {
+                    report.faces[face.index()].result.into_iter().collect()
+                })
+                .collect();
+                if let Some(face) = report.cap {
+                    let source = recipe.source_of(id).map(Arc::from);
+                    let feature = Feature::PlaneCutCap;
+                    surfaces.push((face, SurfaceOrigin { feature, source }));
+                }
+                let source = NativeSource::from_measured_body(result.body, outer * frame, None)
+                    .map_err(|_| refused(ClipError::Geometry(GeometryError::NonFinite)))?;
+                let merged = moved(lowered.merged, |face| {
+                    report.faces[face.index()].result.into_iter().collect()
+                });
+                operations.push(NativeOperation::PlaneCut {
+                    node: id,
+                    halfspace,
+                    report,
+                });
+                return Ok(Lowered {
+                    source,
+                    producer: id,
+                    surfaces,
+                    merged,
+                    placed: placed_on(placed, outer, frame, lowered.placed),
+                });
+            }
             NodeKind::Csg { op, operands } => {
                 let refused = |operand, error| NativeLoweringError::Boolean {
                     node: id,
@@ -688,35 +778,63 @@ fn lower(
                     combined.integrals,
                 )
                 .map_err(|_| refused(0, NativeBooleanError::Geometry(GeometryError::NonFinite)))?;
-                // A union keeps its first operand's frame. Attached, it lies
-                // on its support as a leaf does, by the attachment's own
-                // placement composed with that frame; otherwise where its
-                // first operand lies on its own support, moved with it by
-                // the transforms above.
-                let placed = match placed {
-                    Some(placed) => Some(Box::new(Placed {
-                        local: placed.local * combined.frame,
-                        ..placed
-                    })),
-                    None if outer == Placement3::IDENTITY => combined.placed,
-                    None => combined.placed.map(|placed| {
-                        Box::new(Placed {
-                            support: outer * placed.support,
-                            ..*placed
-                        })
-                    }),
-                };
+                // A union keeps its first operand's frame.
                 return Ok(Lowered {
                     source,
                     producer: id,
                     surfaces: combined.surfaces,
                     merged: combined.merged,
-                    placed,
+                    placed: placed_on(placed, outer, combined.frame, combined.placed),
                 });
             }
             _ => return Err(NativeLoweringError::Unsupported { node: id }),
         }
     }
+}
+
+/// Where a body built in its operands' coordinates on `frame`, under the
+/// transforms `outer`, lies on a support. Attached, as `placed` says, it
+/// lies on the support it was attached to as a leaf does, by the
+/// attachment's own placement composed with `frame`; otherwise where its
+/// operand lay on its own support, `below`, moved with it by `outer`.
+fn placed_on(
+    placed: Option<Placed>,
+    outer: Placement3,
+    frame: Placement3,
+    below: Option<Box<Placed>>,
+) -> Option<Box<Placed>> {
+    match placed {
+        Some(placed) => Some(Box::new(Placed {
+            local: placed.local * frame,
+            ..placed
+        })),
+        None if outer == Placement3::IDENTITY => below,
+        None => below.map(|placed| {
+            Box::new(Placed {
+                support: outer * placed.support,
+                ..*placed
+            })
+        }),
+    }
+}
+
+/// The material `side` of `plane` keeps, both in the coordinates a body
+/// placed by `frame` stands in, as a half-space in the body's own.
+fn kept_half(
+    frame: Placement3,
+    plane: Plane3,
+    side: PlaneSide,
+) -> Result<HalfSpace, GeometryError> {
+    let (normal, distance) = plane.normalized().ok_or(GeometryError::ZeroDirection)?;
+    // With p = R q + t, n . p = d is (R^T n) . q = d - n . t.
+    let local: [f64; 3] =
+        core::array::from_fn(|i| (0..3).map(|j| frame.rows[j][i] * normal[j]).sum());
+    let offset = distance - dot(normal, frame.rows.map(|row| row[3]));
+    let outward = match side {
+        PlaneSide::Negative => local,
+        PlaneSide::Positive => scale(local, -1.0),
+    };
+    HalfSpace::new(scale(local, offset), outward)
 }
 
 /// The frame `attachment` resolves to on its native support: on the
@@ -2002,14 +2120,40 @@ mod tests {
     /// What a test stands on a support, made of the block it is given.
     type Stand<'a> = &'a dyn Fn(&mut RecipeBuilder, NodeId) -> NodeId;
 
+    /// The lower half of a unit block at the origin.
+    fn halved(builder: &mut RecipeBuilder, child: NodeId) -> NodeId {
+        builder
+            .add_node(NodeKind::PlaneCut {
+                child,
+                plane: Plane3 {
+                    normal: [0.0, 0.0, 1.0],
+                    distance: 0.5,
+                },
+                side: PlaneSide::Negative,
+                cap: exedra_constructive::section::CutCap {
+                    region: 0,
+                    material: None,
+                },
+            })
+            .unwrap()
+    }
+
     #[test]
     fn composites_on_a_support_stay_exactly_on_it() {
         let doubled =
             |builder: &mut RecipeBuilder, unit| csg(builder, CsgOp::Union, alloc::vec![unit, unit]);
+        let halved_union = |builder: &mut RecipeBuilder, unit| {
+            let union = doubled(builder, unit);
+            halved(builder, union)
+        };
         // What stands on the cap, and its volume united with the host: one
-        // unit block over the host, never overlaying it.
-        let stands: [(&str, Stand<'_>, f64); 2] =
-            [("block", &|_, unit| unit, 2.0), ("union", &doubled, 2.0)];
+        // unit block over the host, or half of one, never overlaying it.
+        let stands: [(&str, Stand<'_>, f64); 4] = [
+            ("block", &|_, unit| unit, 2.0),
+            ("union", &doubled, 2.0),
+            ("cut", &halved, 1.5),
+            ("cut union", &halved_union, 1.5),
+        ];
         for (name, stand, volume) in stands {
             for first in [false, true] {
                 let (mut builder, host, attached) = on_far_cap(stand);
@@ -2230,6 +2374,142 @@ mod tests {
         ));
     }
 
+    /// A labelled 4 x 2 x 2 block, turned and moved, cut by `plane` in
+    /// its parent's coordinates by a labelled node keeping `side`.
+    fn bevelled(
+        builder: &mut RecipeBuilder,
+        plane: Plane3,
+        side: PlaneSide,
+        material: Option<exedra_constructive::ir::SlotId>,
+    ) -> NodeId {
+        let profile = builder.add_profile(builders::rect_centered(4.0, 2.0).unwrap());
+        let block = builder.source_ref("block");
+        let child = builder
+            .add_node(
+                Node::new(NodeKind::Extrude {
+                    profile,
+                    placement: Placement3::rotate_z_then_translate(0.3, 1.0, -1.0, 0.5),
+                    height: 2.0,
+                    caps: CapMode::Both,
+                })
+                .with_source(block),
+            )
+            .unwrap();
+        let bevel = builder.source_ref("bevel");
+        builder
+            .add_node(
+                Node::new(NodeKind::PlaneCut {
+                    child,
+                    plane,
+                    side,
+                    cap: exedra_constructive::section::CutCap {
+                        region: 100,
+                        material,
+                    },
+                })
+                .with_source(bevel),
+            )
+            .unwrap()
+    }
+
+    const SLANT: Plane3 = Plane3 {
+        normal: [1.0, 0.0, 1.0],
+        distance: 3.5,
+    };
+
+    #[test]
+    fn plane_cuts_lower_to_the_kept_half() {
+        for side in [PlaneSide::Negative, PlaneSide::Positive] {
+            let mut builder = RecipeBuilder::new();
+            let cut = bevelled(&mut builder, SLANT, side, None);
+            let root = builder
+                .add_node(NodeKind::Transform {
+                    child: cut,
+                    xf: Placement3::rotate_z_then_translate(-0.7, 0.0, 2.0, 1.0),
+                })
+                .unwrap();
+            let recipe = builder.finish(root).unwrap();
+            let lowered = NativeSource::lower_recipe(&recipe, &lowering()).unwrap();
+            assert_eq!(lowered.source.label(), Some("bevel"));
+            assert!(matches!(
+                lowered.operations[..],
+                [NativeOperation::PlaneCut { node, ref report, .. }]
+                    if node == cut && report.outcome == ClipOutcome::Clipped
+            ));
+            let cap = lowered
+                .surfaces
+                .iter()
+                .find(|(_, origin)| origin.feature == Feature::PlaneCutCap)
+                .unwrap();
+            assert_eq!(cap.1.source.as_deref(), Some("bevel"));
+            assert!(
+                lowered
+                    .surfaces
+                    .iter()
+                    .any(|(_, origin)| origin.feature == Feature::CapEnd)
+            );
+            agree(both_ways(recipe), 1e-6);
+        }
+
+        // A peg on what the cut leaves of the block's end cap.
+        let mut builder = RecipeBuilder::new();
+        let support = bevelled(&mut builder, SLANT, PlaneSide::Negative, None);
+        let surface = SurfaceSelector::SourceEndCap("block".into());
+        let root = peg_on(&mut builder, support, surface, [0.0, -1.0]);
+        agree(both_ways(builder.finish(root).unwrap()), 1e-6);
+    }
+
+    #[test]
+    fn plane_cuts_refuse_what_they_cannot_make_exactly() {
+        let lower = |builder: RecipeBuilder, root| {
+            NativeSource::from_recipe(&builder.finish(root).unwrap(), &lowering()).err()
+        };
+        // A cap material would be lost.
+        let mut builder = RecipeBuilder::new();
+        let slot = builder.material_slot("cut");
+        let root = bevelled(&mut builder, SLANT, PlaneSide::Negative, Some(slot));
+        assert_eq!(
+            lower(builder, root),
+            Some(NativeLoweringError::Unkept {
+                node: root,
+                request: UnkeptRequest::Material
+            })
+        );
+        // Nothing on the kept side.
+        let mut builder = RecipeBuilder::new();
+        let plane = Plane3 {
+            normal: [0.0, 0.0, 1.0],
+            distance: -5.0,
+        };
+        let root = bevelled(&mut builder, plane, PlaneSide::Negative, None);
+        assert_eq!(
+            lower(builder, root),
+            Some(NativeLoweringError::Empty { node: root })
+        );
+        // A curved wall.
+        let mut builder = RecipeBuilder::new();
+        let disk = builder.add_profile(builders::circle(1.0).unwrap());
+        let child = builder.add_node(extrude(disk)).unwrap();
+        let root = builder
+            .add_node(NodeKind::PlaneCut {
+                child,
+                plane: SLANT,
+                side: PlaneSide::Negative,
+                cap: exedra_constructive::section::CutCap {
+                    region: 100,
+                    material: None,
+                },
+            })
+            .unwrap();
+        assert!(matches!(
+            lower(builder, root),
+            Some(NativeLoweringError::PlaneCut {
+                node,
+                error: ClipError::UnsupportedFace { .. },
+            }) if node == root
+        ));
+    }
+
     #[test]
     fn caps_merged_into_one_face_are_not_selected_alone() {
         // Two labelled blocks side by side: their end caps merge into one
@@ -2441,7 +2721,7 @@ mod tests {
         let root = builder
             .add_node(NodeKind::Mirror {
                 child: a,
-                plane: exedra_constructive::ir::Plane3 {
+                plane: Plane3 {
                     normal: [1.0, 0.0, 0.0],
                     distance: 0.0,
                 },
