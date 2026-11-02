@@ -890,6 +890,9 @@ pub enum NodeKindDto {
         cap_region: u32,
         /// Optional generated cap material slot.
         cap_material: Option<u32>,
+        /// Optional provenance tag of the generated cap.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cap_tag: Option<u32>,
     },
     /// Closed extrusion along placement +Z to a node-local plane.
     ExtrudeToPlane {
@@ -944,6 +947,9 @@ pub enum NodeKindDto {
         end: String,
         /// Depth from that cap.
         depth: f64,
+        /// Optional provenance tag of the pocket's floor and walls.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<u32>,
     },
     /// Revolution about local Y.
     Revolve {
@@ -1582,6 +1588,7 @@ fn kind_dto(kind: &NodeKind) -> NodeKindDto {
             .into(),
             cap_region: cap.region,
             cap_material: cap.material.map(|slot| slot.0),
+            cap_tag: cap.tag.map(|SegTag(tag)| tag),
         },
         NodeKind::ExtrudeToPlane {
             profile,
@@ -1608,6 +1615,7 @@ fn kind_dto(kind: &NodeKind) -> NodeKindDto {
             profile,
             end,
             depth,
+            tag,
         } => NodeKindDto::Pocket {
             base: base.0,
             profile: profile.0,
@@ -1617,6 +1625,7 @@ fn kind_dto(kind: &NodeKind) -> NodeKindDto {
             }
             .into(),
             depth: *depth,
+            tag: tag.map(|SegTag(tag)| tag),
         },
         NodeKind::Revolve {
             profile,
@@ -2159,6 +2168,7 @@ fn kind_value(dto: &NodeKindDto) -> Result<NodeKind, InterchangeError> {
             side,
             cap_region,
             cap_material,
+            cap_tag,
         } => NodeKind::PlaneCut {
             child: NodeId(*child),
             plane: plane_value(*plane),
@@ -2170,6 +2180,7 @@ fn kind_value(dto: &NodeKindDto) -> Result<NodeKind, InterchangeError> {
             cap: crate::section::CutCap {
                 region: *cap_region,
                 material: cap_material.map(SlotId),
+                tag: cap_tag.map(SegTag),
             },
         },
         NodeKindDto::ExtrudeToPlane {
@@ -2197,6 +2208,7 @@ fn kind_value(dto: &NodeKindDto) -> Result<NodeKind, InterchangeError> {
             profile,
             end,
             depth,
+            tag,
         } => NodeKind::Pocket {
             base: NodeId(*base),
             profile: ProfileId(*profile),
@@ -2206,6 +2218,7 @@ fn kind_value(dto: &NodeKindDto) -> Result<NodeKind, InterchangeError> {
                 _ => return Err(InterchangeError::UnknownValue { field: "end" }),
             },
             depth: *depth,
+            tag: tag.map(SegTag),
         },
         NodeKindDto::Revolve {
             profile,

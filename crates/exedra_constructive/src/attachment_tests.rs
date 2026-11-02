@@ -322,6 +322,7 @@ fn removed_terminal_cap_is_missing_even_when_a_new_cut_reuses_its_region() {
             cap: CutCap {
                 region: crate::tessellate::REGION_CAP_END,
                 material: None,
+                tag: None,
             },
         })
         .unwrap();

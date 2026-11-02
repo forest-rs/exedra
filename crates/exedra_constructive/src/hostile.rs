@@ -211,6 +211,9 @@ fn hostile_kind(rng: &mut Rng, profiles: usize, nodes: usize) -> NodeKind {
                 crate::ir::ExtrusionEnd::End
             },
             depth: rng.hostile_f64(),
+            tag: (rng.range(2) == 0).then(|| {
+                crate::profile::SegTag(u32::try_from(rng.next() >> 32).expect("half fits"))
+            }),
         },
         _ => NodeKind::MeshImport {
             import: ImportId(rng.hostile_u32()),

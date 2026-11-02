@@ -22,13 +22,14 @@
 //!     4.0, CapMode::Both, &EvalPolicy::default())?;
 //! let cut = split_body(&body,
 //!     Plane3 { normal: [0.3, -0.2, 1.0], distance: 1.71 },
-//!     &SectionPolicy::default(), CutCap { region: 100, material: None })?;
+//!     &SectionPolicy::default(), CutCap { region: 100, material: None, tag: None })?;
 //! assert!(cut.negative.is_some() && cut.positive.is_some());
 //! assert_eq!(cut.section.regions.len(), 1);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 use crate::ir::{Placement3, Plane3, SlotId};
+use crate::profile::SegTag;
 use crate::profile_section::plane::{check_frame, convert_region};
 use crate::profile_section::{SectionProfile, SectionProfileError};
 use crate::source_map::{SurfaceAncestry, SurfaceOrigin};
@@ -47,6 +48,10 @@ pub struct CutCap {
     pub region: u32,
     /// Optional material-slot override. `None` inherits the body's occurrence material.
     pub material: Option<SlotId>,
+    /// Provenance tag of the cap, as a profile segment's tags the walls it
+    /// sweeps: native heads tag the cap face with it. Meshes carry no
+    /// per-face tags.
+    pub tag: Option<SegTag>,
 }
 
 /// One oriented section boundary in section-frame XY coordinates.

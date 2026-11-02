@@ -311,6 +311,9 @@ pub enum NodeKind {
         end: ExtrusionEnd,
         /// Depth from that cap; positive and below the extrusion's height.
         depth: f64,
+        /// Provenance tag of the pocket's floor and walls, in place of its
+        /// profile's segment tags: native heads tag those faces with it.
+        tag: Option<crate::profile::SegTag>,
     },
     /// Revolve a profile by right-handed positive rotation about local +Y:
     /// a quarter turn carries +X toward -Z, before applying placement.
@@ -1468,6 +1471,7 @@ impl RecipeBuilder {
                 profile,
                 end: _,
                 depth,
+                tag: _,
             } => {
                 self.check_node(*base)?;
                 self.check_profile(*profile)?;
@@ -2209,6 +2213,16 @@ fn put_f64(out: &mut Vec<u8>, v: f64) {
     out.extend_from_slice(&v.to_bits().to_le_bytes());
 }
 
+fn put_tag(out: &mut Vec<u8>, tag: Option<crate::profile::SegTag>) {
+    match tag {
+        None => out.push(0),
+        Some(crate::profile::SegTag(tag)) => {
+            out.push(1);
+            put_u32(out, tag);
+        }
+    }
+}
+
 fn put_u32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
 }
@@ -2321,6 +2335,7 @@ fn node_canon_bytes(
                     put_u32(out, slot.0);
                 }
             }
+            put_tag(out, cap.tag);
         }
         NodeKind::ExtrudeToPlane {
             profile,
@@ -2713,6 +2728,7 @@ fn node_canon_bytes(
             profile,
             end,
             depth,
+            tag,
         } => {
             out.push(21);
             child(out, *base);
@@ -2722,6 +2738,7 @@ fn node_canon_bytes(
                 ExtrusionEnd::End => 1,
             });
             put_f64(out, *depth);
+            put_tag(out, *tag);
         }
         NodeKind::Implicit {
             field,

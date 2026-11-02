@@ -37,6 +37,11 @@ fn hex(v: f64) -> String {
     format!("{:016X}", v.to_bits())
 }
 
+/// An optional tag: its value, or `-`.
+fn opt_tag(tag: Option<SegTag>) -> String {
+    tag.map_or_else(|| String::from("-"), |SegTag(tag)| format!("{tag}"))
+}
+
 fn put_point(out: &mut String, p: Point) {
     let _ = write!(out, "{} {}", hex(p.x), hex(p.y));
 }
@@ -465,13 +470,14 @@ fn dump_kind(line: &mut String, kind: &NodeKind) {
                 .map_or_else(|| String::from("-"), |slot| format!("{}", slot.0));
             let _ = write!(
                 line,
-                "plane_cut child {} plane {} {} {} {} side {side} cap_region {} cap_material {material}",
+                "plane_cut child {} plane {} {} {} {} side {side} cap_region {} cap_material {material} cap_tag {}",
                 child.0,
                 hex(plane.normal[0]),
                 hex(plane.normal[1]),
                 hex(plane.normal[2]),
                 hex(plane.distance),
-                cap.region
+                cap.region,
+                opt_tag(cap.tag),
             );
         }
         NodeKind::ExtrudeToPlane {
@@ -511,6 +517,7 @@ fn dump_kind(line: &mut String, kind: &NodeKind) {
             profile,
             end,
             depth,
+            tag,
         } => {
             let end = match end {
                 crate::ir::ExtrusionEnd::Start => "start",
@@ -518,10 +525,11 @@ fn dump_kind(line: &mut String, kind: &NodeKind) {
             };
             let _ = write!(
                 line,
-                "pocket base {} profile {} end {end} depth {}",
+                "pocket base {} profile {} end {end} depth {} tag {}",
                 base.0,
                 profile.0,
-                hex(*depth)
+                hex(*depth),
+                opt_tag(*tag),
             );
         }
         NodeKind::Revolve {
@@ -1787,11 +1795,18 @@ fn parse_node(builder: &mut RecipeBuilder, body: &str, line: usize) -> Result<()
             let material =
                 parse_opt_index(tokens.next().ok_or(TextError::Malformed { line })?, line)?
                     .map(crate::ir::SlotId);
+            expect(&mut tokens, "cap_tag", line)?;
+            let tag = parse_opt_index(tokens.next().ok_or(TextError::Malformed { line })?, line)?
+                .map(SegTag);
             NodeKind::PlaneCut {
                 child,
                 plane,
                 side,
-                cap: crate::section::CutCap { region, material },
+                cap: crate::section::CutCap {
+                    region,
+                    material,
+                    tag,
+                },
             }
         }
         "extrude_to_plane" => {
@@ -1836,11 +1851,15 @@ fn parse_node(builder: &mut RecipeBuilder, body: &str, line: usize) -> Result<()
             };
             expect(&mut tokens, "depth", line)?;
             let depth = next_f64(&mut tokens, line)?;
+            expect(&mut tokens, "tag", line)?;
+            let tag = parse_opt_index(tokens.next().ok_or(TextError::Malformed { line })?, line)?
+                .map(SegTag);
             NodeKind::Pocket {
                 base,
                 profile,
                 end,
                 depth,
+                tag,
             }
         }
         "revolve" => {
@@ -2566,6 +2585,7 @@ pub(crate) mod tests_support {
                 profile: recess,
                 end: crate::ir::ExtrusionEnd::End,
                 depth: 0.5,
+                tag: Some(SegTag(9)),
             })
             .expect("valid");
         let group = b

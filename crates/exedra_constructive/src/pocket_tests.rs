@@ -76,6 +76,7 @@ fn pockets_remove_their_region_to_depth_from_either_cap() {
             profile: recess,
             end: ExtrusionEnd::End,
             depth: 0.75,
+            tag: None,
         })
         .unwrap();
     let square = builder.add_profile(
@@ -90,6 +91,7 @@ fn pockets_remove_their_region_to_depth_from_either_cap() {
             profile: square,
             end: ExtrusionEnd::Start,
             depth: 0.5,
+            tag: None,
         })
         .unwrap();
     let recipe = builder.finish(root).unwrap();
@@ -116,6 +118,7 @@ fn pockets_name_what_they_cannot_cut() {
             profile: recess(builder),
             end: ExtrusionEnd::End,
             depth: 2.0,
+            tag: None,
         }),
         RecipeError::InvalidParameter { what: "depth" }
     );
@@ -126,6 +129,7 @@ fn pockets_name_what_they_cannot_cut() {
             profile: builder.add_profile(builders::ring(1.0, 0.5).unwrap()),
             end: ExtrusionEnd::End,
             depth: 0.5,
+            tag: None,
         }),
         RecipeError::InvalidParameter {
             what: "pocket profile holes"
@@ -147,6 +151,7 @@ fn pockets_name_what_they_cannot_cut() {
                 profile: recess(builder),
                 end: ExtrusionEnd::End,
                 depth: 0.5,
+                tag: None,
             }
         }),
         RecipeError::InvalidParameter {
@@ -169,6 +174,7 @@ fn pockets_name_what_they_cannot_cut() {
                 profile,
                 end: ExtrusionEnd::End,
                 depth: 0.5,
+                tag: None,
             }
         }),
         RecipeError::InvalidParameter {
@@ -203,6 +209,7 @@ fn peg_on_floor(surface: crate::workplane::SurfaceSelector) -> crate::ir::Recipe
                 profile: recess,
                 end: ExtrusionEnd::End,
                 depth: 0.75,
+                tag: None,
             })
             .with_source(source),
         )

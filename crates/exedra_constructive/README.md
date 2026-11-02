@@ -321,7 +321,9 @@ never shares its plane; `exedra_compile` builds the same pockets natively.
 `NodeKind::PlaneCut` retains one capped half-space of a child. Planes use node-local
 coordinates after child transforms, before ancestor transforms. Surviving
 surfaces keep their origins, so a labelled cap stays selectable after a cut, and
-the cap originates from the cutting node, under its label.
+the cap originates from the cutting node, under its label. A pocket's optional
+tag, and a cut cap's, name the faces they make as a profile segment's tag names
+its walls: native heads tag those faces with it.
 The `extrude_to_plane` example in `constructive_probe` exports hollow supports
 terminating at one inclined plane.
 

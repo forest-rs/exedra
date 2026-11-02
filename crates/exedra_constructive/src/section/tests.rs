@@ -385,6 +385,7 @@ fn cap() -> CutCap {
     CutCap {
         region: 1000,
         material: Some(SlotId(7)),
+        tag: None,
     }
 }
 fn check_split(source: &TessellatedBody, plane: Plane3) -> PlaneSplit {

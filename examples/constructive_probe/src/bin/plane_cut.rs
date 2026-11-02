@@ -106,6 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         CutCap {
             region: CAP_REGION,
             material: None,
+            tag: None,
         },
     )?;
     let negative = split.negative.expect("negative half");

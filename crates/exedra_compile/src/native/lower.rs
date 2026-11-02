@@ -595,12 +595,13 @@ fn lower(
                 profile: p,
                 end,
                 depth,
+                tag,
             } => {
                 let end = match end {
                     ExtrusionEnd::Start => End::Start,
                     ExtrusionEnd::End => End::End,
                 };
-                pockets.push((id, profile(*p)?, end, *depth));
+                pockets.push((id, profile(*p)?, end, *depth, *tag));
                 id = *base;
             }
             NodeKind::Extrude {
@@ -616,14 +617,18 @@ fn lower(
                     .map_err(|error| NativeLoweringError::Extrusion { node: id, error })?;
                 let mut floors = Vec::new();
                 let outermost = pockets.first().map(|pocket| pocket.0);
-                for (index, (node, region, end, depth)) in pockets.into_iter().rev().enumerate() {
+                for (index, (node, region, end, depth, tag)) in
+                    pockets.into_iter().rev().enumerate()
+                {
                     let refused = |error| NativeLoweringError::Extrusion { node, error };
-                    let pocket = Pocket::from_profile(&region, end, depth).map_err(|error| {
-                        refused(ExtrusionError::Pocket {
-                            pocket: index,
-                            error,
-                        })
-                    })?;
+                    let mut pocket =
+                        Pocket::from_profile(&region, end, depth).map_err(|error| {
+                            refused(ExtrusionError::Pocket {
+                                pocket: index,
+                                error,
+                            })
+                        })?;
+                    pocket.tag = tag;
                     solid = solid
                         .with_pocket(pocket, &policy.profile)
                         .map_err(refused)?;
@@ -721,7 +726,7 @@ fn lower(
                     &lowered.source.to_body(),
                     &halfspace,
                     &policy.clip,
-                    Vec::new(),
+                    cap.tag.into_iter().collect(),
                     (),
                 )
                 .map_err(refused)?;
@@ -1662,6 +1667,7 @@ mod tests {
                 profile: recess,
                 end: ExtrusionEnd::End,
                 depth: 4.0,
+                tag: None,
             })
             .unwrap();
         let slot = builder.add_profile(
@@ -1676,6 +1682,7 @@ mod tests {
                 profile: slot,
                 end: ExtrusionEnd::Start,
                 depth: 3.0,
+                tag: None,
             })
             .unwrap();
         let recipe = builder.finish(root).unwrap();
@@ -1719,6 +1726,7 @@ mod tests {
                     profile: recess,
                     end: ExtrusionEnd::End,
                     depth: 0.75,
+                    tag: None,
                 })
                 .with_source(recess_label),
             )
@@ -2133,6 +2141,7 @@ mod tests {
                 cap: exedra_constructive::section::CutCap {
                     region: 0,
                     material: None,
+                    tag: None,
                 },
             })
             .unwrap()
@@ -2405,6 +2414,7 @@ mod tests {
                     cap: exedra_constructive::section::CutCap {
                         region: 100,
                         material,
+                        tag: None,
                     },
                 })
                 .with_source(bevel),
@@ -2460,6 +2470,60 @@ mod tests {
     }
 
     #[test]
+    fn faces_made_without_a_profile_carry_their_nodes_tags() {
+        let tags = |recipe: Recipe, feature| {
+            let lowered = NativeSource::lower_recipe(&recipe, &lowering()).unwrap();
+            let body = lowered.source.to_body();
+            let (face, _) = lowered
+                .surfaces
+                .iter()
+                .find(|(_, origin)| origin.feature == feature)
+                .unwrap();
+            let all: Vec<_> = body.faces().iter().map(|face| face.role.clone()).collect();
+            (all[face.index()].clone(), all)
+        };
+        // A tagged pocket: its floor and its walls, of an untagged region,
+        // carry its tag.
+        let mut builder = RecipeBuilder::new();
+        let profile = builder.add_profile(builders::rect_centered(4.0, 2.0).unwrap());
+        let base = builder.add_node(extrude(profile)).unwrap();
+        let recess = builder.add_profile(builders::rect_centered(1.0, 1.0).unwrap());
+        let root = builder
+            .add_node(NodeKind::Pocket {
+                base,
+                profile: recess,
+                end: ExtrusionEnd::End,
+                depth: 0.5,
+                tag: Some(SegTag(21)),
+            })
+            .unwrap();
+        let (floor, all) = tags(builder.finish(root).unwrap(), Feature::PocketFloor);
+        assert_eq!(floor, [SegTag(21)]);
+        assert_eq!(all.iter().filter(|tags| **tags == [SegTag(21)]).count(), 5);
+        // A cut with a tagged cap.
+        let mut builder = RecipeBuilder::new();
+        let profile = builder.add_profile(builders::rect_centered(4.0, 2.0).unwrap());
+        let child = builder.add_node(extrude(profile)).unwrap();
+        let root = builder
+            .add_node(NodeKind::PlaneCut {
+                child,
+                plane: Plane3 {
+                    normal: [1.0, 0.0, 1.0],
+                    distance: 16.0,
+                },
+                side: PlaneSide::Negative,
+                cap: exedra_constructive::section::CutCap {
+                    region: 100,
+                    material: None,
+                    tag: Some(SegTag(22)),
+                },
+            })
+            .unwrap();
+        let (cap, _) = tags(builder.finish(root).unwrap(), Feature::PlaneCutCap);
+        assert_eq!(cap, [SegTag(22)]);
+    }
+
+    #[test]
     fn plane_cuts_refuse_what_they_cannot_make_exactly() {
         let lower = |builder: RecipeBuilder, root| {
             NativeSource::from_recipe(&builder.finish(root).unwrap(), &lowering()).err()
@@ -2498,6 +2562,7 @@ mod tests {
                 cap: exedra_constructive::section::CutCap {
                     region: 100,
                     material: None,
+                    tag: None,
                 },
             })
             .unwrap();

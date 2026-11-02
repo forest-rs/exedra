@@ -137,6 +137,7 @@ pub(super) fn foot(section: &RoofSection, width: f64, end: bool) -> Result<Recip
         cap: CutCap {
             region: 100,
             material: Some(material),
+            tag: None,
         },
     })?;
     let other = builder.add_node(NodeKind::Mirror {

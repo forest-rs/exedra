@@ -99,7 +99,8 @@ Held sources and snapshots can outlive cache eviction and remain usable.
 builds a constructive recipe's root natively, so its measures, selections and
 STEP export are exact: an extrusion of a profile with any pockets cut into it, a
 revolution, a constant-section sweep or a ruled loft, under rigid transforms,
-with segment tags carried to face tags. A solid on an `OnWorkplane` attachment
+with segment tags carried to face tags, and a pocket's or cut cap's own tag to
+the faces it makes. A solid on an `OnWorkplane` attachment
 is placed on its native support's cap or pocket floor, named as mesh evaluation
 names it, and resolves to the same frame, resolved in the face's own frame so
 that a solid authored on the face's origin and X keeps its support's axes; the

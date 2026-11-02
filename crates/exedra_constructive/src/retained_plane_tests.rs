@@ -46,6 +46,7 @@ fn recipe(side: PlaneSide, distance: f64, parent: Placement3) -> Recipe {
             cap: CutCap {
                 region: 100,
                 material: Some(cap),
+                tag: Some(crate::profile::SegTag(5)),
             },
         })
         .unwrap();
@@ -275,7 +276,8 @@ fn grouped_bodies_keep_defaults_distinct_and_refused_children_do_not_leak() {
             side: PlaneSide::Negative,
             cap: CutCap {
                 region: 100,
-                material: Some(SlotId(99))
+                material: Some(SlotId(99)),
+                tag: None,
             }
         }),
         Err(RecipeError::UnknownSlot { slot: 99 })
@@ -288,6 +290,7 @@ fn grouped_bodies_keep_defaults_distinct_and_refused_children_do_not_leak() {
             cap: CutCap {
                 region: 100,
                 material: None,
+                tag: None,
             },
         })
         .unwrap();
@@ -328,6 +331,7 @@ fn grouped_bodies_keep_defaults_distinct_and_refused_children_do_not_leak() {
             cap: CutCap {
                 region: 100,
                 material: None,
+                tag: None,
             },
         })
         .unwrap();
@@ -361,6 +365,7 @@ fn reflected_scaled_parents_place_completed_extrusion_and_cut() {
             cap: CutCap {
                 region: 100,
                 material: None,
+                tag: None,
             },
         })
         .unwrap();
@@ -433,6 +438,7 @@ fn bevelled(peg: bool) -> Recipe {
                 cap: CutCap {
                     region: 100,
                     material: None,
+                    tag: None,
                 },
             })
             .with_source(label),

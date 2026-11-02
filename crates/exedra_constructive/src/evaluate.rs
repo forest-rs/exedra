@@ -843,6 +843,7 @@ impl EvalCx<'_> {
                 profile,
                 end,
                 depth,
+                tag: _,
             } => {
                 let (base, profile, end, depth) = (*base, *profile, *end, *depth);
                 self.evaluate_pocket(node_id, base, profile, end, depth, world, emit, material)
