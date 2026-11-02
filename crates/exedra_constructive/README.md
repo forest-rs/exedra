@@ -280,7 +280,9 @@ may lie at distances from the center that differ only by their rounding.
 Endpoints, bulges, arc centers and tags carry over, cubic segments become polynomial
 Bezier segments with the same controls, and the shared arrangement checks
 apply. Policy-defined segments are refused, because a policy is local to its
-recipe.
+recipe. `Profile2::from_profile` brings a shared profile back, as its own
+operations leave it, such as its corner treatments: lines, arcs and tags carry
+over, polynomial Bezier segments become cubics, and rational ones are refused.
 
 `Placement3::try_from_orthonormal_axes` checks a finite right-handed frame using
 an explicit tolerance. It reports the offending axis or axis pair and measured

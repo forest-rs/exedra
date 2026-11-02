@@ -796,6 +796,81 @@ impl Profile2 {
         exedra_curves::profile::Profile::new(outer, holes, policy).map_err(ToProfileError::Profile)
     }
 
+    /// The constructive form of a shared profile, as built by its shared
+    /// operations, such as corner treatments.
+    ///
+    /// Lines, arcs of either form and tags carry over unchanged; polynomial
+    /// Bezier segments become cubics, a quadratic raised exactly. A rational
+    /// segment, or a polynomial one beyond cubic, has no constructive form.
+    ///
+    /// ```
+    /// use exedra_constructive::{builders::rect_centered, profile::Profile2};
+    /// use exedra_curves::profile::ProfilePolicy;
+    ///
+    /// let shared = rect_centered(4.0, 2.0)?.to_profile(&ProfilePolicy::new(1e-9))?;
+    /// assert_eq!(Profile2::from_profile(&shared)?, rect_centered(4.0, 2.0)?);
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FromProfileError::Curve`] for the first segment without a
+    /// constructive form, then any loop or profile validation error.
+    pub fn from_profile(
+        profile: &exedra_curves::profile::Profile,
+    ) -> Result<Self, FromProfileError> {
+        use exedra_curves::profile::Curve;
+        let convert = |shared: &exedra_curves::profile::Loop, hole: Option<usize>| {
+            let segments = shared.segments();
+            let segs = segments
+                .iter()
+                .enumerate()
+                .map(|(seg, segment)| {
+                    let to = Point::new(segment.to[0], segment.to[1]);
+                    let from = segments[(seg + segments.len() - 1) % segments.len()].to;
+                    let point = |p: [f64; 2]| Point::new(p[0], p[1]);
+                    let converted = match &segment.curve {
+                        Curve::Line => Seg2::line(to),
+                        Curve::Arc { bulge } => Seg2::arc(to, *bulge),
+                        Curve::ArcCenter { center, clockwise } => {
+                            Seg2::arc_centered(to, point(*center), *clockwise)
+                        }
+                        Curve::Bezier(bezier) => {
+                            let polynomial = bezier
+                                .weights()
+                                .is_none_or(|weights| weights.iter().all(|w| *w == weights[0]));
+                            match (polynomial, bezier.interior()) {
+                                (true, []) => Seg2::line(to),
+                                (true, [c]) => {
+                                    // Degree elevation: the exact cubic.
+                                    let (from, c) = (point(from), point(*c));
+                                    let c1 = from + (c - from) * (2.0 / 3.0);
+                                    let c2 = to + (c - to) * (2.0 / 3.0);
+                                    Seg2::cubic(to, c1, c2)
+                                }
+                                (true, [c1, c2]) => Seg2::cubic(to, point(*c1), point(*c2)),
+                                _ => return Err(FromProfileError::Curve { hole, seg }),
+                            }
+                        }
+                    };
+                    Ok(Seg2 {
+                        tag: segment.tag,
+                        ..converted
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Loop2::new(segs).map_err(FromProfileError::Profile)
+        };
+        let outer = convert(profile.outer(), None)?;
+        let holes = profile
+            .holes()
+            .iter()
+            .enumerate()
+            .map(|(hole, shared)| convert(shared, Some(hole)))
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::new(outer, holes).map_err(FromProfileError::Profile)
+    }
+
     /// The outer loop.
     #[must_use]
     pub fn outer(&self) -> &Loop2 {
@@ -865,6 +940,43 @@ impl core::error::Error for ToProfileError {
         match self {
             Self::PolicyDefined { .. } => None,
             Self::Loop(error) => Some(error),
+            Self::Profile(error) => Some(error),
+        }
+    }
+}
+
+/// Why a shared profile has no [`Profile2`] form.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum FromProfileError {
+    /// A rational Bezier segment, or a polynomial one beyond cubic.
+    Curve {
+        /// Hole index, or `None` for the outer loop.
+        hole: Option<usize>,
+        /// Offending segment.
+        seg: usize,
+    },
+    /// The converted loops failed constructive validation.
+    Profile(ProfileError),
+}
+
+impl core::fmt::Display for FromProfileError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Curve { hole, seg } => write!(
+                f,
+                "{}: segment {seg} is rational or beyond cubic",
+                Loc(*hole)
+            ),
+            Self::Profile(error) => error.fmt(f),
+        }
+    }
+}
+
+impl core::error::Error for FromProfileError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Curve { .. } => None,
             Self::Profile(error) => Some(error),
         }
     }
@@ -1875,5 +1987,53 @@ mod tests {
             disk((f64::NAN, 0.0), 1.0).err(),
             Some(ProfileError::NonFinite { seg: 0 })
         );
+    }
+
+    #[test]
+    fn shared_profiles_return_with_their_corners_treated() {
+        use exedra_curves::profile::{Bezier, CornerTreatment, Curve, ProfilePolicy, Segment};
+        let policy = ProfilePolicy::new(1e-9);
+        let plate = crate::builders::rect_centered(4.0, 2.0).unwrap();
+        let shared = plate.to_profile(&policy).unwrap();
+        let corners: Vec<_> = shared.corners().map(|corner| corner.segment).collect();
+        let rounded = shared
+            .with_corners(
+                corners,
+                CornerTreatment::fillet(0.5).tagged(SegTag(9)),
+                &policy,
+            )
+            .unwrap()
+            .profile;
+        let back = Profile2::from_profile(&rounded).unwrap();
+        // Four sides and four quarter turns, tagged.
+        let arcs = back
+            .outer()
+            .segs()
+            .iter()
+            .filter(|seg| matches!(seg.kind, SegKind::ArcCenter { .. } | SegKind::Arc { .. }))
+            .inspect(|seg| assert_eq!(seg.tag, Some(SegTag(9))))
+            .count();
+        assert_eq!(arcs, 4);
+        let area = 8.0 - (4.0 - core::f64::consts::PI) * 0.25;
+        assert!((crate::builders::profile_area(&back) - area).abs() < 1e-6);
+        // A weighted Bezier has no constructive form.
+        let lens = exedra_curves::profile::Profile::new(
+            exedra_curves::profile::Loop::new(alloc::vec![
+                Segment::line([2.0, 0.0]),
+                Segment::bezier(
+                    [0.0, 0.0],
+                    Bezier::new(alloc::vec![[1.0, 1.0]], Some(alloc::vec![1.0, 2.0, 1.0])),
+                ),
+            ])
+            .unwrap(),
+            alloc::vec![],
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(
+            Profile2::from_profile(&lens),
+            Err(FromProfileError::Curve { hole: None, seg: 1 })
+        );
+        assert!(matches!(lens.outer().segments()[1].curve, Curve::Bezier(_)));
     }
 }
