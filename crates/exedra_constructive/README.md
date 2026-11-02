@@ -324,6 +324,12 @@ extrusion's profile coordinates, removed from its start or end cap to a depth
 below its height. Pockets chain, each taking the previous as its base. Mesh
 evaluation subtracts the region's extrusion, reaching past the cap so the cut
 never shares its plane; `exedra_compile` builds the same pockets natively.
+`NodeKind::AxialFinish` fillets or chamfers a closed extrusion's full-length
+edges where two profile segments with its tag meet, as the shared profile
+corner treatment would treat those corners, so pockets cut into the finished
+extrusion see its treated outline. Mesh evaluation extrudes the treated
+profile, validated under `EvalPolicy::profile`; an optional transition tag
+names the faces the treatment makes.
 `NodeKind::Bore` drills a coaxial hole into a closed body from an entry on its
 surface, in steps each narrower and deeper than the last, the last perhaps
 through, leaving shoulders between steps and a floor where it stops; the drill

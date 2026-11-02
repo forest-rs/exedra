@@ -949,6 +949,14 @@
       "caps": "both"
     },
     {
+      "op": "axial_finish",
+      "base": 0,
+      "tag": 1,
+      "finish": "fillet",
+      "size": 0.125,
+      "transition": 11
+    },
+    {
       "op": "group",
       "children": [
         7,
@@ -961,9 +969,10 @@
         13,
         14,
         16,
-        17
+        17,
+        18
       ]
     }
   ],
-  "root": 18
+  "root": 19
 }

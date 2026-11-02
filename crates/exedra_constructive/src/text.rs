@@ -537,6 +537,25 @@ fn dump_kind(line: &mut String, kind: &NodeKind) {
                 opt_tag(*tag),
             );
         }
+        NodeKind::AxialFinish {
+            base,
+            tag,
+            finish,
+            transition,
+        } => {
+            let kind = match finish {
+                crate::ir::CornerFinish::Fillet { .. } => "fillet",
+                crate::ir::CornerFinish::Chamfer { .. } => "chamfer",
+            };
+            let _ = write!(
+                line,
+                "axial_finish base {} tag {} {kind} {} transition {}",
+                base.0,
+                tag.0,
+                hex(finish.size()),
+                opt_tag(*transition),
+            );
+        }
         NodeKind::Bore {
             base,
             entry,
@@ -1923,6 +1942,29 @@ fn parse_node(builder: &mut RecipeBuilder, body: &str, line: usize) -> Result<()
                 tag,
             }
         }
+        "axial_finish" => {
+            expect(&mut tokens, "base", line)?;
+            let base = NodeId(next_u32(&mut tokens, line)?);
+            expect(&mut tokens, "tag", line)?;
+            let tag = SegTag(next_u32(&mut tokens, line)?);
+            let kind = tokens.next().ok_or(TextError::Malformed { line })?;
+            let size = next_f64(&mut tokens, line)?;
+            let finish = match kind {
+                "fillet" => crate::ir::CornerFinish::Fillet { radius: size },
+                "chamfer" => crate::ir::CornerFinish::Chamfer { distance: size },
+                _ => return Err(TextError::Malformed { line }),
+            };
+            expect(&mut tokens, "transition", line)?;
+            let transition =
+                parse_opt_index(tokens.next().ok_or(TextError::Malformed { line })?, line)?
+                    .map(SegTag);
+            NodeKind::AxialFinish {
+                base,
+                tag,
+                finish,
+                transition,
+            }
+        }
         "bore" => {
             expect(&mut tokens, "base", line)?;
             let base = NodeId(next_u32(&mut tokens, line)?);
@@ -2756,11 +2798,19 @@ pub(crate) mod tests_support {
                 caps: CapMode::Both,
             })
             .expect("valid");
+        let finished = b
+            .add_node(NodeKind::AxialFinish {
+                base: extrude,
+                tag: SegTag(1),
+                finish: crate::ir::CornerFinish::Fillet { radius: 0.125 },
+                transition: Some(SegTag(11)),
+            })
+            .expect("valid");
         let group = b
             .add_node(NodeKind::Group {
                 children: vec![
                     transform, mirror, instance, stretch, face, imported, grid, implicit, pocket,
-                    passages, domed,
+                    passages, domed, finished,
                 ],
             })
             .expect("valid");

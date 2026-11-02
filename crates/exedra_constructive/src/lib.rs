@@ -91,6 +91,9 @@ extern crate std;
 
 pub use kurbo;
 
+pub mod axial_finish;
+#[cfg(test)]
+mod axial_finish_tests;
 pub mod builders;
 pub mod cache;
 #[cfg(test)]

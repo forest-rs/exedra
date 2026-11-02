@@ -113,6 +113,32 @@ pub struct Passage {
     pub radius: f64,
 }
 
+/// How a [`NodeKind::AxialFinish`] treats each corner it finishes.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum CornerFinish {
+    /// A tangent arc of this positive radius.
+    Fillet {
+        /// Radius.
+        radius: f64,
+    },
+    /// A straight cut this positive distance back along each side.
+    Chamfer {
+        /// Setback along each side.
+        distance: f64,
+    },
+}
+
+impl CornerFinish {
+    /// The radius or setback.
+    #[must_use]
+    pub const fn size(self) -> f64 {
+        match self {
+            Self::Fillet { radius } => radius,
+            Self::Chamfer { distance } => distance,
+        }
+    }
+}
+
 /// The most parts a [`NodeKind::Bore`] has.
 pub const MAX_BORE_STEPS: usize = 256;
 
@@ -351,6 +377,26 @@ pub enum NodeKind {
         /// Provenance tag of the pocket's floor and walls, in place of its
         /// profile's segment tags: native heads tag those faces with it.
         tag: Option<crate::profile::SegTag>,
+    },
+    /// Fillets or chamfers a closed extrusion's full-length edges where
+    /// two profile segments tagged `tag` meet.
+    ///
+    /// `base` is a closed [`Self::Extrude`] or another axial finish of one,
+    /// and pockets may be cut into the finished extrusion. The edges are
+    /// treated as the profile's corners would be, by the shared profile
+    /// corner treatment, so only corners between straight segments can be.
+    /// Mesh evaluation extrudes the treated profile; the native head
+    /// finishes the extrusion exactly.
+    AxialFinish {
+        /// The finished extrusion.
+        base: NodeId,
+        /// The tag both segments meeting at a finished corner carry.
+        tag: crate::profile::SegTag,
+        /// The treatment.
+        finish: CornerFinish,
+        /// Provenance tag of the faces the treatment makes; without one,
+        /// they take `tag`.
+        transition: Option<crate::profile::SegTag>,
     },
     /// A coaxial hole drilled into a closed body, in this node's coordinates
     /// after its base's transforms.
@@ -1567,6 +1613,24 @@ impl RecipeBuilder {
                 }
                 Ok(())
             }
+            NodeKind::AxialFinish {
+                base,
+                tag: _,
+                finish,
+                transition: _,
+            } => {
+                self.check_node(*base)?;
+                if finished_extrusion(&self.nodes, *base).is_none() {
+                    return Err(RecipeError::InvalidParameter {
+                        what: "axial finish base",
+                    });
+                }
+                let size = finish.size();
+                if !(size.is_finite() && size > 0.0) {
+                    return Err(RecipeError::InvalidParameter { what: "size" });
+                }
+                Ok(())
+            }
             NodeKind::Bore {
                 base,
                 entry,
@@ -2024,13 +2088,15 @@ impl RecipeBuilder {
     }
 }
 
-/// Checks that every policy-defined segment references a registered policy.
-/// The closed extrusion a pocket chain from `base` cuts, as its node and
-/// height, or `None` where the chain ends anywhere else.
+/// The closed extrusion a pocket chain from `base` cuts, through any axial
+/// finishes of it, as its node and height, or `None` where the chain ends
+/// anywhere else.
 pub(crate) fn pocketed_extrusion(nodes: &[Node], mut base: NodeId) -> Option<(NodeId, f64)> {
     loop {
         match &nodes.get(base.0 as usize)?.kind {
-            NodeKind::Pocket { base: next, .. } => base = *next,
+            NodeKind::Pocket { base: next, .. } | NodeKind::AxialFinish { base: next, .. } => {
+                base = *next;
+            }
             NodeKind::Extrude {
                 height,
                 caps: CapMode::Both,
@@ -2041,6 +2107,22 @@ pub(crate) fn pocketed_extrusion(nodes: &[Node], mut base: NodeId) -> Option<(No
     }
 }
 
+/// The closed extrusion an axial finish chain from `base` finishes, or
+/// `None` where the chain ends anywhere else.
+pub(crate) fn finished_extrusion(nodes: &[Node], mut base: NodeId) -> Option<NodeId> {
+    loop {
+        match &nodes.get(base.0 as usize)?.kind {
+            NodeKind::AxialFinish { base: next, .. } => base = *next,
+            NodeKind::Extrude {
+                caps: CapMode::Both,
+                ..
+            } => return Some(base),
+            _ => return None,
+        }
+    }
+}
+
+/// Checks that every policy-defined segment references a registered policy.
 fn check_profile_policies(profile: &Profile2, policies: usize) -> Result<(), RecipeError> {
     for loop_ in core::iter::once(profile.outer()).chain(profile.holes().iter()) {
         for seg in loop_.segs() {
@@ -2268,6 +2350,7 @@ fn ambiguous_sources(nodes: &[Node], sources: &[String], root: NodeId) -> Vec<St
             | NodeKind::StretchVertices { child, .. } => visit(*child),
             NodeKind::Instance { of, .. } => visit(*of),
             NodeKind::Pocket { base, .. }
+            | NodeKind::AxialFinish { base, .. }
             | NodeKind::Bore { base, .. }
             | NodeKind::Passages { base, .. } => visit(*base),
             NodeKind::Group { children }
@@ -2871,6 +2954,22 @@ fn node_canon_bytes(
             });
             put_f64(out, *depth);
             put_tag(out, *tag);
+        }
+        NodeKind::AxialFinish {
+            base,
+            tag,
+            finish,
+            transition,
+        } => {
+            out.push(24);
+            child(out, *base);
+            put_u32(out, tag.0);
+            out.push(match finish {
+                CornerFinish::Fillet { .. } => 0,
+                CornerFinish::Chamfer { .. } => 1,
+            });
+            put_f64(out, finish.size());
+            put_tag(out, *transition);
         }
         NodeKind::Bore {
             base,

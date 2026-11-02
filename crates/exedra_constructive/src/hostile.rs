@@ -132,7 +132,7 @@ fn hostile_placement(rng: &mut Rng) -> Placement3 {
 fn hostile_kind(rng: &mut Rng, profiles: usize, nodes: usize) -> NodeKind {
     let profile = ProfileId(rng.hostile_u32() % (small_u32(profiles.max(1)) + 3));
     let node = NodeId(rng.hostile_u32() % (small_u32(nodes.max(1)) + 3));
-    match rng.range(16) {
+    match rng.range(17) {
         0 => NodeKind::Extrude {
             profile,
             placement: hostile_placement(rng),
@@ -229,6 +229,20 @@ fn hostile_kind(rng: &mut Rng, profiles: usize, nodes: usize) -> NodeKind {
                 })
                 .collect(),
             tag: hostile_tag(rng),
+        },
+        15 => NodeKind::AxialFinish {
+            base: node,
+            tag: crate::profile::SegTag(rng.hostile_u32()),
+            finish: if rng.range(2) == 0 {
+                crate::ir::CornerFinish::Fillet {
+                    radius: rng.hostile_f64(),
+                }
+            } else {
+                crate::ir::CornerFinish::Chamfer {
+                    distance: rng.hostile_f64(),
+                }
+            },
+            transition: hostile_tag(rng),
         },
         14 => NodeKind::Passages {
             base: node,

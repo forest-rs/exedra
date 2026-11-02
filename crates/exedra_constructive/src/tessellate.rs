@@ -64,6 +64,8 @@ pub struct EvalPolicy {
     pub section: crate::section::SectionPolicy,
     /// Local-coordinate workplane validation and budgets for retained attachments.
     pub workplane: crate::workplane::WorkplanePolicy,
+    /// Validation of the shared profiles that axial finishes treat.
+    pub profile: exedra_curves::profile::ProfilePolicy,
     /// Threshold on `|sin(turn angle)|` above which a profile corner
     /// authors a sharp lateral edge. Tangent-continuous junctions (arcs
     /// meeting lines smoothly) fall below any sensible threshold and stay
@@ -121,6 +123,7 @@ impl Default for EvalPolicy {
             loft: crate::loft::LoftSamplingPolicy::default(),
             section: crate::section::SectionPolicy::default(),
             workplane: crate::workplane::WorkplanePolicy::default(),
+            profile: exedra_curves::profile::ProfilePolicy::new(1e-9),
             sharp_sin_threshold: 0.1,
             planar_face_refinement: None,
             implicit: crate::implicit::ImplicitPolicy::default(),
@@ -360,6 +363,8 @@ pub enum TessellateError {
     },
     /// A retained plane cut failed its checked mesh operation.
     PlaneCut(crate::section::SectionError),
+    /// An axial finish could not treat its extrusion's profile.
+    AxialFinish(crate::axial_finish::AxialFinishError),
     /// The cut's child was only partially evaluated; no partial cut is emitted.
     IncompletePlaneCut,
     /// A retained extrusion could not reach its target plane.
@@ -522,6 +527,7 @@ impl core::fmt::Display for TessellateError {
                 "workplane attachment requires one support body, found {actual}"
             ),
             Self::PlaneCut(e) => write!(f, "plane cut failed: {e}"),
+            Self::AxialFinish(e) => write!(f, "axial finish failed: {e}"),
             Self::IncompletePlaneCut => {
                 write!(f, "plane cut requires a completely evaluated child")
             }

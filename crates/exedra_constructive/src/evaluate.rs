@@ -849,6 +849,56 @@ impl EvalCx<'_> {
                 let (base, profile, end, depth) = (*base, *profile, *end, *depth);
                 self.evaluate_pocket(node_id, base, profile, end, depth, world, emit, material)
             }
+            NodeKind::AxialFinish { .. } => {
+                let extrusion = crate::ir::finished_extrusion(self.recipe.nodes(), node_id)
+                    .expect("validated axial finish base");
+                // The finished surfaces remain the extrusion's; an
+                // unlabelled extrusion's take the finish's label.
+                let label = self.recipe.source_of(extrusion);
+                let extrusion = self
+                    .recipe
+                    .node(extrusion)
+                    .expect("validated axial finish base");
+                let NodeKind::Extrude {
+                    profile,
+                    placement,
+                    height,
+                    ..
+                } = extrusion.kind
+                else {
+                    unreachable!("an axial finish chain ends at an extrusion");
+                };
+                let (combined, chart) = (*world * placement, extrusion.surface_chart);
+                let body = self.body_cached(node_id, world, |cx| {
+                    let profile = cx
+                        .finished_profile(node_id, profile)
+                        .map_err(|error| EvalError::new(node_id, error))?;
+                    let mut body = match chart {
+                        Some(chart) => tessellate_extrude_with_chart(
+                            &profile,
+                            &combined,
+                            height,
+                            CapMode::Both,
+                            chart,
+                            cx.policy,
+                        ),
+                        None => tessellate_extrude(
+                            &profile,
+                            &combined,
+                            height,
+                            CapMode::Both,
+                            cx.policy,
+                        ),
+                    }
+                    .map_err(|error| EvalError::new(node_id, error))?;
+                    if let Some(label) = label {
+                        body.source_map.bind_source(label);
+                    }
+                    Ok(body)
+                })?;
+                let fidelity = self.body_fidelity(node_id, &[profile]);
+                Ok(self.finish_body(node_id, body, emit, fidelity, material))
+            }
             NodeKind::Bore {
                 base,
                 entry,
@@ -2138,6 +2188,43 @@ impl EvalCx<'_> {
             scratch,
             diagnostics,
         )
+    }
+
+    /// The profile of the extrusion an axial finish chain from `node`
+    /// ends at, `profile`, with each finish applied, innermost first.
+    fn finished_profile(
+        &self,
+        node: NodeId,
+        profile: ProfileId,
+    ) -> Result<crate::profile::Profile2, TessellateError> {
+        let mut finishes = Vec::new();
+        let mut at = node;
+        while let NodeKind::AxialFinish {
+            base,
+            tag,
+            finish,
+            transition,
+        } = self.recipe.node(at).expect("validated node").kind
+        {
+            finishes.push((tag, finish, transition));
+            at = base;
+        }
+        let mut profile = self
+            .recipe
+            .profile(profile)
+            .expect("validated profile id")
+            .clone();
+        for (tag, finish, transition) in finishes.into_iter().rev() {
+            profile = crate::axial_finish::treated(
+                &profile,
+                tag,
+                finish,
+                transition,
+                &self.policy.profile,
+            )
+            .map_err(TessellateError::AxialFinish)?;
+        }
+        Ok(profile)
     }
 
     /// Subtracts from `base` the cylinders `cylinders` lays out, given how

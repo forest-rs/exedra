@@ -544,6 +544,7 @@ fn kind_name(kind: &NodeKind) -> &'static str {
         NodeKind::Extrude { .. } => "extrude",
         NodeKind::Revolve { .. } => "revolve",
         NodeKind::Pocket { .. } => "pocket",
+        NodeKind::AxialFinish { .. } => "axial_finish",
         NodeKind::Bore { .. } => "bore",
         NodeKind::Passages { .. } => "passages",
         NodeKind::Loft { .. } => "loft",

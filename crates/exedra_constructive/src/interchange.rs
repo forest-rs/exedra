@@ -992,6 +992,21 @@ pub enum NodeKindDto {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tag: Option<u32>,
     },
+    /// Fillets or chamfers a closed extrusion's full-length edges where two
+    /// profile segments tagged `tag` meet.
+    AxialFinish {
+        /// The finished extrusion or axial finish node.
+        base: u32,
+        /// The tag both segments meeting at a finished corner carry.
+        tag: u32,
+        /// "fillet" or "chamfer".
+        finish: String,
+        /// Fillet radius or chamfer setback.
+        size: f64,
+        /// Optional provenance tag of the faces the treatment makes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transition: Option<u32>,
+    },
     /// A coaxial, possibly stepped, hole drilled into a closed body.
     Bore {
         /// The drilled node.
@@ -1715,6 +1730,22 @@ fn kind_dto(kind: &NodeKind) -> NodeKindDto {
             depth: *depth,
             tag: tag.map(|SegTag(tag)| tag),
         },
+        NodeKind::AxialFinish {
+            base,
+            tag,
+            finish,
+            transition,
+        } => NodeKindDto::AxialFinish {
+            base: base.0,
+            tag: tag.0,
+            finish: match finish {
+                crate::ir::CornerFinish::Fillet { .. } => "fillet",
+                crate::ir::CornerFinish::Chamfer { .. } => "chamfer",
+            }
+            .into(),
+            size: finish.size(),
+            transition: transition.map(|SegTag(tag)| tag),
+        },
         NodeKind::Bore {
             base,
             entry,
@@ -2345,6 +2376,22 @@ fn kind_value(dto: &NodeKindDto) -> Result<NodeKind, InterchangeError> {
             },
             depth: *depth,
             tag: tag.map(SegTag),
+        },
+        NodeKindDto::AxialFinish {
+            base,
+            tag,
+            finish,
+            size,
+            transition,
+        } => NodeKind::AxialFinish {
+            base: NodeId(*base),
+            tag: SegTag(*tag),
+            finish: match finish.as_str() {
+                "fillet" => crate::ir::CornerFinish::Fillet { radius: *size },
+                "chamfer" => crate::ir::CornerFinish::Chamfer { distance: *size },
+                _ => return Err(InterchangeError::UnknownValue { field: "finish" }),
+            },
+            transition: transition.map(SegTag),
         },
         NodeKindDto::Bore {
             base,
