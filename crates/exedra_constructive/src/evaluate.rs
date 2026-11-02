@@ -1264,9 +1264,14 @@ impl EvalCx<'_> {
             let body = if let Some(body) = &cached {
                 Some(Rc::clone(body))
             } else {
-                let split =
-                    crate::section::split_body(&placed.body, plane, &self.policy.section, cap)
-                        .map_err(|error| EvalError::new(node, TessellateError::PlaneCut(error)))?;
+                let split = crate::section::split_labelled(
+                    &placed.body,
+                    plane,
+                    &self.policy.section,
+                    cap,
+                    self.recipe.source_of(node),
+                )
+                .map_err(|error| EvalError::new(node, TessellateError::PlaneCut(error)))?;
                 self.report.counters.tessellations += 1;
                 match side {
                     crate::ir::PlaneSide::Negative => split.negative,

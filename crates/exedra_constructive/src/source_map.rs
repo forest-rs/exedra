@@ -93,6 +93,17 @@ pub(crate) struct SurfaceAncestry {
     chart_sampling: Option<Arc<ChartSampling>>,
 }
 
+impl SurfaceAncestry {
+    /// A surface whose origin is known but whose sampling is not.
+    pub(crate) fn new(origin: SurfaceOrigin) -> Self {
+        Self {
+            origin,
+            sweep_sampling: None,
+            chart_sampling: None,
+        }
+    }
+}
+
 /// Per-element provenance for one tessellated body.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SourceMap {
@@ -141,14 +152,10 @@ impl SourceMap {
                 .iter()
                 .map(|&feature| match feature {
                     Feature::BooleanFace { .. } | Feature::BooleanSeam => None,
-                    _ => Some(SurfaceAncestry {
-                        origin: SurfaceOrigin {
-                            feature,
-                            source: None,
-                        },
-                        sweep_sampling: None,
-                        chart_sampling: None,
-                    }),
+                    _ => Some(SurfaceAncestry::new(SurfaceOrigin {
+                        feature,
+                        source: None,
+                    })),
                 })
                 .collect(),
             ambiguous_sources: Vec::new(),

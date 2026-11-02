@@ -401,3 +401,92 @@ fn reflected_scaled_parents_place_completed_extrusion_and_cut() {
     }
     assert!(volume > 0.0, "reflections must retain outward winding");
 }
+
+/// A labelled block, its end cap sliced by a slanted cut that is labelled
+/// too, and with `peg`, a peg on what remains of that end cap.
+fn bevelled(peg: bool) -> Recipe {
+    use crate::workplane::{SurfaceSelector, WorkplaneAttachment};
+    let mut b = RecipeBuilder::new();
+    let profile = b.add_profile(builders::rect_from_corner(4.0, 2.0).unwrap());
+    let block = b.source_ref("block");
+    let child = b
+        .add_node(
+            Node::new(NodeKind::Extrude {
+                profile,
+                placement: Placement3::IDENTITY,
+                height: 2.0,
+                caps: CapMode::Both,
+            })
+            .with_source(block),
+        )
+        .unwrap();
+    let label = b.source_ref("bevel");
+    let support = b
+        .add_node(
+            Node::new(NodeKind::PlaneCut {
+                child,
+                plane: Plane3 {
+                    normal: [1.0, 0.0, 1.0],
+                    distance: 5.0,
+                },
+                side: PlaneSide::Negative,
+                cap: CutCap {
+                    region: 100,
+                    material: None,
+                },
+            })
+            .with_source(label),
+        )
+        .unwrap();
+    if !peg {
+        return b.finish(support).unwrap();
+    }
+    let peg = b.add_profile(builders::rect_centered(0.2, 0.2).unwrap());
+    let peg = b
+        .add_node(NodeKind::Extrude {
+            profile: peg,
+            placement: Placement3::IDENTITY,
+            height: 0.5,
+            caps: CapMode::Both,
+        })
+        .unwrap();
+    let root = b
+        .add_node(NodeKind::OnWorkplane {
+            support,
+            child: peg,
+            attachment: WorkplaneAttachment {
+                surface: SurfaceSelector::SourceEndCap("block".into()),
+                anchor: [1.0, 1.0, 0.0],
+                projection: [0.0, 0.0, 1.0],
+                x_direction: [1.0, 0.0, 0.0],
+            },
+        })
+        .unwrap();
+    b.finish(root).unwrap()
+}
+
+#[test]
+fn plane_cuts_keep_surface_origins_and_label_their_caps() {
+    let evaluation = evaluate(&bevelled(false), &EvalPolicy::default()).unwrap();
+    let body = &evaluation.bodies[0].body;
+    let mut caps = 0;
+    let mut ends = 0;
+    for face in body.mesh.faces() {
+        let origin = body.source_map.surface_origin(face).unwrap();
+        match origin.feature {
+            Feature::PlaneCutCap => {
+                caps += 1;
+                assert_eq!(origin.source.as_deref(), Some("bevel"));
+            }
+            Feature::CapEnd => {
+                ends += 1;
+                assert_eq!(origin.source.as_deref(), Some("block"));
+            }
+            _ => assert_eq!(origin.source.as_deref(), Some("block")),
+        }
+    }
+    assert!(caps > 0 && ends > 0);
+    // What remains of the block's end cap is still the block's.
+    let evaluation = evaluate(&bevelled(true), &EvalPolicy::default()).unwrap();
+    assert_eq!(z_bounds(&evaluation), [2.0, 2.5]);
+}
