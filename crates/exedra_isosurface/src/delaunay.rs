@@ -36,8 +36,13 @@
 //!    split and the pass starts again.
 //!
 //! Every decision about the tetrahedralization is exact, so identical
-//! inputs give identical meshes.
+//! inputs give identical meshes. Orthocenters are not: each is rounded to
+//! binary64, computed in extended precision where a tetrahedron is so
+//! nearly flat that binary64 would place it anywhere along an axis. The
+//! field's sign is taken at the rounded point, which can differ from the
+//! sign at the true one where the surface passes within rounding of it.
 
+mod center;
 mod crease;
 mod refine;
 mod sample;

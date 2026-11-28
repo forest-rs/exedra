@@ -20,8 +20,9 @@ use hashbrown::{HashMap, HashSet};
 use exedra_math::{cross, dot, sub};
 use exedra_tetrahedralize::{TetId, Tetrahedralization, VertexId};
 
+use super::center::orthocenter;
 use super::crease::{BallId, Creases, Protection};
-use super::sample::{Sampler, circumcenter, distance, orthocenter, unit};
+use super::sample::{Sampler, circumcenter, distance, unit};
 use super::{Refinements, Settings};
 
 /// Which side of the surface a vertex lies on, or on it.
