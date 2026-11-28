@@ -40,4 +40,14 @@ impl<T: Copy> SlotTable<T> {
         }
         self.values[slot] = Some(value);
     }
+
+    /// Returns the value at `slot`, inserting `make()` first when absent.
+    pub(super) fn get_or_insert_with(&mut self, slot: u32, make: impl FnOnce() -> T) -> T {
+        if let Some(value) = self.get(slot) {
+            return value;
+        }
+        let value = make();
+        self.insert(slot, value);
+        value
+    }
 }

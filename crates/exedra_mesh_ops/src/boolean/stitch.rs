@@ -67,13 +67,14 @@ use hashbrown::HashMap;
 use super::classify::{PatchClassification, PatchSide, classify_patches};
 use super::coplanar::{CoplanarContact, collect_coplanar_contacts};
 use super::diag::{BooleanDiagnostic, BooleanDiagnostics, BooleanFailureKind};
-use super::edge_index::HalfEdgeIndex;
 use super::graph::{IntersectionGraph, MeshAnchor, build_intersection_graph};
 use super::narrow::narrow_phase;
+use super::slot_table::SlotTable;
 use super::split::{MeshSide, MeshSplitOutcome, split_mesh_along_graph};
 use super::{BooleanBvh, BooleanScratch};
 use exedra_mesh::{
-    BuildError, FaceBuildAttrs, FaceId, FaceTriangulation, Mesh, MeshBuilder, VertexId, attr,
+    BuildError, FaceBuildAttrs, FaceId, FaceTriangulation, HalfEdgeId, Mesh, MeshBuilder, VertexId,
+    attr,
     op::{set_edge_seam, set_edge_sharpness},
 };
 
@@ -559,8 +560,9 @@ fn stitch(
     // graph component can contain distinct f64 constructions that narrow to
     // one stored f32 point; those representational aliases share one builder
     // identity. Equal positions in unrelated graph components remain distinct.
-    let mut map_a: HashMap<VertexId, u32> = HashMap::new();
-    let mut map_b: HashMap<VertexId, u32> = HashMap::new();
+    // Keyed by split-mesh vertex slot: both split meshes stay unedited here.
+    let mut map_a: SlotTable<u32> = SlotTable::default();
+    let mut map_b: SlotTable<u32> = SlotTable::default();
     let mut seam_builder_indices: Vec<Option<u32>> = alloc::vec![None; graph.vertices.len()];
     let representatives = canonical_seam_representatives(graph);
     let mut representative_builder_indices: Vec<Option<u32>> =
@@ -638,7 +640,7 @@ fn stitch(
                 expected_position,
                 "collapsed seam component stores one narrowed position"
             );
-            map_a.insert(vertex, builder_index);
+            map_a.insert(vertex.index(), builder_index);
         }
         if let Some(vertex) = outcome_b.graph_vertices[index] {
             debug_assert_eq!(
@@ -646,7 +648,7 @@ fn stitch(
                 expected_position,
                 "collapsed seam component stores one narrowed position"
             );
-            map_b.insert(vertex, builder_index);
+            map_b.insert(vertex.index(), builder_index);
         }
         *slot = Some(builder_index);
     }
@@ -656,6 +658,7 @@ fn stitch(
     // Captured boundary attributes re-apply after the build.
     let mut sources: Vec<(MeshSide, FaceId)> = Vec::new();
     let mut captured_attrs: Vec<(u32, u32, Option<f32>, Option<bool>)> = Vec::new();
+    let mut loop_indices: Vec<u32> = Vec::new();
     for patch in &classification.patches {
         let Some(flip) = selection(op, patch.mesh, patch.side) else {
             continue;
@@ -666,12 +669,12 @@ fn stitch(
         };
         for &face in &patch.faces {
             let captured_attrs_start = captured_attrs.len();
-            let mut loop_indices: Vec<u32> = Vec::new();
+            loop_indices.clear();
             for half_edge in mesh.face_loop(face) {
                 let Some(vertex) = mesh.to_vertex(half_edge) else {
                     continue;
                 };
-                let index = *map.entry(vertex).or_insert_with(|| {
+                let index = map.get_or_insert_with(vertex.index(), || {
                     let position = mesh
                         .vertex_position(vertex)
                         .copied()
@@ -700,8 +703,15 @@ fn stitch(
             // once. Split that walk at repeated survivors: each emitted loop
             // remains a simple face, while two-edge and point loops have no
             // representable area and disappear. No new diagonal is invented;
-            // the cycles partition the source boundary edges.
-            let mut face_loops = simple_cycles(loop_indices);
+            // the cycles partition the source boundary edges. A walk that is
+            // already simple is emitted from the reused buffer.
+            let mut pinched_loops;
+            let face_loops: &mut [Vec<u32>] = if normalize_walk(&mut loop_indices) {
+                core::slice::from_mut(&mut loop_indices)
+            } else {
+                pinched_loops = simple_cycles(loop_indices.clone());
+                &mut pinched_loops
+            };
             if face_loops.is_empty() {
                 // The source face narrowed entirely onto a seam point or
                 // segment. Its captured attributes have no surviving edge.
@@ -712,7 +722,7 @@ fn stitch(
                 .attrs()
                 .dense(attr::FACE_REGION)
                 .and_then(|layer| layer.get(face.as_id()).copied());
-            for loop_indices in &mut face_loops {
+            for loop_indices in face_loops {
                 if flip {
                     loop_indices.reverse();
                 }
@@ -769,10 +779,23 @@ fn stitch(
 
     // --- Weld-seam crease policy plus captured attribute re-application.
     let vertex_of = |index: u32| result.vertex_ids.get(index as usize).copied();
-    // Edge topology stays stable while reapplying attributes. Build one edge
-    // identity index instead of walking every output face for every seam and
-    // captured source attribute.
-    let half_edge_index = HalfEdgeIndex::build(&mesh);
+    // Edge topology stays stable while reapplying attributes. Only seam and
+    // captured-attribute endpoints are ever looked up, so index just the face
+    // edges between such vertices, read from the build's own per-face
+    // half-edge lists, rather than building a whole-mesh adjacency index.
+    // Edge attributes live on the undirected edge, so either direction of a
+    // pair names the same edge.
+    let mut endpoints: SlotTable<()> = SlotTable::default();
+    let seam_ends = seam_builder_indices.iter().flatten().copied();
+    let captured_ends = captured_attrs
+        .iter()
+        .flat_map(|&(from, to, _, _)| [from, to]);
+    for vertex in seam_ends.chain(captured_ends).filter_map(vertex_of) {
+        endpoints.insert(vertex.index(), ());
+    }
+    let edges = face_edges_between(&mesh, &result.face_edge_ids, &endpoints);
+    let find_edge =
+        |u: VertexId, v: VertexId| edges.get(&(u, v)).or_else(|| edges.get(&(v, u))).copied();
     // Preallocated seam points can belong exclusively to discarded patches.
     // They are not part of the result and must not inflate its bounds.
     let isolated: Vec<_> = mesh
@@ -780,7 +803,15 @@ fn stitch(
         .filter(|&v| mesh.vertex_out(v).is_none())
         .collect();
     {
-        let mut session = mesh.edit();
+        // Edge tags live in sparse layers sorted by canonical half-edge. The
+        // layers start empty here, so writing in ascending edge order appends
+        // instead of shifting the layer once per seam edge. A stable sort
+        // keeps every edge's writes in their original order.
+        let mut tags: Vec<(u32, HalfEdgeId, EdgeTag)> = Vec::new();
+        let mut tag = |half_edge: HalfEdgeId, value: EdgeTag| {
+            let edge = mesh.canonical_edge(half_edge).unwrap_or(half_edge);
+            tags.push((edge.index(), half_edge, value));
+        };
         for polyline in &graph.polylines {
             let count = polyline.vertices.len();
             let edges = if polyline.closed {
@@ -797,9 +828,9 @@ fn stitch(
                 let Some((u, v)) = pair else {
                     continue;
                 };
-                if let Some(half_edge) = half_edge_index.find(u, v) {
-                    let _ = set_edge_sharpness(&mut session, half_edge, 1.0);
-                    let _ = set_edge_seam(&mut session, half_edge, true);
+                if let Some(half_edge) = find_edge(u, v) {
+                    tag(half_edge, EdgeTag::Sharpness(1.0));
+                    tag(half_edge, EdgeTag::Seam(true));
                     stats.seam_edges += 1;
                 }
             }
@@ -809,11 +840,23 @@ fn stitch(
             let Some((u, v)) = pair else {
                 continue;
             };
-            if let Some(half_edge) = half_edge_index.find(u, v) {
+            if let Some(half_edge) = find_edge(u, v) {
                 if let Some(sharpness) = sharpness {
-                    let _ = set_edge_sharpness(&mut session, half_edge, sharpness);
+                    tag(half_edge, EdgeTag::Sharpness(sharpness));
                 }
                 if let Some(seam) = seam {
+                    tag(half_edge, EdgeTag::Seam(seam));
+                }
+            }
+        }
+        tags.sort_by_key(|&(edge, _, _)| edge);
+        let mut session = mesh.edit();
+        for (_, half_edge, value) in tags {
+            match value {
+                EdgeTag::Sharpness(sharpness) => {
+                    let _ = set_edge_sharpness(&mut session, half_edge, sharpness);
+                }
+                EdgeTag::Seam(seam) => {
                     let _ = set_edge_seam(&mut session, half_edge, seam);
                 }
             }
@@ -835,7 +878,7 @@ fn stitch(
         (MeshSide::B, source_mesh_b, &map_b),
     ] {
         for vertex in source.vertices() {
-            let Some(output) = map.get(&vertex).and_then(|&index| vertex_of(index)) else {
+            let Some(output) = map.get(vertex.index()).and_then(vertex_of) else {
                 continue;
             };
             // `vertex_position` reads the dense layer and still answers for
@@ -848,6 +891,41 @@ fn stitch(
     }
 
     Ok((mesh, face_provenance, vertex_provenance))
+}
+
+/// One edge tag write queued for the stitched output.
+#[derive(Copy, Clone, Debug)]
+enum EdgeTag {
+    Sharpness(f32),
+    Seam(bool),
+}
+
+/// Face half-edges whose two ends are both in `endpoints`, keyed by their
+/// `(from, to)` vertices. `face_edge_ids` lists each face's loop in order, so
+/// a half-edge starts where the previous one in its face ends.
+fn face_edges_between(
+    mesh: &Mesh,
+    face_edge_ids: &[Vec<HalfEdgeId>],
+    endpoints: &SlotTable<()>,
+) -> HashMap<(VertexId, VertexId), HalfEdgeId> {
+    let mut edges = HashMap::new();
+    for half_edges in face_edge_ids {
+        let Some(&last) = half_edges.last() else {
+            continue;
+        };
+        let mut from = mesh.to_vertex(last);
+        for &half_edge in half_edges {
+            let to = mesh.to_vertex(half_edge);
+            if let (Some(a), Some(b)) = (from, to)
+                && endpoints.contains(a.index())
+                && endpoints.contains(b.index())
+            {
+                edges.insert((a, b), half_edge);
+            }
+            from = to;
+        }
+    }
+    edges
 }
 
 fn record_representative_position(slot: &mut Option<[f32; 3]>, position: [f32; 3]) {
@@ -939,9 +1017,8 @@ fn representative(parents: &[u32], mut index: u32) -> u32 {
 /// source edges without manufacturing a diagonal. Cycles shorter than three
 /// vertices are exact point/segment collapses and cannot be mesh faces.
 fn simple_cycles(mut walk: Vec<u32>) -> Vec<Vec<u32>> {
-    walk.dedup();
-    if walk.len() > 1 && walk.first() == walk.last() {
-        walk.pop();
+    if normalize_walk(&mut walk) {
+        return alloc::vec![walk];
     }
     if walk.len() < 3 {
         return Vec::new();
@@ -973,6 +1050,28 @@ fn simple_cycles(mut walk: Vec<u32>) -> Vec<Vec<u32>> {
     );
     cycles
 }
+
+/// Drops repeated consecutive identities and a closing repeat from a face
+/// walk, then reports whether it is one simple loop of at least three
+/// identities, which [`simple_cycles`] would return unchanged.
+///
+/// Nearly every stitched face is already simple. Walks up to
+/// [`SHORT_WALK`] identities prove it with a pairwise scan; longer walks
+/// report `false` and take the general split, which then returns them whole.
+/// Normalizing twice changes nothing: after a closing repeat is popped, the
+/// new last identity differs from the first because runs were collapsed.
+fn normalize_walk(walk: &mut Vec<u32>) -> bool {
+    walk.dedup();
+    if walk.len() > 1 && walk.first() == walk.last() {
+        walk.pop();
+    }
+    walk.len() >= 3
+        && walk.len() <= SHORT_WALK
+        && (1..walk.len()).all(|end| !walk[..end].contains(&walk[end]))
+}
+
+/// Longest face walk whose simplicity [`normalize_walk`] checks pairwise.
+const SHORT_WALK: usize = 16;
 
 /// Separates a geometric edge-contact refusal from a genuine stitch bug.
 ///
@@ -1010,8 +1109,8 @@ fn classify_stitch_build_error(
     graph: &IntersectionGraph,
     contacts: &[CoplanarContact],
     classification: &PatchClassification,
-    map_a: &HashMap<VertexId, u32>,
-    map_b: &HashMap<VertexId, u32>,
+    map_a: &SlotTable<u32>,
+    map_b: &SlotTable<u32>,
     seam_builder_indices: &[Option<u32>],
 ) -> StitchError {
     let BuildError::NonManifoldEdge { a, b, count } = error else {
@@ -1130,8 +1229,8 @@ fn selected_edge_face_counts(
     mesh_b: &Mesh,
     op: BooleanOp,
     classification: &PatchClassification,
-    map_a: &HashMap<VertexId, u32>,
-    map_b: &HashMap<VertexId, u32>,
+    map_a: &SlotTable<u32>,
+    map_b: &SlotTable<u32>,
 ) -> (usize, usize) {
     let mut counts = [0_usize; 2];
     for patch in &classification.patches {
@@ -1146,7 +1245,7 @@ fn selected_edge_face_counts(
             let indices: Vec<u32> = mesh
                 .face_loop(face)
                 .filter_map(|half_edge| mesh.to_vertex(half_edge))
-                .filter_map(|vertex| map.get(&vertex).copied())
+                .filter_map(|vertex| map.get(vertex.index()))
                 .collect();
             if indices.len() < 2 {
                 continue;
@@ -1166,7 +1265,7 @@ fn selected_edge_face_counts(
 
 /// Finds a half-edge between `from` and `to` in either direction. Linear
 /// scan (v1; stitching is a construction stage).
-fn find_half_edge(mesh: &Mesh, from: VertexId, to: VertexId) -> Option<exedra_mesh::HalfEdgeId> {
+fn find_half_edge(mesh: &Mesh, from: VertexId, to: VertexId) -> Option<HalfEdgeId> {
     for face in mesh.faces() {
         for half_edge in mesh.face_loop(face) {
             let ends = (mesh.from_vertex(half_edge), mesh.to_vertex(half_edge));
@@ -1966,8 +2065,8 @@ mod tests {
             &IntersectionGraph::default(),
             &[],
             &PatchClassification::default(),
-            &HashMap::new(),
-            &HashMap::new(),
+            &SlotTable::default(),
+            &SlotTable::default(),
             &[],
         );
 
@@ -1995,8 +2094,8 @@ mod tests {
             &IntersectionGraph::default(),
             &[],
             &PatchClassification::default(),
-            &HashMap::new(),
-            &HashMap::new(),
+            &SlotTable::default(),
+            &SlotTable::default(),
             &[Some(0), Some(0), Some(1)],
         );
 
