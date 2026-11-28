@@ -216,28 +216,26 @@ fn storage_rounded_collinear_samples_split_far_from_the_origin() {
     );
 }
 
-/// A sample genuinely off the edge is not storage rounding: far from the
-/// origin the nonplanar face is still refused rather than re-surfaced. The
-/// box stays axis-aligned at an exactly representable offset so the bent
-/// sample is exactly collinear in the triangulation's projection, which is
-/// the case reinsertion has to judge.
+/// A sample genuinely off the edge is not storage rounding, but robust face
+/// enumeration keeps it as a triangle corner, so the bent face still meets its
+/// neighbour without a crack and splits into closed halves far from the
+/// origin. The box stays axis-aligned at an exactly representable offset so
+/// the bent sample is exactly collinear in the triangulation's projection.
 #[test]
-fn bent_samples_are_still_refused_far_from_the_origin() {
+fn bent_samples_split_cleanly_far_from_the_origin() {
     let placement =
         Placement3::euler_extrinsic_xyz_then_translate(0.0, 0.0, 0.0, [1024.0, -1024.0, 1024.0]);
     let policy = SectionPolicy {
         distance_tolerance: storage_tolerance(1024.0),
         ..SectionPolicy::default()
     };
-    // Coordinates near 1026 have an f32 ulp of 2^-13, so the reinsertion band
-    // 4·ε·M is about four ulps. Bends of 8 and 16 ulps sit just outside it and
-    // pin that the band is no looser than documented; 0.0625 is far outside.
     for bend in [0.000_976_562_5, 0.001_953_125, 0.0625] {
         let mesh = placed_box_with(&placement, 0.5, bend);
-        assert_eq!(
-            split_mesh(&mesh, placed_plane(&placement, 1.0), &policy, 99).err(),
-            Some(super::SectionError::Triangulation),
-            "bend {bend}"
-        );
+        let split = split_mesh(&mesh, placed_plane(&placement, 1.0), &policy, 99)
+            .unwrap_or_else(|error| panic!("bend {bend}: {error:?}"));
+        for half in [split.negative, split.positive] {
+            let errors = half.expect("both halves").mesh.validate_deep();
+            assert!(errors.is_empty(), "bend {bend}: {errors:?}");
+        }
     }
 }

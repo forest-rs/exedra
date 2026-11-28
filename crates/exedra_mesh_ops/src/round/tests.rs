@@ -1127,14 +1127,15 @@ fn boolean_cut_through_housing_rounds_both_internal_shoulders() {
             a[0] == b[0] && (a[0] == 1.0 || a[0] == 2.0) && a[2] == 1.0 && b[2] == 1.0
         })
         .collect();
-    let before = exact_snapshot(&mesh);
-    assert!(matches!(
-        round_edges(&mut mesh, &edges, &RoundPolicy::fillet(0.2)),
-        Err(RoundError::ClearanceExceeded { .. })
-    ));
-    assert_eq!(exact_snapshot(&mesh), before);
-    // The setback must fit before the next existing cap-boundary vertex;
-    // this pass does not dissolve collinear Boolean subdivisions.
+    // The Boolean leaves no collinear subdivisions on the shoulders, so even
+    // a setback far wider than the one checked below fits.
+    assert_eq!(
+        round_edges(&mut mesh.clone(), &edges, &RoundPolicy::fillet(0.2))
+            .unwrap()
+            .stats
+            .chains,
+        2
+    );
     let radius = 0.02;
     let mut policy = RoundPolicy::fillet(radius);
     policy.segments = Some(8);
