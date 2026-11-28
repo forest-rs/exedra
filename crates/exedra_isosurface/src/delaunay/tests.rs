@@ -429,6 +429,23 @@ fn features_thinner_than_a_cell_are_found() {
 }
 
 #[test]
+fn thin_shells_mesh_without_slivers() {
+    // A shell a third of a cell thick: most of its surface is found only by
+    // reseeding around vertices it lost, and seeds a sliver apart would
+    // leave needles behind.
+    let shell = Difference::new(
+        Sphere::new([0.0; 3], 0.71).unwrap(),
+        Sphere::new([0.0; 3], 0.69).unwrap(),
+    );
+    let result = mesh(&shell, 32.0);
+    assert!(result.report.is_complete(), "{:?}", result.report);
+    assert_closed(&result);
+    assert_eq!(components(&result), 2);
+    let angle = smallest_angle(&result);
+    assert!(angle > 25.0, "smallest angle {angle}");
+}
+
+#[test]
 fn coarse_samples_still_find_small_surfaces() {
     // At one cell across, the seeds on a sphere crowd each other out; the
     // ones left out are brought back where the surface would be lost.

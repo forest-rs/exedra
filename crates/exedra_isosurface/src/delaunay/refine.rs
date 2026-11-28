@@ -716,7 +716,16 @@ impl Scaffold<'_> {
             .collect();
         let mut count = 0;
         for p in near {
-            if let Ok(v) = self.tets.insert(p)
+            // Spare seeds lie a cell apart at most; two of them a sliver
+            // apart, as beside a grid vertex the surface nearly passes
+            // through, would leave a needle no refinement could remove.
+            let exedra_tetrahedralize::Location::Tetrahedron(t) = self.tets.locate(p) else {
+                continue;
+            };
+            let from = self.tets.vertices(t)[0];
+            if let Ok(v) = self
+                .tets
+                .insert_spaced(p, 0.0, from, self.settings.min_size)
                 && self.added(v, None)
             {
                 self.examine_new(work);
