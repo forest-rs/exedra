@@ -176,10 +176,13 @@ struct Scaffold<'a> {
     /// Seeds left out for crowding, held for surface they turn out to be
     /// needed for.
     spare: Vec<[f64; 3]>,
-    /// The vertex of each protecting ball inserted.
+    /// The vertex of each protecting ball inserted, by ball and in order.
     ball_vertices: HashMap<BallId, VertexId>,
-    /// The balls each ball on a knife edge has its crease run to.
+    protected: Vec<(BallId, VertexId)>,
+    /// The balls each ball has its crease run to.
     crease_neighbors: HashMap<BallId, Vec<BallId>>,
+    /// The balls on knife edges.
+    knives: HashSet<BallId>,
     /// Scratch: the restricted faces around a vertex, the edges opposite it,
     /// and the tetrahedra an insertion made.
     faces: Vec<([VertexId; 3], Restricted)>,
@@ -227,7 +230,9 @@ pub(super) fn refine(
         last,
         spare: Vec::new(),
         ball_vertices: HashMap::new(),
+        protected: Vec::new(),
         crease_neighbors: HashMap::new(),
+        knives: HashSet::new(),
         faces: Vec::new(),
         edges: Vec::new(),
         created: Vec::new(),
@@ -239,21 +244,20 @@ pub(super) fn refine(
         if let Ok(v) = scaffold.tets.insert_weighted(center, radius * radius) {
             scaffold.added(v, Some(ball));
             scaffold.ball_vertices.insert(ball, v);
+            scaffold.protected.push((ball, v));
         }
     }
     // Only along a knife edge does a crease left out of its samples' faces
     // need refining for: elsewhere the balls' splitting holds the crease,
     // and points crowded against it only make slivers.
-    let knives: HashSet<BallId> = creases
+    scaffold.knives = creases
         .balls(settings)
         .filter(|&(center, _, _)| is_knife(sampler, settings, center))
         .map(|(_, _, ball)| ball)
         .collect();
     for (a, b) in creases.segments() {
         for (from, to) in [(a, b), (b, a)] {
-            if knives.contains(&from) {
-                scaffold.crease_neighbors.entry(from).or_default().push(to);
-            }
+            scaffold.crease_neighbors.entry(from).or_default().push(to);
         }
     }
     for &seed in seeds {
@@ -786,9 +790,17 @@ impl Scaffold<'_> {
             }
             // Once a ball needs splitting the pass will start again; until
             // then, faces on creases still refine, so one pass finds every
-            // ball along the creases that is too large.
-            if !self.last && !on_crease && !work.requests.is_empty() {
-                break;
+            // ball along the creases that is too large. With them refined,
+            // a crease the surface still cuts across shows its balls too
+            // large before the rest of the surface refines.
+            if !self.last && !on_crease {
+                if !work.creases_checked {
+                    work.creases_checked = true;
+                    self.check_creases(work);
+                }
+                if !work.requests.is_empty() {
+                    break;
+                }
             }
             work.queue.pop();
             let candidate = work.store[index];
@@ -823,6 +835,23 @@ impl Scaffold<'_> {
             self.insert(work, candidate.tet, candidate.face, center, reason);
         }
         true
+    }
+
+    /// Requests a split of each ball that can still split whose sample's
+    /// faces do not close into a disk or leave out its crease, knife edge
+    /// or not: at the end of the pass, such a crease would be cut.
+    fn check_creases(&mut self, work: &mut Work) {
+        for k in 0..self.protected.len() {
+            let (ball, v) = self.protected[k];
+            if self.tets.is_hidden(v) || !self.creases.splittable(ball, self.settings) {
+                continue;
+            }
+            let flawed =
+                self.flaw(v).is_some() || (!self.faces.is_empty() && self.leaves_out_crease(ball));
+            if flawed {
+                work.requests.push(ball);
+            }
+        }
     }
 
     /// Refines around vertices whose faces do not close into one disk.
@@ -909,6 +938,7 @@ impl Scaffold<'_> {
             requests: Vec::new(),
             refinements: Refinements::default(),
             dirty: alloc::vec![false; self.sides.len()],
+            creases_checked: false,
             dirty_list: Vec::new(),
         };
         let all: Vec<TetId> = self.tets.tetrahedra().collect();
@@ -988,9 +1018,9 @@ impl Scaffold<'_> {
 
     /// What `v`'s restricted faces leave unmet, if any, with the faces left
     /// in `faces`: [`Reason::Disk`] where they do not close into one disk,
-    /// or [`Reason::Crease`] where a crease sample's faces leave out the
-    /// crease running to a neighboring sample that is a vertex. A vertex
-    /// on no face has nothing to meet.
+    /// or [`Reason::Crease`] where a knife edge's sample's faces leave out
+    /// the crease running to a neighboring sample that is a vertex. A
+    /// vertex on no face has nothing to meet.
     fn flaw(&mut self, v: VertexId) -> Option<Reason> {
         self.umbrella(v);
         if self.faces.is_empty() {
@@ -1000,13 +1030,19 @@ impl Scaffold<'_> {
             return Some(Reason::Disk);
         }
         let ball = self.balls[v.index()]?;
-        let neighbors = self.crease_neighbors.get(&ball)?;
-        let misses = neighbors
-            .iter()
-            .filter_map(|b| self.ball_vertices.get(b).copied())
-            .filter(|&w| !self.tets.is_hidden(w))
-            .any(|w| !self.faces.iter().any(|(face, _)| face.contains(&w)));
-        misses.then_some(Reason::Crease)
+        (self.knives.contains(&ball) && self.leaves_out_crease(ball)).then_some(Reason::Crease)
+    }
+
+    /// Whether the faces in `faces`, around `ball`'s sample, leave out the
+    /// crease running to a neighboring sample that is a vertex.
+    fn leaves_out_crease(&self, ball: BallId) -> bool {
+        self.crease_neighbors.get(&ball).is_some_and(|neighbors| {
+            neighbors
+                .iter()
+                .filter_map(|b| self.ball_vertices.get(b).copied())
+                .filter(|&w| !self.tets.is_hidden(w))
+                .any(|w| !self.faces.iter().any(|(face, _)| face.contains(&w)))
+        })
     }
 
     /// Gathers the restricted faces around `v`, from their inside
@@ -1144,6 +1180,9 @@ struct Work {
     refinements: Refinements,
     /// Per vertex: whether its faces changed since its disk was checked.
     dirty: Vec<bool>,
+    /// Whether the crease samples were checked once the faces on creases
+    /// were refined.
+    creases_checked: bool,
     dirty_list: Vec<VertexId>,
 }
 
