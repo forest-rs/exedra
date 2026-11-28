@@ -195,11 +195,16 @@ pub(super) fn refine(
     let tets =
         Tetrahedralization::grid(&hull[0], &hull[1], &hull[2]).expect("a finite, ordered hull");
     let count = tets.points().len();
+    // Cubes as wide as the largest ball keep each ball in a few.
+    let largest = creases
+        .balls(settings)
+        .map(|(_, radius, _)| radius)
+        .fold(settings.max_step, f64::max);
     let mut scaffold = Scaffold {
         sampler,
         settings,
         creases,
-        guard: Protection::new(settings.max_step),
+        guard: Protection::new(largest),
         tets,
         sides: alloc::vec![Side::Outside; count],
         balls: alloc::vec![None; count],
