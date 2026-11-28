@@ -80,3 +80,10 @@ cross-validation harness (ei-c48a) found silently wrong outputs:
   InternalInvariantViolation` diagnostics recorded during a run now fail
   `boolean_mesh` with the typed `BooleanError::InvariantViolation` instead
   of returning geometry the pipeline no longer vouches for.
+
+## Amendment (2026-11-29)
+
+`BooleanBvh` and the stage functions that consume it are crate-private to
+`exedra_mesh_ops`; `boolean_mesh` and `preview_intersections` are the public
+entry points. The hierarchy also serves operand validation, whose
+self-traversal checks each operand for self-intersection.

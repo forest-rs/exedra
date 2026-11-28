@@ -50,7 +50,7 @@ use exedra_mesh::{FaceId, FaceTriangulation, Mesh, VertexId};
 
 /// Mesh-level resolution of an endpoint's provenance on one mesh.
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
-pub enum MeshAnchor {
+pub(crate) enum MeshAnchor {
     /// The endpoint is exactly this mesh vertex.
     Vertex(VertexId),
     /// The endpoint lies on the span between two mesh vertices — a mesh
@@ -63,60 +63,60 @@ pub enum MeshAnchor {
 
 /// One welded graph vertex.
 #[derive(Clone, Debug, PartialEq)]
-pub struct GraphVertex {
+pub(crate) struct GraphVertex {
     /// Canonicalized position (f64, from the first contributing endpoint in
     /// deterministic order; vertex anchors and recoverable carrier
     /// intersections use their exact stored inputs).
-    pub position: [f64; 3],
+    pub(crate) position: [f64; 3],
     /// Mesh-level anchor on mesh A.
-    pub anchor_a: MeshAnchor,
+    pub(crate) anchor_a: MeshAnchor,
     /// Mesh-level anchor on mesh B.
-    pub anchor_b: MeshAnchor,
+    pub(crate) anchor_b: MeshAnchor,
     /// Faces of mesh A this vertex touches (sorted, deduplicated).
-    pub faces_a: Vec<FaceId>,
+    pub(crate) faces_a: Vec<FaceId>,
     /// Faces of mesh B this vertex touches (sorted, deduplicated).
-    pub faces_b: Vec<FaceId>,
+    pub(crate) faces_b: Vec<FaceId>,
 }
 
 /// One welded graph edge (a cut-curve subsegment).
 #[derive(Clone, Debug, PartialEq)]
-pub struct GraphEdge {
+pub(crate) struct GraphEdge {
     /// Endpoint graph-vertex indices, ascending.
-    pub vertices: [u32; 2],
+    pub(crate) vertices: [u32; 2],
     /// `(face of A, face of B)` crossings that produced this edge
     /// (sorted, deduplicated).
-    pub crossings: Vec<(FaceId, FaceId)>,
+    pub(crate) crossings: Vec<(FaceId, FaceId)>,
 }
 
 /// A traced intersection polyline.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Polyline {
+pub(crate) struct Polyline {
     /// Graph-vertex indices along the polyline. For closed loops the first
     /// vertex is not repeated at the end.
-    pub vertices: Vec<u32>,
+    pub(crate) vertices: Vec<u32>,
     /// True when the polyline closes on itself.
-    pub closed: bool,
+    pub(crate) closed: bool,
 }
 
 /// Deterministic graph-construction counters.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub struct IntersectionGraphStats {
+pub(crate) struct IntersectionGraphStats {
     /// Segment endpoints processed.
-    pub endpoints: u64,
+    pub(crate) endpoints: u64,
     /// Endpoints welded onto existing graph vertices.
-    pub welded_endpoints: u64,
+    pub(crate) welded_endpoints: u64,
     /// Graph vertices created.
-    pub vertices: u64,
+    pub(crate) vertices: u64,
     /// Graph edges created.
-    pub edges: u64,
+    pub(crate) edges: u64,
     /// Open polylines traced.
-    pub open_polylines: u64,
+    pub(crate) open_polylines: u64,
     /// Closed loops traced.
-    pub closed_loops: u64,
+    pub(crate) closed_loops: u64,
     /// Touch points recorded.
-    pub touch_points: u64,
+    pub(crate) touch_points: u64,
     /// Vertices with three or more incident edges (junctions).
-    pub junction_vertices: u64,
+    pub(crate) junction_vertices: u64,
 }
 
 /// The intersection graph: welded vertices, cut edges, and traced
@@ -125,18 +125,18 @@ pub struct IntersectionGraphStats {
 /// This is also the primary boolean debug artifact: polylines are directly
 /// exportable for inspection (positions plus per-vertex face attribution).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct IntersectionGraph {
+pub(crate) struct IntersectionGraph {
     /// Welded vertices in first-contact order.
-    pub vertices: Vec<GraphVertex>,
+    pub(crate) vertices: Vec<GraphVertex>,
     /// Cut edges, sorted by vertex indices.
-    pub edges: Vec<GraphEdge>,
+    pub(crate) edges: Vec<GraphEdge>,
     /// Traced polylines: open chains first, then closed loops, each
     /// starting from its lowest-index terminal.
-    pub polylines: Vec<Polyline>,
+    pub(crate) polylines: Vec<Polyline>,
     /// Isolated touch contacts (graph-vertex indices, ascending).
-    pub touch_points: Vec<u32>,
+    pub(crate) touch_points: Vec<u32>,
     /// Construction counters.
-    pub stats: IntersectionGraphStats,
+    pub(crate) stats: IntersectionGraphStats,
 }
 
 /// Welding key: provenance-first, with vertex anchors taking precedence so
@@ -242,7 +242,7 @@ struct WeldedEndpoint {
 /// Anomalies (transversal segments welding to a point, provenance that no
 /// longer resolves) are reported into `diagnostics` and skipped — never
 /// silently dropped, never a panic.
-pub fn build_intersection_graph(
+pub(crate) fn build_intersection_graph(
     mesh_a: &Mesh,
     mesh_b: &Mesh,
     segments: &[IntersectionSegment],

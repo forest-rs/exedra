@@ -38,7 +38,9 @@ selectors. The crate-level rustdoc includes a direct edit example.
 ## Booleans
 
 `boolean::boolean_mesh` combines two closed solids and returns the result with
-face and vertex provenance, or a typed `BooleanError` plus diagnostics.
+face and vertex provenance, or a typed `BooleanError` plus diagnostics. Its
+stages (broad and narrow phase, intersection graph, splitting, classification,
+stitching) are internal; `preview_intersections` exposes the traced curves.
 
 Operands are checked before splitting. Each must have finite coordinates, no
 open boundary and positive enclosed volume, and its faces must have area;

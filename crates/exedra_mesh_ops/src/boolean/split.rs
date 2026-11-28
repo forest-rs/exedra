@@ -65,33 +65,33 @@ pub enum MeshSide {
 
 /// Deterministic splitting counters.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub struct SplitStats {
+pub(crate) struct SplitStats {
     /// Kernel edge splits performed.
-    pub edge_splits: u64,
+    pub(crate) edge_splits: u64,
     /// Faces re-partitioned along chains.
-    pub faces_split: u64,
+    pub(crate) faces_split: u64,
     /// Faces created by re-partitioning.
-    pub faces_created: u64,
+    pub(crate) faces_created: u64,
     /// Interior graph vertices materialized.
-    pub interior_vertices: u64,
+    pub(crate) interior_vertices: u64,
     /// Faces deferred with a typed diagnostic.
-    pub deferred_faces: u64,
+    pub(crate) deferred_faces: u64,
     /// Graph edges skipped because they already lie on mesh edges.
-    pub on_edge_edges: u64,
+    pub(crate) on_edge_edges: u64,
 }
 
 /// The result of splitting one mesh along the graph.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct MeshSplitOutcome {
+pub(crate) struct MeshSplitOutcome {
     /// `(created face, original face)` for every face produced by
     /// re-partitioning — the origin attribution later stages and
     /// constructive source maps compose with.
-    pub face_origins: Vec<(FaceId, FaceId)>,
+    pub(crate) face_origins: Vec<(FaceId, FaceId)>,
     /// Graph-vertex index → mesh vertex on this side, for every graph
     /// vertex that materialized (existing, on-edge, or interior).
-    pub graph_vertices: Vec<Option<VertexId>>,
+    pub(crate) graph_vertices: Vec<Option<VertexId>>,
     /// Splitting counters.
-    pub stats: SplitStats,
+    pub(crate) stats: SplitStats,
 }
 
 /// Splits `mesh` so the intersection curves of `graph` lie on mesh edges.
@@ -101,7 +101,7 @@ pub struct MeshSplitOutcome {
 /// index; chains within a face process in ascending graph-vertex order.
 /// Deferred configurations are diagnosed per face and leave that face
 /// untouched (the mesh stays valid either way).
-pub fn split_mesh_along_graph(
+pub(crate) fn split_mesh_along_graph(
     mesh: &mut Mesh,
     graph: &IntersectionGraph,
     side: MeshSide,

@@ -5,9 +5,10 @@
 //! splitting and stitching, with explicit scratch storage and diagnostics.
 //!
 //! [`boolean_mesh`] executes the full pipeline. [`preview_intersections`] traces
-//! surface curves only. Individual stages remain available for inspection and
-//! caller-controlled execution. Supported geometry and typed refusals are
-//! defined by each stage; a curve preview does not certify a valid solid.
+//! surface curves only. The stages themselves are internal: each relies on
+//! operand validation having run first. Supported geometry and typed refusals
+//! are documented on [`boolean_mesh`] and [`BooleanError`]; a curve preview
+//! does not certify a valid solid.
 //!
 //! # Cost
 //!
@@ -69,20 +70,11 @@ mod split;
 mod stitch;
 mod validate;
 
-pub use classify::{ClassifyStats, Patch, PatchClassification, PatchSide, classify_patches};
+pub use classify::{ClassifyStats, Patch, PatchClassification, PatchSide};
 pub use cleanup::{SeamCleanupPolicy, SeamCleanupStats, cleanup_seams};
-pub use coplanar::{CoplanarContact, CoplanarStats, collect_coplanar_contacts};
 pub use diag::{BooleanDiagnostic, BooleanDiagnostics, BooleanFailureKind};
-pub use graph::{
-    GraphEdge, GraphVertex, IntersectionGraph, IntersectionGraphStats, MeshAnchor, Polyline,
-    build_intersection_graph,
-};
-pub use narrow::{
-    BooleanNarrowPhaseStats, EndpointSource, IntersectionEndpoint, IntersectionSegment,
-    SegmentKind, narrow_phase,
-};
 pub use preview::{IntersectionPreview, preview_intersections};
-pub use split::{MeshSide, MeshSplitOutcome, SplitStats, split_mesh_along_graph};
+pub use split::MeshSide;
 
 pub use stitch::{
     BooleanError, BooleanOp, BooleanOutput, BooleanOutputFaceIssue, BooleanOutputFaceWitness,
@@ -156,12 +148,10 @@ impl Aabb {
 
 /// Stable reference to one triangle enumerated from a mesh face.
 ///
-/// `triangle_index` is the zero-based index into
-/// [`Mesh::face_triangles`] for `face` under the [`FaceTriangulation`]
-/// strategy the hierarchy was built with (recorded on [`BooleanBvh`] and in
-/// [`BooleanBroadPhaseStats`]). A triangle index is meaningless without
-/// that strategy; downstream narrow-phase stages must enumerate with the
-/// same one.
+/// `triangle_index` is the zero-based index into [`Mesh::face_triangles`]
+/// for `face` under the [`FaceTriangulation`] strategy passed to the Boolean
+/// call that reported it. A triangle index is meaningless without that
+/// strategy.
 #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct BooleanTriangleRef {
     /// Source mesh face.
@@ -172,37 +162,24 @@ pub struct BooleanTriangleRef {
 
 /// Potentially overlapping triangle pair returned by the broad phase.
 #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct BooleanCandidatePair {
+pub(crate) struct BooleanCandidatePair {
     /// Triangle from the left/input-A hierarchy.
-    pub a: BooleanTriangleRef,
+    pub(crate) a: BooleanTriangleRef,
     /// Triangle from the right/input-B hierarchy.
-    pub b: BooleanTriangleRef,
+    pub(crate) b: BooleanTriangleRef,
 }
 
 /// Deterministic broad-phase counters.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub struct BooleanBroadPhaseStats {
+pub(crate) struct BooleanBroadPhaseStats {
     /// Number of possible triangle pairs before broad-phase culling.
-    pub total_pairs: u64,
+    pub(crate) total_pairs: u64,
     /// Number of pairs reported after AABB culling.
-    pub candidate_pairs: u64,
+    pub(crate) candidate_pairs: u64,
     /// Triangle enumeration strategy the queried hierarchies were built
     /// with; triangle indices in the candidate pairs are only meaningful
     /// under this strategy.
-    pub strategy: FaceTriangulation,
-}
-
-impl BooleanBroadPhaseStats {
-    /// Fraction of possible pairs culled by the broad phase.
-    ///
-    /// Returns `0.0` when `total_pairs == 0`.
-    #[must_use]
-    pub fn reduction_ratio(self) -> f32 {
-        if self.total_pairs == 0 {
-            return 0.0;
-        }
-        1.0 - (self.candidate_pairs as f32 / self.total_pairs as f32)
-    }
+    pub(crate) strategy: FaceTriangulation,
 }
 
 /// Cumulative scratch-reuse counters (introspection; tenet 4).
@@ -287,7 +264,7 @@ impl BooleanScratch {
 /// Rebuild an existing value with [`BooleanBvh::rebuild`] to retain allocations
 /// across repeated boolean operations.
 #[derive(Clone, Debug, Default)]
-pub struct BooleanBvh {
+pub(crate) struct BooleanBvh {
     nodes: Vec<BvhNode>,
     triangles: Vec<TriangleEntry>,
     strategy: FaceTriangulation,
@@ -309,7 +286,7 @@ struct SurfaceTally {
 impl BooleanBvh {
     /// Creates an empty hierarchy.
     #[must_use]
-    pub const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             strategy: FaceTriangulation::Fan,
             nodes: Vec::new(),
@@ -325,14 +302,18 @@ impl BooleanBvh {
     /// Builds a hierarchy for `mesh` under an explicit triangle
     /// enumeration strategy.
     #[must_use]
-    pub fn build(mesh: &Mesh, strategy: FaceTriangulation, scratch: &mut BooleanScratch) -> Self {
+    pub(crate) fn build(
+        mesh: &Mesh,
+        strategy: FaceTriangulation,
+        scratch: &mut BooleanScratch,
+    ) -> Self {
         let mut bvh = Self::new();
         bvh.rebuild(mesh, strategy, scratch);
         bvh
     }
 
     /// Rebuilds this hierarchy for `mesh`, retaining existing capacity.
-    pub fn rebuild(
+    pub(crate) fn rebuild(
         &mut self,
         mesh: &Mesh,
         strategy: FaceTriangulation,
@@ -396,30 +377,9 @@ impl BooleanBvh {
         }
     }
 
-    /// The triangle enumeration strategy this hierarchy was built with.
-    #[must_use]
-    pub fn strategy(&self) -> FaceTriangulation {
-        self.strategy
-    }
-
-    /// Number of surface triangles in this hierarchy. Zero-area triangles
-    /// introduced only by triangulating a positive-area polygon are omitted;
-    /// an all-degenerate face remains present so the narrow phase can diagnose
-    /// invalid input rather than silently accepting it.
-    #[must_use]
-    pub fn triangle_count(&self) -> usize {
-        self.triangles.len()
-    }
-
-    /// Number of hierarchy nodes.
-    #[must_use]
-    pub fn node_count(&self) -> usize {
-        self.nodes.len()
-    }
-
     /// Returns `true` when this hierarchy has no triangles.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.triangles.is_empty()
     }
 
@@ -430,7 +390,7 @@ impl BooleanBvh {
     /// deterministic downstream processing. `scratch` is cleared at entry
     /// and used as traversal stack storage. Both hierarchies must have been
     /// built with the same [`FaceTriangulation`] strategy.
-    pub fn query_overlaps(
+    pub(crate) fn query_overlaps(
         &self,
         other: &Self,
         scratch: &mut BooleanScratch,
@@ -1199,8 +1159,8 @@ mod tests {
         let mut scratch = BooleanScratch::new();
         let bvh = BooleanBvh::build(&mesh, FaceTriangulation::Fan, &mut scratch);
 
-        assert_eq!(bvh.triangle_count(), 2);
-        assert!(bvh.node_count() > 0);
+        assert_eq!(bvh.triangles.len(), 2);
+        assert!(!bvh.nodes.is_empty());
     }
 
     #[test]
@@ -1222,7 +1182,7 @@ mod tests {
         let mut scratch = BooleanScratch::new();
         let bvh = BooleanBvh::build(&mesh, FaceTriangulation::Fan, &mut scratch);
 
-        assert_eq!(bvh.triangle_count(), 2);
+        assert_eq!(bvh.triangles.len(), 2);
     }
 
     #[test]
@@ -1232,7 +1192,7 @@ mod tests {
         let mut scratch = BooleanScratch::new();
         let a_bvh = BooleanBvh::build(&a, FaceTriangulation::Robust, &mut scratch);
         let b_bvh = BooleanBvh::build(&b, FaceTriangulation::Robust, &mut scratch);
-        assert_eq!(a_bvh.strategy(), FaceTriangulation::Robust);
+        assert_eq!(a_bvh.strategy, FaceTriangulation::Robust);
 
         let mut out = Vec::new();
         let stats = a_bvh.query_overlaps(&b_bvh, &mut scratch, &mut out);
@@ -1262,7 +1222,6 @@ mod tests {
 
         assert_eq!(stats.total_pairs, 1);
         assert_eq!(stats.candidate_pairs, 0);
-        assert_eq!(stats.reduction_ratio(), 1.0);
         assert!(candidates.is_empty());
     }
 
@@ -1281,7 +1240,6 @@ mod tests {
 
         assert_eq!(stats.total_pairs, 1);
         assert_eq!(stats.candidate_pairs, 1);
-        assert_eq!(stats.reduction_ratio(), 0.0);
         assert_eq!(
             candidates,
             vec![BooleanCandidatePair {
@@ -1435,7 +1393,7 @@ mod tests {
             bvh_a.for_each_overlapping_leaf_pair(&bvh_b, &mut stack, |_, _| leaf_pairs += 1);
             // Each leaf meets a bounded number of spatial neighbours, plus
             // the few leaves that hold a distant triangle and span everything.
-            let triangles = bvh_a.triangle_count() + bvh_b.triangle_count();
+            let triangles = bvh_a.entries().len() + bvh_b.entries().len();
             assert!(
                 leaf_pairs <= triangles,
                 "{leaf_pairs} overlapping leaf pairs for {triangles} triangles \

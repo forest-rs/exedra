@@ -139,7 +139,7 @@ impl PatchClassification {
     clippy::too_many_arguments,
     reason = "pipeline stage threading fixed pipeline context"
 )]
-pub fn classify_patches(
+pub(crate) fn classify_patches(
     mesh_a: &Mesh,
     mesh_b: &Mesh,
     graph: &IntersectionGraph,
