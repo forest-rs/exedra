@@ -309,11 +309,7 @@ fn fair(
         })
         .collect::<Vec<_>>();
 
-    #[expect(
-        clippy::needless_range_loop,
-        reason = "each axis indexes every node's position"
-    )]
-    for axis in 0..3 {
+    for axis in [0, 1, 2] {
         // Minimize |A_f x_f + A_b x_b|^2 over the free coordinates.
         let mut rhs = vec![0.0; rows.len()];
         for (r, row) in rows.iter().enumerate() {

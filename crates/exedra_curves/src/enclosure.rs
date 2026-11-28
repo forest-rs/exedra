@@ -546,7 +546,7 @@ impl<'a, const N: usize> PreparedNurbsEnclosure<'a, N> {
         let mut scratch = EnclosureScratch::<N>::new(order)?;
         for &k in &spans {
             for index in 0..order {
-                for j in 0..order {
+                for (j, slot) in scratch.row.iter_mut().take(order).enumerate() {
                     let c = k + j + 1 - order;
                     let w = curve.weights.map_or(1., |w| w[c]);
                     let weight = if w == scale {
@@ -554,7 +554,7 @@ impl<'a, const N: usize> PreparedNurbsEnclosure<'a, N> {
                     } else {
                         checked(I::p(w) / I::p(scale))?
                     };
-                    scratch.row[j] = RationalControl {
+                    *slot = RationalControl {
                         point: exact(curve.points[c])?,
                         weight,
                     };

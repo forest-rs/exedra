@@ -206,11 +206,7 @@ pub(super) fn assign(
             row
         })
         .collect::<Vec<_>>();
-    #[expect(
-        clippy::needless_range_loop,
-        reason = "each axis indexes both values and jumps"
-    )]
-    for axis in 0..2 {
+    for axis in [0, 1] {
         let rhs = (0..free)
             .map(|a| {
                 neighbours[a]

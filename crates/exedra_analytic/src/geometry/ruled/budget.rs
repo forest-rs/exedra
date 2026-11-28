@@ -137,13 +137,10 @@ impl SourceBudget {
         }
         // Actual metadata charges changed the starting budget; include them in
         // the known future preparation bound, without charging preparation yet.
-        if !self.work(
+        self.work(
             (planned.preparation_work - initial_preparation)
                 .saturating_add(planned.metadata_work - initial_metadata),
-        ) {
-            return false;
-        }
-        true
+        )
     }
 }
 
