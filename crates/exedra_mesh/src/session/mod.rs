@@ -12,7 +12,6 @@ use core::fmt;
 
 use invalidation::{Channel, InvalidationSet};
 
-use crate::sorted_merge::for_each_count_join;
 use crate::{CornerId, FaceId, HalfEdgeId, Id, Mesh, VertexId, attr};
 
 const DIRTY_FACES_CHANNEL: Channel = Channel::new(0);
@@ -941,18 +940,28 @@ impl<S: ChangeSink> EditSession<'_, S> {
         }
     }
 
+    /// Patches `changed` into the index when one has been built; an index not
+    /// yet built stays unbuilt.
+    pub(crate) fn refresh_built_outgoing_index(&mut self, changed: &[HalfEdgeId]) {
+        if self.outgoing_index_valid {
+            self.refresh_outgoing_index(changed);
+        }
+    }
+
     /// Refreshes a small set of topology records without rebuilding the full
     /// outgoing index.
     ///
-    /// `add_face` first preflights through the index, so the index is valid
-    /// when its mutation starts. Face creation changes only the listed
-    /// half-edges: reused boundary records acquire an interior face, while new
-    /// edge pairs acquire fresh entries. Updating those records in place
-    /// avoids sorting every half-edge again for every triangle in a batch.
+    /// The index must be valid when the mutation starts; `add_face` and
+    /// `delete_faces` preflight through it. `changed` lists every half-edge
+    /// that was created or whose destination or face changed; none may have
+    /// changed origin. Reused boundary records acquire an interior face, new
+    /// edge pairs acquire fresh entries, and re-aimed records are replaced in
+    /// their origin's bucket. Updating those records in place avoids sorting
+    /// every half-edge again for every triangle in a batch.
     pub(crate) fn refresh_outgoing_index(&mut self, changed: &[HalfEdgeId]) {
         debug_assert!(
             self.outgoing_index_valid,
-            "add_face must preflight through the outgoing index before refreshing it"
+            "callers must preflight through the outgoing index before refreshing it"
         );
         self.outgoing_index
             .resize_with(self.mesh.vertices.slot_count(), Vec::new);
@@ -976,12 +985,12 @@ impl<S: ChangeSink> EditSession<'_, S> {
                         face: edge.face,
                     })
                 })
-                .expect("add_face index refresh receives live half-edges");
+                .expect("index refresh receives live half-edges");
             let outgoing = &mut self.outgoing_index[replacement.from.index() as usize];
             match outgoing.binary_search_by_key(&half_edge, |candidate| candidate.half_edge) {
                 Ok(position) => {
-                    // Reused boundary edges keep their ordered key; only the
-                    // face classification changes from OUTSIDE to interior.
+                    // Existing records keep their ordered key: a reused
+                    // boundary edge gains a face, a split edge re-aims.
                     let previous = outgoing[position];
                     if previous.face == FaceId::OUTSIDE {
                         let incoming_slot = previous.to.index() as usize;
@@ -1015,10 +1024,10 @@ impl<S: ChangeSink> EditSession<'_, S> {
                 .mesh
                 .half_edges
                 .get(half_edge.as_id())
-                .expect("add_face index refresh receives live half-edges");
+                .expect("index refresh receives live half-edges");
             if edge.face == FaceId::OUTSIDE {
                 let (from, to) = half_edge_vertices(self.mesh, half_edge)
-                    .expect("add_face index refresh receives connected half-edges");
+                    .expect("index refresh receives connected half-edges");
                 let incoming_slot = to.index() as usize;
                 let outgoing_slot = from.index() as usize;
                 debug_assert!(
@@ -1033,6 +1042,105 @@ impl<S: ChangeSink> EditSession<'_, S> {
                 self.boundary_index[outgoing_slot].outgoing = Some(half_edge);
             }
         }
+    }
+
+    /// Removes about-to-be-deleted half-edges from the index in place.
+    ///
+    /// Call while every listed half-edge and its twin are still live, so each
+    /// entry's endpoints can be resolved. Deleted OUTSIDE half-edges also
+    /// leave the boundary caches at both endpoints. Pair with
+    /// [`Self::refresh_outgoing_index`] for the half-edges created afterwards;
+    /// together they keep a face deletion proportional to the deleted faces
+    /// instead of rebuilding the whole-mesh index.
+    pub(crate) fn unindex_half_edges(&mut self, half_edges: &[HalfEdgeId]) {
+        let _ = self.ensure_outgoing_index();
+        for &half_edge in half_edges {
+            let (from, to) = half_edge_vertices(self.mesh, half_edge)
+                .expect("unindexed half-edges are live and connected");
+            let bucket = &mut self.outgoing_index[from.index() as usize];
+            let Ok(position) =
+                bucket.binary_search_by_key(&half_edge, |candidate| candidate.half_edge)
+            else {
+                debug_assert!(false, "live half-edges are indexed");
+                continue;
+            };
+            let entry = bucket.remove(position);
+            if entry.face == FaceId::OUTSIDE {
+                let incoming = &mut self.boundary_index[to.index() as usize].incoming;
+                debug_assert_eq!(
+                    *incoming,
+                    Some(half_edge),
+                    "incoming-boundary cache must name the deleted edge"
+                );
+                *incoming = None;
+                let outgoing = &mut self.boundary_index[from.index() as usize].outgoing;
+                debug_assert_eq!(
+                    *outgoing,
+                    Some(half_edge),
+                    "outgoing-boundary cache must name the deleted edge"
+                );
+                *outgoing = None;
+            }
+        }
+    }
+
+    /// Checks that deleting faces leaves every affected vertex with either no
+    /// boundary edges or exactly one incoming and one outgoing boundary edge.
+    ///
+    /// `deleted_half_edges` lists every half-edge the deletion removes (sorted),
+    /// `boundary_replacements` the surviving interior twins that will receive a
+    /// new OUTSIDE twin, and `affected_vertices` the sorted endpoints of all of
+    /// them. Vertices outside that set keep their boundary edges, and the
+    /// session's boundary cache already proves their continuation, so only the
+    /// affected vertices are counted. The first offending vertex in
+    /// `VertexId` order is reported.
+    pub(crate) fn preflight_boundary_continuation(
+        &mut self,
+        deleted_half_edges: &[HalfEdgeId],
+        boundary_replacements: &[HalfEdgeId],
+        affected_vertices: &[VertexId],
+    ) -> Result<(), DeleteFacesError> {
+        let _ = self.ensure_outgoing_index();
+        let mut counts: Vec<(usize, usize)> = affected_vertices
+            .iter()
+            .map(|vertex| {
+                let boundary = self.boundary_index[vertex.index() as usize];
+                (
+                    usize::from(boundary.outgoing.is_some()),
+                    usize::from(boundary.incoming.is_some()),
+                )
+            })
+            .collect();
+        let slot = |vertex: VertexId| {
+            affected_vertices
+                .binary_search(&vertex)
+                .expect("deletion endpoints are affected vertices")
+        };
+        for &half_edge in deleted_half_edges {
+            if self.mesh.face(half_edge) != Some(FaceId::OUTSIDE) {
+                continue;
+            }
+            let (from, to) = half_edge_vertices(self.mesh, half_edge)
+                .expect("deleted boundary half-edge must be connected");
+            counts[slot(from)].0 -= 1;
+            counts[slot(to)].1 -= 1;
+        }
+        for &twin in boundary_replacements {
+            let (to, from) =
+                half_edge_vertices(self.mesh, twin).expect("replacement twin must be connected");
+            counts[slot(from)].0 += 1;
+            counts[slot(to)].1 += 1;
+        }
+        for (&vertex, &(outgoing, incoming)) in affected_vertices.iter().zip(&counts) {
+            if (outgoing, incoming) != (0, 0) && (outgoing, incoming) != (1, 1) {
+                return Err(DeleteFacesError::BoundaryContinuationAmbiguous {
+                    vertex: vertex.index(),
+                    outgoing,
+                    incoming,
+                });
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn vertex_has_incident_half_edge(&mut self, vertex: VertexId) -> bool {
@@ -1442,79 +1550,6 @@ pub(crate) fn clear_deleted_corner_attrs(mesh: &mut Mesh, half_edge: HalfEdgeId)
     if let Some(layer) = mesh.attrs_mut().sparse_mut(attr::EDGE_SHARPNESS) {
         let _ = layer.remove(half_edge.as_id());
     }
-}
-
-pub(crate) fn preflight_boundary_continuation(
-    mesh: &Mesh,
-    deleted_half_edges: &[HalfEdgeId],
-    boundary_replacements: &[HalfEdgeId],
-) -> Result<(), DeleteFacesError> {
-    let mut outgoing = Vec::<VertexId>::new();
-    let mut incoming = Vec::<VertexId>::new();
-
-    for (id, edge) in mesh.half_edges.iter() {
-        let half_edge = HalfEdgeId::from(id);
-        if edge.face != FaceId::OUTSIDE {
-            continue;
-        }
-        if deleted_half_edges.binary_search(&half_edge).is_ok() {
-            continue;
-        }
-        let to = mesh
-            .to_vertex(half_edge)
-            .expect("boundary half-edge must have destination");
-        let start = mesh
-            .twin(half_edge)
-            .and_then(|twin| mesh.to_vertex(twin))
-            .expect("boundary half-edge must have twin with destination");
-        outgoing.push(start);
-        incoming.push(to);
-    }
-
-    for &twin in boundary_replacements {
-        let start = mesh
-            .to_vertex(twin)
-            .expect("replacement twin must have destination");
-        let to = mesh
-            .from_vertex(twin)
-            .expect("replacement twin must have origin");
-        outgoing.push(start);
-        incoming.push(to);
-    }
-
-    let outgoing_counts = count_vertices(outgoing);
-    let incoming_counts = count_vertices(incoming);
-
-    let mut mismatch = None;
-    for_each_count_join(
-        &outgoing_counts,
-        &incoming_counts,
-        |vertex, out_count, in_count| {
-            if out_count != 1 || in_count != 1 {
-                let _ = mismatch.get_or_insert(DeleteFacesError::BoundaryContinuationAmbiguous {
-                    vertex: vertex.index(),
-                    outgoing: out_count,
-                    incoming: in_count,
-                });
-            }
-        },
-    );
-    mismatch.map_or(Ok(()), Err)
-}
-
-fn count_vertices(mut values: Vec<VertexId>) -> Vec<(VertexId, usize)> {
-    values.sort_unstable();
-    let mut counts = Vec::<(VertexId, usize)>::new();
-    for vertex in values {
-        if let Some((last, count)) = counts.last_mut()
-            && *last == vertex
-        {
-            *count = count.saturating_add(1);
-            continue;
-        }
-        counts.push((vertex, 1));
-    }
-    counts
 }
 
 pub(crate) fn stitch_outside_loops_for_vertices<S: ChangeSink>(
@@ -2943,8 +2978,20 @@ mod tests {
         let _ = txn
             .split_edge(shared, &PropagatePolicy::default())
             .expect("split should succeed");
+        assert!(txn.outgoing_index_valid, "a split keeps the index");
         txn.assert_outgoing_index_consistent();
         assert!(!txn.has_undirected_edge(from, to));
+
+        // Splitting an open rim edge moves boundary records to the new vertex.
+        let rim = txn.find_boundary_half_edge(v1, v0).expect("rim edge");
+        let inserted = txn
+            .split_edge(rim, &PropagatePolicy::default())
+            .expect("rim split should succeed");
+        assert!(txn.outgoing_index_valid, "a rim split keeps the index");
+        txn.assert_outgoing_index_consistent();
+        assert!(txn.find_boundary_half_edge(v1, inserted).is_some());
+        assert!(txn.find_boundary_half_edge(inserted, v0).is_some());
+        assert!(txn.mesh().validate_deep().is_empty());
     }
 
     #[test]
@@ -3375,6 +3422,15 @@ mod tests {
         vertices.sort_unstable();
         txn.delete_vertices(&vertices)
             .expect("delete_vertices should succeed");
+        assert!(
+            txn.outgoing_index_valid,
+            "isolated deletions keep the index"
+        );
+        txn.assert_outgoing_index_consistent();
+
+        // Reused slots start with empty buckets.
+        let reused = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].map(|p| txn.add_vertex(p));
+        txn.add_face(&reused).expect("face on reused slots");
         txn.assert_outgoing_index_consistent();
     }
 
@@ -3395,7 +3451,7 @@ mod tests {
 
     #[test]
     fn outgoing_index_consistent_after_delete_faces() {
-        // Deleting a face must rebuild the directional adjacency caches before
+        // Deleting a face must patch the directional adjacency caches before
         // locally stitching the new opening; this primes the old cache so the
         // test would catch either stale entries or a missed boundary link.
         let (mut mesh, faces) = closed_box_mesh();
@@ -3406,6 +3462,66 @@ mod tests {
         txn.assert_outgoing_index_consistent();
         let errors = txn.mesh().validate_deep();
         assert!(errors.is_empty(), "post-delete mesh: {errors:?}");
+    }
+
+    #[test]
+    fn outgoing_index_stays_patched_across_delete_and_refill_cycles() {
+        // Boolean re-faceting deletes and refills many faces in one session.
+        // The index is patched in place by each step, including a rejected
+        // deletion, and must always equal a from-scratch rebuild.
+        let mut mesh = Mesh::from_indexed_triangles(
+            &[
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, -1.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, -1.0, 0.0],
+            ],
+            &[
+                [0, 2, 3],
+                [0, 3, 4],
+                [0, 4, 5],
+                [0, 5, 2],
+                [1, 3, 2],
+                [1, 4, 3],
+                [1, 5, 4],
+                [1, 2, 5],
+            ],
+            &crate::mesh::BuildParams::default(),
+        )
+        .expect("octahedron build should succeed");
+        let faces = mesh.faces().collect::<Vec<_>>();
+        let first_loop = mesh
+            .face_loop(faces[0])
+            .map(|corner| mesh.to_vertex(corner).expect("corner vertex"))
+            .collect::<Vec<_>>();
+        let mut txn = mesh.edit_with(ChangeSetBuilder::new());
+        txn.delete_faces(&[faces[0]], DeletePolicy::KeepIsolated)
+            .expect("opening one face succeeds");
+        txn.assert_outgoing_index_consistent();
+
+        // `faces[2]` meets the opening only at its apex: a pinched boundary.
+        let err = txn
+            .delete_faces(&[faces[2]], DeletePolicy::KeepIsolated)
+            .expect_err("pinched opening is rejected");
+        assert!(matches!(
+            err,
+            DeleteFacesError::BoundaryContinuationAmbiguous {
+                outgoing: 2,
+                incoming: 2,
+                ..
+            }
+        ));
+        txn.assert_outgoing_index_consistent();
+
+        txn.add_face(&first_loop).expect("refill the opening");
+        txn.assert_outgoing_index_consistent();
+        txn.delete_faces(&[faces[2]], DeletePolicy::KeepIsolated)
+            .expect("an opening away from others succeeds");
+        txn.assert_outgoing_index_consistent();
+        let errors = txn.mesh().validate_deep();
+        assert!(errors.is_empty(), "post-cycle mesh: {errors:?}");
     }
 
     #[test]

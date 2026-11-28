@@ -118,7 +118,6 @@ pub mod op;
 pub mod prepare;
 mod render;
 mod session;
-mod sorted_merge;
 mod topology;
 pub mod uv_mapping;
 mod uvs;

@@ -30,6 +30,6 @@ pub fn delete_vertices<S: ChangeSink>(
         debug_assert!(removed.is_some(), "validated vertex should remove");
         session.record_deleted_vertex(vertex);
     }
-    session.invalidate_outgoing_index();
+    // Isolated vertices have no index entries, so the index stays valid.
     Ok(())
 }
