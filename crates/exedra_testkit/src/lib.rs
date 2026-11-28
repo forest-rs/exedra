@@ -22,8 +22,9 @@ pub mod snapshot;
 
 pub use dump::{dump_attributes, dump_mesh_topology, mesh_to_obj};
 pub use fixtures::{
-    capped_cylinder_8, grid_mesh, quad_mesh, sphere_mesh, tetrahedron_mesh, triangle_mesh,
-    unit_box, unit_quad, uv_sphere_8,
+    box_at, capped_cylinder_8, cylinder_at, grid_mesh, map_positions, mesh_from_obj, quad_mesh,
+    sphere_mesh, sphere_stud_pair, tetrahedron_mesh, triangle_mesh, unit_box, unit_quad,
+    uv_sphere_8,
 };
 #[cfg(feature = "std")]
 pub use golden::{GoldenFileError, assert_golden};
