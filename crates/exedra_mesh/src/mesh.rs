@@ -725,7 +725,10 @@ pub struct FaceBuildAttrs<'a> {
 #[derive(Clone, Debug, Default)]
 pub struct MeshBuilder {
     vertices: Vec<[f32; 3]>,
-    faces: Vec<Vec<u32>>,
+    /// Every face loop's vertex indices, concatenated in face order.
+    face_corners: Vec<u32>,
+    /// Start of each face loop in `face_corners`.
+    face_starts: Vec<usize>,
     face_attrs: Vec<OwnedFaceBuildAttrs>,
 }
 
@@ -2448,7 +2451,8 @@ impl MeshBuilder {
     pub const fn new() -> Self {
         Self {
             vertices: Vec::new(),
-            faces: Vec::new(),
+            face_corners: Vec::new(),
+            face_starts: Vec::new(),
             face_attrs: Vec::new(),
         }
     }
@@ -2471,7 +2475,7 @@ impl MeshBuilder {
         loop_indices: &[u32],
         attrs: &FaceBuildAttrs<'_>,
     ) -> Result<(), BuildError> {
-        let face = self.faces.len();
+        let face = self.face_starts.len();
         if loop_indices.len() < 3 {
             return Err(BuildError::InvalidFaceLoop {
                 face,
@@ -2514,13 +2518,28 @@ impl MeshBuilder {
             }
         }
 
-        self.faces.push(loop_indices.to_vec());
+        self.face_starts.push(self.face_corners.len());
+        self.face_corners.extend_from_slice(loop_indices);
         self.face_attrs.push(OwnedFaceBuildAttrs::from_borrowed(
             face,
             loop_indices.len(),
             attrs,
         )?);
         Ok(())
+    }
+
+    /// Face loops in insertion order.
+    fn face_loops(&self) -> impl Iterator<Item = &[u32]> + '_ {
+        let ends = self
+            .face_starts
+            .iter()
+            .skip(1)
+            .copied()
+            .chain(core::iter::once(self.face_corners.len()));
+        self.face_starts
+            .iter()
+            .zip(ends)
+            .map(|(&start, end)| &self.face_corners[start..end])
     }
 
     /// Builds the final mesh and provenance mapping.
@@ -2531,12 +2550,13 @@ impl MeshBuilder {
             vertex_ids.push(mesh.add_vertex(*position));
         }
 
-        let mut face_ids = Vec::with_capacity(self.faces.len());
-        let mut face_edge_ids = Vec::with_capacity(self.faces.len());
-        let mut edge_records: Vec<(u32, u32, HalfEdgeId)> = Vec::new();
-        let mut endpoints: Vec<(u32, u32)> = Vec::new();
+        let mut face_ids = Vec::with_capacity(self.face_starts.len());
+        let mut face_edge_ids = Vec::with_capacity(self.face_starts.len());
+        let mut edge_records: Vec<(u32, u32, HalfEdgeId)> =
+            Vec::with_capacity(self.face_corners.len());
+        let mut endpoints: Vec<(u32, u32)> = Vec::with_capacity(2 * self.face_corners.len());
 
-        for (face_index, loop_indices) in self.faces.iter().enumerate() {
+        for (face_index, loop_indices) in self.face_loops().enumerate() {
             let degree = index_to_u32(loop_indices.len());
             let face = FaceId::from(mesh.faces.insert(Face {
                 edge: HalfEdgeId::INVALID,
@@ -2586,13 +2606,33 @@ impl MeshBuilder {
             face_edge_ids.push(loop_half_edges);
         }
 
-        let mut grouped: Vec<(u32, u32, u32, u32, HalfEdgeId)> = edge_records
-            .iter()
-            .map(|(from, to, hid)| (u32::min(*from, *to), u32::max(*from, *to), *from, *to, *hid))
-            .collect();
-        // The live half-edge ID makes this a total, unique key. Stability
-        // cannot affect the result, so sorting needs no auxiliary allocation.
-        grouped.sort_unstable_by_key(|(a, b, from, to, hid)| (*a, *b, *from, *to, hid.index()));
+        // Order half-edges by `(a, b, from, to, half-edge)` with `a`/`b` the
+        // lower/higher endpoint. The live half-edge ID makes this a total,
+        // unique key. Bucketing by `a` with a counting pass and then sorting
+        // each bucket (one vertex's edges) by the rest of the key yields the
+        // same order as one global sort. That is linear in the mesh while
+        // vertex valence stays bounded; a vertex with `k` incident edges
+        // still sorts its bucket in `O(k log k)`.
+        let mut bucket_start = vec![0_usize; self.vertices.len() + 1];
+        for &(from, to, _) in &edge_records {
+            bucket_start[u32::min(from, to) as usize + 1] += 1;
+        }
+        for vertex in 0..self.vertices.len() {
+            bucket_start[vertex + 1] += bucket_start[vertex];
+        }
+        let mut grouped =
+            vec![(0_u32, 0_u32, 0_u32, 0_u32, HalfEdgeId::INVALID); edge_records.len()];
+        let mut bucket_fill = bucket_start.clone();
+        for &(from, to, hid) in &edge_records {
+            let a = u32::min(from, to);
+            let slot = &mut bucket_fill[a as usize];
+            grouped[*slot] = (a, u32::max(from, to), from, to, hid);
+            *slot += 1;
+        }
+        for bucket in bucket_start.windows(2) {
+            grouped[bucket[0]..bucket[1]]
+                .sort_unstable_by_key(|(_, b, from, to, hid)| (*b, *from, *to, hid.index()));
+        }
 
         let mut boundary_interior = Vec::<HalfEdgeId>::new();
         let mut cursor = 0_usize;
@@ -5120,7 +5160,7 @@ mod tests {
 
     fn perforated_grid_triangles(builder: &MeshBuilder) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
         let mut triangles = Vec::new();
-        for face in &builder.faces {
+        for face in builder.face_loops() {
             for corner in 1..face.len() - 1 {
                 triangles.push([face[0], face[corner], face[corner + 1]]);
             }
