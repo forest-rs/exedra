@@ -638,13 +638,21 @@ impl Scaffold<'_> {
         count
     }
 
-    /// Refines queued faces, largest first, until none is left, a ball
-    /// needs splitting, or the point limit is reached.
+    /// Refines queued faces, those on creases first and then largest first,
+    /// until none is left, the point limit is reached, or a ball needs
+    /// splitting and no face on a crease is left.
     fn drain(&mut self, work: &mut Work) -> bool {
-        while let Some((_, _, index)) = work.queue.pop() {
+        while let Some(&(on_crease, _, index)) = work.queue.peek() {
             if self.tets.points().len() >= self.settings.max_points {
                 return false;
             }
+            // Once a ball needs splitting the pass will start again; until
+            // then, faces on creases still refine, so one pass finds every
+            // ball along the creases that is too large.
+            if !self.last && !on_crease && !work.requests.is_empty() {
+                break;
+            }
+            work.queue.pop();
             let candidate = work.store[index];
             if !self.tets.is_live(candidate.tet)
                 || self.generation(candidate.tet) != candidate.generation
@@ -654,10 +662,6 @@ impl Scaffold<'_> {
             {
                 work.refinements.stale += 1;
                 continue;
-            }
-            if !self.last && !work.requests.is_empty() {
-                // The pass will start again once the balls split.
-                break;
             }
             let (center, reason) = match candidate.judged {
                 Some(judged) => judged,
