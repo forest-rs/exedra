@@ -25,6 +25,11 @@ See the [boundary and migration decision](docs/adr-0001-mesh-operation-boundary.
 | Project a mesh loop, measure boundaries, inspect bounds | `planar`, `measure`, `inspect` |
 | Select regions, author normals or UVs | `region`, `normal_edit`, `uv` |
 
+Mesh Booleans scale near-linearly with the operands plus the cut on
+well-shaped meshes (bounded vertex valence, faces crossed by few cut segments),
+as measured by `exedra_boolean_bench`; the `boolean` module's cost notes give
+the assumptions and where costs grow faster.
+
 Each operation documents its supported inputs and failure semantics. Kernel
 edit sessions are eager; use a clone when an application needs transactional
 behavior. Geometric source IDs are transient evidence, not persistent feature

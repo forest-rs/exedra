@@ -8,6 +8,42 @@
 //! surface curves only. Individual stages remain available for inspection and
 //! caller-controlled execution. Supported geometry and typed refusals are
 //! defined by each stage; a curve preview does not certify a valid solid.
+//!
+//! # Cost
+//!
+//! On well-shaped operands, time and memory grow near-linearly with the
+//! operands plus the cut: `exedra_boolean_bench` measures the time per
+//! operand triangle of two overlapping icospheres, and of an icosphere
+//! studded with many small spheres, staying roughly flat from tens of
+//! thousands to over a million triangles. That holds when vertex valence is
+//! bounded, each crossed face is crossed by few cut segments, and
+//! classification rays cross few triangles. These are measurements, not
+//! worst-case bounds.
+//!
+//! The broad phase orders each operand's triangles along a Morton curve and
+//! re-sorts any run that shares one grid cell over that run's own bounds, so
+//! a distant outlier cannot crowd far-apart triangles into one leaf; each
+//! re-sort shrinks the run's bounds by the grid resolution, so `f32`
+//! coordinates allow only a bounded number of them. Splitting runs in one edit session per operand, whose adjacency index is
+//! built once and patched by every local edge split and face refill; an edge
+//! lookup costs the smaller endpoint valence, and a patch costs the valence
+//! of the vertices it touches. Classification floods faces through dense
+//! slot-keyed tables, then casts a ray per clear patch. The first few rays
+//! per operand scan the opposing triangle boxes; a cut with more separate
+//! patches builds a bounding-box hierarchy over those triangles once, after
+//! which a ray visits only the subtrees its path can touch, about
+//! logarithmic in the triangle count plus the triangles it passes near.
+//! Stitching assembles the result in a single mesh build and writes seam
+//! tags in edge order.
+//!
+//! Outside those assumptions costs grow faster. A cut through one vertex of
+//! valence `k` patches that vertex's index entry list `O(k)` times at `O(k)`
+//! each, and a face crossed by `k` segments is re-partitioned and its
+//! `k`-sided result triangulated in up to `O(k²)`; the benchmark's
+//! `fan_bipyramid` scenario, a bipyramid whose apex carries the whole cut,
+//! shows this quadratic growth. A ray that passes through many triangles
+//! pays for each of them, so many patches lined up behind many layers of
+//! the opposing operand cost the product of the two.
 
 use alloc::vec::Vec;
 

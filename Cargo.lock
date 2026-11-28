@@ -353,6 +353,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "exedra_boolean_bench"
+version = "0.0.0"
+dependencies = [
+ "exedra_mesh",
+ "exedra_mesh_ops",
+ "exedra_primitives",
+]
+
+[[package]]
 name = "exedra_compile"
 version = "0.1.0"
 dependencies = [
