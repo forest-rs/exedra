@@ -180,6 +180,14 @@ struct Scaffold<'a> {
     ball_vertices: HashMap<BallId, VertexId>,
     /// The balls each ball on a knife edge has its crease run to.
     crease_neighbors: HashMap<BallId, Vec<BallId>>,
+    /// Scratch: the restricted faces around a vertex, the edges opposite it,
+    /// and the tetrahedra an insertion made.
+    faces: Vec<([VertexId; 3], Restricted)>,
+    edges: Vec<(VertexId, VertexId)>,
+    created: Vec<TetId>,
+    /// Per slot: the insertion that last made it, by `stamp`.
+    fresh: Vec<u32>,
+    stamp: u32,
 }
 
 /// Meshes the surface within `hull`, protecting `creases` and starting from
@@ -220,6 +228,11 @@ pub(super) fn refine(
         spare: Vec::new(),
         ball_vertices: HashMap::new(),
         crease_neighbors: HashMap::new(),
+        faces: Vec::new(),
+        edges: Vec::new(),
+        created: Vec::new(),
+        fresh: Vec::new(),
+        stamp: 0,
     };
     for (center, radius, ball) in creases.balls(settings) {
         scaffold.guard.add(center, radius, ball);
@@ -690,18 +703,39 @@ impl Scaffold<'_> {
     /// Examines the tetrahedra the last insertion made.
     fn examine_new(&mut self, work: &mut Work) {
         work.dirty.push(false);
-        let created = self.tets.new_tetrahedra().to_vec();
+        let mut created = core::mem::take(&mut self.created);
+        created.clear();
+        created.extend_from_slice(self.tets.new_tetrahedra());
         self.prefetch_centers(&created);
         for &t in &created {
             for v in self.tets.vertices(t) {
                 work.mark(v);
             }
         }
-        for t in created {
-            for i in 0..4 {
+        // A face between two new tetrahedra is examined once, from the one
+        // in the lower slot.
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            self.fresh.fill(0);
+            self.stamp = 1;
+        }
+        let slots = self.tets.slot_count();
+        if self.fresh.len() < slots {
+            self.fresh.resize(slots, 0);
+        }
+        for &t in &created {
+            self.fresh[t.index()] = self.stamp;
+        }
+        for &t in &created {
+            let neighbors = self.tets.neighbors(t);
+            for (i, neighbor) in neighbors.into_iter().enumerate() {
+                if neighbor.is_some_and(|n| n < t && self.fresh[n.index()] == self.stamp) {
+                    continue;
+                }
                 self.examine(work, t, i);
             }
         }
+        self.created = created;
     }
 
     /// Inserts the spare seeds near surface vertices that lie on no face,
@@ -804,28 +838,25 @@ impl Scaffold<'_> {
             if self.tets.is_hidden(v) || self.sides[v.index()] != Side::On {
                 continue;
             }
-            let disk = self.is_disk_at(v);
-            count += usize::from(!disk);
-            // A crease left out of its samples' faces refines the same way;
-            // where it stays out, the pass counts it as cut.
-            if !disk || self.misses_crease(v) {
-                violations.push(v);
+            // A crease left out of its samples' faces refines the same way
+            // as a disk left open; where it stays out, the pass counts it as
+            // cut.
+            match self.flaw(v) {
+                Some(Reason::Disk) => {
+                    count += 1;
+                    violations.push(v);
+                }
+                Some(_) => violations.push(v),
+                None => {}
             }
         }
         let mut any = false;
         for v in violations {
             // Refining an earlier violation may have changed this one.
-            let umbrella = self.umbrella(v);
-            if umbrella.is_empty() {
-                continue;
-            }
-            let reason = if !is_disk(v, umbrella.iter().map(|&(face, _)| face)) {
-                Reason::Disk
-            } else if self.misses_crease(v) {
-                Reason::Crease
-            } else {
+            let Some(reason) = self.flaw(v) else {
                 continue;
             };
+            let umbrella = core::mem::take(&mut self.faces);
             // Checked again once its surroundings change.
             work.mark(v);
             // A protected vertex whose faces do not close has a ball
@@ -834,16 +865,18 @@ impl Scaffold<'_> {
                 && self.creases.splittable(ball, settings)
             {
                 work.requests.push(ball);
+                self.faces = umbrella;
                 continue;
             }
             // Otherwise refine its largest face that takes a point.
             let mut options: Vec<(f64, [f64; 3], Restricted)> = umbrella
-                .into_iter()
-                .filter_map(|(face, r)| {
+                .iter()
+                .filter_map(|&(face, r)| {
                     let c = self.surface_center(r)?;
                     Some((self.weighted_size(face, c), c, r))
                 })
                 .collect();
+            self.faces = umbrella;
             options.sort_by(|a, b| b.0.total_cmp(&a.0));
             let mut blocked = None;
             let mut refined = false;
@@ -953,41 +986,34 @@ impl Scaffold<'_> {
         self.generations.get(t.index()).copied().unwrap_or(0)
     }
 
-    /// Whether a crease sample's faces leave out the crease running from it
-    /// to a neighboring sample that is a vertex.
-    fn misses_crease(&mut self, v: VertexId) -> bool {
-        let Some(ball) = self.balls[v.index()] else {
-            return false;
-        };
-        let Some(neighbors) = self.crease_neighbors.get(&ball) else {
-            return false;
-        };
-        let others: Vec<VertexId> = neighbors
+    /// What `v`'s restricted faces leave unmet, if any, with the faces left
+    /// in `faces`: [`Reason::Disk`] where they do not close into one disk,
+    /// or [`Reason::Crease`] where a crease sample's faces leave out the
+    /// crease running to a neighboring sample that is a vertex. A vertex
+    /// on no face has nothing to meet.
+    fn flaw(&mut self, v: VertexId) -> Option<Reason> {
+        self.umbrella(v);
+        if self.faces.is_empty() {
+            return None;
+        }
+        if !is_disk(v, self.faces.iter().map(|&(face, _)| face), &mut self.edges) {
+            return Some(Reason::Disk);
+        }
+        let ball = self.balls[v.index()]?;
+        let neighbors = self.crease_neighbors.get(&ball)?;
+        let misses = neighbors
             .iter()
             .filter_map(|b| self.ball_vertices.get(b).copied())
             .filter(|&w| !self.tets.is_hidden(w))
-            .collect();
-        if others.is_empty() {
-            return false;
-        }
-        let umbrella = self.umbrella(v);
-        if umbrella.is_empty() {
-            return false;
-        }
-        others
-            .iter()
-            .any(|w| !umbrella.iter().any(|(face, _)| face.contains(w)))
+            .any(|w| !self.faces.iter().any(|(face, _)| face.contains(&w)));
+        misses.then_some(Reason::Crease)
     }
 
-    /// Whether `v`'s restricted faces, if any, close into one disk.
-    fn is_disk_at(&mut self, v: VertexId) -> bool {
-        let umbrella = self.umbrella(v);
-        umbrella.is_empty() || is_disk(v, umbrella.iter().map(|&(face, _)| face))
-    }
-
-    /// The restricted faces around `v`, from their inside tetrahedra.
-    fn umbrella(&mut self, v: VertexId) -> Vec<([VertexId; 3], Restricted)> {
-        let mut faces = Vec::new();
+    /// Gathers the restricted faces around `v`, from their inside
+    /// tetrahedra, into `faces`.
+    fn umbrella(&mut self, v: VertexId) {
+        let mut faces = core::mem::take(&mut self.faces);
+        faces.clear();
         let star = self.star(v);
         for &t in &star {
             for i in 0..4 {
@@ -1002,7 +1028,7 @@ impl Scaffold<'_> {
             }
         }
         self.scratch = star;
-        faces
+        self.faces = faces;
     }
 
     /// The tetrahedra around `v`, found across the faces through it, each
@@ -1134,8 +1160,12 @@ impl Work {
 
 /// Whether faces around `v` form one closed disk: their edges opposite `v`
 /// chain into a single cycle.
-fn is_disk(v: VertexId, faces: impl Iterator<Item = [VertexId; 3]>) -> bool {
-    let mut edges: Vec<(VertexId, VertexId)> = Vec::new();
+fn is_disk(
+    v: VertexId,
+    faces: impl Iterator<Item = [VertexId; 3]>,
+    edges: &mut Vec<(VertexId, VertexId)>,
+) -> bool {
+    edges.clear();
     for face in faces {
         let Some(at) = face.iter().position(|&w| w == v) else {
             return false;
