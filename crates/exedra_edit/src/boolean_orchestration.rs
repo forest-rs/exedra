@@ -30,7 +30,10 @@ use crate::report::Timings;
 /// Workflow policy for boolean commits.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BooleanRunPolicy {
-    /// Triangulation strategy for the pipeline.
+    /// Triangulation strategy for the pipeline. The default,
+    /// [`FaceTriangulation::Robust`], accepts the concave faces earlier
+    /// Booleans leave behind; [`FaceTriangulation::Fan`] is cheaper but
+    /// refuses any operand face its fan cannot tile.
     pub strategy: FaceTriangulation,
     /// Connected result components with fewer faces than this are removed
     /// during cleanup (0 disables cleanup). Every removal is reported.
@@ -43,7 +46,7 @@ pub struct BooleanRunPolicy {
 impl Default for BooleanRunPolicy {
     fn default() -> Self {
         Self {
-            strategy: FaceTriangulation::Fan,
+            strategy: FaceTriangulation::Robust,
             min_component_faces: 0,
             seam_cleanup: None,
         }
