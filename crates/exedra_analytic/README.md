@@ -1,20 +1,25 @@
 # `exedra_analytic`
 
-Narrow analytic geometry head for Exedra. It retains exact boundary geometry
-until an explicit conversion into `exedra_mesh::Mesh`.
+Bounded analytic geometry head for Exedra. It retains exact boundary geometry
+until an explicit conversion into `exedra_mesh::Mesh`, and offers specialized
+constructors and certified, bounded Boolean and machining operations on it. It
+is not a general B-rep kernel; the scope is recorded in
+[ADR-0001](docs/adr-0001-analytic-head-scope.md).
 
-`geometry` provides checked f64 lines, circles, ellipses, planes, cylinders, regular
-cones, spheres and ring tori, with first and second derivatives in their native parameter units.
+`geometry` provides checked f64 lines, circles, ellipses and NURBS curves, and
+planes, cylinders, regular cones, spheres, ring tori and ruled patches, with
+first and second derivatives in their native parameter units.
 Rotational angles are radians; axial height and plane coordinates are model
 lengths. A cone uses `radius + slope * height` and excludes its apex and the
 nonpositive-radius nappe.
 Both torus parameters are radians; its major radius must exceed its positive
 minor radius. Horns and spindles are excluded. Sphere coordinate poles and cone
 apices use explicit collapsed boundaries; they have no fictitious 3D edge curve.
-`CurveSpan` supplies normalized traversal of a bounded line, circle or ellipse.
+`CurveSpan` supplies normalized traversal of a bounded span of any supported curve.
 `Surface::ruled` interpolates two spans exactly over a unit square and certifies
 local regularity using conservative interval bounds. It supplies all first and
-second partials; a closest-point inverse is not supplied. Other supporting
+second partials; `query::RuledProjection` supplies certified closest points on
+one rectangular ruled patch. Other supporting
 geometry is untrimmed within its regular region. Surface parameters, boundary trims and mesh
 texture coordinates are separate concepts.
 
