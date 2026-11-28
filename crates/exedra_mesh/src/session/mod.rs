@@ -26,6 +26,16 @@ pub(crate) struct OutgoingAdj {
     face: FaceId,
 }
 
+impl OutgoingAdj {
+    /// Filler for unused bucket capacity; never read as an entry.
+    const PLACEHOLDER: Self = Self {
+        from: VertexId::INVALID,
+        to: VertexId::INVALID,
+        half_edge: HalfEdgeId::INVALID,
+        face: FaceId::OUTSIDE,
+    };
+}
+
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 struct BoundaryAdj {
     incoming: Option<HalfEdgeId>,
@@ -41,6 +51,8 @@ pub(crate) enum FaceEdgeUse {
 mod attrs;
 pub(crate) use attrs::AttributeWrite;
 mod bookkeeping;
+mod outgoing;
+pub(crate) use outgoing::OutgoingBuckets;
 pub(crate) mod propagation;
 
 /// Vertex-position propagation behavior for topology edits.
@@ -840,7 +852,7 @@ impl core::error::Error for AddFaceError {}
 #[derive(Debug)]
 pub struct EditSession<'a, S: ChangeSink = DiscardChanges> {
     mesh: &'a mut Mesh,
-    outgoing_index: Vec<Vec<OutgoingAdj>>,
+    outgoing_index: OutgoingBuckets,
     boundary_index: Vec<BoundaryAdj>,
     outgoing_index_valid: bool,
     sink: S,
@@ -855,7 +867,7 @@ impl Mesh {
     pub fn edit(&mut self) -> EditSession<'_> {
         EditSession {
             mesh: self,
-            outgoing_index: Vec::new(),
+            outgoing_index: OutgoingBuckets::default(),
             boundary_index: Vec::new(),
             outgoing_index_valid: false,
             sink: DiscardChanges,
@@ -869,7 +881,7 @@ impl Mesh {
     pub fn edit_with<S: ChangeSink>(&mut self, sink: S) -> EditSession<'_, S> {
         EditSession {
             mesh: self,
-            outgoing_index: Vec::new(),
+            outgoing_index: OutgoingBuckets::default(),
             boundary_index: Vec::new(),
             outgoing_index_valid: false,
             sink,
@@ -878,7 +890,7 @@ impl Mesh {
 }
 
 impl<S: ChangeSink> EditSession<'_, S> {
-    pub(crate) fn ensure_outgoing_index(&mut self) -> &[Vec<OutgoingAdj>] {
+    pub(crate) fn ensure_outgoing_index(&mut self) -> &OutgoingBuckets {
         if !self.outgoing_index_valid {
             self.outgoing_index = build_outgoing_index(self.mesh);
             self.boundary_index = build_boundary_index(self.mesh, &self.outgoing_index);
@@ -907,13 +919,15 @@ impl<S: ChangeSink> EditSession<'_, S> {
             return;
         }
         self.outgoing_index
-            .resize_with(self.mesh.vertices.slot_count(), Vec::new);
+            .ensure_slots(self.mesh.vertices.slot_count());
         for &(half_edge, from) in moved {
-            let bucket = &mut self.outgoing_index[from.index() as usize];
-            if let Ok(position) =
-                bucket.binary_search_by_key(&half_edge, |candidate| candidate.half_edge)
+            let slot = from.index() as usize;
+            if let Ok(position) = self
+                .outgoing_index
+                .get(slot)
+                .binary_search_by_key(&half_edge, |candidate| candidate.half_edge)
             {
-                bucket.remove(position);
+                let _ = self.outgoing_index.remove(slot, position);
             }
         }
         for &half_edge in changed {
@@ -932,10 +946,14 @@ impl<S: ChangeSink> EditSession<'_, S> {
                 half_edge,
                 face,
             };
-            let bucket = &mut self.outgoing_index[from.index() as usize];
-            match bucket.binary_search_by_key(&half_edge, |candidate| candidate.half_edge) {
-                Ok(position) => bucket[position] = entry,
-                Err(position) => bucket.insert(position, entry),
+            let slot = from.index() as usize;
+            match self
+                .outgoing_index
+                .get(slot)
+                .binary_search_by_key(&half_edge, |candidate| candidate.half_edge)
+            {
+                Ok(position) => self.outgoing_index.get_mut(slot)[position] = entry,
+                Err(position) => self.outgoing_index.insert(slot, position, entry),
             }
         }
     }
@@ -964,7 +982,7 @@ impl<S: ChangeSink> EditSession<'_, S> {
             "callers must preflight through the outgoing index before refreshing it"
         );
         self.outgoing_index
-            .resize_with(self.mesh.vertices.slot_count(), Vec::new);
+            .ensure_slots(self.mesh.vertices.slot_count());
         self.boundary_index
             .resize(self.mesh.vertices.slot_count(), BoundaryAdj::default());
 
@@ -986,12 +1004,16 @@ impl<S: ChangeSink> EditSession<'_, S> {
                     })
                 })
                 .expect("index refresh receives live half-edges");
-            let outgoing = &mut self.outgoing_index[replacement.from.index() as usize];
-            match outgoing.binary_search_by_key(&half_edge, |candidate| candidate.half_edge) {
+            let slot = replacement.from.index() as usize;
+            match self
+                .outgoing_index
+                .get(slot)
+                .binary_search_by_key(&half_edge, |candidate| candidate.half_edge)
+            {
                 Ok(position) => {
                     // Existing records keep their ordered key: a reused
                     // boundary edge gains a face, a split edge re-aims.
-                    let previous = outgoing[position];
+                    let previous = self.outgoing_index.get(slot)[position];
                     if previous.face == FaceId::OUTSIDE {
                         let incoming_slot = previous.to.index() as usize;
                         let outgoing_slot = previous.from.index() as usize;
@@ -1008,13 +1030,13 @@ impl<S: ChangeSink> EditSession<'_, S> {
                         self.boundary_index[incoming_slot].incoming = None;
                         self.boundary_index[outgoing_slot].outgoing = None;
                     }
-                    outgoing[position] = replacement;
+                    self.outgoing_index.get_mut(slot)[position] = replacement;
                 }
                 Err(position) => {
                     // Newly allocated half-edges have no existing entry. The
                     // insertion point retains deterministic half-edge order
                     // while moving only this vertex's incident edges.
-                    outgoing.insert(position, replacement);
+                    self.outgoing_index.insert(slot, position, replacement);
                 }
             }
         }
@@ -1057,14 +1079,16 @@ impl<S: ChangeSink> EditSession<'_, S> {
         for &half_edge in half_edges {
             let (from, to) = half_edge_vertices(self.mesh, half_edge)
                 .expect("unindexed half-edges are live and connected");
-            let bucket = &mut self.outgoing_index[from.index() as usize];
-            let Ok(position) =
-                bucket.binary_search_by_key(&half_edge, |candidate| candidate.half_edge)
+            let slot = from.index() as usize;
+            let Ok(position) = self
+                .outgoing_index
+                .get(slot)
+                .binary_search_by_key(&half_edge, |candidate| candidate.half_edge)
             else {
                 debug_assert!(false, "live half-edges are indexed");
                 continue;
             };
-            let entry = bucket.remove(position);
+            let entry = self.outgoing_index.remove(slot, position);
             if entry.face == FaceId::OUTSIDE {
                 let incoming = &mut self.boundary_index[to.index() as usize].incoming;
                 debug_assert_eq!(
@@ -1253,16 +1277,11 @@ impl<S: ChangeSink> EditSession<'_, S> {
 
     #[cfg(test)]
     fn assert_outgoing_index_consistent(&mut self) {
-        let actual: Vec<_> = self
-            .ensure_outgoing_index()
-            .iter()
-            .flatten()
-            .copied()
-            .collect();
+        let actual: Vec<_> = self.ensure_outgoing_index().iter().copied().collect();
         let expected = build_outgoing_index(self.mesh);
         let actual_boundary_index = self.boundary_index.clone();
         let expected_boundary_index = build_boundary_index(self.mesh, &expected);
-        let expected: Vec<_> = expected.into_iter().flatten().collect();
+        let expected: Vec<_> = expected.iter().copied().collect();
 
         assert_eq!(
             actual.len(),
@@ -1350,14 +1369,14 @@ fn half_edge_vertices(mesh: &Mesh, half_edge: HalfEdgeId) -> Option<(VertexId, V
 }
 
 fn vertex_has_incident_half_edge_in_index(
-    outgoing_index: &[Vec<OutgoingAdj>],
+    outgoing_index: &OutgoingBuckets,
     vertex: VertexId,
 ) -> bool {
     !outgoing_for_vertex(outgoing_index, vertex).is_empty()
 }
 
 fn has_undirected_edge_in_index(
-    outgoing_index: &[Vec<OutgoingAdj>],
+    outgoing_index: &OutgoingBuckets,
     a: VertexId,
     b: VertexId,
 ) -> bool {
@@ -1376,7 +1395,7 @@ fn has_undirected_edge_in_index(
 
 #[cfg(test)]
 fn find_boundary_half_edge_in_index(
-    outgoing_index: &[Vec<OutgoingAdj>],
+    outgoing_index: &OutgoingBuckets,
     from: VertexId,
     to: VertexId,
 ) -> Option<HalfEdgeId> {
@@ -1389,7 +1408,7 @@ fn find_boundary_half_edge_in_index(
 
 #[inline]
 fn face_edge_use_in_index(
-    outgoing_index: &[Vec<OutgoingAdj>],
+    outgoing_index: &OutgoingBuckets,
     from: VertexId,
     to: VertexId,
 ) -> FaceEdgeUse {
@@ -1414,7 +1433,7 @@ fn face_edge_use_in_index(
 }
 
 fn find_half_edge_in_index(
-    outgoing_index: &[Vec<OutgoingAdj>],
+    outgoing_index: &OutgoingBuckets,
     from: VertexId,
     to: VertexId,
 ) -> Option<HalfEdgeId> {
@@ -1429,28 +1448,43 @@ fn find_half_edge_in_index(
         .find_map(|entry| (entry.to == from).then_some(entry.half_edge))
 }
 
-fn build_outgoing_index(mesh: &Mesh) -> Vec<Vec<OutgoingAdj>> {
+fn build_outgoing_index(mesh: &Mesh) -> OutgoingBuckets {
     // Keep updates local to one vertex. A globally sorted edge vector requires
     // shifting most of the mesh whenever rounding inserts an interior edge.
-    let mut outgoing = alloc::vec![Vec::new(); mesh.vertices.slot_count()];
-    for (id, edge) in mesh.half_edges.iter() {
+    // Count valences first so the pooled buckets are laid out at their size.
+    // Resolving an origin reads the twin, a random access, so each origin is
+    // resolved once and kept for the fill pass.
+    let mut valence = alloc::vec![0_u32; mesh.vertices.slot_count()];
+    let mut origins = Vec::with_capacity(mesh.half_edges.len());
+    for half_edge in mesh.half_edges.iter().map(|(id, _)| HalfEdgeId::from(id)) {
+        let ends = half_edge_vertices(mesh, half_edge);
+        if let Some((from, _)) = ends {
+            valence[from.index() as usize] += 1;
+        }
+        origins.push(ends);
+    }
+    let mut outgoing = OutgoingBuckets::with_capacities(valence.into_iter());
+    for ((id, edge), ends) in mesh.half_edges.iter().zip(origins) {
         let half_edge = HalfEdgeId::from(id);
-        if let Some((from, to)) = half_edge_vertices(mesh, half_edge) {
-            outgoing[from.index() as usize].push(OutgoingAdj {
-                from,
-                to,
-                half_edge,
-                face: edge.face,
-            });
+        if let Some((from, to)) = ends {
+            outgoing.push_within_capacity(
+                from.index() as usize,
+                OutgoingAdj {
+                    from,
+                    to,
+                    half_edge,
+                    face: edge.face,
+                },
+            );
         }
     }
     // Arena iteration already orders half-edge IDs within each vertex.
     outgoing
 }
 
-fn build_boundary_index(mesh: &Mesh, outgoing_index: &[Vec<OutgoingAdj>]) -> Vec<BoundaryAdj> {
+fn build_boundary_index(mesh: &Mesh, outgoing_index: &OutgoingBuckets) -> Vec<BoundaryAdj> {
     let mut boundary = alloc::vec![BoundaryAdj::default(); mesh.vertices.slot_count()];
-    for entry in outgoing_index.iter().flatten() {
+    for entry in outgoing_index.iter() {
         if entry.face != FaceId::OUTSIDE {
             continue;
         }
@@ -1484,7 +1518,7 @@ pub(crate) fn find_outgoing_half_edge_linear_scan(
 }
 
 pub(crate) fn find_outgoing_half_edge(
-    outgoing_index: &[Vec<OutgoingAdj>],
+    outgoing_index: &OutgoingBuckets,
     vertex: VertexId,
 ) -> Option<HalfEdgeId> {
     outgoing_for_vertex(outgoing_index, vertex)
@@ -1493,10 +1527,8 @@ pub(crate) fn find_outgoing_half_edge(
 }
 
 #[inline]
-fn outgoing_for_vertex(outgoing_index: &[Vec<OutgoingAdj>], vertex: VertexId) -> &[OutgoingAdj] {
-    let Some(outgoing) = outgoing_index.get(vertex.index() as usize) else {
-        return &[];
-    };
+fn outgoing_for_vertex(outgoing_index: &OutgoingBuckets, vertex: VertexId) -> &[OutgoingAdj] {
+    let outgoing = outgoing_index.get(vertex.index() as usize);
     // Buckets use arena slots; queries still compare the full generational ID.
     if outgoing.first().is_some_and(|entry| entry.from == vertex) {
         outgoing
