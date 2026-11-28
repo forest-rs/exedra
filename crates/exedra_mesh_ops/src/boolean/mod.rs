@@ -26,6 +26,7 @@ mod fuzz;
 mod graph;
 mod narrow;
 mod preview;
+mod slot_table;
 mod split;
 mod stitch;
 
