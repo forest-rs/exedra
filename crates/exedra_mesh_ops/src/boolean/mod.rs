@@ -10,7 +10,6 @@
 //! defined by each stage; a curve preview does not certify a valid solid.
 
 use alloc::vec::Vec;
-use core::cmp::Ordering;
 
 use exedra_math::{cross, promote, sub};
 
@@ -104,27 +103,12 @@ impl Aabb {
             && self.max[2] >= other.min[2]
     }
 
+    /// The box's midpoint. Halving before adding keeps it finite for any
+    /// finite box. Halving is exact unless it underflows, so this matches
+    /// `0.5 * (min + max)` wherever that sum neither overflows nor halves
+    /// into subnormals.
     fn centroid(self) -> [f32; 3] {
-        [
-            0.5 * (self.min[0] + self.max[0]),
-            0.5 * (self.min[1] + self.max[1]),
-            0.5 * (self.min[2] + self.max[2]),
-        ]
-    }
-
-    fn longest_axis(self) -> usize {
-        let extent = [
-            self.max[0] - self.min[0],
-            self.max[1] - self.min[1],
-            self.max[2] - self.min[2],
-        ];
-        if extent[1] > extent[0] && extent[1] >= extent[2] {
-            1
-        } else if extent[2] > extent[0] && extent[2] > extent[1] {
-            2
-        } else {
-            0
-        }
+        core::array::from_fn(|axis| 0.5 * self.min[axis] + 0.5 * self.max[axis])
     }
 }
 
@@ -204,6 +188,8 @@ pub struct BooleanScratchCounters {
 pub struct BooleanScratch {
     face_corners: Vec<CornerId>,
     node_pair_stack: Vec<(usize, usize)>,
+    bvh_keys: Vec<u64>,
+    bvh_triangles: Vec<TriangleEntry>,
     pub(super) face_triangles: Vec<[CornerId; 3]>,
     pub(super) narrow_face_a: Vec<[CornerId; 3]>,
     pub(super) narrow_face_b: Vec<[CornerId; 3]>,
@@ -217,6 +203,8 @@ impl BooleanScratch {
         Self {
             face_corners: Vec::new(),
             node_pair_stack: Vec::new(),
+            bvh_keys: Vec::new(),
+            bvh_triangles: Vec::new(),
             face_triangles: Vec::new(),
             narrow_face_a: Vec::new(),
             narrow_face_b: Vec::new(),
@@ -233,6 +221,8 @@ impl BooleanScratch {
     pub fn clear(&mut self) {
         self.face_corners.clear();
         self.node_pair_stack.clear();
+        self.bvh_keys.clear();
+        self.bvh_triangles.clear();
         self.face_triangles.clear();
         self.narrow_face_a.clear();
         self.narrow_face_b.clear();
@@ -300,9 +290,16 @@ impl BooleanBvh {
             &mut scratch.face_triangles,
             &mut scratch.counters,
         );
+        morton_sort(
+            &mut self.triangles,
+            |triangle| triangle.centroid,
+            LEAF_TRIANGLE_COUNT,
+            &mut scratch.bvh_keys,
+            &mut scratch.bvh_triangles,
+        );
         if !self.triangles.is_empty() {
             let len = self.triangles.len();
-            let _root = build_node(&mut self.triangles, &mut self.nodes, 0, len);
+            let _root = build_node(&self.triangles, &mut self.nodes, 0, len);
             debug_assert_eq!(_root, 0, "root node is inserted first");
         }
     }
@@ -364,8 +361,31 @@ impl BooleanBvh {
             };
         }
 
-        scratch.node_pair_stack.push((0, 0));
-        while let Some((a_index, b_index)) = scratch.node_pair_stack.pop() {
+        self.for_each_overlapping_leaf_pair(other, &mut scratch.node_pair_stack, |a, b| {
+            self.emit_leaf_pairs(other, a, b, out);
+        });
+
+        out.sort_unstable();
+        BooleanBroadPhaseStats {
+            total_pairs,
+            candidate_pairs: usize_to_u64(out.len()),
+            strategy: self.strategy,
+        }
+    }
+
+    /// Walks both hierarchies in lockstep and calls `visit` for every pair of
+    /// leaves whose boxes overlap. `stack` must start empty.
+    fn for_each_overlapping_leaf_pair(
+        &self,
+        other: &Self,
+        stack: &mut Vec<(usize, usize)>,
+        mut visit: impl FnMut(BvhNode, BvhNode),
+    ) {
+        if self.nodes.is_empty() || other.nodes.is_empty() {
+            return;
+        }
+        stack.push((0, 0));
+        while let Some((a_index, b_index)) = stack.pop() {
             let a = self.nodes[a_index];
             let b = other.nodes[b_index];
             if !a.bounds.overlaps(b.bounds) {
@@ -373,31 +393,22 @@ impl BooleanBvh {
             }
 
             match (a.is_leaf(), b.is_leaf()) {
-                (true, true) => {
-                    self.emit_leaf_pairs(other, a, b, out);
-                }
+                (true, true) => visit(a, b),
                 (true, false) => {
-                    scratch.node_pair_stack.push((a_index, b.left));
-                    scratch.node_pair_stack.push((a_index, b.right));
+                    stack.push((a_index, b.left));
+                    stack.push((a_index, b.right));
                 }
                 (false, true) => {
-                    scratch.node_pair_stack.push((a.left, b_index));
-                    scratch.node_pair_stack.push((a.right, b_index));
+                    stack.push((a.left, b_index));
+                    stack.push((a.right, b_index));
                 }
                 (false, false) => {
-                    scratch.node_pair_stack.push((a.left, b.left));
-                    scratch.node_pair_stack.push((a.left, b.right));
-                    scratch.node_pair_stack.push((a.right, b.left));
-                    scratch.node_pair_stack.push((a.right, b.right));
+                    stack.push((a.left, b.left));
+                    stack.push((a.left, b.right));
+                    stack.push((a.right, b.left));
+                    stack.push((a.right, b.right));
                 }
             }
-        }
-
-        out.sort_unstable();
-        BooleanBroadPhaseStats {
-            total_pairs,
-            candidate_pairs: usize_to_u64(out.len()),
-            strategy: self.strategy,
         }
     }
 
@@ -494,10 +505,12 @@ fn collect_mesh_triangles(
         // face has positive area. They carry no surface and must not poison a
         // later boolean. Keep them only when the entire face is degenerate so
         // the narrow phase still reports genuinely invalid input.
-        let face_has_area = scratch_faces
-            .iter()
-            .copied()
-            .any(|corners| !triangle_is_degenerate(mesh, corners));
+        // A lone triangle is kept either way, so it needs no area test.
+        let face_has_area = scratch_faces.len() > 1
+            && scratch_faces
+                .iter()
+                .copied()
+                .any(|corners| !triangle_is_degenerate(mesh, corners));
         for (triangle_index, corners) in scratch_faces.iter().copied().enumerate() {
             if face_has_area && triangle_is_degenerate(mesh, corners) {
                 continue;
@@ -543,8 +556,132 @@ fn triangle_bounds(mesh: &Mesh, corners: [CornerId; 3]) -> Aabb {
     Aabb::from_points(&points)
 }
 
+/// Orders `items` along a Morton curve over their centroids.
+///
+/// Spatially close items become contiguous, so halving the ordered array
+/// yields a balanced hierarchy without partitioning every level: the build
+/// is a key sort plus a linear pass. Query results do not depend on the
+/// hierarchy's shape, because candidates are reported in a canonical order.
+///
+/// The grid spans the centroid bounds at 1024 cells per axis, so one distant
+/// item can squeeze every other centroid into a single cell. A run of items
+/// sharing a cell that is longer than `leaf_len` is therefore re-sorted on a
+/// grid over its own centroid bounds, until each run fits a leaf or its
+/// centroids no longer separate. Each refinement shrinks a run's bounds by
+/// the grid resolution, so finite `f32` centroids refine only a bounded
+/// number of times. Equal keys keep their prior order, which starts as
+/// collection order, so the result is deterministic.
+pub(super) fn morton_sort<T: Copy>(
+    items: &mut Vec<T>,
+    centroid: impl Fn(&T) -> [f32; 3],
+    leaf_len: usize,
+    keys: &mut Vec<u64>,
+    staging: &mut Vec<T>,
+) {
+    let mut runs = Vec::new();
+    // The whole array swaps with its sorted copy; refined runs copy back.
+    let separated = order_run(items, &centroid, keys, staging);
+    core::mem::swap(items, staging);
+    if separated {
+        push_crowded_runs(keys, 0, leaf_len, &mut runs);
+    }
+    while let Some((start, end)) = runs.pop() {
+        let separated = order_run(&items[start..end], &centroid, keys, staging);
+        items[start..end].copy_from_slice(staging);
+        if separated {
+            push_crowded_runs(keys, start, leaf_len, &mut runs);
+        }
+    }
+}
+
+/// Writes `run` into `staging` in Morton order over the run's own centroid
+/// bounds, leaving the sorted `code << 32 | position` keys in `keys`.
+/// Returns whether the run spans more than one grid cell; a run whose keys
+/// all agree (coincident centroids, or bounds too wide to subdivide) would
+/// only repeat itself if refined.
+fn order_run<T: Copy>(
+    run: &[T],
+    centroid: &impl Fn(&T) -> [f32; 3],
+    keys: &mut Vec<u64>,
+    staging: &mut Vec<T>,
+) -> bool {
+    let mut bounds = Aabb::EMPTY;
+    for item in run {
+        bounds.include_point(centroid(item));
+    }
+    keys.clear();
+    keys.extend(run.iter().enumerate().map(|(index, item)| {
+        (morton_code(centroid(item), bounds) << 32) | u64::from(usize_to_u32(index))
+    }));
+    keys.sort_unstable();
+    staging.clear();
+    staging.extend(keys.iter().map(|key| run[(key & 0xffff_ffff) as usize]));
+    match (keys.first(), keys.last()) {
+        (Some(first), Some(last)) => first >> 32 != last >> 32,
+        _ => false,
+    }
+}
+
+/// Queues each run of equal cells in sorted `keys` longer than `leaf_len`,
+/// offset by `start`.
+fn push_crowded_runs(keys: &[u64], start: usize, leaf_len: usize, runs: &mut Vec<(usize, usize)>) {
+    let mut first = 0;
+    for index in 1..=keys.len() {
+        if index == keys.len() || keys[index] >> 32 != keys[first] >> 32 {
+            if index - first > leaf_len {
+                runs.push((start + first, start + index));
+            }
+            first = index;
+        }
+    }
+}
+
+/// 30-bit Morton code of `point` on a 1024-cell grid per axis over `bounds`.
+///
+/// The grid position is computed in `f64`, where the difference of any two
+/// finite `f32` values is finite and exact, so even bounds spanning most of
+/// the `f32` range normalize without overflowing.
+fn morton_code(point: [f32; 3], bounds: Aabb) -> u64 {
+    let mut code = 0_u64;
+    for (axis, ((value, low), high)) in point
+        .into_iter()
+        .zip(bounds.min)
+        .zip(bounds.max)
+        .enumerate()
+    {
+        let (value, low, high) = (f64::from(value), f64::from(low), f64::from(high));
+        let extent = high - low;
+        let cell = if extent > 0.0 {
+            grid_cell((value - low) / extent)
+        } else {
+            0
+        };
+        code |= spread_bits(cell) << (2 - axis);
+    }
+    code
+}
+
+/// Maps a unit-interval coordinate to one of 1024 Morton grid cells.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the saturating cast floors into the grid; rounding past either edge clamps"
+)]
+fn grid_cell(unit: f64) -> u32 {
+    ((unit * 1024.0) as u32).min(1023)
+}
+
+/// Spreads the low ten bits of `value` three apart for a Morton key.
+fn spread_bits(value: u32) -> u64 {
+    let mut bits = u64::from(value & 0x3ff);
+    bits = (bits | (bits << 16)) & 0x0300_00ff;
+    bits = (bits | (bits << 8)) & 0x0300_f00f;
+    bits = (bits | (bits << 4)) & 0x030c_30c3;
+    (bits | (bits << 2)) & 0x0924_9249
+}
+
 fn build_node(
-    triangles: &mut [TriangleEntry],
+    triangles: &[TriangleEntry],
     nodes: &mut Vec<BvhNode>,
     start: usize,
     len: usize,
@@ -552,21 +689,17 @@ fn build_node(
     let node_index = nodes.len();
     nodes.push(BvhNode::EMPTY);
 
-    let bounds = range_bounds(&triangles[start..start + len]);
     if len <= LEAF_TRIANGLE_COUNT {
+        let bounds = range_bounds(&triangles[start..start + len]);
         nodes[node_index] = BvhNode::leaf(bounds, start, len);
         return node_index;
     }
 
-    let centroid_bounds = range_centroid_bounds(&triangles[start..start + len]);
-    let axis = centroid_bounds.longest_axis();
-    triangles[start..start + len].sort_unstable_by(|a, b| compare_triangle_axis(a, b, axis));
-
     let left_len = len / 2;
-    let right_start = start + left_len;
-    let right_len = len - left_len;
     let left = build_node(triangles, nodes, start, left_len);
-    let right = build_node(triangles, nodes, right_start, right_len);
+    let right = build_node(triangles, nodes, start + left_len, len - left_len);
+    let mut bounds = nodes[left].bounds;
+    bounds.include_aabb(nodes[right].bounds);
     nodes[node_index] = BvhNode::branch(bounds, left, right);
     node_index
 }
@@ -577,20 +710,6 @@ fn range_bounds(triangles: &[TriangleEntry]) -> Aabb {
         bounds.include_aabb(triangle.bounds);
     }
     bounds
-}
-
-fn range_centroid_bounds(triangles: &[TriangleEntry]) -> Aabb {
-    let mut bounds = Aabb::EMPTY;
-    for triangle in triangles {
-        bounds.include_point(triangle.centroid);
-    }
-    bounds
-}
-
-fn compare_triangle_axis(a: &TriangleEntry, b: &TriangleEntry, axis: usize) -> Ordering {
-    a.centroid[axis]
-        .total_cmp(&b.centroid[axis])
-        .then_with(|| a.reference.cmp(&b.reference))
 }
 
 fn usize_to_u32(value: usize) -> u32 {
@@ -826,5 +945,92 @@ mod tests {
         assert_eq!(stats.candidate_pairs, 1);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates.capacity(), old_capacity);
+    }
+
+    /// Disjoint unit triangles `T(x)` in the alternating order
+    /// `T(4i + shift), T(4m + 4i + shift)`, then the `distant` triangles.
+    fn interleaved_triangles(m: u32, shift: f32, distant: &[[[f32; 3]; 3]]) -> Mesh {
+        let mut positions = Vec::new();
+        for i in 0..m {
+            for x in [4 * i, 4 * m + 4 * i] {
+                #[expect(clippy::cast_precision_loss, reason = "small exact integers")]
+                let x = x as f32 + shift;
+                positions.extend([[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]]);
+            }
+        }
+        positions.extend(distant.iter().flatten());
+        let count = u32::try_from(positions.len() / 3).expect("small mesh");
+        let triangles: Vec<[u32; 3]> = (0..count).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect();
+        Mesh::from_indexed_triangles(&positions, &triangles, &BuildParams::default())
+            .expect("disjoint triangles build")
+    }
+
+    /// A triangle at `x` that is `width` long along x.
+    fn sliver(x: f32, width: f32) -> [[f32; 3]; 3] {
+        [[x, 0.0, 0.0], [x + width, 0.0, 0.0], [x, 1.0, 0.0]]
+    }
+
+    #[test]
+    fn distant_outlier_does_not_merge_far_apart_leaves() {
+        // Distant triangles squeeze every other centroid into the same
+        // Morton cell. The hierarchy must still group the rest spatially,
+        // or every leaf spans the whole cluster and overlaps every opposing
+        // leaf although no triangle boxes overlap. The later outliers are
+        // finite but so large that `f32` centroid sums and coordinate
+        // ranges overflow; the ordering must not degrade on them either.
+        const M: u32 = 2048;
+        let p30 = 1_073_741_824.0_f32;
+        let p127 = f32::from_bits(254 << 23);
+        let p104 = f32::from_bits(231 << 23);
+        type Triangle = [[f32; 3]; 3];
+        let outliers: [(&[Triangle], &[Triangle]); 3] = [
+            (&[sliver(p30, 256.0)], &[sliver(2.0 * p30, 512.0)]),
+            (&[sliver(p127, p104)], &[sliver(1.5 * p127, p104)]),
+            (
+                &[sliver(-p127, p104), sliver(p127, p104)],
+                &[sliver(-1.5 * p127, p104), sliver(1.5 * p127, p104)],
+            ),
+        ];
+        for (far_a, far_b) in outliers {
+            let a = interleaved_triangles(M, 0.0, far_a);
+            let b = interleaved_triangles(M, 2.0, far_b);
+            let mut scratch = BooleanScratch::new();
+            let bvh_a = BooleanBvh::build(&a, FaceTriangulation::Fan, &mut scratch);
+            let bvh_b = BooleanBvh::build(&b, FaceTriangulation::Fan, &mut scratch);
+            let mut pairs = Vec::new();
+            let stats = bvh_a.query_overlaps(&bvh_b, &mut scratch, &mut pairs);
+            assert_eq!(stats.candidate_pairs, 0);
+
+            let mut leaf_pairs = 0_usize;
+            let mut stack = Vec::new();
+            bvh_a.for_each_overlapping_leaf_pair(&bvh_b, &mut stack, |_, _| leaf_pairs += 1);
+            // Each leaf meets a bounded number of spatial neighbours, plus
+            // the few leaves that hold a distant triangle and span everything.
+            let triangles = bvh_a.triangle_count() + bvh_b.triangle_count();
+            assert!(
+                leaf_pairs <= triangles,
+                "{leaf_pairs} overlapping leaf pairs for {triangles} triangles \
+                 with outliers {far_a:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn morton_sort_refines_points_squeezed_into_one_cell() {
+        // Alternating near/far points along x, then an outlier that puts
+        // all of them in Morton cell zero of the full bounds.
+        let mut points: Vec<[f32; 3]> = (0..64_u8)
+            .flat_map(|i| [f32::from(i), 64.0 + f32::from(i)])
+            .map(|x| [x, 0.0, 0.0])
+            .collect();
+        points.push([1.0e9, 0.0, 0.0]);
+        super::morton_sort(&mut points, |&p| p, 4, &mut Vec::new(), &mut Vec::new());
+        let xs: Vec<f32> = points.iter().map(|p| p[0]).collect();
+        assert!(xs.is_sorted(), "refined runs follow the curve: {xs:?}");
+
+        // Coincident points cannot separate; they keep their order.
+        let mut same = vec![[1.0_f32, 2.0, 3.0]; 9];
+        super::morton_sort(&mut same, |&p| p, 4, &mut Vec::new(), &mut Vec::new());
+        assert_eq!(same, vec![[1.0, 2.0, 3.0]; 9]);
     }
 }
