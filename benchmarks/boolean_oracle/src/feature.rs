@@ -19,12 +19,17 @@ const CYLINDER_REGION: u32 = 20;
 pub(crate) const SCALES: [f64; 3] = [1.0e-3, 1.0, 1.0e4];
 /// Cells across the meshed bounds, which are three times the scale.
 const CELLS: f64 = 32.0;
+/// Cells across the bounds for the resolution sweep of the through-cut:
+/// resolutions where the bore's rims once failed to close into loops and
+/// each gained a spurious corner.
+const SWEEP_CELLS: [f64; 4] = [28.0, 36.0, 40.0, 44.0];
 
 /// Stable measurements from one fixed scenario.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FeatureReport {
     pub(crate) name: &'static str,
     pub(crate) scale: f64,
+    pub(crate) cells: f64,
     pub(crate) signature: u64,
     pub(crate) complete: bool,
     pub(crate) topology_issues: usize,
@@ -59,6 +64,7 @@ pub(crate) fn run_suite(scales: &[f64]) -> Vec<FeatureReport> {
     reports.push(run_translated_difference());
     reports.push(run_scaled_difference());
     reports.push(run_rotated_difference());
+    reports.extend(SWEEP_CELLS.map(run_resolution_sweep));
     reports
 }
 
@@ -84,6 +90,14 @@ pub(crate) fn assert_suite(reports: &[FeatureReport]) {
             report.crease_lines > 0 && report.seam_vertices > 0,
             "{name} scale {scale} found no seam: {report:?}"
         );
+        if report.name == "resolution_sweep" {
+            let cells = report.cells;
+            assert_eq!(
+                (report.corners, report.crease_lines),
+                (8, 14),
+                "{name} at {cells} cells found the wrong creases: {report:?}"
+            );
+        }
         assert!(
             report.max_seam_residual <= feature_tolerance(scale),
             "{name} scale {scale} seam residual {} exceeded {}",
@@ -95,11 +109,14 @@ pub(crate) fn assert_suite(reports: &[FeatureReport]) {
 
 pub(crate) fn print_suite(reports: &[FeatureReport]) {
     for report in reports {
-        let prefix = format!(
+        let mut prefix = format!(
             "feature.{}.scale_{:016x}",
             report.name,
             report.scale.to_bits()
         );
+        if report.cells != CELLS {
+            prefix.push_str(&format!(".cells_{}", report.cells));
+        }
         println!("{prefix}.signature={:016x}", report.signature);
         println!("{prefix}.complete={}", report.complete);
         println!("{prefix}.topology_issues={}", report.topology_issues);
@@ -169,6 +186,21 @@ fn run_union(scale: f64) -> FeatureReport {
     run("union", scale, geometry, centered_bounds(scale), &field).0
 }
 
+/// The unit through-cut at another resolution.
+fn run_resolution_sweep(cells: f64) -> FeatureReport {
+    let geometry = through_cut_geometry(1.0, [0.0, 0.0, 1.0]);
+    let field = Difference::new(box_leaf(geometry), cylinder_leaf(geometry));
+    run_at(
+        "resolution_sweep",
+        1.0,
+        cells,
+        geometry,
+        centered_bounds(1.0),
+        &field,
+    )
+    .0
+}
+
 /// A bore along a diagonal, so no crease lies along an axis.
 fn run_rotated_difference() -> FeatureReport {
     let geometry = through_cut_geometry(1.0, [1.0, 1.0, 0.0]);
@@ -223,7 +255,18 @@ fn run<F: Formula>(
     bounds: Aabb,
     field: &F,
 ) -> (FeatureReport, DelaunayResult) {
-    let mut params = DelaunayParams::new(bounds, 3.0 * scale / CELLS);
+    run_at(name, scale, CELLS, geometry, bounds, field)
+}
+
+fn run_at<F: Formula>(
+    name: &'static str,
+    scale: f64,
+    cells: f64,
+    geometry: Geometry,
+    bounds: Aabb,
+    field: &F,
+) -> (FeatureReport, DelaunayResult) {
+    let mut params = DelaunayParams::new(bounds, 3.0 * scale / cells);
     params.regions = true;
     let result = delaunay_mesh(field, &params)
         .unwrap_or_else(|error| panic!("{name} scale {scale} meshing failed: {error}"));
@@ -279,6 +322,7 @@ fn run<F: Formula>(
     let report = FeatureReport {
         name,
         scale,
+        cells,
         signature,
         complete: result.report.is_complete(),
         topology_issues,
