@@ -24,6 +24,6 @@ identity, in addition to mesh revision. Snapshot clones share selection scope;
 a new compilation has a new scope even when all geometry was cached. Raw mesh
 IDs and workplanes are not serialized as persistent feature attachments.
 
-This is additive: render-only callers need no migration. Callers wanting both
+Callers wanting both
 rendering and queries use `compile_snapshot`, then `compiled`, `render`, and
 `body`; querying never reruns recipe evaluation.

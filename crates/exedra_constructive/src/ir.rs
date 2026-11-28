@@ -314,7 +314,6 @@ pub enum NodeKind {
     },
     /// Revolve a profile by right-handed positive rotation about local +Y:
     /// a quarter turn carries +X toward -Z, before applying placement.
-    /// See [`crate::tessellate::tessellate_revolve`] for the schema-27 migration.
     ///
     /// The profile lives in the local XY plane with profile x as radius
     /// and profile y as height along the axis, so the axis of revolution

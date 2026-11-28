@@ -308,7 +308,7 @@ the workspace root for license files.
 `Extrusion::from_profile(input, frame, length, &policy)` and
 `Workplane::extrude_profile(input, length, &policy)` accept any checked
 `exedra_curves::profile::IntoProfile` input, including constructive `Profile2` values or
-references. Callers no longer need an explicit conversion helper. Profile
+references, without an explicit conversion helper. Profile
 conversion errors remain typed inside `ProfileExtrusionError::Profile`; native
 construction errors use its `Extrusion` variant. Cubics become Bezier segments
 and so ruled walls, never flattened. `Extrusion::new` still accepts an already checked shared profile
@@ -453,10 +453,3 @@ realization, archive and STEP paths, and installs through
 for a weighted crown, rectangular hole, construction UVs, STEP export and
 remeshing through the compiler.
 
-This replaces the former `planar_extrusion::PlanarExtrusion`. A one-span
-clamped NURBS segment becomes a `Segment::bezier` with the same controls and
-weights, traversed in loop order; its edge and wall coordinates then run over
-`[0, 1]` rather than the span's knot range, so callers holding parameters in
-the old range convert them. The profile's `ProfilePolicy` takes the place of
-the former support gap and outline work limits, and no construction-work
-report is returned.

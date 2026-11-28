@@ -39,24 +39,5 @@ the latter bounds the ring product before vertex allocation. The default is
 one million vertices. Profile and curved-path sampling retain their own budgets.
 The closing band participates in both limits and all local checks.
 
-## Migration
-
-Existing `Path3::MiteredPolyline` literals add
-`closure: PathClosure::Open` and `section_origin: [0.0; 2]`.
-The immediate `tessellate_mitered_sweep` receives the same authored closure and
-datum after `section_x`. All workspace callers are migrated together.
-
-JSON's older `mitered_sweep` operation still reads as an open path at datum zero.
-Writers use `mitered_path_sweep`, with required closure and datum fields, so older
-readers reject changed geometry rather than silently ignoring new fields.
-Text uses the same new operation name. Evaluation schema 37 invalidates cached
-outputs and schema-stamped text, including changed sampling ancestry.
-
-`TessellatedBody::path_sampling` now contains `Arc<PathSampling>`: readers can
-keep dereferencing it; code constructing it wraps the value in `Arc::new`.
-`SourceMap` retains `PartialEq` but no longer derives `Eq`, because sampling
-evidence contains floating-point policies. `EvalPolicy` literals should keep
-using `..Default::default()` and can set `max_sweep_vertices` explicitly.
-
 Closed analytic paths and authored curved-path corners are added by
 [ADR-0022](adr-0022-closed-curved-sweeps.md).

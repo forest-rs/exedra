@@ -9,7 +9,7 @@ to interpret. They require no recipe, runner, clock, or application state.
 The kernel owns topology and primitive edits. Constructive owns authored recipes
 and semantic provenance. Applications own execution and history.
 
-See the [boundary and migration decision](docs/adr-0001-mesh-operation-boundary.md).
+See the [boundary decision](docs/adr-0001-mesh-operation-boundary.md).
 
 ## Choosing an operation
 
@@ -115,11 +115,8 @@ Existing mapping refuses missing coordinates. Use projection with
 `write_missing_only` to fill gaps, or select distinct source/target channels to
 copy and transform coordinates while retaining the original channel.
 
-Migration: existing `project_planar`, `project_box`, and `project_cylinder` keep
-their scale-then-offset semantics. The new mapping API is opt-in. Exhaustive
-`UvError` matches must handle `Mapping`, `IncompatibleLayer` and `BulkWrite`.
-`UvOutput` adds mapping evidence and finite bounds and implements `PartialEq`
-instead of `Eq`; struct literals can use `..Default::default()`.
+`project_planar`, `project_box`, and `project_cylinder` apply scale, then
+offset. `UvOutput` carries mapping evidence and finite bounds.
 
 `uv::quality::inspect_uv_quality` measures the stored triangle map in texels per
 position unit, using explicit image dimensions and triangulation. Reports expose
@@ -137,9 +134,9 @@ Match the renderer's triangulation when inspecting its output. Robust polygon
 fallbacks are reported and excluded; the kernel may allocate for robust polygons.
 Returned revisions belong to the caller's source mesh, not a cross-mesh cache key.
 
-Migration: quality inspection is additive; existing UV authoring behavior and
-reports are unchanged. Thresholds are opt-in and image dimensions have no implicit
-model-unit conversion. The default `[1, 1]` reports repeats per position unit.
+Quality inspection does not change UV authoring. Thresholds are opt-in and
+image dimensions have no implicit model-unit conversion. The default `[1, 1]`
+reports repeats per position unit.
 
 ## Edge finishing
 
@@ -192,15 +189,13 @@ two tangencies. It conservatively refuses obstructions even just beyond the
 fillet arc. End tangencies must fit before the next existing cap-boundary vertex;
 finishing does not dissolve collinear Boolean subdivisions to gain clearance.
 
-Migration for concave finishing: call signatures and policy encoding are
-unchanged. Previously refused straight concave selections now add material;
-`ConcaveEdge` identifies the remaining unsupported turns and junctions.
+Straight concave selections add material; `ConcaveEdge` identifies the
+unsupported concave turns and junctions.
 
-Migration: existing `round_sharp_edges` calls retain their return type. Use
-`round_edges` when selection or provenance is needed, and choose
-`CustomOrDerived` to consume the new normal overrides. Callers that relied on
-silently clamped band counts must choose a supported count or tolerance.
-Exhaustive `RoundError` matches must handle the new `InvalidEdge` variant.
+Use `round_edges` when selection or provenance is needed, and choose
+`CustomOrDerived` to consume the rounded normal overrides. A chord
+tolerance that needs more bands than supported is a typed
+`RoundError::InvalidPolicy`, never a silently clamped count.
 
 ## Polygon footprints
 

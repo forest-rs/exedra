@@ -389,9 +389,8 @@ impl Sampler {
 /// Returns [`PathDiscretizeError`] for invalid inputs, discontinuities,
 /// unusable tangents, insufficient work budgets, or numeric limitations.
 ///
-/// Migration: existing callers add `PathClosure::Open` and `PathJoin::Smooth`
-/// before the discretization policy. Sampling evidence now includes connectivity,
-/// join policy and authored corner records; stations retain both tangents.
+/// Sampling evidence includes connectivity, join policy and authored corner
+/// records; stations retain both tangents.
 pub fn discretize_path(
     start: [f64; 3],
     segments: &[PathSegment3],

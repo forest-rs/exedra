@@ -137,7 +137,7 @@ An embedded grid uses exact source-curve construction distances with a 20 mm
 repeat. Geometry stays shared across texture seams. Every output must be deeply
 valid, closed and within its reported 0.04 mm tolerance. Console output includes
 exact native measures, face/triangle counts and geometric deviation. Native
-sweeping now accepts line/arc profiles; arcs requiring nonregular toroidal walls
+sweeping accepts line/arc profiles; arcs requiring nonregular toroidal walls
 and pieces touching a bend axis are source-indexed refusals. Spheres and poles
 remain outside this example's supported surface families.
 

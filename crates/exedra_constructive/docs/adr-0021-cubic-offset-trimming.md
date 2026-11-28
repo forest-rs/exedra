@@ -32,14 +32,7 @@ a fitted run remains `Fitted`. This evidence describes the derivation, not an
 exact offset certificate or continuous topology guarantee. Evidence is not
 encoded into the resulting ordinary profile; there is no recipe schema change.
 
-## Migration
-
-Add the new policy fields to complete struct literals, or use a default tail.
-Scale trim tolerance alongside other dimensional tolerances. Clearance slack
-must cover `2 * check_tolerance + fit_tolerance + trim_tolerance`.
-Account for `OffsetBudget::TrimSteps`, `OffsetWork::trim_steps`,
-`OffsetMethod::Trimmed`, and `OffsetResult::trims` when exhaustively constructing
-or matching evidence. Replace handling of `OffsetCornerUnsupported` with
-`OffsetTrimUnresolved` and `OffsetTrimAmbiguous`. No root and consumed retained
-runs produce `OffsetLoopDegenerate`. Legacy trim accuracy is
-`abs(distance) * 1e-6`, bounded below by the smallest positive normal f64.
+Clearance slack must cover `2 * check_tolerance + fit_tolerance +
+trim_tolerance`. The relative-tolerance `offset` entry point uses
+`abs(distance) * 1e-6` trim accuracy, bounded below by the smallest positive
+normal f64.

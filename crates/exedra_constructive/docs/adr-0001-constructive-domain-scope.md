@@ -88,11 +88,8 @@ together would break both.
   Y, Z rotations as `Rz * Ry * Rx`, while
   `euler_intrinsic_xyz_then_translate` applies body-axis X, Y', Z'' rotations
   as `Rx * Ry * Rz`; both operate on column vectors before translation. The
-  formerly ambiguous `euler_xyz_then_translate` remains a deprecated alias for
-  the extrinsic matrix, so existing geometry is unchanged. Callers migrate by
-  selecting the constructor that names their source convention. This API-only
-  clarification does not change recipe evaluation or
-  `EVAL_SCHEMA_VERSION`.
+  ambiguous `euler_xyz_then_translate` remains a deprecated alias for the
+  extrinsic matrix.
 - **Immutable mirror composition.** `Recipe::mirrored` clones a frozen recipe
   and appends one unbound `Mirror` root over its prior root. Existing node and
   table ids, fingerprints, source identity, and provenance bindings remain
@@ -131,9 +128,8 @@ together would break both.
   `exedra_primitives`, explicitly selecting its `libm` backend (which takes
   precedence if Cargo also unifies `std`). Constructive fixes centering, caps,
   and axes to the public IR contract, copies backend semantic regions into
-  `FACE_REGION`, and records them as `Feature::PrimitiveRegion`. The additive
-  provenance and `TessellateError::PrimitiveSegmentLimit` variants are the
-  migration note for downstream users: both enums are non-exhaustive, and
+  `FACE_REGION`, and records them as `Feature::PrimitiveRegion`. `Feature` and
+  `TessellateError` (with `PrimitiveSegmentLimit`) are non-exhaustive, and
   primitive regions use each backend primitive's documented local namespace.
   Explicit cylinder segmentation is bounded by
   `EvalPolicy::discretize.max_segment_edges` before allocation.
@@ -259,11 +255,9 @@ mesh-side merge tolerances.
 - One more workspace crate with a heavier dependency (kurbo) — accepted and
   recorded against the dependency-creep tenet in `ec-c3ii`'s audit.
 
-### Diagnostic migration note
+### Diagnostic sources
 
-`Diagnostic` gains `source: Option<String>` and is now non-exhaustive. The
-evaluator remains its intended constructor; callers destructuring diagnostics
-must use `..`, and callers that previously built diagnostic literals should
-use their own presentation type. Because diagnostic output changes for an
-unchanged sourced recipe, every recipe fingerprint changes with evaluation
-schema version 9.
+`Diagnostic` carries `source: Option<String>` and is non-exhaustive. The
+evaluator is its intended constructor; callers present diagnostics through
+their own types. Because diagnostic output is part of evaluation, sourced
+diagnostics participate in every recipe fingerprint.

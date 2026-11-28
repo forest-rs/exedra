@@ -47,10 +47,6 @@ Snapshots retain the queried body and check scope before evidence is reused.
 Constructive standalone callers retain the existing same-logical-mesh obligation;
 revision equality alone cannot distinguish unrelated bodies.
 
-## Migration
-
-Resolution functions now return `WorkplaneFailure`; match its `kind` for existing
-category handling and `evidence` for detail. Mesh-revision checks still return the
-coarse `WorkplaneError`. `TessellateError::Attachment` carries the detailed failure.
-Workplane `max_corners` now counts two visits per selected corner on success.
-Regenerate schema-stamped text/cache keys and adjust explicitly tuned budgets.
+`TessellateError::Attachment` carries the detailed failure for retained
+attachments, while mesh-revision checks return the coarse `WorkplaneError`.
+Workplane `max_corners` counts two visits per selected corner on success.

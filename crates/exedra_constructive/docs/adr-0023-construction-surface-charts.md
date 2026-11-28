@@ -69,27 +69,12 @@ geometry evidence. Normals follow unchanged geometry/crease rules; corner UVs
 follow any reversed face order under reflection. The current publication path
 supplies normals and UVs, leaving tangent generation to the rendering consumer.
 
-## Migration
+## Loft and sweep charts
 
-`Node` adds `surface_chart: Option<SurfaceChart>`; normal builder calls remain
-unchanged. New immediate charted tessellation entry points use the same bounded
-profile sampling and mesh construction as their existing unmapped counterparts.
-Text and JSON use a distinct charted-node representation rejected by older
-readers. Uncharted recipes retain their existing wire representation. Evaluation
-schema 39 invalidates prior caches; chart transforms participate in fingerprints.
-Material value edits remain outside recipe geometry identity and reuse buffers.
-
-No new production dependency or unsafe code is required.
-
-Loft/sweep extension: `SurfaceChart` and its interchange DTO gain `Loft` and
-`Sweep` variants. `ChartSampling` adds `station_distances` (empty on previous
-metrics); update direct struct literals and exhaustive matches. Immediate callers
-can use `tessellate_loft_with_chart` and `tessellate_sweep_with_chart`. Unknown
-text/JSON metrics fail in older readers, rather than dropping chart intent.
-Existing None/Extrude/Revolve canonical bytes and geometry stay unchanged, so
-schema 40 remains valid; regression fingerprints are taken from the pre-extension
-revision. No dependency, geometry algorithm, material or placement convention
-changes are involved.
+`SurfaceChart` and its interchange DTO have `Loft` and `Sweep` variants, and
+`ChartSampling` carries `station_distances`. Immediate callers can use
+`tessellate_loft_with_chart` and `tessellate_sweep_with_chart`. Material value
+edits remain outside recipe geometry identity and reuse buffers.
 
 ## Amendment: loft stations by datum distance
 

@@ -55,18 +55,16 @@ queries. Missing and duplicate source labels are explicit results. Snapshot
 workplanes own their body and retain scope checks; persistent attachment intent
 is re-resolved after edits. No transient face IDs are serialized as attachments.
 
-## Limits and migration
+## Limits
 
 [ADR 0015](adr-0015-boolean-surface-provenance.md) extends cap selection through
 Booleans with separate original-surface records and source-qualified selectors.
 Immediate operand attribution remains available. General topology matching and
 curved-surface attachments remain outside this contract.
 
-Schema 33 invalidates evaluation fingerprints and canonical text. Queries for
-extrusion-to-plane terminal faces should use `CapEnd`. Explicit `WorkplanePolicy`
-literals gain `min_projection_cos`, and explicit `EvalPolicy` literals gain
-`workplane`; defaults retain strict-origin behavior for
-existing `face_workplane` calls. Render-only assembly compilation is unchanged.
+Queries for extrusion-to-plane terminal faces use `CapEnd`. Default
+`WorkplanePolicy::min_projection_cos` and `EvalPolicy::workplane` give
+strict-origin `face_workplane` behavior.
 
 The `material_gallery` `semantic_attachments` example authors actual retained
 Boolean drills, re-resolves resized/tilted supports, and highlights measured

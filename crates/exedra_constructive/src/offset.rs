@@ -213,8 +213,8 @@ impl Profile2 {
     /// Offsets with absolute recipe-unit accuracy controls, finite work limits,
     /// and analytic-versus-fitted source correspondence.
     ///
-    /// Migration: use this instead of [`Self::offset`] when relative legacy
-    /// tolerances or unchecked work costs are unsuitable. Read the geometry
+    /// Use this instead of [`Self::offset`] when relative tolerances or
+    /// unchecked work costs are unsuitable. Read the geometry
     /// from [`OffsetResult::profile`]; retain the result to keep derivation evidence.
     /// Cubic fitting tolerance is a target, not a certified continuous bound.
     /// Checks operate on bounded chord approximations; finer contacts can be

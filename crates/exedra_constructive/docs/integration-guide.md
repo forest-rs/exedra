@@ -207,9 +207,6 @@ are exact; no hash-order iteration). Signatures
 
 ## Checklists
 
-For schema-13 imports, CSG provenance, and loft correspondence changes, see the
-[evaluation hardening migration notes](adr-0008-constructive-evaluation-hardening.md#migration).
-
 Before shipping a compiler against this crate:
 
 - [ ] All spec vocabulary stays in your repository (names here are opaque).
@@ -229,17 +226,15 @@ in assembly. Compilation carries the slot on each `RegionRange`, and a region
 may have several ranges with different slots. `set_default_slot` provides an
 explicit assembly fallback for unassigned surfaces.
 
-Mixed-slot CSG now preserves source-face assignments through difference, union,
-intersection and transforms. See the [material contract and schema-16 migration](../README.md#materials-through-booleans)
+Mixed-slot CSG preserves source-face assignments through difference, union,
+intersection and transforms. See the [material contract](../README.md#materials-through-booleans)
 for cut-face ownership, coincident-surface ordering and cache semantics.
 
-## Evaluation schema 15
+## CSG triangulation
 
-CSG now uses robust face triangulation, including for results of earlier cuts.
-Rebuild persisted recipe fingerprints and evaluation caches from authored inputs;
-mesh topology and diagnostic counts can change for unchanged recipes. The
-`csg_fan_unsafe_faces` counter now counts unsafe fan fallbacks from robust
-triangulation. Rust recipe calls and the JSON interchange shape are unchanged.
+CSG uses robust face triangulation, including for results of earlier cuts. The
+`csg_fan_unsafe_faces` counter counts unsafe fan fallbacks from robust
+triangulation.
 
 Interior cut faces use constrained Delaunay triangulation of the coordinates
 stored in the mesh. Boolean results with open boundaries or degenerate robust

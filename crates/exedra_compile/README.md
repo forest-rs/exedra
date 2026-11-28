@@ -118,12 +118,12 @@ construction refuses its parameters; a caller that prefers exact geometry falls
 back to `PartSource::Recipe`, whose mesh evaluation covers every node. Booleans
 and attachments nest at most `NativeLoweringPolicy::max_depth` deep.
 
-## Input identity migration
+## Input identity
 
-Replace `PartInput { key, source }` literals with `PartInput::new(key, source)`.
-The constructor captures content identity once; its immutable borrow prevents
-source edits while the input exists. For repeated compilation, install a source
-in `PreparedSource::new(source)` and use `PartInput::prepared(key, &prepared)`.
+Build inputs with `PartInput::new(key, source)`. The constructor captures
+content identity once; its immutable borrow prevents source edits while the
+input exists. For repeated compilation, install a source in
+`PreparedSource::new(source)` and use `PartInput::prepared(key, &prepared)`.
 Prepared sources keep geometry and fingerprint together, so cache hits and
 validation do not scan baked attributes again. To edit, consume with
 `into_source`, then install a new prepared source. Assembly uses this same

@@ -30,10 +30,3 @@ intersection is not certified; topology closure alone never establishes it.
 Sampling and realization failures remain typed evaluation errors. A smooth
 interpolant may overshoot its sections, so their bounding box cannot serve as
 a conservative fallback envelope.
-
-## Migration
-
-`tessellate_loft` takes an explicit interpolation policy before its cap mode.
-Evaluation policy and body evidence gain loft fields; direct struct literals
-must supply those fields. Schema 31 invalidates old cached results and requires
-regenerating schema-stamped IR. JSON loft nodes require an explicit policy.

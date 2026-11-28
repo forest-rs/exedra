@@ -3,7 +3,7 @@
 > Historical worked design. Current modeling APIs are in `exedra_mesh_ops`;
 > command execution is opt-in through `exedra_edit`. Concrete assembly helpers
 > live in `exedra_assembly::pattern` and labeled layout uses `setout_generate`.
-> See the [migration decision](../crates/exedra_mesh_ops/docs/adr-0001-mesh-operation-boundary.md)
+> See the [mesh-operation boundary decision](../crates/exedra_mesh_ops/docs/adr-0001-mesh-operation-boundary.md)
 > for current entry points; illustrative policy and generator APIs below are not
 > a current executable example.
 
@@ -16,7 +16,7 @@ This document is a **worked example** that makes Exedra and Exedra Edit concrete
 * what each operator reads/writes
 * what artifacts are emitted
 * how `Txn → ChangeSet → DirtySet` drives incremental extraction
-* where `invalidation` (formerly `understory_dirty`) channels apply (Exedra Edit caches)
+* where `invalidation` channels apply (Exedra Edit caches)
 * how an LLM can generate or vary the program safely
 
 This is not a spec for every operator listed here; it is an **example pipeline** that we can use as a guiding demo and a future wind tunnel scenario.

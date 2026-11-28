@@ -37,13 +37,11 @@ remain outside cached geometry. Imported primary/secondary coordinates and
 normal overrides survive text/JSON interchange, including sparse coverage and
 secondary storage defaults and propagation rules.
 
-Migration: exhaustive node matches must handle `UvMap`; constructing it requires
-`options` (use `UvMappingOptions::default()` for the primary channel and continuous
-angular mapping). Text and JSON `uv_map` encode all parameters; older payloads
-remain readable. `MeshDto` adds `corner_uvs`, `corner_uvs1`, `corner_normals`,
-`uv1_default` and `uv1_propagation`; Rust literals must supply empty vectors and
-`None` for the previous geometry-only payload. Its public `from_mesh`/`to_mesh`
-helpers preserve these channels. Readers unaware of the new operation reject it.
+Constructing `UvMap` requires `options` (use `UvMappingOptions::default()` for
+the primary channel and continuous angular mapping). Text and JSON `uv_map`
+encode all parameters. `MeshDto` carries `corner_uvs`, `corner_uvs1`,
+`corner_normals`, `uv1_default` and `uv1_propagation`; its public
+`from_mesh`/`to_mesh` helpers preserve these channels.
 
 This crate is the retained geometry domain: a *compiler target* for
 pre-mesh construction. It keeps recipe evaluation native until an explicit
@@ -156,10 +154,7 @@ Charts are opt-in. Unsupported operations and invalid transforms fail explicitly
 f32 realization refuses collapsed chart edges or changed triangle winding. The
 `surface_charts` binary in `material_gallery` exports a textured vault and vessels,
 plus a draped loft and a spatial cubic rail, including mirrored occurrences.
-Loft/sweep support preserves existing recipe fingerprints (schema 40). Callers
-matching `SurfaceChart` handle the new variants; direct `ChartSampling` literals
-add `station_distances`. Older readers reject the new metrics explicitly. See
-[chart semantics and migration](docs/adr-0023-construction-surface-charts.md).
+See [chart semantics](docs/adr-0023-construction-surface-charts.md).
 
 ## Vertex displacement
 
@@ -181,11 +176,11 @@ parameters, positional enclosures and endpoint adjustments; fitted runs retain
 their tags and sampling policy. Multiple intersections, tangencies, unresolved
 piece-endpoint intersections and consumed geometry fail explicitly.
 
-Migration: add the two policy fields (or use `..Default::default()`), scale
-`trim_tolerance` with other dimensional tolerances, and handle `OffsetMethod::Trimmed`,
-`OffsetBudget::TrimSteps`, and `OffsetWork::trim_steps`. The former blanket
-`OffsetCornerUnsupported` failure is replaced by `OffsetTrimUnresolved` and
-`OffsetTrimAmbiguous`. See [numerical trim semantics](docs/adr-0021-cubic-offset-trimming.md).
+Scale `trim_tolerance` with other dimensional tolerances. Trimmed results
+report `OffsetMethod::Trimmed`, and their work is charged to
+`OffsetBudget::TrimSteps` and counted in `OffsetWork::trim_steps`; corners that
+cannot be trimmed fail with `OffsetTrimUnresolved` or `OffsetTrimAmbiguous`.
+See [numerical trim semantics](docs/adr-0021-cubic-offset-trimming.md).
 
 ## Authoring coordinates and diagnosing boundaries
 
@@ -202,9 +197,7 @@ example. Global self-intersection certification remains outside this contract.
 `PathJoin::Miter { limit }`. An arched surround can combine straight runs, tangent
 arcs and sharp base corners. Closed curves explicitly end at their exact starting
 point; no fuzzy snapping closes a gap. Smooth seams share one ring without caps
-or a final twist. Sampling records authored corners separately from curved spans.
-Migration: existing curved paths add a zero `section_origin`, `PathClosure::Open`
-and `PathJoin::Smooth`; schema 38 invalidates old fingerprints. See
+or a final twist. Sampling records authored corners separately from curved spans. See
 [closed curved sweep semantics](docs/adr-0022-closed-curved-sweeps.md).
 
 `NodeKind::Sweep::section` scales and twists the section along the path with a
@@ -239,8 +232,8 @@ The `twisted_dogbone_ring` example uses these calls for its 21 cutters.
 
 `SourceMap::sweep_sampling(face)` preserves source sampling policies and curved
 path spans through Boolean cuts. These are original construction records,
-not validity checks on the Boolean result. See [closed sweep semantics and
-migration](docs/adr-0020-closed-planar-sweeps.md).
+not validity checks on the Boolean result. See [closed sweep
+semantics](docs/adr-0020-closed-planar-sweeps.md).
 
 Hard evaluation failures own the failed node's source string. Smooth-loft
 forward-motion refusals also retain both section labels, profile ids, authored
@@ -254,13 +247,11 @@ of that fold, and the typed kernel error. An invalid assembled surface carries
 `BooleanError::OutputSurface` with the temporary face ID, issue, stored bounds,
 a bounded face-corner sample, and its source operand face. These IDs are local
 to one evaluation; use `source_operand` to locate the authored CSG input.
-Callers matching `BooleanError` should handle the new variant, and callers
-constructing `GeometryReport` literals should initialize `csg_failures`.
 
-Retained loft sections now use `LoftSection::new(placement, profile)` in place
-of tuples. Add `.with_source(builder.source_ref("vessel/shoulder"))` to name a
-section independently of its reusable profile. JSON and text round trips retain
-these labels. See [failure context and migration](docs/adr-0019-construction-failure-context.md).
+Retained loft sections use `LoftSection::new(placement, profile)`. Add
+`.with_source(builder.source_ref("vessel/shoulder"))` to name a section
+independently of its reusable profile. JSON and text round trips retain
+these labels. See [failure context](docs/adr-0019-construction-failure-context.md).
 
 Choose `builders::rect_from_corner` or `builders::rect_centered`, and the
 corresponding `rounded_rect_*` builders. Circles and rings are centered at the
@@ -286,9 +277,6 @@ Endpoints, bulges and tags carry over, cubic segments become polynomial
 Bezier segments with the same controls, and the shared arrangement checks
 apply. Policy-defined segments are refused, because a policy is local to its
 recipe.
-Migration: the old `rect` and `rounded_rect` names are replaced by their
-`*_from_corner` names for identical geometry; existing serialized recipes do
-not change.
 
 `Placement3::try_from_orthonormal_axes` checks a finite right-handed frame using
 an explicit tolerance. It reports the offending axis or axis pair and measured
@@ -305,9 +293,6 @@ be a touching hole. Curve diagnostics describe the operation's sampled chords.
 construction failure without inventing a boundary culprit or proving the input
 invalid. See the [authoring contract](docs/adr-0018-authored-geometry-diagnostics.md)
 and [hole-bridge contract](../exedra_triangulate/docs/adr-0001-deterministic-triangulation-scope.md#hole-bridge-endpoint-occurrences).
-Migration: evaluation schema 40 invalidates cached output and schema-stamped
-text after the shared hole-bridge fix. Exhaustive `TriError` matches must handle
-the new variant; profile and recipe node representations are unchanged.
 
 `workplane::face_workplane` builds an orthonormal frame on a face or connected
 planar region. Callers author the origin and X direction in body coordinates;
@@ -318,7 +303,7 @@ Resolved workplanes are snapshots. `WorkplaneAttachment` retains a semantic
 surface selector, projection line, and preferred X direction, then resolves a
 fresh workplane after recipe changes. No transient face ID is retained.
 Nonplanar, disconnected, degenerate, or ambiguously selected patches are refused.
-This additive API needs no migration. See the `face_workplane` GLB example for
+See the `face_workplane` GLB example for
 holes and collars positioned on an angled panel using face-local coordinates.
 
 `extrude::extrude_to_plane` creates a closed extrusion along a profile
@@ -403,10 +388,9 @@ clearance violations. It exports canonical recipes, a measured report, and a GLB
 with colored mounts and nearest-boundary witness strokes. The displayed bodies
 and measurements come from one shared query snapshot.
 
-Migration: schema 34 invalidates earlier evaluation fingerprints and canonical
-text. Workplane selectors and attachments now own optional source labels and
-are `Clone` rather than `Copy`; clone them when reusing owned values. Existing
-operand-qualified regions keep their immediate-Boolean meaning.
+Workplane selectors and attachments own optional source labels and are
+`Clone` rather than `Copy`; clone them when reusing owned values.
+Operand-qualified regions keep their immediate-Boolean meaning.
 
 ## Inspecting surfaces and diagnosing attachments
 
@@ -426,20 +410,18 @@ remain inspectable, with evidence; exhausted global budgets fail the whole query
 selectors, and output selector count. The result retains effective policy and work
 statistics.
 
-`WorkplaneAttachment::resolve` and `face_workplane` now return `WorkplaneFailure`.
-Its `selection` is the requested selector, `kind` is the existing coarse category,
+`WorkplaneAttachment::resolve` and `face_workplane` return `WorkplaneFailure`.
+Its `selection` is the requested selector, `kind` is the coarse category,
 and `evidence` distinguishes duplicate source labels, disconnected patches, mixed
 Boolean operands, measured nonplanarity, and the exact exhausted resource/limit.
 Other categories carry `WorkplaneEvidence::None`. Face IDs in evidence refer to the
 queried body; use assembly snapshot ownership before applying them elsewhere.
 Retained `OnWorkplane` errors carry the same failure in `TessellateError::Attachment`.
 
-Migration: evaluation schema 35; regenerate evaluation caches and schema-stamped
-text. Match `failure.kind` for existing error-category handling and inspect
-`failure.evidence` for recovery. Workplane corner limits now count both connectivity
-and geometric analysis, visiting every selected corner twice on success. Increase
-explicitly tuned limits accordingly. No recipe node or selector encoding changes.
-See [ADR 0016](docs/adr-0016-surface-inspection.md).
+Match `failure.kind` for the error category and inspect `failure.evidence`
+for recovery. Workplane corner limits count both connectivity and geometric
+analysis, visiting every selected corner twice on success. See
+[ADR 0016](docs/adr-0016-surface-inspection.md).
 
 ## Materials through Booleans
 
@@ -477,10 +459,8 @@ compilation emits ranges in `(region, slot)` order, unassigned first. GLB export
 deduplicates resolved material keys in first-use order; callers may deliberately
 bind several slots to the same key.
 
-Migration: callers that read `PlacedBody::material` as a whole-body assignment
-must resolve each face instead. Evaluation schema 16 invalidates cached
-fingerprints because mixed-slot CSG now emits geometry. Exporting a bare `Mesh`
-discards this constructive slot map; use assembly compilation to retain it.
+`PlacedBody::material` is not a whole-body assignment; resolve each face
+instead. Exporting a bare `Mesh` discards this constructive slot map; use assembly compilation to retain it.
 `SourceMap::new` and `face_features()` use live element iteration order, not
 arena slot indices. Lookup by ID handles deleted slots through a sorted live-ID
 table (O(log n)); use the lookup methods rather than indexing the feature slice.
@@ -620,35 +600,22 @@ The setback must fit before the next existing end-cap boundary vertex. Nearby
 geometry entering the swept triangle enclosing the added arc is conservatively
 refused, even if it lies just beyond the arc itself.
 
-Migration for concave finishing: selections and recipe encoding are unchanged,
-but straight concave targets that previously refused now add material.
-Evaluation schema 23 invalidates cached geometry and older text dumps.
-Schema 24 additionally invalidates robust triangulations that contained
-almost-collinear ears; those faces now retry with constrained Delaunay
-diagonals while preserving their boundary vertices.
+Straight concave targets add material. Robust triangulations that would
+contain almost-collinear ears retry with constrained Delaunay diagonals while
+preserving their boundary vertices.
 
-Migration for qualified selection: existing `SharpEdges` and `RegionBoundaries`
-calls keep their selection behavior and encoding. Exhaustive matches must handle
-`EdgeSelection::OperandBoundaries` and
+`EdgeSelection::OperandBoundaries` qualifies region boundaries by Boolean
+operand; an ambiguous unqualified selection is
 `EdgeFinishError::AmbiguousOperandSelection`. Rust DTO callers wrap numeric
 boundary lists in `EdgeBoundariesDto::Regions`; qualified lists use `Operands`.
-The JSON `boundaries` field retains numeric pairs or accepts pairs of
-`{"operand": 1, "region": 5}` objects. Older readers reject these objects;
-they cannot silently fall back to finishing every sharp edge. Constructive
-text uses the explicit `operand_boundaries` selector.
+The JSON `boundaries` field takes numeric pairs or pairs of
+`{"operand": 1, "region": 5}` objects. Constructive text uses the explicit
+`operand_boundaries` selector.
 
-Migration: evaluation schema 22 invalidates cached output for rim finishes that
-previously refused because replacement faces temporarily pinched a boundary
-during insertion. Separate pocket rims can now finish together or in sequence.
-It follows schema 21's planar-flank miters and schema 20's UV
-transfer change, which removed the unconditional `eval.edge_finish.uv_deferred`
-note. Regenerate
-persisted constructive text with the current schema. Existing recipes need no
-field changes. Callers that supply their own unwrap can continue overwriting
-the finished faces' UVs; new faces no longer necessarily have missing UVs.
-The runnable comparison is
+Separate pocket rims can finish together or in sequence. Callers that supply
+their own unwrap can overwrite the finished faces' UVs. The runnable comparison
+is
 `cargo run -p material_gallery --bin edge_finishes -- target/edge-finishes`.
-Exhaustive `NodeKindDto` matches must handle its new `EdgeFinish` variant.
 
 Polygon mounting footprints use `PlanarPatch::polygon_clearance` with an explicit
 work policy. Results distinguish containment from nearest boundary distance and

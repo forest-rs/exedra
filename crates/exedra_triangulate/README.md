@@ -55,11 +55,8 @@ original input edges. `TriError::TriangulationFailed { stage }` instead reports
 an unresolved ear-clipping or boundary-incidence failure; it does not prove
 the input invalid. `UnbridgeableHole` names the hole whose selected anchor
 could not be connected. No geometry is silently repaired.
-
-Migration: exhaustive error matches must handle `TriangulationFailed`.
-`NonSimple` now describes a loop that degenerates under collinear pruning,
-not failure to triangulate a synthesized bridge traversal. Constructive
-evaluation schema 40 invalidates cached geometry affected by this bridge fix.
+`NonSimple` describes a loop that degenerates under collinear pruning, not a
+failure to triangulate a synthesized bridge traversal.
 
 ## Constrained-Delaunay legalization
 

@@ -26,7 +26,7 @@ Surface records describe ancestry, not persistent face IDs or occurrence IDs.
 Coincident Boolean attribution follows the backend's reported surviving input;
 this slice does not infer multiple co-owners or promise general topology naming.
 
-## Scope and migration
+## Scope
 
 `SurfaceOrigin` stores the original feature and an optional shared source string.
 `SourceMap::surface_origin` is separate from immediate face/vertex features;
@@ -52,8 +52,5 @@ patches remain ambiguous. Other topology-changing operations, such as edge
 finishing and capped cuts, do not yet promise to propagate these additional
 records. Standalone tessellation supplies roles but no recipe source label.
 
-Callers must clone reused workplane selectors/attachments, which are no longer
-`Copy`. Regenerate schema-stamped text and cache fingerprints. Existing source
-labels, immediate Boolean features, and operand-region queries are unchanged.
-Qualified labels in canonical text are UTF-8 hex tokens prefixed with `x` so they
+Workplane selectors and attachments are `Clone`, not `Copy`. Qualified labels in canonical text are UTF-8 hex tokens prefixed with `x` so they
 can contain whitespace or be empty without changing the line-oriented parser.

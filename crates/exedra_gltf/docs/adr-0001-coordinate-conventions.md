@@ -41,14 +41,11 @@ structure head. The exporter owns `instancePath`, `partKey`, and `body`; those
 three identity keys overwrite colliding opaque metadata rather than allowing a
 node to misstate its exported identity.
 
-### Migration note
+### Export errors and identity
 
-`GltfError` gains the additive `InvalidGlb` and `InvalidGlbJson` variants. The
-enum was already non-exhaustive, so downstream matches with the required
-wildcard remain source-compatible. Instance metadata that was previously
-absent from glTF output now changes the deterministic export bytes; consumers
-that hash whole files should expect annotated assemblies to receive new asset
-identities.
+Malformed GLB containers and JSON chunks are `GltfError::InvalidGlb` and
+`InvalidGlbJson`. Instance metadata is part of the deterministic export bytes,
+so annotated assemblies have distinct asset identities.
 
 ## Exact empty geometry
 

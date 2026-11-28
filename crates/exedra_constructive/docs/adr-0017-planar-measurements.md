@@ -22,14 +22,9 @@ quadratic crossing/nesting validation. Generated inputs remain bounded by their
 extraction policies; results count visited edges. No new policy, cache, or
 snapshot wrapper is needed for this read-only query.
 
-## Migration
-
-Additive `measure()` methods and `measure` result/error types; no caller changes,
-recipe serialization changes, or evaluation-schema changes are required.
-
 ## Polygon footprint queries
 
 `PlanarPatch::polygon_clearance` delegates to the shared mesh-operations query
 and binds constructive boundary evidence. Algorithm ownership, containment,
-contact, budget and migration semantics are in the [mesh-operations decision](../../exedra_mesh_ops/docs/adr-0002-polygon-footprint-clearance.md).
+contact and budget semantics are in the [mesh-operations decision](../../exedra_mesh_ops/docs/adr-0002-polygon-footprint-clearance.md).
 Assembly snapshot workplanes expose this through their existing `planar_patch`.

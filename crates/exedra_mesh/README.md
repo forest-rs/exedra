@@ -82,7 +82,7 @@ attributes, and empty geometry passes.
 
 Compound Boolean and edge-finishing algorithms live in
 [`exedra_mesh_ops`](../exedra_mesh_ops/README.md). See its
-[boundary and migration note](../exedra_mesh_ops/docs/adr-0001-mesh-operation-boundary.md).
+[boundary decision](../exedra_mesh_ops/docs/adr-0001-mesh-operation-boundary.md).
 
 ## Core Concepts
 

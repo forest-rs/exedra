@@ -44,9 +44,8 @@ alternative backend for `no_std` consumers. Interchange remains behind
 `serde`, which selects `std` and constructive serialization and forwards to
 assembly serialization when `assembly` is also selected. The runner is opt-in
 as `edit`; direct mesh operations use `mesh_ops`.
-Native-head adapters are removed: conversions and evaluation live in their
-owning crates. See the [consolidation decision](../../exedra_mesh_ops/docs/adr-0001-mesh-operation-boundary.md)
-for migration from the former `ops` feature and namespace.
+Native-head conversions and evaluation live in their owning crates; see the
+[mesh-operation boundary decision](../../exedra_mesh_ops/docs/adr-0001-mesh-operation-boundary.md).
 
 ## Consequences
 

@@ -84,9 +84,9 @@ behavior between domains.
 ## Compilation and structure
 
 Standalone compilation and extraction use `compile` without an `Assembly`.
-Existing Assembly compilation and export APIs still work as adapters over the
-same service; defaults now select `compile` instead of `assembly`. Enable
-`assembly` explicitly when using its root anchor or namespace:
+Assembly compilation and export APIs are adapters over the same service, and
+the defaults select `compile`, not `assembly`. Enable `assembly` explicitly when
+using its root anchor or namespace:
 
 ```toml
 [dependencies]
@@ -94,8 +94,8 @@ exedra = { version = "0.1", features = ["assembly"] }
 ```
 
 `gltf` selects independent compilation and `serde` selects recipe interchange;
-neither selects `assembly`. Existing Assembly export callers select
-`assembly,gltf`; Assembly interchange callers select `assembly,serde`.
+neither selects `assembly`. Assembly export callers select `assembly,gltf`;
+Assembly interchange callers select `assembly,serde`.
 
 The [caller-owned export example](../../examples/caller_owned_export/) serializes
 a recipe, compiles it, resolves a hierarchy and materials, and exports GLB using

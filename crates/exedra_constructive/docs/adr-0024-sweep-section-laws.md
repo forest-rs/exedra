@@ -73,12 +73,7 @@ realization checks, so the section's variation belongs on the sweep.
 
 - Branches, horns and tapered mouldings are one sweep node with an honest
   path, frames, caps, chart, and checks.
-- `NodeKind::Sweep` gains a field; constructors add `section`, and
-  exhaustive patterns name it or use `..`.
 - `tessellate_path_sweep` is the path-generic entry point. The per-path-form
   functions and `tessellate_sweep_with_chart` keep constant sections.
 - Per-axis scale, laws in absolute distance, and law-driven station
   refinement are possible later extensions of `SectionLaw`.
-- Migration for Rust callers constructing `SectionLaw` literals: add `turns: 0`
-  or use `SectionLaw::new(...).with_turns(n)`. Existing text and JSON remain
-  readable; nonzero turns use the new forms above.

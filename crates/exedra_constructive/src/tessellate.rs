@@ -1845,14 +1845,8 @@ fn revolve_vertex_feature(ring: &DiscretizedLoop, loop_index: u16, point_index: 
 /// wall. Other segments along the axis are refused because revolving them
 /// would overlap topology.
 ///
-/// # Migration
-///
-/// Since evaluation schema 27, positive angles follow the same +Y convention
-/// as placement rotations. Earlier versions swept +X toward +Z. To preserve
-/// old geometry, negate the Z column of the old placement (compose a local
-/// Z reflection before placement). New callers should use the ordinary
-/// right-handed convention without a sign correction. Serialized recipe
-/// shapes are unchanged, but earlier hashes and cached results invalidate.
+/// Positive angles follow the same right-handed +Y convention as placement
+/// rotations.
 ///
 /// # Errors
 ///
@@ -3468,14 +3462,9 @@ fn check_sweep_realization(
 /// roll. Both controlled sweep forms honor `sweep_path.max_path_edges` and
 /// `max_sweep_vertices`.
 ///
-/// # Migration
-///
-/// Existing callers add `[0.0; 2]` and `PathClosure::Open` after `section_x`.
-/// Use this function or [`Path3::MiteredPolyline`] to opt into
-/// authored orientation and dimensional joins. Existing `tessellate_sweep`
-/// and `Path3::Polyline` retain their automatic seed and legacy ring joins.
-/// The new recipe operation round-trips through text and interchange;
-/// older readers cannot read it. Evaluation schema 37 invalidates old hashes.
+/// Use this function or [`Path3::MiteredPolyline`] for authored orientation
+/// and dimensional joins; `tessellate_sweep` and `Path3::Polyline` use an
+/// automatic seed and ring joins.
 ///
 /// # Errors
 ///
@@ -3606,13 +3595,6 @@ fn check_sweep_spans(
 /// Profile discretization and f32 realization remain separate boundaries.
 /// Local span/winding checks and cap refusals match the controlled polyline
 /// contract; this is not a global self-intersection or solid certificate.
-///
-/// # Migration
-///
-/// Existing callers add `[0.0; 2]`, `PathClosure::Open`, and `PathJoin::Smooth`
-/// after `section_x`. These are also new fields on `Path3::Curves`. Schema 38
-/// invalidates recipe fingerprints; the new `curved_path_sweep` wire operation
-/// prevents older readers silently ignoring the added geometry controls.
 ///
 /// # Errors
 ///

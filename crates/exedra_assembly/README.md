@@ -15,18 +15,17 @@ supplies part records and captures placements and material bindings in the
 result. Structural fingerprints remain here; geometry and policy fingerprints
 retain their existing encodings.
 
-Existing `PartCompiler`, `CompiledParts`, `EvaluationSnapshot`, body queries and
-flattening calls continue to work. `PartCompiler::geometry_mut` exposes the same
+`PartCompiler::geometry_mut` exposes the same
 service for direct use. Explicit invalidation handles refer to
 the last successful input list compiled through that service, including direct
 calls. `EvaluationSnapshot::geometry` exposes its structure-free snapshot.
 
-Callers needing only compilation and queries can migrate to borrowed
-`PartInput::new(key, source)` records and `exedra_compile::PartCompiler`. Its
-`GeometrySnapshot` contains buffers, reports and retained bodies, with no render
-list or placements. Keep occurrence transforms separately. The facade's defaults
-now select independent `compile`; enable `assembly` explicitly for structural
-workflows. Neither `gltf` nor `serde` selects it. Use `assembly,gltf` or
+Callers needing only compilation and queries can use borrowed
+`PartInput::new(key, source)` records and `exedra_compile::PartCompiler`
+directly. Its `GeometrySnapshot` contains buffers, reports and retained bodies,
+with no render list or placements. Keep occurrence transforms separately. The
+facade's defaults select independent `compile`; enable `assembly` explicitly
+for structural workflows. Neither `gltf` nor `serde` selects it. Use `assembly,gltf` or
 `assembly,serde` when those optional structural adapters are needed.
 
 Assembly remains a standalone structure/export surface with part registration,
@@ -155,9 +154,9 @@ registering geometry. Frames can parent other frames or part instances, and
 carry the same stable paths and metadata. A part that evaluates to empty geometry
 remains a part instance; it is not converted into a frame.
 
-`Instance::part()` now returns `Option<PartId>`. Geometry consumers must handle
-`None`; material binding on a frame returns `AssemblyError::NoPart`. Use
-`add_instance` unchanged for geometry-bearing occurrences. `flatten` visits
+`Instance::part()` returns `Option<PartId>`; it is `None` for a frame, and
+material binding on a frame returns `AssemblyError::NoPart`. Use
+`add_instance` for geometry-bearing occurrences. `flatten` visits
 children of frames and emits only their geometry.
 
 Assembly interchange requires every instance to supply `part`: an integer
@@ -225,7 +224,7 @@ Freshly rebuilt assemblies do not need invalidation marks for correctness.
 
 Use `cached_entries()` and `clear_cache()` to control cache retention without
 resetting lifetime counters. Clearing releases the cache and its bookkeeping,
-including pending marks. Previously returned `CompiledParts` retain shared
+including pending marks. Already returned `CompiledParts` retain shared
 ownership and remain usable, so their memory lasts until those snapshots drop.
 Reports remain available on hits, and matching content does not turn a partial
 evaluation into complete geometry.
@@ -298,8 +297,7 @@ For mesh inspections that must match compiled triangles, use
 Compilation uses robust polygon triangulation; the kernel's default is a fan.
 The returned settings also expose normal selection, UV fallback, carried
 attributes and tangents. Stored-UV quality surveys do not synthesize
-missing-coordinate fallbacks. Migration: this method is additive and leaves
-compilation and policy fingerprints unchanged.
+missing-coordinate fallbacks.
 
 ### UV coverage
 
@@ -312,10 +310,9 @@ corners count when their emitted projected coordinates are finite, which
 compilation checks on the emitted buffer rather than assumes: a finite position
 times a finite scale can still overflow. A non-finite authored UV still
 disqualifies its range, because projection fills missing values and never
-repairs authored ones. When migrating
-hand-built `RegionRange` values, supply `has_uvs` from the source attribute
-coverage under the policy in force; do not infer it from nonzero render
-coordinates. Compilation populates it automatically, independently of material
+repairs authored ones. For hand-built `RegionRange` values, supply `has_uvs`
+from the source attribute coverage under the policy in force; do not infer it
+from nonzero render coordinates. Compilation populates it automatically, independently of material
 binding, and the glTF exporter relies on it to refuse textured materials
 without texture coordinates.
 
@@ -338,7 +335,7 @@ Callers choose an explicit selector and provide their own anchor and axes to
 Use `inventory.check(&body)` before applying patch evidence to another handle.
 A newer snapshot is stale even when its geometry came from the compiler cache;
 old inventories remain usable after compiler eviction. `inventory.body()` retains
-the exact source. Attachment resolution now returns `WorkplaneFailure`, including
+the exact source. Attachment resolution returns `WorkplaneFailure`, including
 the selector, coarse `kind`, and diagnostic `evidence`.
 
 The public consumer regression exercises an ambiguous cap, inspection of named

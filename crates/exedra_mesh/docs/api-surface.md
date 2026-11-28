@@ -2,8 +2,8 @@
 
 Status: updated for the mesh-operation extraction.
 
-Compound algorithms now belong to `exedra_mesh_ops`; see its
-[boundary and migration decision](../../exedra_mesh_ops/docs/adr-0001-mesh-operation-boundary.md).
+Compound algorithms belong to `exedra_mesh_ops`; see its
+[boundary decision](../../exedra_mesh_ops/docs/adr-0001-mesh-operation-boundary.md).
 
 ## Goal
 

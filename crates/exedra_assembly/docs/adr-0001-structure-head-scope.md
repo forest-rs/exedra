@@ -84,25 +84,20 @@ It owns none of:
 - Cross-part geometry operations (a boolean between two instances) are out
   of scope; frontends express those inside a single recipe instead.
 
-### Migration note
+### Material fallback, diagnostics and bounds
 
-`add_recipe_part` now resolves unmapped regions through the recipe's only
-slot when exactly one slot is declared. Callers that deliberately wanted a
-one-slot recipe to resolve no material must instead declare that intent with
-a multi-slot recipe or clear the material at their consuming boundary.
+`add_recipe_part` resolves unmapped regions through the recipe's only slot
+when exactly one slot is declared; declare a multi-slot recipe or clear the
+material at the consuming boundary to resolve none.
 
-`compile_parts` now returns `CompileError::NoGeometry` when constructive
-evaluation emits an error diagnostic and no bodies. Successful recipe reports
-are available through `CompiledParts::report`; callers that previously
-pre-evaluated recipes only to collect diagnostics should use that retained
-report instead.
+`compile_parts` returns `CompileError::NoGeometry` when constructive evaluation
+emits an error diagnostic and no bodies. Successful recipe reports are
+available through `CompiledParts::report`.
 
-`RenderItem` now carries `world_bounds`, computed by `flatten` from the
-emitted positions and composed world placement. Callers that construct
-`RenderItem` literals must provide the corresponding bound; callers using
-`flatten` require no migration. Prefer `RenderList::triangle_count` and
-`RenderList::bounds` over rebuilding placed accounting from region ranges and
-placements.
+`RenderItem` carries `world_bounds`, computed by `flatten` from the emitted
+positions and composed world placement. Prefer `RenderList::triangle_count`
+and `RenderList::bounds` over rebuilding placed accounting from region ranges
+and placements.
 
 ## Alternatives considered
 
