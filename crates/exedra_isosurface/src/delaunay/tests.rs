@@ -132,6 +132,45 @@ fn creases_and_corners_stay_sharp() {
     assert_eq!(sharp, result.creases.len());
 }
 
+/// Meshes the drilled box at `cells` across and checks that the mesh is a
+/// closed manifold with exactly its eight corners and no sliver.
+fn assert_drilled_box_whole(cells: u32) {
+    let drilled = Difference::new(
+        Cuboid::new([0.0; 3], [0.6; 3]).unwrap(),
+        Cylinder::new([0.0; 3], [0.0, 0.0, 1.0], 0.3, 1.0).unwrap(),
+    );
+    let result = mesh(&drilled, f64::from(cells));
+    assert!(result.report.is_complete(), "{cells}: {:?}", result.report);
+    assert_eq!(result.report.corners, 8, "{cells}: {:?}", result.report);
+    assert_eq!(
+        result.report.crease_lines, 14,
+        "{cells}: {:?}",
+        result.report
+    );
+    assert_closed(&result);
+    let mesh = result.mesh().unwrap();
+    assert!(mesh.validate_deep().is_empty(), "{cells}");
+    let angle = smallest_angle(&result);
+    assert!(angle > 12.0, "{cells}: smallest angle {angle}");
+}
+
+#[test]
+fn bore_rims_close_into_loops() {
+    // Each rim is traced round from one seed and stops short of it; at this
+    // resolution the gap left is wider than either end step.
+    assert_drilled_box_whole(24);
+}
+
+#[test]
+#[ignore = "dense; run with `cargo test --release -- --ignored`"]
+fn drilled_boxes_mesh_whole_at_every_resolution() {
+    // Mirror-image samples on the faces beside an edge make nearly flat
+    // tetrahedra, whose orthocenters must still be placed exactly.
+    for cells in (24..=192).step_by(8) {
+        assert_drilled_box_whole(cells);
+    }
+}
+
 #[test]
 fn faces_take_the_region_of_their_part() {
     // A post with its ends cut flat: circular rims, each traced as a loop.

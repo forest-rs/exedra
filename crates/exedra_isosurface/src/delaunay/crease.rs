@@ -141,6 +141,11 @@ impl Creases {
                     gaps.push((last, c));
                 }
             }
+            // A crease traced round a loop stops short of its seed; a seed in
+            // that gap would start a stray line of its own.
+            if stop == [None, None] && closes(sampler, &line, settings) {
+                gaps.push((line[line.len() - 1], line[0]));
+            }
             stops.push(stop);
             traced.add(sampler, &line);
             creases.lines.push(line);
@@ -393,19 +398,16 @@ impl Creases {
         settings: &Settings,
     ) {
         let step_at = |line: &[[f64; 3]], start: bool| end_step(line, start, settings);
-        // Lines whose ends meet, each heading on towards the other, close
-        // into loops. A closing step much shorter than its neighbors loses
-        // its last sample, so the steps stay graded around the loop.
+        // Lines whose ends meet close into loops. A closing step much
+        // shorter than its neighbors loses its last sample, so the steps
+        // stay graded around the loop.
         let mut closed: Vec<bool> = self
             .lines
             .iter_mut()
-            .map(|line| {
+            .zip(stops)
+            .map(|(line, stop)| {
                 let gap = |line: &[[f64; 3]]| distance(line[0], line[line.len() - 1]);
-                let n = line.len();
-                let closed = n > 2
-                    && gap(line) < 1.5 * step_at(line, true).min(step_at(line, false))
-                    && dot(sub(line[0], line[n - 1]), sub(line[n - 1], line[n - 2])) > 0.0
-                    && dot(sub(line[n - 1], line[0]), sub(line[0], line[1])) > 0.0;
+                let closed = *stop == [None, None] && closes(sampler, line, settings);
                 while closed && line.len() > 3 && gap(line) < 0.5 * step_at(line, false) {
                     line.pop();
                 }
@@ -1050,6 +1052,24 @@ impl Traced {
 /// crease's own, the difference of its two pieces' normals.
 fn tie_normal(sampler: &Sampler<'_>, p: [f64; 3]) -> Option<[f64; 3]> {
     unit(sampler.crease(p).ties[0]?.function.gradient)
+}
+
+/// Whether a line's ends meet, each heading on towards the other with the
+/// way between them on the crease: a crease traced round a loop from one
+/// seed stops up to a step and a half short of it, and either end step may
+/// have been shortened.
+fn closes(sampler: &Sampler<'_>, line: &[[f64; 3]], settings: &Settings) -> bool {
+    let n = line.len();
+    if n < 3 {
+        return false;
+    }
+    let (first, last) = (line[0], line[n - 1]);
+    let reach = 2.5 * end_step(line, true, settings).max(end_step(line, false, settings));
+    distance(first, last) < reach
+        && dot(sub(first, last), sub(last, line[n - 2])) > 0.0
+        && dot(sub(last, first), sub(first, line[1])) > 0.0
+        && tie_normal(sampler, last)
+            .is_some_and(|normal| strays(sampler, last, first, normal, settings).is_some())
 }
 
 /// The step from a line's start or end to the sample beside it, at least
