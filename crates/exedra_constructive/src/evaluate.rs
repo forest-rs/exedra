@@ -4218,14 +4218,25 @@ mod nary_intersection_regression {
     }
 
     #[test]
-    fn shared_edge_refusal_retains_the_boolean_fold() {
-        let (recipe, root) = box_csg(
-            CsgOp::Union,
-            &[
-                ([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
-                ([1.0, 1.0, 0.0], [2.0, 2.0, 1.0]),
-            ],
-        );
+    fn operand_refusal_retains_the_boolean_fold() {
+        let mut builder = RecipeBuilder::new();
+        let solid = add_box(&mut builder, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+        let import = builder
+            .add_import(self_intersecting_cubes())
+            .expect("valid import");
+        let import = builder
+            .add_node(NodeKind::MeshImport {
+                import,
+                placement: Placement3::translate(0.5, 0.5, 0.0),
+            })
+            .expect("import node");
+        let root = builder
+            .add_node(NodeKind::Csg {
+                op: CsgOp::Union,
+                operands: vec![solid, import],
+            })
+            .expect("valid CSG");
+        let recipe = builder.finish(root).expect("valid recipe");
         let result = evaluate(&recipe, &EvalPolicy::default()).expect("bounded CSG refusal");
         assert!(result.bodies.is_empty());
         let [failure] = result.report.csg_failures.as_slice() else {
@@ -4240,7 +4251,39 @@ mod nary_intersection_regression {
         assert_eq!(failure.left_operands, [0]);
         assert_eq!(failure.right_operands, [1]);
         assert_eq!(failure.source_operand, None);
-        assert_eq!(failure.error, BooleanError::NonManifoldContact);
+        assert!(matches!(
+            failure.error,
+            BooleanError::InvalidOperand {
+                side: MeshSide::B,
+                issue: exedra_mesh_ops::boolean::BooleanOperandIssue::SelfIntersection { .. }
+            }
+        ));
+    }
+
+    /// Two interpenetrating unit cubes stored as one closed mesh. The import is
+    /// valid topology, but every Boolean refuses it as a self-intersecting operand.
+    fn self_intersecting_cubes() -> Mesh {
+        let mut builder = exedra_mesh::MeshBuilder::new();
+        for (base, offset) in [(0_u32, 0.0_f32), (8, 0.5)] {
+            for z in [0.0, 1.0] {
+                for [x, y] in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] {
+                    builder.push_vertex([x + offset, y + offset, z + offset]);
+                }
+            }
+            for face in [
+                [0, 3, 2, 1],
+                [4, 5, 6, 7],
+                [0, 1, 5, 4],
+                [1, 2, 6, 5],
+                [2, 3, 7, 6],
+                [3, 0, 4, 7],
+            ] {
+                builder
+                    .add_face(&face.map(|index| index + base))
+                    .expect("cube face");
+            }
+        }
+        builder.build().expect("two closed shells").mesh
     }
 
     fn add_pairwise_only_prisms(builder: &mut RecipeBuilder) -> [NodeId; 3] {

@@ -60,10 +60,13 @@ pub(crate) enum SkipReason {
     OtherSuspect,
     /// Otherwise-manifold operands form an edge-only non-manifold contact.
     NonManifoldContact,
-    /// The pipeline reported an internal build failure.
-    BuildFailure,
     /// The pipeline reported an invariant violation (typed).
     InvariantViolation,
+    /// An operand (an earlier stage's output in chained trees) failed the
+    /// pipeline's input contract.
+    InvalidOperand,
+    /// The assembled result failed its stored-precision surface check.
+    OutputSurface,
 }
 
 impl SkipReason {
@@ -75,8 +78,9 @@ impl SkipReason {
             Self::SplitDeferred => "split_deferred",
             Self::OtherSuspect => "other_suspect",
             Self::NonManifoldContact => "non_manifold_contact",
-            Self::BuildFailure => "build_failure",
             Self::InvariantViolation => "invariant_violation",
+            Self::InvalidOperand => "invalid_operand",
+            Self::OutputSurface => "output_surface",
         }
     }
 }
@@ -397,7 +401,8 @@ fn seam_identity_conflicts(mesh: &Mesh) -> u64 {
 fn classify_skip(error: &BooleanError, diagnostics: &BooleanDiagnostics) -> SkipReason {
     match error {
         BooleanError::NonManifoldContact => SkipReason::NonManifoldContact,
-        BooleanError::Build(_) => SkipReason::BuildFailure,
+        BooleanError::InvalidOperand { .. } => SkipReason::InvalidOperand,
+        BooleanError::OutputSurface(_) => SkipReason::OutputSurface,
         BooleanError::InvariantViolation { .. } => SkipReason::InvariantViolation,
         BooleanError::SuspectPatches { .. } => {
             if diagnostics.count_of(BooleanFailureKind::SplitDeferred) > 0 {
@@ -531,14 +536,16 @@ mod tests {
     }
 
     #[test]
-    fn shared_edge_union_has_a_named_geometric_skip() {
+    fn shared_edge_union_is_checked_as_touching_shells() {
         // This fixed adversarial seed is two boxes with a partial shared edge
-        // under Union. The oracle must report the public geometric refusal,
-        // never regress to its generic internal-build-failure bucket.
+        // under Union. The result is two shells touching along that edge, and
+        // every sampled point must agree with the referee.
         let outcome = run_case(ScenarioClass::Adversarial, 11_008_669_762_952_232_555, 80);
 
         assert_eq!(outcome.submode, "shared_edge");
-        assert_eq!(outcome.skip, Some(SkipReason::NonManifoldContact));
+        assert_eq!(outcome.skip, None);
+        assert!(outcome.mesh_points > 0);
+        assert_eq!(outcome.mesh_validation_errors, 0);
         assert!(outcome.findings.is_empty());
     }
 
@@ -688,14 +695,8 @@ mod triage {
             &mut contacts,
             &mut diagnostics,
         );
-        let graph = build_intersection_graph(
-            &split_a,
-            &split_b,
-            &segments,
-            strategy,
-            &mut scratch,
-            &mut diagnostics,
-        );
+        let graph =
+            build_intersection_graph(&split_a, &split_b, &segments, strategy, &mut diagnostics);
         eprintln!(
             "graph: {} vertices, {} edges, {} polylines ({} closed)",
             graph.vertices.len(),

@@ -31,7 +31,7 @@
 //! cut polylines. A touch is one geometric point, so its two reported
 //! endpoints weld into a single graph vertex with the sharper anchor per
 //! mesh. Coplanar pairs never reach this stage as segments — the coplanar
-//! contact stage ([`super::collect_coplanar_contacts`]) owns them.
+//! contact stage ([`super::coplanar::collect_coplanar_contacts`]) owns them.
 //!
 //! All output ordering is deterministic: graph vertices in first-contact
 //! order over the (already deterministic) segment stream, edges sorted by
@@ -43,9 +43,9 @@ use alloc::vec::Vec;
 use exedra_math::{cross, dot, lerp, narrow, promote, sub};
 use hashbrown::HashMap;
 
+use super::BooleanTriangleRef;
 use super::diag::{BooleanDiagnostic, BooleanDiagnostics, BooleanFailureKind};
 use super::narrow::{EndpointSource, IntersectionSegment, SegmentKind};
-use super::{BooleanScratch, BooleanTriangleRef};
 use exedra_mesh::{FaceId, FaceTriangulation, Mesh, VertexId};
 
 /// Mesh-level resolution of an endpoint's provenance on one mesh.
@@ -237,8 +237,7 @@ struct WeldedEndpoint {
 ///
 /// `strategy` must match the strategy the segments were produced under
 /// (recorded in the broad-phase stats); triangle provenance is resolved to
-/// mesh level through [`Mesh::face_triangles_into`] using `scratch`'s
-/// reusable buffers.
+/// mesh level through [`Mesh::face_triangles`], once per face.
 ///
 /// Anomalies (transversal segments welding to a point, provenance that no
 /// longer resolves) are reported into `diagnostics` and skipped — never
@@ -248,14 +247,13 @@ pub fn build_intersection_graph(
     mesh_b: &Mesh,
     segments: &[IntersectionSegment],
     strategy: FaceTriangulation,
-    scratch: &mut BooleanScratch,
     diagnostics: &mut BooleanDiagnostics,
 ) -> IntersectionGraph {
     let mut graph = IntersectionGraph::default();
     let mut weld_index = WeldIndex::default();
     let mut edge_index: HashMap<[u32; 2], u32> = HashMap::new();
 
-    let mut buffer = core::mem::take(&mut scratch.narrow_face_a);
+    let mut memo = TriangleMemo::default();
 
     for segment in segments {
         let mut anchors = [(
@@ -271,7 +269,7 @@ pub fn build_intersection_graph(
                 endpoint.source_a,
                 endpoint.position,
                 strategy,
-                &mut buffer,
+                &mut memo,
             );
             let anchor_b = resolve_anchor(
                 mesh_b,
@@ -279,7 +277,7 @@ pub fn build_intersection_graph(
                 endpoint.source_b,
                 endpoint.position,
                 strategy,
-                &mut buffer,
+                &mut memo,
             );
             let (Some(anchor_a), Some(anchor_b)) = (anchor_a, anchor_b) else {
                 diagnostics.push(BooleanDiagnostic {
@@ -308,7 +306,7 @@ pub fn build_intersection_graph(
                 segment.start.source_b,
                 segment.start.position,
                 strategy,
-                &mut buffer,
+                &mut memo,
             ),
             canonical_endpoint_position(
                 mesh_a,
@@ -321,7 +319,7 @@ pub fn build_intersection_graph(
                 segment.end.source_b,
                 segment.end.position,
                 strategy,
-                &mut buffer,
+                &mut memo,
             ),
         ];
 
@@ -422,8 +420,6 @@ pub fn build_intersection_graph(
             });
         }
     }
-
-    scratch.narrow_face_a = buffer;
 
     reconcile_incidence_classes(mesh_a, mesh_b, &mut graph, &mut weld_index);
     compact_welded_graph(&mut graph, &weld_index);
@@ -688,19 +684,19 @@ fn resolve_anchor(
     source: EndpointSource,
     position: [f64; 3],
     strategy: FaceTriangulation,
-    buffer: &mut Vec<[exedra_mesh::CornerId; 3]>,
+    memo: &mut TriangleMemo,
 ) -> Option<MeshAnchor> {
     match source {
         EndpointSource::Interior => {
-            sharpen_interior_anchor(mesh, triangle, position, strategy, buffer)
+            sharpen_interior_anchor(mesh, triangle, position, strategy, memo)
         }
         EndpointSource::Vertex(k) => {
-            let corners = triangle_corners(mesh, triangle, strategy, buffer)?;
+            let corners = memo.corners(mesh, triangle, strategy)?;
             let vertex = mesh.to_vertex(corners[k as usize])?;
             Some(MeshAnchor::Vertex(vertex))
         }
         EndpointSource::Edge(k) => {
-            let corners = triangle_corners(mesh, triangle, strategy, buffer)?;
+            let corners = memo.corners(mesh, triangle, strategy)?;
             let i = k as usize;
             let j = (i + 1) % 3;
             let a = mesh.to_vertex(corners[i])?;
@@ -731,9 +727,9 @@ fn sharpen_interior_anchor(
     triangle: BooleanTriangleRef,
     position: [f64; 3],
     strategy: FaceTriangulation,
-    buffer: &mut Vec<[exedra_mesh::CornerId; 3]>,
+    memo: &mut TriangleMemo,
 ) -> Option<MeshAnchor> {
-    let corners = triangle_corners(mesh, triangle, strategy, buffer)?;
+    let corners = memo.corners(mesh, triangle, strategy)?;
     let vertices = [
         mesh.to_vertex(corners[0])?,
         mesh.to_vertex(corners[1])?,
@@ -777,14 +773,32 @@ fn projected_equal(left: [f32; 3], right: [f32; 3], dropped_axis: usize) -> bool
     (0..3).all(|axis| axis == dropped_axis || left[axis] == right[axis])
 }
 
-fn triangle_corners(
-    mesh: &Mesh,
-    triangle: BooleanTriangleRef,
-    strategy: FaceTriangulation,
-    buffer: &mut Vec<[exedra_mesh::CornerId; 3]>,
-) -> Option<[exedra_mesh::CornerId; 3]> {
-    let _ = mesh.face_triangles_into(triangle.face, strategy, buffer);
-    buffer.get(triangle.triangle_index as usize).copied()
+/// Face enumerations already computed during one graph build.
+///
+/// Endpoint resolution and canonical reconstruction look up the same few
+/// faces along the seam once per segment endpoint; enumerating a polygon face
+/// robustly is far costlier than the lookup. Entries are keyed by the
+/// address of the mesh they enumerate, which both stay borrowed, unmoved and
+/// unedited for the whole build.
+#[derive(Default)]
+struct TriangleMemo {
+    faces: HashMap<(usize, FaceId), Vec<[exedra_mesh::CornerId; 3]>>,
+}
+
+impl TriangleMemo {
+    fn corners(
+        &mut self,
+        mesh: &Mesh,
+        triangle: BooleanTriangleRef,
+        strategy: FaceTriangulation,
+    ) -> Option<[exedra_mesh::CornerId; 3]> {
+        let key = (core::ptr::from_ref(mesh) as usize, triangle.face);
+        self.faces
+            .entry(key)
+            .or_insert_with(|| mesh.face_triangles(triangle.face, strategy))
+            .get(triangle.triangle_index as usize)
+            .copied()
+    }
 }
 
 /// Canonicalizes a constructed endpoint against its sharpest source carrier.
@@ -812,7 +826,7 @@ fn canonical_endpoint_position(
     source_b: EndpointSource,
     fallback: [f64; 3],
     strategy: FaceTriangulation,
-    buffer: &mut Vec<[exedra_mesh::CornerId; 3]>,
+    memo: &mut TriangleMemo,
 ) -> [f64; 3] {
     if let MeshAnchor::Vertex(vertex) = anchor_a {
         return mesh_a
@@ -836,11 +850,11 @@ fn canonical_endpoint_position(
             MeshAnchor::EdgeSpan(c, d),
         ) => edge_edge_intersection(mesh_a, [a, b], mesh_b, [c, d]).unwrap_or(fallback),
         (EndpointSource::Edge(_), EndpointSource::Interior, MeshAnchor::EdgeSpan(a, b), _) => {
-            edge_plane_intersection(mesh_a, [a, b], mesh_b, triangle_b, strategy, buffer)
+            edge_plane_intersection(mesh_a, [a, b], mesh_b, triangle_b, strategy, memo)
                 .unwrap_or(fallback)
         }
         (EndpointSource::Interior, EndpointSource::Edge(_), _, MeshAnchor::EdgeSpan(a, b)) => {
-            edge_plane_intersection(mesh_b, [a, b], mesh_a, triangle_a, strategy, buffer)
+            edge_plane_intersection(mesh_b, [a, b], mesh_a, triangle_a, strategy, memo)
                 .unwrap_or(fallback)
         }
         _ => fallback,
@@ -870,10 +884,12 @@ fn source_face_plane(mesh: &Mesh, face: FaceId) -> Option<SourceFacePlane> {
     let c = *points
         .iter()
         .find(|&&p| cross(sub(b, a), sub(p, a)) != [0.0; 3])?;
-    // A non-planar polygon retains its per-triangle geometry.
+    // A non-planar polygon retains its per-triangle geometry. The defining
+    // corners are on the plane by construction; asking `orient3d` about them
+    // would only take its exact path to confirm a zero.
     if !points
         .iter()
-        .all(|&p| orient3d(a, b, c, p) == Orientation3d::Coplanar)
+        .all(|&p| p == a || p == b || p == c || orient3d(a, b, c, p) == Orientation3d::Coplanar)
     {
         return None;
     }
@@ -959,11 +975,11 @@ fn edge_plane_intersection(
     plane_mesh: &Mesh,
     plane_triangle: BooleanTriangleRef,
     strategy: FaceTriangulation,
-    buffer: &mut Vec<[exedra_mesh::CornerId; 3]>,
+    memo: &mut TriangleMemo,
 ) -> Option<[f64; 3]> {
     let edge_a = promote(*edge_mesh.vertex_position(edge[0])?);
     let edge_b = promote(*edge_mesh.vertex_position(edge[1])?);
-    let corners = triangle_corners(plane_mesh, plane_triangle, strategy, buffer)?;
+    let corners = memo.corners(plane_mesh, plane_triangle, strategy)?;
     let plane = [
         promote(*plane_mesh.vertex_position(plane_mesh.to_vertex(corners[0])?)?),
         promote(*plane_mesh.vertex_position(plane_mesh.to_vertex(corners[1])?)?),
@@ -1732,7 +1748,8 @@ fn trace_polylines(graph: &mut IntersectionGraph) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boolean::{BooleanBvh, BooleanScratch, narrow_phase};
+    use crate::boolean::narrow::narrow_phase;
+    use crate::boolean::{BooleanBvh, BooleanDiagnostics, BooleanScratch};
     use exedra_mesh::MeshBuilder;
 
     /// Builds a unit cube mesh with its minimum corner at `origin`.
@@ -1894,14 +1911,7 @@ mod tests {
             &mut segments,
             &mut diagnostics,
         );
-        let graph = build_intersection_graph(
-            mesh_a,
-            mesh_b,
-            &segments,
-            strategy,
-            &mut scratch,
-            &mut diagnostics,
-        );
+        let graph = build_intersection_graph(mesh_a, mesh_b, &segments, strategy, &mut diagnostics);
         (graph, diagnostics)
     }
 
@@ -2427,6 +2437,7 @@ mod tests {
         let touch = graph.vertices[graph.touch_points[0] as usize].position;
         assert_eq!(touch, [1.0, 1.0, 1.0]);
     }
+
     #[test]
     fn diagonal_crossings_on_planar_faces_leave_the_seam() {
         // A square prism turned about its axis pierces a slab. Both meshes are

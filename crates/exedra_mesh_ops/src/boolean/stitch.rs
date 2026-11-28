@@ -61,7 +61,7 @@
 
 use alloc::vec::Vec;
 
-use exedra_math::{cross, narrow, promote, sub};
+use exedra_math::narrow;
 use hashbrown::HashMap;
 
 use super::classify::{PatchClassification, PatchSide, classify_patches};
@@ -69,9 +69,11 @@ use super::coplanar::{CoplanarContact, collect_coplanar_contacts};
 use super::diag::{BooleanDiagnostic, BooleanDiagnostics, BooleanFailureKind};
 use super::graph::{IntersectionGraph, MeshAnchor, build_intersection_graph};
 use super::narrow::narrow_phase;
+use super::regularize::{close_seam_t_junctions, separate_edge_contacts};
 use super::slot_table::SlotTable;
 use super::split::{MeshSide, MeshSplitOutcome, split_mesh_along_graph};
-use super::{BooleanBvh, BooleanScratch};
+use super::validate::{ResultDefect, UnchangedFaces, check_result, validate_operand};
+use super::{BooleanBvh, BooleanScratch, FaceDefect};
 use exedra_mesh::{
     BuildError, FaceBuildAttrs, FaceId, FaceTriangulation, HalfEdgeId, Mesh, MeshBuilder, VertexId,
     attr,
@@ -141,6 +143,14 @@ pub struct BooleanOutput {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum BooleanError {
+    /// An operand is not a solid the pipeline can consume. Checked before any
+    /// work, so later errors never stand in for malformed input.
+    InvalidOperand {
+        /// Which operand failed.
+        side: MeshSide,
+        /// The first contract violation found.
+        issue: super::BooleanOperandIssue,
+    },
     /// Splitting or classification left unresolved regions; the result would
     /// be unreliable. The diagnostics accumulator holds the details.
     SuspectPatches {
@@ -155,9 +165,6 @@ pub enum BooleanError {
     /// meshes; it is their contact that cannot be represented by this
     /// half-edge result.
     NonManifoldContact,
-    /// The output mesh could not be rebuilt (an internal invariant
-    /// violation, not an input problem).
-    Build(BuildError),
     /// The operands register a caller-defined layer under one name with
     /// different storage, value type, default or propagation rule, so the
     /// result cannot hold both.
@@ -200,11 +207,17 @@ pub enum BooleanOutputFaceIssue {
     Triangulation,
     /// A triangle has zero area at stored mesh precision.
     ZeroAreaTriangle,
+    /// A triangle of this face crosses or touches another part of the
+    /// surface at stored mesh precision.
+    SelfIntersection,
 }
 
 impl core::fmt::Display for BooleanError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::InvalidOperand { side, issue } => {
+                write!(f, "operand {side:?} is not a valid solid: {issue}")
+            }
             Self::SuspectPatches { count } => {
                 write!(f, "{count} unresolved regions; boolean result withheld")
             }
@@ -219,7 +232,6 @@ impl core::fmt::Display for BooleanError {
             Self::NonManifoldContact => {
                 f.write_str("operand edge contact would produce a non-manifold result")
             }
-            Self::Build(e) => write!(f, "stitch rebuild failed: {e:?}"),
             Self::AttributeLayerConflict => {
                 f.write_str("operands register one attribute layer with different types")
             }
@@ -243,8 +255,17 @@ impl core::error::Error for BooleanError {}
 /// in `diagnostics`; unresolved classifications and invalid output surfaces
 /// fail the operation without returning a mesh.
 ///
+/// Both operands must be closed, manifold, positively oriented solids whose
+/// face enumeration under `strategy` tiles every face without self-contact;
+/// see [`super::BooleanOperandIssue`]. [`FaceTriangulation::Robust`] accepts
+/// every planar face and is the strategy for chained modeling, whose outputs
+/// carry concave faces and collinear seam vertices.
+/// [`FaceTriangulation::Fan`] is cheaper but accepts only faces whose fan from
+/// the first corner is a proper triangulation.
+///
 /// # Errors
 ///
+/// [`BooleanError::InvalidOperand`] when an operand violates that contract;
 /// [`BooleanError::SuspectPatches`] when the pipeline could not soundly
 /// represent or decide every region (deferred splits, exhausted rays,
 /// coplanar overlap, stored-position seam collapse, invalid output surface);
@@ -256,8 +277,9 @@ impl core::error::Error for BooleanError {}
 /// internal invariant violation (always a pipeline bug, never an input
 /// problem — the result is withheld rather than returned wrong);
 /// [`BooleanError::OutputSurface`] when stored output geometry cannot form a
-/// closed, nondegenerate solid;
-/// [`BooleanError::Build`] when output assembly violates an invariant.
+/// closed, nondegenerate solid. Selected faces that cannot be assembled into
+/// a half-edge mesh for any other reason are a pipeline bug, reported as
+/// [`BooleanError::InvariantViolation`] with a diagnostic.
 pub fn boolean_mesh(
     mesh_a: &Mesh,
     mesh_b: &Mesh,
@@ -275,7 +297,6 @@ pub fn boolean_mesh(
     let bvh_b = BooleanBvh::build(&split_b, strategy, scratch);
     let mut pairs = Vec::new();
     bvh_a.query_overlaps(&bvh_b, scratch, &mut pairs);
-
     let mut segments = Vec::new();
     narrow_phase(
         &split_a,
@@ -298,14 +319,28 @@ pub fn boolean_mesh(
         &mut contacts,
         diagnostics,
     );
-    let graph = build_intersection_graph(
-        &split_a,
-        &split_b,
-        &segments,
-        strategy,
-        scratch,
-        diagnostics,
-    );
+    // The faces the operands actually meet in: the region the operation
+    // cuts and splits. Both stages above only read the operands.
+    let mut reached: [SlotTable<()>; 2] = [SlotTable::default(), SlotTable::default()];
+    for segment in &segments {
+        reached[0].insert(segment.pair.a.face.index(), ());
+        reached[1].insert(segment.pair.b.face.index(), ());
+    }
+    for contact in &contacts {
+        reached[0].insert(contact.face_a.index(), ());
+        reached[1].insert(contact.face_b.index(), ());
+    }
+    for ((side, mesh, bvh), reached) in [
+        (MeshSide::A, &split_a, &bvh_a),
+        (MeshSide::B, &split_b, &bvh_b),
+    ]
+    .into_iter()
+    .zip(&reached)
+    {
+        validate_operand(mesh, bvh, reached, scratch, diagnostics)
+            .map_err(|issue| BooleanError::InvalidOperand { side, issue })?;
+    }
+    let graph = build_intersection_graph(&split_a, &split_b, &segments, strategy, diagnostics);
     let outcome_a = split_mesh_along_graph(&mut split_a, &graph, MeshSide::A, diagnostics);
     let outcome_b = split_mesh_along_graph(&mut split_b, &graph, MeshSide::B, diagnostics);
     let classification = classify_patches(
@@ -353,17 +388,38 @@ pub fn boolean_mesh(
         &classification,
         &mut stats,
     ) {
-        Ok((mut mesh, face_provenance, vertex_provenance)) => {
-            check_output_surface(&mesh, diagnostics).map_err(|error| match error {
-                BooleanError::OutputSurface(mut witness) => {
-                    witness.source = face_provenance
-                        .iter()
-                        .find(|(face, _, _)| *face == witness.face)
-                        .map(|(_, side, source)| (*side, *source));
-                    BooleanError::OutputSurface(witness)
-                }
-                other => other,
-            })?;
+        Ok(Stitched {
+            mut mesh,
+            face_provenance,
+            vertex_provenance,
+            fresh,
+            unchanged,
+        }) => {
+            let [unchanged_a, unchanged_b] = &unchanged;
+            let unchanged = [
+                UnchangedFaces {
+                    bvh: &bvh_a,
+                    faces: unchanged_a,
+                    flipped: false,
+                },
+                UnchangedFaces {
+                    bvh: &bvh_b,
+                    faces: unchanged_b,
+                    flipped: op == BooleanOp::Difference,
+                },
+            ];
+            check_output_surface(&mesh, &fresh, unchanged, scratch, diagnostics).map_err(
+                |error| match error {
+                    BooleanError::OutputSurface(mut witness) => {
+                        witness.source = face_provenance
+                            .iter()
+                            .find(|(face, _, _)| *face == witness.face)
+                            .map(|(_, side, source)| (*side, *source));
+                        BooleanError::OutputSurface(witness)
+                    }
+                    other => other,
+                },
+            )?;
             let carried = super::attributes::carry(
                 &mut mesh,
                 mesh_a,
@@ -400,58 +456,74 @@ pub fn boolean_mesh(
             });
             Err(BooleanError::SuspectPatches { count: 1 })
         }
-        Err(StitchError::Build(error)) => Err(BooleanError::Build(error)),
+        Err(StitchError::Build) => {
+            diagnostics.push(BooleanDiagnostic {
+                kind: BooleanFailureKind::InternalInvariantViolation,
+                a: None,
+                b: None,
+                detail: "selected faces do not assemble into a manifold mesh",
+            });
+            Err(BooleanError::InvariantViolation { count: 1 })
+        }
     }
 }
 
 /// Rounding during construction must not silently invalidate the solid that
 /// the next Boolean receives. Check the actual stored surface before success.
+///
+/// Every face must be closed. Faces the operation created or re-cornered must
+/// also triangulate without degenerate triangles and must not cross the rest
+/// of the result; unchanged operand faces already passed operand validation.
 fn check_output_surface(
     mesh: &Mesh,
+    fresh: &[FaceId],
+    unchanged: [UnchangedFaces<'_>; 2],
+    scratch: &mut BooleanScratch,
     diagnostics: &mut BooleanDiagnostics,
 ) -> Result<(), BooleanError> {
-    let mut triangles = Vec::new();
-    for face in mesh.faces() {
-        let open = mesh
-            .face_loop(face)
-            .any(|edge| mesh.twin(edge).and_then(|twin| mesh.face(twin)) == Some(FaceId::OUTSIDE));
-        let fallback = mesh.face_triangles_into(face, FaceTriangulation::Robust, &mut triangles);
-        let zero_area = triangles.iter().any(|triangle| {
-            let [a, b, c] = triangle.map(|corner| {
-                promote(
-                    *mesh
-                        .vertex_position(mesh.to_vertex(corner).expect("built corner"))
-                        .expect("built vertex"),
-                )
-            });
-            cross(sub(b, a), sub(c, a)) == [0.0; 3]
+    let mut fail = |face, issue, detail| {
+        diagnostics.push(BooleanDiagnostic {
+            kind: BooleanFailureKind::NumericalInstability,
+            a: None,
+            b: None,
+            detail,
         });
-        let issue = if open {
-            Some(BooleanOutputFaceIssue::OpenBoundary)
-        } else if fallback || triangles.is_empty() {
-            Some(BooleanOutputFaceIssue::Triangulation)
-        } else if zero_area {
-            Some(BooleanOutputFaceIssue::ZeroAreaTriangle)
-        } else {
-            None
-        };
-        if let Some(issue) = issue {
-            diagnostics.push(BooleanDiagnostic {
-                kind: BooleanFailureKind::NumericalInstability,
-                a: None,
-                b: None,
-                detail: if open {
-                    "assembled Boolean surface has an open boundary"
-                } else {
-                    "assembled Boolean face has no nondegenerate robust triangulation"
-                },
-            });
-            return Err(BooleanError::OutputSurface(output_face_witness(
-                mesh, face, issue,
-            )));
+        Err(BooleanError::OutputSurface(output_face_witness(
+            mesh, face, issue,
+        )))
+    };
+    for face in mesh.faces() {
+        if mesh
+            .face_loop(face)
+            .any(|edge| mesh.twin(edge).and_then(|twin| mesh.face(twin)) == Some(FaceId::OUTSIDE))
+        {
+            return fail(
+                face,
+                BooleanOutputFaceIssue::OpenBoundary,
+                "assembled Boolean surface has an open boundary",
+            );
         }
     }
-    Ok(())
+    match check_result(mesh, fresh, unchanged, scratch) {
+        Ok(()) => Ok(()),
+        Err(ResultDefect::Triangulation(face, defect)) => fail(
+            face,
+            match defect {
+                FaceDefect::NoTiling => BooleanOutputFaceIssue::Triangulation,
+                FaceDefect::ZeroArea => BooleanOutputFaceIssue::ZeroAreaTriangle,
+            },
+            "assembled Boolean face has no nondegenerate robust triangulation",
+        ),
+        // Rounding constructed seam points to stored precision can tilt
+        // nearly coplanar neighbours through each other. The result is
+        // refused here, as the next Boolean's operand validation would refuse
+        // it, so the failure is attributed to the operation that produced it.
+        Err(ResultDefect::Crossing(face)) => fail(
+            face,
+            BooleanOutputFaceIssue::SelfIntersection,
+            "assembled Boolean surface crosses itself after rounding",
+        ),
+    }
 }
 
 fn output_face_witness(
@@ -525,6 +597,17 @@ fn selection(op: BooleanOp, mesh: MeshSide, side: PatchSide) -> Option<bool> {
 }
 
 type Provenance = Vec<(FaceId, MeshSide, FaceId)>;
+
+/// A stitched result plus what output certification needs to know about it.
+struct Stitched {
+    mesh: Mesh,
+    face_provenance: Provenance,
+    vertex_provenance: VertexProvenance,
+    /// Output faces the operation created or re-cornered.
+    fresh: Vec<FaceId>,
+    /// Per operand, split-mesh face slots emitted with their original corners.
+    unchanged: [SlotTable<()>; 2],
+}
 type VertexProvenance = Vec<(VertexId, MeshSide, VertexId)>;
 
 enum StitchError {
@@ -534,7 +617,7 @@ enum StitchError {
     /// two selected faces on a neighboring output edge.
     RepresentationalCollapse,
     /// Any rebuild failure not proven to be an operand-contact limitation.
-    Build(BuildError),
+    Build,
 }
 
 #[expect(
@@ -553,8 +636,14 @@ fn stitch(
     contacts: &[CoplanarContact],
     classification: &PatchClassification,
     stats: &mut BooleanStats,
-) -> Result<(Mesh, Provenance, VertexProvenance), StitchError> {
-    let mut builder = MeshBuilder::new();
+) -> Result<Stitched, StitchError> {
+    // Builder positions and face loops are assembled first, so an edge-only
+    // contact can be regularized before the half-edge mesh is built.
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let push_vertex = |positions: &mut Vec<[f32; 3]>, position: [f32; 3]| {
+        positions.push(position);
+        u32::try_from(positions.len() - 1).expect("builder vertex count fits u32")
+    };
 
     // --- Identity-based vertex maps, seam vertices pre-welded. One connected
     // graph component can contain distinct f64 constructions that narrow to
@@ -619,7 +708,8 @@ fn stitch(
         if (shared_across_operands || has_aliases)
             && let Some(position) = representative_positions[representative]
         {
-            representative_builder_indices[representative] = Some(builder.push_vertex(position));
+            representative_builder_indices[representative] =
+                Some(push_vertex(&mut positions, position));
             if shared_across_operands {
                 stats.welded_vertices += 1;
             }
@@ -657,6 +747,24 @@ fn stitch(
     // mesh A first, patches in lowest-face order, faces ascending).
     // Captured boundary attributes re-apply after the build.
     let mut sources: Vec<(MeshSide, FaceId)> = Vec::new();
+    let mut faces: Vec<(Vec<u32>, Option<u32>)> = Vec::new();
+    // Whether each emitted face differs from its operand face: created by
+    // the split, or carrying a vertex the operand did not have.
+    let mut fresh_flags: Vec<bool> = Vec::new();
+    let mut unchanged: [SlotTable<()>; 2] = [SlotTable::default(), SlotTable::default()];
+    let mut created: [SlotTable<()>; 2] = [SlotTable::default(), SlotTable::default()];
+    // Split vertices are the materialized graph vertices an operand lacks.
+    let mut constructed: [SlotTable<()>; 2] = [SlotTable::default(), SlotTable::default()];
+    for (slot, outcome, source) in [(0, outcome_a, source_mesh_a), (1, outcome_b, source_mesh_b)] {
+        for &(new, _) in &outcome.face_origins {
+            created[slot].insert(new.index(), ());
+        }
+        for vertex in outcome.graph_vertices.iter().flatten() {
+            if source.vertex_position(*vertex).is_none() {
+                constructed[slot].insert(vertex.index(), ());
+            }
+        }
+    }
     let mut captured_attrs: Vec<(u32, u32, Option<f32>, Option<bool>)> = Vec::new();
     let mut loop_indices: Vec<u32> = Vec::new();
     for patch in &classification.patches {
@@ -667,21 +775,27 @@ fn stitch(
             MeshSide::A => (mesh_a, &mut map_a),
             MeshSide::B => (mesh_b, &mut map_b),
         };
+        let side_slot = usize::from(patch.mesh == MeshSide::B);
         for &face in &patch.faces {
+            let mut fresh = created[side_slot].contains(face.index());
             let captured_attrs_start = captured_attrs.len();
             loop_indices.clear();
             for half_edge in mesh.face_loop(face) {
                 let Some(vertex) = mesh.to_vertex(half_edge) else {
                     continue;
                 };
+                fresh |= constructed[side_slot].contains(vertex.index());
                 let index = map.get_or_insert_with(vertex.index(), || {
                     let position = mesh
                         .vertex_position(vertex)
                         .copied()
                         .unwrap_or([0.0, 0.0, 0.0]);
-                    builder.push_vertex(position)
+                    push_vertex(&mut positions, position)
                 });
                 loop_indices.push(index);
+            }
+            if !fresh {
+                unchanged[side_slot].insert(face.index(), ());
             }
             // Capture boundary sharpness/seams for re-application (loop
             // edge k runs corner k -> corner k+1).
@@ -726,15 +840,8 @@ fn stitch(
                 if flip {
                     loop_indices.reverse();
                 }
-                builder
-                    .add_face_with_attrs(
-                        loop_indices,
-                        &FaceBuildAttrs {
-                            region,
-                            ..FaceBuildAttrs::default()
-                        },
-                    )
-                    .map_err(StitchError::Build)?;
+                faces.push((loop_indices.clone(), region));
+                fresh_flags.push(fresh);
                 // A pinched source face may become several simple output
                 // faces. Repeating its source here preserves one provenance
                 // row per emitted face and deterministic encounter order.
@@ -744,22 +851,107 @@ fn stitch(
         }
     }
 
-    let result = builder.build().map_err(|error| {
-        classify_stitch_build_error(
-            error,
-            op,
-            source_mesh_a,
-            source_mesh_b,
-            mesh_a,
-            mesh_b,
-            graph,
-            contacts,
-            classification,
-            &map_a,
-            &map_b,
-            &seam_builder_indices,
+    let build = |positions: &[[f32; 3]], faces: &[(Vec<u32>, Option<u32>)]| {
+        let mut builder = MeshBuilder::new();
+        for &position in positions {
+            builder.push_vertex(position);
+        }
+        for (face_loop, region) in faces {
+            builder.add_face_with_attrs(
+                face_loop,
+                &FaceBuildAttrs {
+                    region: *region,
+                    ..FaceBuildAttrs::default()
+                },
+            )?;
+        }
+        builder.build()
+    };
+    // Builder vertices that copy an earlier one to separate two shells
+    // meeting along an edge; empty unless such a contact was regularized.
+    let mut copies: Vec<u32> = Vec::new();
+    let result = match build(&positions, &faces) {
+        Ok(result) => result,
+        Err(error) => {
+            match classify_stitch_build_error(
+                error,
+                op,
+                source_mesh_a,
+                source_mesh_b,
+                mesh_a,
+                mesh_b,
+                graph,
+                contacts,
+                classification,
+                &map_a,
+                &map_b,
+                &seam_builder_indices,
+            ) {
+                StitchError::NonManifoldContact => {
+                    let mut loops: Vec<Vec<u32>> = faces
+                        .iter()
+                        .map(|(face_loop, _)| face_loop.clone())
+                        .collect();
+                    let original_count = positions.len();
+                    let Some(added) = separate_edge_contacts(&mut loops, &mut positions) else {
+                        return Err(StitchError::NonManifoldContact);
+                    };
+                    debug_assert_eq!(
+                        positions.len(),
+                        original_count + added.len(),
+                        "one appended position per copied vertex"
+                    );
+                    for ((face_loop, _), separated) in faces.iter_mut().zip(loops) {
+                        *face_loop = separated;
+                    }
+                    copies = added;
+                    build(&positions, &faces).map_err(|_| StitchError::NonManifoldContact)?
+                }
+                other => return Err(other),
+            }
+        }
+    };
+    // A seam one operand realized along existing collinear boundary
+    // vertices leaves the other operand's matching face edge spanning them:
+    // a T-junction, and an open boundary in the built mesh. Insert those
+    // vertices into the spanning edge and rebuild.
+    let result = if result
+        .mesh
+        .half_edges()
+        .any(|half_edge| result.mesh.face(half_edge) == Some(FaceId::OUTSIDE))
+    {
+        let mut loops: Vec<Vec<u32>> = faces
+            .iter()
+            .map(|(face_loop, _)| face_loop.clone())
+            .collect();
+        if close_seam_t_junctions(&mut loops, &positions) {
+            for ((face_loop, _), healed) in faces.iter_mut().zip(loops) {
+                *face_loop = healed;
+            }
+            build(&positions, &faces).map_err(|_| StitchError::Build)?
+        } else {
+            result
+        }
+    } else {
+        result
+    };
+    // The vertices that copy each builder vertex; empty unless a contact
+    // was regularized, so the lookups below stay allocation-free.
+    let original_count = positions.len() - copies.len();
+    let mut copied_by: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (offset, &original) in copies.iter().enumerate() {
+        let copy = u32::try_from(original_count + offset).expect("builder vertex count fits u32");
+        copied_by.entry(original).or_default().push(copy);
+    }
+    let members = |index: u32| {
+        core::iter::once(index).chain(
+            copied_by
+                .get(&index)
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .copied(),
         )
-    })?;
+    };
     let mut mesh = result.mesh;
 
     // --- Compose provenance through the split stage's origin mapping.
@@ -790,12 +982,26 @@ fn stitch(
     let captured_ends = captured_attrs
         .iter()
         .flat_map(|&(from, to, _, _)| [from, to]);
-    for vertex in seam_ends.chain(captured_ends).filter_map(vertex_of) {
+    for vertex in seam_ends
+        .chain(captured_ends)
+        .flat_map(&members)
+        .filter_map(vertex_of)
+    {
         endpoints.insert(vertex.index(), ());
     }
     let edges = face_edges_between(&mesh, &result.face_edge_ids, &endpoints);
     let find_edge =
         |u: VertexId, v: VertexId| edges.get(&(u, v)).or_else(|| edges.get(&(v, u))).copied();
+    // A regularized contact edge exists once per shell, between copies.
+    let edges_between = |from: u32, to: u32| {
+        members(from).flat_map(move |u| {
+            members(to).filter_map(move |v| {
+                vertex_of(u)
+                    .zip(vertex_of(v))
+                    .and_then(|(u, v)| find_edge(u, v))
+            })
+        })
+    };
     // Preallocated seam points can belong exclusively to discarded patches.
     // They are not part of the result and must not inflate its bounds.
     let isolated: Vec<_> = mesh
@@ -822,13 +1028,10 @@ fn stitch(
             for i in 0..edges {
                 let p = polyline.vertices[i] as usize;
                 let q = polyline.vertices[(i + 1) % count] as usize;
-                let pair = seam_builder_indices[p]
-                    .zip(seam_builder_indices[q])
-                    .and_then(|(bp, bq)| vertex_of(bp).zip(vertex_of(bq)));
-                let Some((u, v)) = pair else {
+                let Some((bp, bq)) = seam_builder_indices[p].zip(seam_builder_indices[q]) else {
                     continue;
                 };
-                if let Some(half_edge) = find_edge(u, v) {
+                for half_edge in edges_between(bp, bq) {
                     tag(half_edge, EdgeTag::Sharpness(1.0));
                     tag(half_edge, EdgeTag::Seam(true));
                     stats.seam_edges += 1;
@@ -836,11 +1039,7 @@ fn stitch(
             }
         }
         for (from, to, sharpness, seam) in captured_attrs {
-            let pair = vertex_of(from).zip(vertex_of(to));
-            let Some((u, v)) = pair else {
-                continue;
-            };
-            if let Some(half_edge) = find_edge(u, v) {
+            for half_edge in edges_between(from, to) {
                 if let Some(sharpness) = sharpness {
                     tag(half_edge, EdgeTag::Sharpness(sharpness));
                 }
@@ -873,24 +1072,53 @@ fn stitch(
     // clones of the operands that only add vertices, so an operand vertex id
     // that is live in the operand names the same original vertex.
     let mut vertex_provenance = VertexProvenance::new();
+    // A vertex split by contact regularization names its operand vertex only
+    // on the copies that operand's faces use.
+    let mut used_by = alloc::vec![[false; 2]; if copies.is_empty() { 0 } else { positions.len() }];
+    if !copies.is_empty() {
+        for ((face_loop, _), &(side, _)) in faces.iter().zip(&sources) {
+            for &index in face_loop {
+                used_by[index as usize][usize::from(side == MeshSide::B)] = true;
+            }
+        }
+    }
     for (side, source, map) in [
         (MeshSide::A, source_mesh_a, &map_a),
         (MeshSide::B, source_mesh_b, &map_b),
     ] {
         for vertex in source.vertices() {
-            let Some(output) = map.get(vertex.index()).and_then(vertex_of) else {
+            let Some(index) = map.get(vertex.index()) else {
                 continue;
             };
-            // `vertex_position` reads the dense layer and still answers for
-            // the isolated vertices deleted above; only vertices that kept an
-            // outgoing half-edge are in the output.
-            if mesh.vertex_out(output).is_some() {
-                vertex_provenance.push((output, side, vertex));
+            let copied = copied_by.contains_key(&index);
+            for member in members(index) {
+                if copied && !used_by[member as usize][usize::from(side == MeshSide::B)] {
+                    continue;
+                }
+                // `vertex_position` reads the dense layer and still answers for
+                // the isolated vertices deleted above; only vertices that kept
+                // an outgoing half-edge are in the output.
+                if let Some(output) = vertex_of(member)
+                    && mesh.vertex_out(output).is_some()
+                {
+                    vertex_provenance.push((output, side, vertex));
+                }
             }
         }
     }
 
-    Ok((mesh, face_provenance, vertex_provenance))
+    let fresh = fresh_flags
+        .iter()
+        .zip(&result.face_ids)
+        .filter_map(|(&fresh, &face)| fresh.then_some(face))
+        .collect();
+    Ok(Stitched {
+        mesh,
+        face_provenance,
+        vertex_provenance,
+        fresh,
+        unchanged,
+    })
 }
 
 /// One edge tag write queued for the stitched output.
@@ -1094,7 +1322,8 @@ const SHORT_WALK: usize = 16;
 /// difference that cuts one region into two pieces touching along an edge
 /// both put four selected faces on one edge.
 ///
-/// Anything else remains [`BooleanError::Build`] via [`StitchError::Build`].
+/// Anything else remains [`StitchError::Build`], an internal invariant
+/// violation.
 #[expect(
     clippy::too_many_arguments,
     reason = "classification needs the stitch artifacts that prove source ownership"
@@ -1114,7 +1343,7 @@ fn classify_stitch_build_error(
     seam_builder_indices: &[Option<u32>],
 ) -> StitchError {
     let BuildError::NonManifoldEdge { a, b, count } = error else {
-        return StitchError::Build(error);
+        return StitchError::Build;
     };
     let output_edge = [a.min(b), a.max(b)];
     let proven_contact = 'contact: {
@@ -1171,7 +1400,7 @@ fn classify_stitch_build_error(
     if count > 2 && touches_alias {
         StitchError::RepresentationalCollapse
     } else {
-        StitchError::Build(error)
+        StitchError::Build
     }
 }
 
@@ -1284,6 +1513,28 @@ mod tests {
     use alloc::vec;
     use exedra_mesh::op::set_face_region;
 
+    /// Checks every face of `mesh` as freshly created output.
+    fn check_whole_surface(
+        mesh: &Mesh,
+        diagnostics: &mut BooleanDiagnostics,
+    ) -> Result<(), BooleanError> {
+        let bvh = BooleanBvh::new();
+        let none = SlotTable::default();
+        let unchanged = || UnchangedFaces {
+            bvh: &bvh,
+            faces: &none,
+            flipped: false,
+        };
+        let fresh: Vec<FaceId> = mesh.faces().collect();
+        check_output_surface(
+            mesh,
+            &fresh,
+            [unchanged(), unchanged()],
+            &mut BooleanScratch::default(),
+            diagnostics,
+        )
+    }
+
     fn graph_vertex(position: [f64; 3]) -> GraphVertex {
         GraphVertex {
             position,
@@ -1394,8 +1645,8 @@ mod tests {
     #[test]
     fn output_surface_requires_closed_nondegenerate_faces() {
         let mut diagnostics = BooleanDiagnostics::default();
-        assert!(check_output_surface(&Mesh::new(), &mut diagnostics).is_ok());
-        assert!(check_output_surface(&cube([0.0; 3]), &mut diagnostics).is_ok());
+        assert!(check_whole_surface(&Mesh::new(), &mut diagnostics).is_ok());
+        assert!(check_whole_surface(&cube([0.0; 3]), &mut diagnostics).is_ok());
         assert!(diagnostics.is_clean());
 
         let mut open = MeshBuilder::new();
@@ -1404,7 +1655,7 @@ mod tests {
         }
         open.add_face(&[0, 1, 2]).unwrap();
         let Err(BooleanError::OutputSurface(witness)) =
-            check_output_surface(&open.build().unwrap().mesh, &mut diagnostics)
+            check_whole_surface(&open.build().unwrap().mesh, &mut diagnostics)
         else {
             panic!("open face must carry an output witness");
         };
@@ -1427,7 +1678,7 @@ mod tests {
         // Connectivity validation alone accepts this closed, flattened cube.
         assert!(flat.validate_deep().is_empty());
         let Err(BooleanError::OutputSurface(witness)) =
-            check_output_surface(&flat, &mut diagnostics)
+            check_whole_surface(&flat, &mut diagnostics)
         else {
             panic!("collapsed face must carry an output witness");
         };
@@ -2026,21 +2277,42 @@ mod tests {
     }
 
     #[test]
-    fn shared_edge_union_returns_a_typed_geometric_refusal() {
+    fn shared_edge_union_returns_two_touching_shells() {
         // Two otherwise-disjoint boxes share exactly one vertical edge. The
-        // volumetric union is not a 2-manifold there, so the public error must
-        // describe operand contact rather than expose a builder invariant.
+        // regularized union is both boxes, touching along that edge; each
+        // shell keeps its own copy of it so the half-edge result is manifold.
         let mesh_a = box_mesh([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
         let mesh_b = box_mesh([1.0, 1.0, 0.0], [2.0, 2.0, 1.0]);
-        let (error, diagnostics) = run_boolean(&mesh_a, &mesh_b, BooleanOp::Union)
-            .expect_err("shared-edge union is not a manifold solid");
+        let (output, diagnostics) =
+            run_boolean(&mesh_a, &mesh_b, BooleanOp::Union).expect("regularized union");
 
-        assert_eq!(error, BooleanError::NonManifoldContact);
-        assert_eq!(
-            diagnostics.count_of(BooleanFailureKind::NonManifoldContact),
-            1,
-            "typed refusal retains an inspectable geometric diagnostic"
-        );
+        assert!(diagnostics.is_clean(), "{:?}", diagnostics.entries());
+        assert!(output.mesh.validate_deep().is_empty());
+        assert_eq!(output.mesh.faces().count(), 12);
+        assert_eq!(super::super::regularize::shell_count(&output.mesh), 2);
+        assert!((signed_volume(&output.mesh) - 2.0).abs() < 1e-6);
+        // The contact edge is a seam on both shells.
+        assert_eq!(output.stats.seam_edges, 2);
+        // Each contact-edge copy names its own operand's vertices.
+        for &(vertex, side, source) in &output.vertex_provenance {
+            let mesh = match side {
+                MeshSide::A => &mesh_a,
+                MeshSide::B => &mesh_b,
+            };
+            assert_eq!(
+                output.mesh.vertex_position(vertex),
+                mesh.vertex_position(source)
+            );
+        }
+        assert_eq!(output.vertex_provenance.len(), 16);
+
+        // The touching shells are themselves a valid operand.
+        let cutter = box_mesh([0.5, 0.5, 0.25], [1.5, 1.5, 0.75]);
+        let (chained, diagnostics) = run_boolean(&output.mesh, &cutter, BooleanOp::Difference)
+            .expect("touching shells are a valid operand");
+        assert!(diagnostics.is_clean(), "{:?}", diagnostics.entries());
+        assert!(chained.mesh.validate_deep().is_empty());
+        assert!((signed_volume(&chained.mesh) - 1.75).abs() < 1e-6);
     }
 
     #[test]
@@ -2070,7 +2342,7 @@ mod tests {
             &[],
         );
 
-        assert!(matches!(classified, StitchError::Build(error) if error == build));
+        assert!(matches!(classified, StitchError::Build));
     }
 
     #[test]

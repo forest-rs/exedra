@@ -3,9 +3,9 @@
 
 //! Surface-intersection preview using the Boolean pipeline's existing stages.
 
-use super::{
-    BooleanBvh, BooleanDiagnostics, BooleanScratch, build_intersection_graph, narrow_phase,
-};
+use super::graph::build_intersection_graph;
+use super::narrow::narrow_phase;
+use super::{BooleanBvh, BooleanDiagnostics, BooleanScratch};
 use alloc::vec::Vec;
 use exedra_mesh::{FaceTriangulation, Mesh};
 
@@ -52,8 +52,7 @@ pub fn preview_intersections(
             &mut segments,
             diagnostics,
         );
-        let graph =
-            build_intersection_graph(mesh_a, mesh_b, &segments, strategy, scratch, diagnostics);
+        let graph = build_intersection_graph(mesh_a, mesh_b, &segments, strategy, diagnostics);
         for polyline in &graph.polylines {
             curves.push(
                 polyline

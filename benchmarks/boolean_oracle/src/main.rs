@@ -298,9 +298,10 @@ fn print_report(reports: &BTreeMap<ScenarioClass, Report>, config: &Config) -> (
             );
         }
         for (reason, case_seed) in &report.skipped_case_seeds {
-            if *reason == "build_failure"
-                || *reason == "other_suspect"
+            if *reason == "other_suspect"
                 || *reason == "invariant_violation"
+                || *reason == "invalid_operand"
+                || *reason == "output_surface"
             {
                 println!("skip_case class={key} reason={reason} case_seed={case_seed}");
             }

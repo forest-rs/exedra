@@ -1913,11 +1913,11 @@ fn split_face_with_interior_loops(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boolean::graph::{GraphEdge, GraphVertex};
-    use crate::boolean::{
-        BooleanBvh, BooleanDiagnostics, BooleanScratch, IntersectionGraph,
-        build_intersection_graph, narrow_phase,
+    use crate::boolean::graph::{
+        GraphEdge, GraphVertex, IntersectionGraph, build_intersection_graph,
     };
+    use crate::boolean::narrow::narrow_phase;
+    use crate::boolean::{BooleanBvh, BooleanDiagnostics, BooleanScratch};
     use exedra_mesh::{FaceTriangulation, MeshBuilder};
 
     /// A collinear vertex dropped by triangulation returns on the fragment
@@ -2358,14 +2358,8 @@ mod tests {
             &mut segments,
             &mut diagnostics,
         );
-        let graph = build_intersection_graph(
-            &mesh_a,
-            &mesh_b,
-            &segments,
-            strategy,
-            &mut scratch,
-            &mut diagnostics,
-        );
+        let graph =
+            build_intersection_graph(&mesh_a, &mesh_b, &segments, strategy, &mut diagnostics);
         let outcome_a = split_mesh_along_graph(&mut mesh_a, &graph, MeshSide::A, &mut diagnostics);
         let outcome_b = split_mesh_along_graph(&mut mesh_b, &graph, MeshSide::B, &mut diagnostics);
         EndToEnd {

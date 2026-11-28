@@ -473,6 +473,32 @@ mod tests {
         );
     }
 
+    /// Two interpenetrating unit cubes stored as one closed mesh. The import is
+    /// valid topology, but every Boolean refuses it as a self-intersecting operand.
+    fn self_intersecting_cubes() -> exedra_mesh::Mesh {
+        let mut builder = exedra_mesh::MeshBuilder::new();
+        for (base, offset) in [(0_u32, 0.0_f32), (8, 0.5)] {
+            for z in [0.0, 1.0] {
+                for [x, y] in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] {
+                    builder.push_vertex([x + offset, y + offset, z + offset]);
+                }
+            }
+            for face in [
+                [0, 3, 2, 1],
+                [4, 5, 6, 7],
+                [0, 1, 5, 4],
+                [1, 2, 6, 5],
+                [2, 3, 7, 6],
+                [3, 0, 4, 7],
+            ] {
+                builder
+                    .add_face(&face.map(|index| index + base))
+                    .expect("cube face");
+            }
+        }
+        builder.build().expect("two closed shells").mesh
+    }
+
     #[test]
     fn topology_boolean_refusal_survives_compilation_and_cache_reuse() {
         use exedra_constructive::ir::{CsgOp, PrimitiveSpec};
@@ -484,18 +510,19 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(index, slot)| {
+                    let kind = if index == 0 {
+                        NodeKind::Primitive {
+                            spec: PrimitiveSpec::Box { size: [1.0; 3] },
+                            placement: Placement3::IDENTITY,
+                        }
+                    } else {
+                        NodeKind::MeshImport {
+                            import: builder.add_import(self_intersecting_cubes()).unwrap(),
+                            placement: Placement3::translate(0.5, 0.5, 0.0),
+                        }
+                    };
                     builder
-                        .add_node(
-                            Node::new(NodeKind::Primitive {
-                                spec: PrimitiveSpec::Box { size: [1.0; 3] },
-                                placement: if index == 0 {
-                                    Placement3::IDENTITY
-                                } else {
-                                    Placement3::translate(1.0, 1.0, 0.0)
-                                },
-                            })
-                            .with_material(slot),
-                        )
+                        .add_node(Node::new(kind).with_material(slot))
                         .unwrap()
                 })
                 .collect();

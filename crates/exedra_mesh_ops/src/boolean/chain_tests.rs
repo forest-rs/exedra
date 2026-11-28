@@ -13,7 +13,10 @@ use alloc::vec::Vec;
 use exedra_mesh::{FaceTriangulation, Mesh};
 use exedra_testkit::{box_at, cylinder_at, map_positions};
 
-use super::{BooleanDiagnostics, BooleanOp, BooleanScratch, boolean_mesh};
+use super::{
+    BooleanDiagnostics, BooleanError, BooleanOp, BooleanOperandIssue, BooleanScratch, MeshSide,
+    boolean_mesh,
+};
 
 fn signed_volume(mesh: &Mesh) -> f64 {
     let mut volume = 0.0;
@@ -120,4 +123,103 @@ fn three_perpendicular_cylinders_union_in_sequence() {
     let round = 12.0 * core::f64::consts::PI - 16.0 + 8.0 * (2.0 - core::f64::consts::SQRT_2);
     let volume = signed_volume(&joined);
     assert!((volume - round).abs() < 0.3, "volume {volume} vs {round}");
+}
+
+/// A fan does not tile the concave faces overlapping drills leave behind. The
+/// third drill used to fail deep in splitting or output validation; it is now
+/// refused up front with the face the fan cannot tile.
+#[test]
+fn fan_triangulation_refuses_concave_chained_faces() {
+    let tools: Vec<Mesh> = (0..3)
+        .map(|i| cylinder_at(0.4, 2.0, 32, [-1.0 + 0.5 * i as f32, 0.0, 0.0]))
+        .collect();
+    let drilled = chain(
+        plate(),
+        &tools[..2],
+        BooleanOp::Difference,
+        FaceTriangulation::Fan,
+    );
+    let mut diagnostics = BooleanDiagnostics::default();
+    let error = boolean_mesh(
+        &drilled,
+        &tools[2],
+        BooleanOp::Difference,
+        FaceTriangulation::Fan,
+        &mut BooleanScratch::new(),
+        &mut diagnostics,
+    )
+    .expect_err("the drilled plate has concave faces");
+    assert!(
+        matches!(
+            error,
+            BooleanError::InvalidOperand {
+                side: MeshSide::A,
+                issue: BooleanOperandIssue::FanUnsafeFace { .. }
+            }
+        ),
+        "{error}"
+    );
+    // The robust strategy accepts the same operand.
+    let _ = chain(
+        drilled,
+        &tools[2..],
+        BooleanOp::Difference,
+        FaceTriangulation::Robust,
+    );
+}
+
+/// The sphere passes within rounding of stud vertex 135, so after `f32`
+/// realization the split vertices on stud edges (129, 135) and (135, 136)
+/// are exactly collinear with it. Splitting the stud realizes that cut along
+/// the existing edges through 135. Classification once treated only direct
+/// vertex pairs as cut edges, leaked its flood across the path and stitched
+/// three faces onto 68 seam edges, surfacing a raw builder error. The cut
+/// path now bounds the patches and the sphere's matching edge gains the
+/// collinear vertex. What remains is a typed refusal for a crossing between
+/// two seam points 3e-6 apart.
+#[test]
+fn collinear_seam_paths_bound_patches_on_both_operands() {
+    let (sphere, stud) = exedra_testkit::sphere_stud_pair(3967).expect("fixture");
+    for strategy in [FaceTriangulation::Fan, FaceTriangulation::Robust] {
+        let mut diagnostics = BooleanDiagnostics::default();
+        let result = boolean_mesh(
+            &sphere,
+            &stud,
+            BooleanOp::Difference,
+            strategy,
+            &mut BooleanScratch::new(),
+            &mut diagnostics,
+        );
+        match result {
+            Ok(output) => assert!(output.mesh.validate_deep().is_empty()),
+            Err(BooleanError::OutputSurface(witness)) => {
+                assert!(witness.source.is_some(), "{strategy:?}");
+            }
+            Err(error) => panic!("{strategy:?}: {error}"),
+        }
+    }
+}
+
+/// A nearly tangent stud leaves a seven-corner sphere face with no robust
+/// triangulation at stored precision: a typed refusal, never a builder error.
+#[test]
+fn nearly_tangent_stud_is_refused_with_a_face_witness() {
+    let (sphere, stud) = exedra_testkit::sphere_stud_pair(2138).expect("fixture");
+    let mut diagnostics = BooleanDiagnostics::default();
+    let result = boolean_mesh(
+        &sphere,
+        &stud,
+        BooleanOp::Difference,
+        FaceTriangulation::Robust,
+        &mut BooleanScratch::new(),
+        &mut diagnostics,
+    );
+    match result {
+        Ok(output) => assert!(output.mesh.validate_deep().is_empty()),
+        Err(BooleanError::OutputSurface(witness)) => {
+            assert!(witness.corners >= 3);
+            assert!(!diagnostics.is_clean());
+        }
+        Err(error) => panic!("{error}"),
+    }
 }

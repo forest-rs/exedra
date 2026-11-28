@@ -1,0 +1,1153 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Operand validation: the input contract of the Boolean pipeline.
+//!
+//! Every later stage assumes each operand is a closed, edge- and
+//! vertex-manifold surface with finite coordinates, positive enclosed volume,
+//! nondegenerate faces, a face enumeration that tiles every face, and a surface
+//! that never passes through itself. An operand violating that contract used
+//! to surface much later as a deferred split or an internal invariant
+//! violation, which misattributed the fault. Checking it up front makes those
+//! later diagnostics mean what they say.
+//!
+//! The checks cost what the operation costs. Facts every ray cast depends on
+//! are global but cheap: one scan for non-finite positions and boundary
+//! half-edges, and the signed volume, zero-area faces and fan folds tallied
+//! while the broad phase enumerates triangles anyway. Self-intersection and
+//! pinched vertices are checked where the operation works: the faces the other
+//! operand meets, against the operand's whole broad-phase hierarchy.
+//! Elsewhere the operand is trusted and passes into the result unchanged; a
+//! crossing there is neither found nor reported. Checking the whole surface
+//! would roughly double the cost of a Boolean on a large operand. Every result
+//! is certified on the faces the operation created, so chains of Booleans
+//! starting from valid solids stay valid, but a surface that already crosses
+//! itself away from the cut carries that crossing on.
+//!
+//! Exact `orient3d`/`orient2d` signs decide whether a triangle pair's
+//! interiors meet. Only crossing and same-facing coplanar overlap are
+//! refused: a solid may touch itself at a point, along an edge, or face to
+//! face, as regularized Boolean results do.
+
+use alloc::vec::Vec;
+
+use exedra_math::predicates::{Orientation, Orientation3d, orient2d, orient3d};
+use exedra_math::{cross, promote, sub};
+use exedra_mesh::{FaceId, Mesh, VertexId};
+
+use super::diag::{BooleanDiagnostic, BooleanDiagnostics, BooleanFailureKind};
+use super::slot_table::SlotTable;
+use super::{BooleanBvh, BooleanScratch, BooleanTriangleRef, FaceDefect, TriangleEntry};
+
+/// Why an operand cannot enter the Boolean pipeline.
+///
+/// Face, vertex and triangle identities refer to the operand named by
+/// [`super::BooleanError::InvalidOperand`].
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum BooleanOperandIssue {
+    /// A vertex position is NaN or infinite.
+    NonFinitePosition {
+        /// The offending vertex.
+        vertex: VertexId,
+    },
+    /// The surface is open: some half-edges border no face.
+    OpenBoundary {
+        /// Number of boundary half-edges.
+        boundary_edges: u64,
+    },
+    /// The faces around a vertex form more than one fan, so the surface is
+    /// pinched there.
+    NonManifoldVertex {
+        /// The pinched vertex.
+        vertex: VertexId,
+    },
+    /// Every triangle of a face has zero area.
+    DegenerateFace {
+        /// The zero-area face.
+        face: FaceId,
+    },
+    /// [`exedra_mesh::FaceTriangulation::Fan`] does not tile this face: some fan triangle
+    /// from its first corner is degenerate or winds against the others, as
+    /// happens at reflex or collinear corners. [`exedra_mesh::FaceTriangulation::Robust`]
+    /// triangulates such faces.
+    FanUnsafeFace {
+        /// The face the fan cannot tile.
+        face: FaceId,
+    },
+    /// The closed surface encloses zero or negative signed volume: it is
+    /// inside out or flat.
+    NonPositiveVolume,
+    /// Two triangles of the operand pass through each other, or overlap in
+    /// one plane facing the same way. Contact without crossing is accepted.
+    SelfIntersection {
+        /// One of the meeting triangles.
+        first: BooleanTriangleRef,
+        /// The other meeting triangle.
+        second: BooleanTriangleRef,
+    },
+}
+
+impl core::fmt::Display for BooleanOperandIssue {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NonFinitePosition { vertex } => {
+                write!(f, "vertex {} has a non-finite position", vertex.index())
+            }
+            Self::OpenBoundary { boundary_edges } => {
+                write!(f, "surface is open ({boundary_edges} boundary half-edges)")
+            }
+            Self::NonManifoldVertex { vertex } => {
+                write!(f, "surface is pinched at vertex {}", vertex.index())
+            }
+            Self::DegenerateFace { face } => write!(f, "face {} has zero area", face.index()),
+            Self::FanUnsafeFace { face } => write!(
+                f,
+                "a fan does not triangulate face {}; use robust triangulation",
+                face.index()
+            ),
+            Self::NonPositiveVolume => f.write_str("surface encloses no positive volume"),
+            Self::SelfIntersection { first, second } => write!(
+                f,
+                "face {} tri {} crosses face {} tri {}",
+                first.face.index(),
+                first.triangle_index,
+                second.face.index(),
+                second.triangle_index
+            ),
+        }
+    }
+}
+
+/// Checks one operand against the pipeline's input contract.
+///
+/// `bvh` must be `mesh`'s broad-phase hierarchy and `reached` the faces the
+/// other operand meets. The first violation found is recorded in
+/// `diagnostics` and returned; checks run from cheapest to most expensive, so
+/// a topologically broken operand never pays for the geometric scan.
+pub(super) fn validate_operand(
+    mesh: &Mesh,
+    bvh: &BooleanBvh,
+    reached: &SlotTable<()>,
+    scratch: &mut BooleanScratch,
+    diagnostics: &mut BooleanDiagnostics,
+) -> Result<(), BooleanOperandIssue> {
+    let result = check_topology(mesh, reached)
+        .and_then(|_steps| check_faces(bvh))
+        .and_then(|()| check_volume(bvh))
+        .and_then(|()| check_self_intersection(bvh, reached, scratch));
+    if let Err(issue) = result {
+        let (kind, detail) = match issue {
+            BooleanOperandIssue::NonFinitePosition { .. } => (
+                BooleanFailureKind::NumericalInstability,
+                "operand vertex position is not finite",
+            ),
+            BooleanOperandIssue::OpenBoundary { .. } => (
+                BooleanFailureKind::NonManifoldInput,
+                "operand surface is open",
+            ),
+            BooleanOperandIssue::NonManifoldVertex { .. } => (
+                BooleanFailureKind::NonManifoldInput,
+                "operand surface is pinched at a vertex",
+            ),
+            BooleanOperandIssue::DegenerateFace { .. } => (
+                BooleanFailureKind::DegenerateTriangle,
+                "operand face has zero area",
+            ),
+            BooleanOperandIssue::FanUnsafeFace { .. } => (
+                BooleanFailureKind::UnsupportedTriangulation,
+                "fan triangulation does not tile an operand face",
+            ),
+            BooleanOperandIssue::NonPositiveVolume => (
+                BooleanFailureKind::InvertedInput,
+                "operand encloses no positive volume",
+            ),
+            BooleanOperandIssue::SelfIntersection { .. } => (
+                BooleanFailureKind::SelfIntersectionDetected,
+                "operand surface crosses itself",
+            ),
+        };
+        diagnostics.push(BooleanDiagnostic {
+            kind,
+            a: None,
+            b: None,
+            detail,
+        });
+    }
+    result
+}
+
+/// Finite coordinates and no boundary half-edges anywhere, and one fan of
+/// faces around every corner of a reached face.
+///
+/// Classification casts rays through the whole operand, so the first two are
+/// checked everywhere; both are single scans of dense storage. A pinched
+/// vertex only matters where the operation edits, so only reached corners are
+/// walked.
+///
+/// Returns the rotation steps walked: each fan around a reached corner is
+/// walked once, however many reached faces share it.
+fn check_topology(mesh: &Mesh, reached: &SlotTable<()>) -> Result<usize, BooleanOperandIssue> {
+    for vertex in mesh.vertices() {
+        let position = mesh
+            .vertex_position(vertex)
+            .expect("live mesh vertex must have a required position");
+        if !position.iter().all(|coordinate| coordinate.is_finite()) {
+            return Err(BooleanOperandIssue::NonFinitePosition { vertex });
+        }
+    }
+    let boundary_edges = mesh
+        .half_edges()
+        .filter(|&half_edge| mesh.face(half_edge) == Some(FaceId::OUTSIDE))
+        .count() as u64;
+    if boundary_edges > 0 {
+        return Err(BooleanOperandIssue::OpenBoundary { boundary_edges });
+    }
+    // Outgoing half-edges met by earlier walks. Any walk that fails returns,
+    // so a corner already met lies on a fan that passed and needs no second
+    // walk; the walks cost each fan's size once.
+    let mut walked = SlotTable::default();
+    let mut steps = 0_usize;
+    for face in mesh.faces().filter(|face| reached.contains(face.index())) {
+        for half_edge in mesh.face_loop(face) {
+            let Some(vertex) = mesh.from_vertex(half_edge) else {
+                continue;
+            };
+            if walked.contains(half_edge.index()) {
+                continue;
+            }
+            // Rotating from this corner must return to it through every face
+            // around the vertex, and the stored outgoing edge must be on that
+            // same fan. A second fan at the vertex is caught from its own
+            // corners, which no walk has met.
+            let mut fan_steps = 0_usize;
+            let mut cursor = half_edge;
+            let mut saw_stored = mesh.vertex_out(vertex) == Some(half_edge);
+            walked.insert(half_edge.index(), ());
+            loop {
+                fan_steps += 1;
+                let Some(next) = mesh.twin(cursor).and_then(|twin| mesh.next(twin)) else {
+                    return Err(BooleanOperandIssue::NonManifoldVertex { vertex });
+                };
+                if next == half_edge {
+                    break;
+                }
+                saw_stored |= mesh.vertex_out(vertex) == Some(next);
+                if fan_steps > mesh.half_edge_count() {
+                    return Err(BooleanOperandIssue::NonManifoldVertex { vertex });
+                }
+                walked.insert(next.index(), ());
+                cursor = next;
+            }
+            if !saw_stored {
+                return Err(BooleanOperandIssue::NonManifoldVertex { vertex });
+            }
+            steps += fan_steps;
+        }
+    }
+    Ok(steps)
+}
+
+/// Every face has area, and under [`exedra_mesh::FaceTriangulation::Fan`] its fan is a
+/// proper triangulation; both were tallied while enumerating triangles.
+fn check_faces(bvh: &BooleanBvh) -> Result<(), BooleanOperandIssue> {
+    if let Some(face) = bvh.tally.degenerate_face {
+        return Err(BooleanOperandIssue::DegenerateFace { face });
+    }
+    if let Some(face) = bvh.tally.fan_unsafe_face {
+        return Err(BooleanOperandIssue::FanUnsafeFace { face });
+    }
+    Ok(())
+}
+
+/// Positive signed volume over the enumerated triangles.
+///
+/// The sum is an ordinary f64 evaluation, not an exact predicate. A closed
+/// surface whose volume rounds to zero is refused with every inside-out one;
+/// a solid that thin has no reliable inside for classification either.
+fn check_volume(bvh: &BooleanBvh) -> Result<(), BooleanOperandIssue> {
+    if bvh.is_empty() || bvh.tally.volume6 > 0.0 {
+        Ok(())
+    } else {
+        Err(BooleanOperandIssue::NonPositiveVolume)
+    }
+}
+
+fn check_self_intersection(
+    bvh: &BooleanBvh,
+    reached: &SlotTable<()>,
+    scratch: &mut BooleanScratch,
+) -> Result<(), BooleanOperandIssue> {
+    let entries = bvh.entries();
+    let marked: Vec<bool> = entries
+        .iter()
+        .map(|entry| reached.contains(entry.reference.face.index()))
+        .collect();
+    // `check_faces` already refused zero-area entries.
+    let plane = |entry: &TriangleEntry| {
+        Plane::new(triangle_points(entry).expect("validated faces have area"))
+    };
+    let mut found = None;
+    bvh.for_each_self_overlap_marked(&marked, &mut scratch.node_pair_stack, |first, second| {
+        let (left, right) = (&entries[first], &entries[second]);
+        // One face's enumeration is a proper tiling of its projection unless
+        // the robust triangulator fell back to a fan; `check_faces` already
+        // proved the fan case. A tiling cannot overlap itself in 3D.
+        if left.reference.face == right.reference.face && left.tiles_face {
+            return false;
+        }
+        // Neighbours across a consistently oriented edge cannot cross; most
+        // candidate pairs are such neighbours, settled before any geometry.
+        if shares_oriented_edge(left.vertices, right.vertices) {
+            return false;
+        }
+        if !triangles_cross(&plane(left), &plane(right)) {
+            return false;
+        }
+        let (first, second) = if left.reference <= right.reference {
+            (left.reference, right.reference)
+        } else {
+            (right.reference, left.reference)
+        };
+        found = Some(BooleanOperandIssue::SelfIntersection { first, second });
+        true
+    });
+    found.map_or(Ok(()), Err)
+}
+
+/// Operand faces carried into a Boolean result without modification.
+pub(super) struct UnchangedFaces<'a> {
+    /// That operand's broad-phase hierarchy, built before splitting.
+    pub(super) bvh: &'a BooleanBvh,
+    /// Face slots emitted with their original corners.
+    pub(super) faces: &'a SlotTable<()>,
+    /// Whether the result reverses them (B's faces in a difference).
+    pub(super) flipped: bool,
+}
+
+/// Why a Boolean result is not a valid operand for the next Boolean.
+pub(super) enum ResultDefect {
+    /// The face has no robust triangulation without degenerate triangles.
+    Triangulation(FaceId, FaceDefect),
+    /// A triangle of the face crosses another part of the result.
+    Crossing(FaceId),
+}
+
+/// Checks the faces of a Boolean result that the operation created or
+/// re-cornered (`fresh`): each must triangulate robustly without degenerate
+/// triangles and must not cross the rest of the result.
+///
+/// Only fresh faces are triangulated. Pairs of unchanged operand faces are
+/// not re-tested: each operand was validated, and two operand faces that
+/// cross each other produce a cut, so neither would be unchanged. Unchanged
+/// faces are taken from the operands' broad-phase hierarchies instead of being
+/// enumerated again.
+pub(super) fn check_result(
+    mesh: &Mesh,
+    fresh: &[FaceId],
+    unchanged: [UnchangedFaces<'_>; 2],
+    scratch: &mut BooleanScratch,
+) -> Result<(), ResultDefect> {
+    let bvh = BooleanBvh::build_checked_faces(mesh, fresh.iter().copied(), scratch)
+        .map_err(|(face, defect)| ResultDefect::Triangulation(face, defect))?;
+    let points: Vec<Plane> = bvh
+        .entries()
+        .iter()
+        .map(|entry| Plane::new(triangle_points(entry).expect("checked faces have area")))
+        .collect();
+    let entries = bvh.entries();
+    let mut found = None;
+    bvh.for_each_self_overlap(&mut scratch.node_pair_stack, |first, second| {
+        let (left, right) = (&entries[first], &entries[second]);
+        if left.reference.face == right.reference.face && left.tiles_face
+            || shares_oriented_edge(left.vertices, right.vertices)
+        {
+            return false;
+        }
+        if triangles_cross(&points[first], &points[second]) {
+            found = Some(left.reference.face);
+            return true;
+        }
+        false
+    });
+    for operand in unchanged {
+        if found.is_some() {
+            break;
+        }
+        let others = operand.bvh.entries();
+        let kept: Vec<bool> = others
+            .iter()
+            .map(|other| operand.faces.contains(other.reference.face.index()))
+            .collect();
+        bvh.for_each_overlap(
+            operand.bvh,
+            &kept,
+            &mut scratch.node_pair_stack,
+            |fresh_index, index| {
+                let Some(mut other_points) = triangle_points(&others[index]) else {
+                    return false;
+                };
+                if operand.flipped {
+                    other_points.swap(1, 2);
+                }
+                if triangles_cross(&points[fresh_index], &Plane::new(other_points)) {
+                    found = Some(entries[fresh_index].reference.face);
+                    return true;
+                }
+                false
+            },
+        );
+    }
+    found.map_or(Ok(()), |face| Err(ResultDefect::Crossing(face)))
+}
+
+/// Whether the triangles traverse one edge in opposite directions.
+fn shares_oriented_edge<T: PartialEq + Copy>(left: [T; 3], right: [T; 3]) -> bool {
+    (0..3).any(|i| {
+        let (p, q) = (left[i], left[(i + 1) % 3]);
+        (0..3).any(|j| right[j] == q && right[(j + 1) % 3] == p)
+    })
+}
+
+/// Promoted corner positions, or `None` for an exactly zero-area triangle.
+fn triangle_points(entry: &TriangleEntry) -> Option<[[f64; 3]; 3]> {
+    let points = entry.points.map(promote);
+    (cross(sub(points[1], points[0]), sub(points[2], points[0])) != [0.0; 3]).then_some(points)
+}
+
+/// Whether the interiors of two nondegenerate triangles meet: the surfaces
+/// pass through each other, or lie in one plane overlapping with the same
+/// facing.
+///
+/// Contact is not crossing. Triangles that meet only at points of their
+/// boundaries (a corner on a face, an edge along a face, two edges crossing)
+/// and coplanar triangles facing opposite ways (two shells pressed together)
+/// touch without sharing interior points, so solids that touch themselves
+/// pass. Crossing needs each triangle to have corners strictly on both sides
+/// of the other's plane; each then meets the planes' common line in a segment
+/// whose interior lies inside the triangle, and the triangles cross exactly
+/// when those segments overlap in more than a point.
+fn triangles_cross(left_plane: &Plane, right_plane: &Plane) -> bool {
+    let (left, right) = (left_plane.corners, right_plane.corners);
+    // Neighbours across a consistently oriented edge cannot cross: bent, they
+    // meet only along it; folded flat, they face opposite ways. This is most
+    // candidate pairs, decided without a predicate.
+    if shares_oriented_edge(left, right) {
+        return false;
+    }
+    let right_sides = right.map(|point| side_sign(left_plane.side(point)));
+    if right_sides == [0; 3] {
+        return coplanar_overlap(left_plane, right_plane);
+    }
+    let Some((right_apex, right_rest)) = lone_corner(right_sides) else {
+        return false;
+    };
+    let left_sides = left.map(|point| side_sign(right_plane.side(point)));
+    let Some((left_apex, left_rest)) = lone_corner(left_sides) else {
+        return false;
+    };
+    // Each segment end is where an edge from the lone corner meets the other
+    // plane. Along d = n_left x n_right, the end on right's edge (apex, r)
+    // lies beyond the end on left's edge (apex, l) exactly when
+    // side(left apex) * side(right apex) * orient3d(left apex, l, right apex, r)
+    // is positive.
+    let factor = left_sides[left_apex] * right_sides[right_apex];
+    let (mut right_ahead, mut right_behind) = (false, false);
+    for l in left_rest {
+        for r in right_rest {
+            let order = factor
+                * side_sign(tetrahedron_side(
+                    left[left_apex],
+                    left[l],
+                    right[right_apex],
+                    right[r],
+                ));
+            right_ahead |= order > 0;
+            right_behind |= order < 0;
+        }
+    }
+    right_ahead && right_behind
+}
+
+/// `orient3d`, answering repeated points without its exact path.
+fn tetrahedron_side(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Orientation3d {
+    if a == c || a == d || b == c || b == d {
+        Orientation3d::Coplanar
+    } else {
+        orient3d(a, b, c, d)
+    }
+}
+
+fn side_sign(side: Orientation3d) -> i8 {
+    match side {
+        Orientation3d::Above => 1,
+        Orientation3d::Below => -1,
+        Orientation3d::Coplanar => 0,
+    }
+}
+
+/// The corner alone on its side of a plane, with the other two corners, when
+/// the triangle has corners strictly on both sides.
+fn lone_corner(sides: [i8; 3]) -> Option<(usize, [usize; 2])> {
+    if !(sides.contains(&1) && sides.contains(&-1)) {
+        return None;
+    }
+    (0..3)
+        .find(|&corner| {
+            let side = sides[corner];
+            side != 0
+                && (0..3)
+                    .filter(|&other| other != corner)
+                    .all(|other| sides[other] != side)
+        })
+        .map(|corner| (corner, [(corner + 1) % 3, (corner + 2) % 3]))
+}
+
+/// Whether two coplanar triangles facing the same way share interior area.
+///
+/// Convex polygons have disjoint interiors exactly when some edge line has
+/// the other polygon entirely on or beyond it, so six exact edge tests decide.
+/// A corner shared with the edge is on its line without a predicate, which
+/// matters because coplanar neighbours share corners and those exact zeros
+/// are the predicate's slowest case.
+fn coplanar_overlap(left: &Plane, right: &Plane) -> bool {
+    let ((u, v), winding) = match left.axis {
+        Some((axis, winding)) => (((axis + 1) % 3, (axis + 2) % 3), Some(winding)),
+        None => (triangle_projection(&left.corners), None),
+    };
+    let project = |triangle: &[[f64; 3]; 3]| triangle.map(|p| [p[u], p[v]]);
+    let (left_corners, right_corners) = (project(&left.corners), project(&right.corners));
+    let winding =
+        winding.unwrap_or_else(|| orient2d(left_corners[0], left_corners[1], left_corners[2]));
+    // Same plane, same projection: the cached winding answers directly.
+    let right_winding = match (left.axis, right.axis) {
+        (Some((axis, _)), Some((right_axis, right_winding))) if axis == right_axis => right_winding,
+        _ => orient2d(right_corners[0], right_corners[1], right_corners[2]),
+    };
+    if right_winding != winding {
+        return false;
+    }
+    let (left, right) = (left_corners, right_corners);
+    // Neighbours sharing an edge overlap exactly when their apexes fold onto
+    // one side of it.
+    let mut shared = (0..3).filter(|&i| right.contains(&left[i]));
+    if let (Some(first), Some(second), None) = (shared.next(), shared.next(), shared.next()) {
+        let apex = |triangle: &[[f64; 2]; 3]| {
+            *triangle
+                .iter()
+                .find(|&&p| p != left[first] && p != left[second])
+                .expect("one corner off the shared edge")
+        };
+        return orient2d(left[first], left[second], apex(&left))
+            == orient2d(left[first], left[second], apex(&right));
+    }
+    let separates = |edge_of: &[[f64; 2]; 3], other: &[[f64; 2]; 3]| {
+        (0..3).any(|i| {
+            let (a, b) = (edge_of[i], edge_of[(i + 1) % 3]);
+            other
+                .iter()
+                .all(|&point| point == a || point == b || orient2d(a, b, point) != winding)
+        })
+    };
+    !separates(&left, &right) && !separates(&right, &left)
+}
+
+/// A triangle's oriented plane, prepared for repeated exact side queries.
+///
+/// Solids are full of shared corners and axis-aligned faces, whose exact
+/// zeros would otherwise send every query down `orient3d`'s exact-expansion
+/// path. When the three corners share one coordinate, the sign factors into
+/// the point's offset along that axis and the corners' 2D winding, computed
+/// once. Otherwise the plane's normal is computed once and each query is
+/// settled by a static error bound, deferring to `orient3d` only when the
+/// point is too close to call.
+struct Plane {
+    corners: [[f64; 3]; 3],
+    axis: Option<(usize, Orientation)>,
+    /// `cross(b - a, c - a)` as rounded.
+    normal: [f64; 3],
+    /// Per axis, the absolute values of the two products forming that
+    /// normal component, summed: the permanent of the error bound.
+    magnitude: [f64; 3],
+}
+
+/// Relative error bound for `Plane::side`'s floating-point evaluation.
+///
+/// The evaluation has the shape of Shewchuk's `orient3d` (three coordinate
+/// differences, 2x2 minors, one three-term dot product) with the triangle's
+/// first corner as origin, for which his bound is `(7 + 56u) u` with
+/// `u = 2^-53`; this is more than twice that. Positions are promoted `f32`
+/// values, so no product of differences underflows.
+const PLANE_SIDE_ERRBOUND: f64 = 8.0 * f64::EPSILON;
+
+impl Plane {
+    fn new(corners: [[f64; 3]; 3]) -> Self {
+        let [a, b, c] = corners;
+        let axis = (0..3)
+            .find(|&axis| a[axis] == b[axis] && b[axis] == c[axis])
+            .map(|axis| {
+                let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                (axis, orient2d([a[u], a[v]], [b[u], b[v]], [c[u], c[v]]))
+            });
+        let (ab, ac) = (sub(b, a), sub(c, a));
+        let products = |i: usize, j: usize| (ab[i] * ac[j], ab[j] * ac[i]);
+        let [(x0, x1), (y0, y1), (z0, z1)] = [products(1, 2), products(2, 0), products(0, 1)];
+        Self {
+            corners,
+            axis,
+            normal: [x0 - x1, y0 - y1, z0 - z1],
+            magnitude: [
+                x0.abs() + x1.abs(),
+                y0.abs() + y1.abs(),
+                z0.abs() + z1.abs(),
+            ],
+        }
+    }
+
+    /// Exact side of `point`; a corner of the triangle is on its own plane.
+    fn side(&self, point: [f64; 3]) -> Orientation3d {
+        let [a, b, c] = self.corners;
+        if point == a || point == b || point == c {
+            return Orientation3d::Coplanar;
+        }
+        let Some((axis, winding)) = self.axis else {
+            let offset = sub(point, a);
+            let det = (0..3).map(|i| self.normal[i] * offset[i]).sum::<f64>();
+            let bound = PLANE_SIDE_ERRBOUND
+                * (0..3)
+                    .map(|i| self.magnitude[i] * offset[i].abs())
+                    .sum::<f64>();
+            if bound.is_normal() {
+                if det > bound {
+                    return Orientation3d::Above;
+                }
+                if -det > bound {
+                    return Orientation3d::Below;
+                }
+            }
+            return orient3d(a, b, c, point);
+        };
+        match (winding, point[axis].partial_cmp(&a[axis])) {
+            (Orientation::Ccw, Some(core::cmp::Ordering::Greater))
+            | (Orientation::Cw, Some(core::cmp::Ordering::Less)) => Orientation3d::Above,
+            (Orientation::Ccw, Some(core::cmp::Ordering::Less))
+            | (Orientation::Cw, Some(core::cmp::Ordering::Greater)) => Orientation3d::Below,
+            _ => Orientation3d::Coplanar,
+        }
+    }
+}
+
+/// Axes of an exact projection that keeps the triangle nondegenerate.
+fn triangle_projection(triangle: &[[f64; 3]; 3]) -> (usize, usize) {
+    let normal = cross(sub(triangle[1], triangle[0]), sub(triangle[2], triangle[0]));
+    let preferred = projection_axes(normal);
+    // The rounded normal only ranks the axes; accept the first projection
+    // whose exact orientation is nonzero.
+    [preferred, (1, 2), (2, 0), (0, 1)]
+        .into_iter()
+        .find(|&(u, v)| {
+            orient2d(
+                [triangle[0][u], triangle[0][v]],
+                [triangle[1][u], triangle[1][v]],
+                [triangle[2][u], triangle[2][v]],
+            ) != Orientation::Collinear
+        })
+        .unwrap_or(preferred)
+}
+
+/// The two axes kept when dropping the dominant component of `normal`.
+fn projection_axes(normal: [f64; 3]) -> (usize, usize) {
+    let abs = normal.map(f64::abs);
+    if abs[0] >= abs[1] && abs[0] >= abs[2] {
+        (1, 2)
+    } else if abs[1] >= abs[2] {
+        (2, 0)
+    } else {
+        (0, 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use exedra_mesh::{FaceTriangulation, Mesh, MeshBuilder};
+    use exedra_testkit::{box_at, map_positions};
+
+    use super::super::{
+        BooleanDiagnostics, BooleanError, BooleanFailureKind, BooleanOp, BooleanScratch, MeshSide,
+        boolean_mesh,
+    };
+    use super::{BooleanOperandIssue, Orientation3d, Plane, triangles_cross};
+
+    fn polygons(points: &[[f32; 3]], faces: &[&[u32]]) -> Mesh {
+        let mut builder = MeshBuilder::new();
+        for &point in points {
+            builder.push_vertex(point);
+        }
+        for face in faces {
+            builder.add_face(face).expect("valid face");
+        }
+        builder.build().expect("valid mesh").mesh
+    }
+
+    const CUBE_FACES: [&[u32]; 6] = [
+        &[0, 3, 2, 1],
+        &[4, 5, 6, 7],
+        &[0, 1, 5, 4],
+        &[1, 2, 6, 5],
+        &[2, 3, 7, 6],
+        &[3, 0, 4, 7],
+    ];
+
+    fn cube_points(origin: [f32; 3]) -> Vec<[f32; 3]> {
+        [0.0, 1.0]
+            .into_iter()
+            .flat_map(|z| {
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+                    .map(|[x, y]| [origin[0] + x, origin[1] + y, origin[2] + z])
+            })
+            .collect()
+    }
+
+    fn refusal(a: &Mesh, strategy: FaceTriangulation) -> (BooleanOperandIssue, BooleanDiagnostics) {
+        let mut diagnostics = BooleanDiagnostics::default();
+        let error = boolean_mesh(
+            a,
+            &box_at([0.5; 3], [0.5; 3]),
+            BooleanOp::Union,
+            strategy,
+            &mut BooleanScratch::new(),
+            &mut diagnostics,
+        )
+        .expect_err("invalid operand");
+        let BooleanError::InvalidOperand {
+            side: MeshSide::A,
+            issue,
+        } = error
+        else {
+            panic!("expected an operand refusal, got {error}");
+        };
+        (issue, diagnostics)
+    }
+
+    #[test]
+    fn open_operand_is_refused_as_non_manifold_input() {
+        let mut faces = CUBE_FACES.to_vec();
+        faces.pop();
+        let (issue, diagnostics) = refusal(
+            &polygons(&cube_points([0.0; 3]), &faces),
+            FaceTriangulation::Robust,
+        );
+        assert_eq!(
+            issue,
+            BooleanOperandIssue::OpenBoundary { boundary_edges: 4 }
+        );
+        assert_eq!(
+            diagnostics.count_of(BooleanFailureKind::NonManifoldInput),
+            1
+        );
+        assert_eq!(
+            diagnostics.count_of(BooleanFailureKind::InternalInvariantViolation),
+            0
+        );
+    }
+
+    #[test]
+    fn overlapping_shells_are_refused_as_self_intersection() {
+        let mut points = cube_points([0.0; 3]);
+        points.extend(cube_points([0.5, 0.25, 0.125]));
+        let faces: Vec<Vec<u32>> = CUBE_FACES
+            .iter()
+            .flat_map(|face| [face.to_vec(), face.iter().map(|v| v + 8).collect()])
+            .collect();
+        let faces: Vec<&[u32]> = faces.iter().map(Vec::as_slice).collect();
+        let (issue, diagnostics) = refusal(&polygons(&points, &faces), FaceTriangulation::Robust);
+        assert!(matches!(
+            issue,
+            BooleanOperandIssue::SelfIntersection { .. }
+        ));
+        assert_eq!(
+            diagnostics.count_of(BooleanFailureKind::SelfIntersectionDetected),
+            1
+        );
+    }
+
+    /// Two closed shells in one mesh; `second` is placed by `offset`.
+    fn two_shells(second: &Mesh, offset: [f32; 3]) -> Mesh {
+        let mut points = cube_points([0.0; 3]);
+        let first_count = u32::try_from(points.len()).expect("small");
+        let ids: Vec<_> = second.vertices().collect();
+        points.extend(ids.iter().map(|&vertex| {
+            let p = second.vertex_position(vertex).expect("position");
+            [p[0] + offset[0], p[1] + offset[1], p[2] + offset[2]]
+        }));
+        let mut faces: Vec<Vec<u32>> = CUBE_FACES.iter().map(|face| face.to_vec()).collect();
+        for face in second.faces() {
+            faces.push(
+                second
+                    .face_loop(face)
+                    .map(|half_edge| {
+                        let vertex = second.to_vertex(half_edge).expect("corner");
+                        first_count
+                            + u32::try_from(ids.iter().position(|&v| v == vertex).expect("live"))
+                                .expect("small")
+                    })
+                    .collect(),
+            );
+        }
+        let faces: Vec<&[u32]> = faces.iter().map(Vec::as_slice).collect();
+        polygons(&points, &faces)
+    }
+
+    fn tetrahedron(apex: [f32; 3]) -> Mesh {
+        polygons(
+            &[apex, [0.0, 0.0, 0.0], [1.0, 0.0, 0.5], [0.0, 0.0, 1.0]],
+            &[&[0, 1, 2], &[0, 2, 3], &[0, 3, 1], &[1, 3, 2]],
+        )
+    }
+
+    #[test]
+    fn self_touching_operands_are_accepted() {
+        let cube = polygons(&cube_points([0.0; 3]), &CUBE_FACES);
+        let touching = [
+            // At a shared corner position.
+            two_shells(&cube, [1.0; 3]),
+            // Along an edge.
+            two_shells(&cube, [1.0, 1.0, 0.0]),
+            // Face to face.
+            two_shells(&cube, [1.0, 0.0, 0.0]),
+            // A corner pressed into the middle of a face.
+            two_shells(&tetrahedron([0.0, -0.5, 0.0]), [0.4, 1.5, 0.3]),
+            // An edge lying across a face.
+            two_shells(
+                &polygons(
+                    &[
+                        [0.0, 0.0, 0.0],
+                        [0.0, 0.0, 1.0],
+                        [-0.5, 0.5, 0.5],
+                        [0.5, 0.5, 0.5],
+                    ],
+                    &[&[0, 2, 1], &[0, 1, 3], &[1, 2, 3], &[0, 3, 2]],
+                ),
+                [0.5, 1.0, 0.0],
+            ),
+        ];
+        for (index, operand) in touching.iter().enumerate() {
+            let mut diagnostics = BooleanDiagnostics::default();
+            let result = boolean_mesh(
+                operand,
+                &box_at([0.5; 3], [0.25; 3]),
+                BooleanOp::Difference,
+                FaceTriangulation::Robust,
+                &mut BooleanScratch::new(),
+                &mut diagnostics,
+            );
+            assert!(
+                !matches!(result, Err(BooleanError::InvalidOperand { .. })),
+                "contact {index}: {:?}",
+                result.err()
+            );
+            let output = result.unwrap_or_else(|error| panic!("contact {index}: {error}"));
+            assert!(output.mesh.validate_deep().is_empty(), "contact {index}");
+        }
+    }
+
+    /// A pyramid over a regular `sides`-gon: every side triangle meets the
+    /// apex.
+    fn pyramid(sides: u32) -> Mesh {
+        let mut points: Vec<[f32; 3]> = (0..sides)
+            .map(|i| {
+                let angle = core::f32::consts::TAU * i as f32 / sides as f32;
+                let (sin, cos) = (libm::sinf(angle), libm::cosf(angle));
+                [cos, sin, 0.0]
+            })
+            .collect();
+        points.push([0.0, 0.0, 1.0]);
+        let mut faces: Vec<Vec<u32>> = (0..sides)
+            .map(|i| alloc::vec![i, (i + 1) % sides, sides])
+            .collect();
+        faces.push((0..sides).rev().collect());
+        let faces: Vec<&[u32]> = faces.iter().map(Vec::as_slice).collect();
+        polygons(&points, &faces)
+    }
+
+    #[test]
+    fn shared_fans_are_walked_once() {
+        // Every side of a pyramid meets the apex. With all of them reached,
+        // the apex fan is walked once rather than once per side: `sides`
+        // steps there and three around each base corner.
+        let reached_all = |mesh: &Mesh| {
+            let mut reached = super::super::slot_table::SlotTable::default();
+            for face in mesh.faces() {
+                reached.insert(face.index(), ());
+            }
+            reached
+        };
+        for sides in [16, 256] {
+            let apex = pyramid(sides);
+            assert_eq!(
+                super::check_topology(&apex, &reached_all(&apex)),
+                Ok(4 * sides as usize)
+            );
+        }
+        // A second fan at a vertex is still found from its own corners: two
+        // tetrahedra sharing only their apex.
+        let below = [[1.0, 0.0, -1.0], [0.0, 1.0, -1.0], [-1.0, -1.0, -1.0]];
+        let above = below.map(|[x, y, z]| [x, y, -z]);
+        let mut builder = MeshBuilder::new();
+        builder.push_vertex([0.0; 3]);
+        for point in below.into_iter().chain(above) {
+            builder.push_vertex(point);
+        }
+        for face in [
+            [0, 2, 1],
+            [0, 3, 2],
+            [0, 1, 3],
+            [1, 2, 3],
+            [0, 4, 5],
+            [0, 5, 6],
+            [0, 6, 4],
+            [4, 6, 5],
+        ] {
+            builder.add_face(&face).expect("valid face");
+        }
+        let pinched = builder.build().expect("the builder admits a pinch").mesh;
+        assert!(matches!(
+            super::check_topology(&pinched, &reached_all(&pinched)),
+            Err(BooleanOperandIssue::NonManifoldVertex { .. })
+        ));
+    }
+
+    #[test]
+    fn inside_out_operand_is_refused() {
+        let inverted = map_positions(&box_at([1.0; 3], [0.0; 3]), |[x, y, z]| [-x, y, z]);
+        let (issue, diagnostics) = refusal(&inverted, FaceTriangulation::Robust);
+        assert_eq!(issue, BooleanOperandIssue::NonPositiveVolume);
+        assert_eq!(diagnostics.count_of(BooleanFailureKind::InvertedInput), 1);
+    }
+
+    #[test]
+    fn non_finite_and_flat_operands_are_refused() {
+        let mut points = cube_points([0.0; 3]);
+        points[6][2] = f32::NAN;
+        let (issue, _) = refusal(&polygons(&points, &CUBE_FACES), FaceTriangulation::Robust);
+        assert!(matches!(
+            issue,
+            BooleanOperandIssue::NonFinitePosition { .. }
+        ));
+
+        // A tetrahedron flattened into its base plane has four zero-area faces.
+        let flat = polygons(
+            &[
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [2.0, 2.0, 0.0],
+            ],
+            &[&[0, 2, 1], &[0, 1, 3], &[1, 2, 3], &[2, 0, 3]],
+        );
+        let (issue, diagnostics) = refusal(&flat, FaceTriangulation::Robust);
+        assert!(matches!(
+            issue,
+            BooleanOperandIssue::NonPositiveVolume | BooleanOperandIssue::SelfIntersection { .. }
+        ));
+        assert!(!diagnostics.is_clean());
+    }
+
+    #[test]
+    fn concave_face_is_fan_unsafe_but_robust() {
+        // An L-shaped prism: its caps are concave hexagons whose fan from the
+        // first corner folds over the reflex corner.
+        let outline = [
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 2.0],
+            [0.0, 2.0],
+        ];
+        let mut points: Vec<[f32; 3]> = outline.iter().map(|&[x, y]| [x, y, 0.0]).collect();
+        points.extend(outline.iter().map(|&[x, y]| [x, y, 1.0]));
+        // Start the bottom loop at the reflex corner's neighbour so its fan folds.
+        let bottom: Vec<u32> = [2, 1, 0, 5, 4, 3].to_vec();
+        let top: Vec<u32> = [8, 9, 10, 11, 6, 7].to_vec();
+        let mut faces: Vec<Vec<u32>> = alloc::vec![bottom, top];
+        for i in 0..6_u32 {
+            let j = (i + 1) % 6;
+            faces.push(alloc::vec![i, j, j + 6, i + 6]);
+        }
+        let faces: Vec<&[u32]> = faces.iter().map(Vec::as_slice).collect();
+        let prism = polygons(&points, &faces);
+        let (issue, diagnostics) = refusal(&prism, FaceTriangulation::Fan);
+        assert!(matches!(issue, BooleanOperandIssue::FanUnsafeFace { .. }));
+        assert_eq!(
+            diagnostics.count_of(BooleanFailureKind::UnsupportedTriangulation),
+            1
+        );
+        let mut diagnostics = BooleanDiagnostics::default();
+        boolean_mesh(
+            &prism,
+            &box_at([0.5; 3], [0.5; 3]),
+            BooleanOp::Union,
+            FaceTriangulation::Robust,
+            &mut BooleanScratch::new(),
+            &mut diagnostics,
+        )
+        .expect("robust enumeration tiles concave faces");
+    }
+
+    #[test]
+    fn only_interior_contact_counts_as_crossing() {
+        let base = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        // Shared edge, bent upwards.
+        assert!(!triangles_cross(
+            &Plane::new(base),
+            &Plane::new([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.5, -0.5, 1.0]])
+        ));
+        // Shared edge folded back in the plane: opposite facing, a fin.
+        assert!(!triangles_cross(
+            &Plane::new(base),
+            &Plane::new([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.25, 0.25, 0.0]])
+        ));
+        // Same facing, overlapping in the plane.
+        assert!(triangles_cross(
+            &Plane::new(base),
+            &Plane::new([[0.25, 0.25, 0.0], [1.25, 0.25, 0.0], [0.25, 1.25, 0.0]])
+        ));
+        // Same facing, touching along an edge line only.
+        assert!(!triangles_cross(
+            &Plane::new(base),
+            &Plane::new([[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]])
+        ));
+        // A shared corner with the other triangle passing through.
+        assert!(triangles_cross(
+            &Plane::new(base),
+            &Plane::new([[0.0, 0.0, 0.0], [0.5, 0.25, -1.0], [0.5, 0.25, 1.0]])
+        ));
+        // A corner touching the face interior, and an edge lying on it.
+        assert!(!triangles_cross(
+            &Plane::new(base),
+            &Plane::new([[0.25, 0.25, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0]])
+        ));
+        assert!(!triangles_cross(
+            &Plane::new(base),
+            &Plane::new([[0.1, 0.1, 0.0], [0.6, 0.1, 0.0], [0.3, 0.3, 1.0]])
+        ));
+        // Edges crossing at one point.
+        assert!(!triangles_cross(
+            &Plane::new(base),
+            &Plane::new([[0.5, -0.5, 0.0], [0.5, 0.25, 0.0], [0.5, -0.5, 1.0]])
+        ));
+        // Plain transversal crossing, and parallel planes.
+        assert!(triangles_cross(
+            &Plane::new(base),
+            &Plane::new([[0.2, 0.2, -1.0], [0.2, 0.2, 1.0], [2.0, 2.0, 0.5]])
+        ));
+        assert!(!triangles_cross(
+            &Plane::new(base),
+            &Plane::new([[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]])
+        ));
+    }
+
+    #[test]
+    fn crossing_agrees_with_sampled_segment_overlap() {
+        // Random non-coplanar pairs: compare against overlap of the two
+        // plane-line segments computed in f64, skipping near-ties.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1_u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let mut checked = 0;
+        for _ in 0..20_000 {
+            let left: [[f64; 3]; 3] = core::array::from_fn(|_| [next(), next(), next()]);
+            let right: [[f64; 3]; 3] = core::array::from_fn(|_| [next(), next(), next()]);
+            let Some(overlap) = segment_overlap(&left, &right) else {
+                continue;
+            };
+            if overlap.abs() < 1e-9 {
+                continue;
+            }
+            checked += 1;
+            assert_eq!(
+                triangles_cross(&Plane::new(left), &Plane::new(right)),
+                overlap > 0.0,
+                "{left:?} {right:?} overlap {overlap}"
+            );
+        }
+        assert!(checked > 1000, "only {checked} decisive pairs");
+    }
+
+    #[test]
+    fn plane_side_agrees_with_orient3d_near_the_plane() {
+        use exedra_math::predicates::orient3d;
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1_u64 << 53) as f64 * 2.0 - 1.0
+        };
+        #[expect(clippy::cast_possible_truncation, reason = "operands store f32")]
+        let round = |p: [f64; 3]| p.map(|x| f64::from(x as f32));
+        let mut decided = [0_usize; 3];
+        for _ in 0..20_000 {
+            let corners: [[f64; 3]; 3] = core::array::from_fn(|_| round([next(), next(), next()]));
+            let plane = Plane::new(corners);
+            // Points on the plane before rounding, so many land within a few
+            // ulps of it on either side or exactly on it.
+            let (s, t) = (next(), next());
+            let [a, b, c] = corners;
+            let point = round(core::array::from_fn(|i| {
+                a[i] + s * (b[i] - a[i]) + t * (c[i] - a[i])
+            }));
+            let expected = orient3d(a, b, c, point);
+            assert_eq!(plane.side(point), expected, "{corners:?} {point:?}");
+            decided[match expected {
+                Orientation3d::Above => 0,
+                Orientation3d::Below => 1,
+                Orientation3d::Coplanar => 2,
+            }] += 1;
+        }
+        assert!(
+            decided[..2].iter().all(|&count| count > 1000),
+            "{decided:?}"
+        );
+        // Exactly coplanar points off the corners, on a tilted integer plane.
+        let corners = [[0.0, 0.0, 1.0], [3.0, 1.0, 2.0], [1.0, 4.0, -1.0]];
+        let plane = Plane::new(corners);
+        for (s, t) in [(2.0, -1.0), (-3.0, 5.0), (0.5, 0.25)] {
+            let [a, b, c] = corners;
+            let point = core::array::from_fn(|i| a[i] + s * (b[i] - a[i]) + t * (c[i] - a[i]));
+            assert_eq!(plane.side(point), Orientation3d::Coplanar);
+        }
+    }
+
+    /// Signed overlap length of the two triangles' plane-line segments, or
+    /// `None` when either misses the other's plane.
+    fn segment_overlap(left: &[[f64; 3]; 3], right: &[[f64; 3]; 3]) -> Option<f64> {
+        use exedra_math::{cross, dot, sub};
+        let normal = |t: &[[f64; 3]; 3]| cross(sub(t[1], t[0]), sub(t[2], t[0]));
+        let (n_left, n_right) = (normal(left), normal(right));
+        let direction = cross(n_left, n_right);
+        let interval = |t: &[[f64; 3]; 3], n: [f64; 3], origin: [f64; 3]| {
+            let d = t.map(|p| dot(n, sub(p, origin)));
+            let mut ends = Vec::new();
+            for i in 0..3 {
+                let j = (i + 1) % 3;
+                if (d[i] < 0.0) != (d[j] < 0.0) {
+                    let s = d[i] / (d[i] - d[j]);
+                    let p: [f64; 3] = core::array::from_fn(|k| t[i][k] + s * (t[j][k] - t[i][k]));
+                    ends.push(dot(p, direction));
+                }
+            }
+            (ends.len() == 2).then(|| (ends[0].min(ends[1]), ends[0].max(ends[1])))
+        };
+        let (a0, a1) = interval(left, n_right, right[0])?;
+        let (b0, b1) = interval(right, n_left, left[0])?;
+        Some((a1.min(b1) - a0.max(b0)) / dot(direction, direction).sqrt())
+    }
+}

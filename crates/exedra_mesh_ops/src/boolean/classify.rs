@@ -19,7 +19,7 @@
 //! would otherwise never classify.
 //!
 //! Coplanar face-on-face contact regions (recorded before splitting by
-//! [`super::collect_coplanar_contacts`]) cannot be ray-classified — their
+//! [`super::coplanar::collect_coplanar_contacts`]) cannot be ray-classified — their
 //! sample points lie exactly on the other mesh — so they classify first,
 //! by exact 2D containment of the patch faces in the counterpart face
 //! polygons: such patches become [`PatchSide::Boundary`] carrying the
@@ -131,7 +131,7 @@ impl PatchClassification {
 /// Both meshes must already be split along `graph` (the outcomes carry the
 /// materialized cut vertices). `contacts` are the coplanar face-on-face
 /// contacts recorded on the pre-split meshes by
-/// [`super::collect_coplanar_contacts`] (pass an empty slice when no
+/// [`super::coplanar::collect_coplanar_contacts`] (pass an empty slice when no
 /// coplanar handling is wanted). `strategy` is the triangulation strategy
 /// the pipeline runs under (used to enumerate the other mesh's triangles
 /// for ray parity and to sample face interiors).
@@ -245,7 +245,22 @@ fn classify_one_side(
             };
             cut_vertices.insert(u.index(), ());
             cut_vertices.insert(v.index(), ());
-            cut_edges.insert(sorted_pair(u, v));
+            if u == v || has_mesh_edge(mesh, u, v) {
+                cut_edges.insert(sorted_pair(u, v));
+                continue;
+            }
+            // Splitting realizes a cut that runs exactly along collinear
+            // boundary vertices by the existing edges through them. Those
+            // edges carry the cut; without them the flood would leak across.
+            let Some(path) = star_faces(mesh, u).find_map(|face| boundary_path(mesh, face, u, v))
+            else {
+                incomplete_cut = true;
+                continue;
+            };
+            for pair in path.windows(2) {
+                cut_vertices.insert(pair[1].index(), ());
+                cut_edges.insert(sorted_pair(pair[0], pair[1]));
+            }
         }
     }
     // Isolated touches do not bound a patch, but their materialized vertices
@@ -310,9 +325,9 @@ fn classify_one_side(
                 MeshSide::B => vertex.anchor_a,
             };
             let endpoints = match anchor {
-                super::MeshAnchor::Vertex(v) => Some((v, v)),
-                super::MeshAnchor::EdgeSpan(a, b) => Some((a, b)),
-                super::MeshAnchor::FaceInterior(_) => None,
+                super::graph::MeshAnchor::Vertex(v) => Some((v, v)),
+                super::graph::MeshAnchor::EdgeSpan(a, b) => Some((a, b)),
+                super::graph::MeshAnchor::FaceInterior(_) => None,
             };
             if let Some((a, b)) = endpoints
                 && let (Some(a), Some(b)) =
@@ -1380,9 +1395,82 @@ fn carrier_on_boundary(a: [f64; 3], b: [f64; 3], axis: usize, polygon: &[[f64; 2
         })
 }
 
+/// Whether a half-edge joins `u` and `v`, found by rotating around `u`.
+fn has_mesh_edge(mesh: &Mesh, u: VertexId, v: VertexId) -> bool {
+    star(mesh, u).any(|half_edge| mesh.to_vertex(half_edge) == Some(v))
+}
+
+/// Outgoing half-edges of `vertex`, rotating from its stored one.
+fn star(mesh: &Mesh, vertex: VertexId) -> impl Iterator<Item = exedra_mesh::HalfEdgeId> + '_ {
+    let start = mesh.vertex_out(vertex);
+    let mut current = start;
+    let mut steps = 0;
+    core::iter::from_fn(move || {
+        let half_edge = current?;
+        steps += 1;
+        current = mesh
+            .twin(half_edge)
+            .and_then(|twin| mesh.next(twin))
+            .filter(|&next| Some(next) != start && steps < mesh.half_edge_count());
+        Some(half_edge)
+    })
+}
+
+/// Faces around `vertex`.
+fn star_faces(mesh: &Mesh, vertex: VertexId) -> impl Iterator<Item = FaceId> + '_ {
+    star(mesh, vertex)
+        .filter_map(|half_edge| mesh.face(half_edge))
+        .filter(|&face| face != FaceId::OUTSIDE)
+}
+
+/// The boundary path of `face` from `u` to `v` through exactly collinear
+/// corners, the way splitting realizes a cut along existing edges.
+fn boundary_path(mesh: &Mesh, face: FaceId, u: VertexId, v: VertexId) -> Option<Vec<VertexId>> {
+    let from = promote(*mesh.vertex_position(u)?);
+    let to = promote(*mesh.vertex_position(v)?);
+    let on_span = |vertex: VertexId| {
+        mesh.vertex_position(vertex).is_some_and(|&position| {
+            let point = promote(position);
+            (0..3).all(|axis| {
+                let (low, high) = (from[axis].min(to[axis]), from[axis].max(to[axis]));
+                (low..=high).contains(&point[axis])
+            }) && [(0, 1), (1, 2), (2, 0)].into_iter().all(|(x, y)| {
+                orient2d([from[x], from[y]], [to[x], to[y]], [point[x], point[y]])
+                    == Orientation::Collinear
+            })
+        })
+    };
+    let corners: Vec<VertexId> = mesh
+        .face_loop(face)
+        .filter_map(|half_edge| mesh.to_vertex(half_edge))
+        .collect();
+    let start = corners.iter().position(|&corner| corner == u)?;
+    let end = corners.iter().position(|&corner| corner == v)?;
+    [1, corners.len() - 1].into_iter().find_map(|step| {
+        let mut path = alloc::vec![u];
+        let mut index = start;
+        loop {
+            index = (index + step) % corners.len();
+            path.push(corners[index]);
+            if index == end {
+                return Some(path);
+            }
+            if !on_span(corners[index]) {
+                return None;
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boolean::coplanar::collect_coplanar_contacts;
+    use crate::boolean::graph::build_intersection_graph;
+    use crate::boolean::narrow::narrow_phase;
+    use crate::boolean::split::split_mesh_along_graph;
+    use crate::boolean::{BooleanBvh, BooleanScratch};
+    use exedra_mesh::MeshBuilder;
 
     #[test]
     fn ray_hierarchy_orders_triangles_beside_huge_outliers() {
@@ -1406,11 +1494,6 @@ mod tests {
         let xs: Vec<f32> = triangles.iter().map(|t| t[0][0]).collect();
         assert!(xs.is_sorted(), "{xs:?}");
     }
-    use crate::boolean::{
-        BooleanBvh, BooleanScratch, build_intersection_graph, collect_coplanar_contacts,
-        narrow_phase, split_mesh_along_graph,
-    };
-    use exedra_mesh::MeshBuilder;
 
     fn assert_crossing(p: [f64; 3], q: [f64; 3], t: [[f64; 3]; 3], expected: Crossing) {
         // Endpoint order, winding and dominant projection axis must not change
@@ -1761,14 +1844,8 @@ mod tests {
             &mut segments,
             &mut diagnostics,
         );
-        let graph = build_intersection_graph(
-            &mesh_a,
-            &mesh_b,
-            &segments,
-            strategy,
-            &mut scratch,
-            &mut diagnostics,
-        );
+        let graph =
+            build_intersection_graph(&mesh_a, &mesh_b, &segments, strategy, &mut diagnostics);
         let outcome_a = split_mesh_along_graph(&mut mesh_a, &graph, MeshSide::A, &mut diagnostics);
         let outcome_b = split_mesh_along_graph(&mut mesh_b, &graph, MeshSide::B, &mut diagnostics);
         let classification = classify_patches(

@@ -35,6 +35,38 @@ edit sessions are eager; use a clone when an application needs transactional
 behavior. Geometric source IDs are transient evidence, not persistent feature
 selectors. The crate-level rustdoc includes a direct edit example.
 
+## Booleans
+
+`boolean::boolean_mesh` combines two closed solids and returns the result with
+face and vertex provenance, or a typed `BooleanError` plus diagnostics.
+
+Operands are checked before splitting. Each must have finite coordinates, no
+open boundary and positive enclosed volume, and its faces must have area;
+these hold everywhere and cost one scan or come from the broad phase's own
+triangle pass. Where the other operand meets it, every vertex must have one
+fan of faces and the surface must not pass through itself; touching at a
+point, along an edge or face to face is fine. Elsewhere the operand is
+trusted: checking the whole surface would roughly double the cost of a large
+Boolean, so a crossing away from the cut is carried into the result
+unreported. A violation is
+`BooleanError::InvalidOperand` naming the operand and a `BooleanOperandIssue`.
+Later errors therefore describe the operation, never a malformed input, and
+`InternalInvariantViolation` always means a pipeline bug.
+
+Use `FaceTriangulation::Robust` for modeling chains. It tiles every planar
+face, keeping collinear seam vertices as triangle corners so adjacent faces
+share their edges exactly. `FaceTriangulation::Fan` is cheaper but only tiles
+faces whose fan from the first corner does not fold; Boolean results carry
+concave faces and collinear seams, so a fan operand that fails this is refused
+as `BooleanOperandIssue::FanUnsafeFace`.
+
+Results that touch themselves only along an edge, such as the union of boxes
+sharing an edge, are returned as separate shells with their own copies of the
+contact edge. Before a result is returned, the faces the operation created
+are checked at stored `f32` precision for degenerate triangulations and for
+crossing the rest of the surface (`BooleanError::OutputSurface`), so a chain
+of Booleans starting from valid solids only ever sees valid operands.
+
 ## Texture coordinates
 
 `uv::map_uvs` authors either built-in corner UV channel on loaded or generated

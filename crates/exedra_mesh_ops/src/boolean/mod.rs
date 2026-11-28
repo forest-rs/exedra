@@ -47,9 +47,9 @@
 
 use alloc::vec::Vec;
 
-use exedra_math::{cross, promote, sub};
+use exedra_math::{add, cross, dot, promote, sub};
 
-use exedra_mesh::{CornerId, FaceId, FaceTriangulation, Mesh};
+use exedra_mesh::{CornerId, FaceId, FaceTriangulation, Mesh, VertexId};
 
 mod attributes;
 #[cfg(test)]
@@ -63,9 +63,11 @@ mod fuzz;
 mod graph;
 mod narrow;
 mod preview;
+mod regularize;
 mod slot_table;
 mod split;
 mod stitch;
+mod validate;
 
 pub use classify::{ClassifyStats, Patch, PatchClassification, PatchSide, classify_patches};
 pub use cleanup::{SeamCleanupPolicy, SeamCleanupStats, cleanup_seams};
@@ -81,12 +83,14 @@ pub use narrow::{
 };
 pub use preview::{IntersectionPreview, preview_intersections};
 pub use split::{MeshSide, MeshSplitOutcome, SplitStats, split_mesh_along_graph};
+
 pub use stitch::{
     BooleanError, BooleanOp, BooleanOutput, BooleanOutputFaceIssue, BooleanOutputFaceWitness,
     BooleanStats, boolean_mesh,
 };
+pub use validate::BooleanOperandIssue;
 
-const LEAF_TRIANGLE_COUNT: usize = 4;
+const LEAF_TRIANGLE_COUNT: usize = 8;
 
 /// Axis-aligned bounding box used by the boolean broad phase.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -287,6 +291,19 @@ pub struct BooleanBvh {
     nodes: Vec<BvhNode>,
     triangles: Vec<TriangleEntry>,
     strategy: FaceTriangulation,
+    tally: SurfaceTally,
+}
+
+/// Whole-surface facts gathered while enumerating an operand's triangles,
+/// so operand validation needs no second pass over every triangle.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+struct SurfaceTally {
+    /// Six times the signed volume enclosed by the enumerated triangles.
+    volume6: f64,
+    /// The first face whose triangles all have zero area.
+    degenerate_face: Option<FaceId>,
+    /// Under [`FaceTriangulation::Fan`], the first face whose fan folds.
+    fan_unsafe_face: Option<FaceId>,
 }
 
 impl BooleanBvh {
@@ -297,6 +314,11 @@ impl BooleanBvh {
             strategy: FaceTriangulation::Fan,
             nodes: Vec::new(),
             triangles: Vec::new(),
+            tally: SurfaceTally {
+                volume6: 0.0,
+                degenerate_face: None,
+                fan_unsafe_face: None,
+            },
         }
     }
 
@@ -321,13 +343,45 @@ impl BooleanBvh {
         self.strategy = strategy;
         scratch.clear();
 
-        collect_mesh_triangles(
+        (self.tally, _) = collect_mesh_triangles(
             mesh,
+            mesh.faces(),
             strategy,
             &mut self.triangles,
             &mut scratch.face_triangles,
             &mut scratch.counters,
+            false,
         );
+        self.order_and_build(scratch);
+    }
+
+    /// Builds a robust-triangulated hierarchy over only `faces` of `mesh`,
+    /// or reports the first face whose enumeration is not a usable surface.
+    fn build_checked_faces(
+        mesh: &Mesh,
+        faces: impl IntoIterator<Item = FaceId>,
+        scratch: &mut BooleanScratch,
+    ) -> Result<Self, (FaceId, FaceDefect)> {
+        let mut bvh = Self::new();
+        bvh.strategy = FaceTriangulation::Robust;
+        if let (_, Some(defect)) = collect_mesh_triangles(
+            mesh,
+            faces,
+            FaceTriangulation::Robust,
+            &mut bvh.triangles,
+            &mut scratch.face_triangles,
+            &mut scratch.counters,
+            true,
+        ) {
+            return Err(defect);
+        }
+        bvh.order_and_build(scratch);
+        Ok(bvh)
+    }
+
+    /// Orders the collected triangles along a Morton curve and builds the
+    /// hierarchy over them.
+    fn order_and_build(&mut self, scratch: &mut BooleanScratch) {
         morton_sort(
             &mut self.triangles,
             |triangle| triangle.centroid,
@@ -433,19 +487,182 @@ impl BooleanBvh {
             match (a.is_leaf(), b.is_leaf()) {
                 (true, true) => visit(a, b),
                 (true, false) => {
-                    stack.push((a_index, b.left));
-                    stack.push((a_index, b.right));
+                    stack.push((a_index, b.left()));
+                    stack.push((a_index, b.right()));
                 }
                 (false, true) => {
-                    stack.push((a.left, b_index));
-                    stack.push((a.right, b_index));
+                    stack.push((a.left(), b_index));
+                    stack.push((a.right(), b_index));
                 }
                 (false, false) => {
-                    stack.push((a.left, b.left));
-                    stack.push((a.left, b.right));
-                    stack.push((a.right, b.left));
-                    stack.push((a.right, b.right));
+                    stack.push((a.left(), b.left()));
+                    stack.push((a.left(), b.right()));
+                    stack.push((a.right(), b.left()));
+                    stack.push((a.right(), b.right()));
                 }
+            }
+        }
+    }
+
+    /// Triangle entries in hierarchy order.
+    fn entries(&self) -> &[TriangleEntry] {
+        &self.triangles
+    }
+
+    /// Visits every unordered pair of distinct triangles whose bounds overlap,
+    /// as indices into [`Self::entries`], until `visit` returns `true`.
+    ///
+    /// Each node pair is descended once, so the work is that of one
+    /// hierarchy-against-itself query without its mirrored duplicates.
+    fn for_each_self_overlap(
+        &self,
+        stack: &mut Vec<(usize, usize)>,
+        mut visit: impl FnMut(usize, usize) -> bool,
+    ) {
+        stack.clear();
+        if self.nodes.is_empty() {
+            return;
+        }
+        stack.push((0, 0));
+        let side = Side {
+            nodes: &self.nodes,
+            entries: &self.triangles,
+            kept: None,
+        };
+        while let Some((a_index, b_index)) = stack.pop() {
+            if a_index != b_index {
+                if descend_pair(side, side, a_index, b_index, stack, &mut visit) {
+                    return;
+                }
+                continue;
+            }
+            let a = self.nodes[a_index];
+            if !a.is_leaf() {
+                if self.nodes[a.left()]
+                    .bounds
+                    .overlaps(self.nodes[a.right()].bounds)
+                {
+                    stack.push((a.left(), a.right()));
+                }
+                stack.push((a.right(), a.right()));
+                stack.push((a.left(), a.left()));
+                continue;
+            }
+            for (i, left) in (a.start()..).zip(&self.triangles[a.start()..a.end()]) {
+                for (j, right) in (i + 1..).zip(&self.triangles[i + 1..a.end()]) {
+                    if left.bounds.overlaps(right.bounds) && visit(i, j) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Like [`Self::for_each_self_overlap`], restricted to pairs with at least
+    /// one triangle whose entry is `marked`. The marked triangles are walked
+    /// as their own hierarchy, refit to their bounds, against the whole one,
+    /// so unmarked regions cost nothing.
+    fn for_each_self_overlap_marked(
+        &self,
+        marked: &[bool],
+        stack: &mut Vec<(usize, usize)>,
+        mut visit: impl FnMut(usize, usize) -> bool,
+    ) {
+        let restricted = self.restricted_nodes(marked);
+        // A pair of marked triangles is met from both ends; visit it from
+        // its lower one.
+        self.for_each_pair(&restricted, Some(marked), self, None, stack, |i, j| {
+            if i == j || (marked[j] && j < i) {
+                return false;
+            }
+            let (first, second) = if i < j { (i, j) } else { (j, i) };
+            visit(first, second)
+        });
+    }
+
+    /// Visits every pair of triangles, one from each hierarchy, whose bounds
+    /// overlap, as indices into the two [`Self::entries`], until `visit`
+    /// returns `true`. Only entries of `other` that are `kept` take part.
+    fn for_each_overlap(
+        &self,
+        other: &Self,
+        kept: &[bool],
+        stack: &mut Vec<(usize, usize)>,
+        visit: impl FnMut(usize, usize) -> bool,
+    ) {
+        let restricted = other.restricted_nodes(kept);
+        self.for_each_pair(
+            &self.nodes,
+            None,
+            other,
+            Some((&restricted, kept)),
+            stack,
+            visit,
+        );
+    }
+
+    /// The hierarchy's nodes with bounds refit to the entries that are
+    /// `kept`; a node holding none gets empty bounds, which overlap nothing.
+    fn restricted_nodes(&self, kept: &[bool]) -> Vec<BvhNode> {
+        let mut nodes = self.nodes.clone();
+        // Children follow their parent, so a reverse sweep refits bottom-up.
+        for index in (0..nodes.len()).rev() {
+            let node = nodes[index];
+            nodes[index].bounds = if node.is_leaf() {
+                let mut bounds = Aabb::EMPTY;
+                for (entry, triangle) in
+                    (node.start()..).zip(&self.triangles[node.start()..node.end()])
+                {
+                    if kept[entry] {
+                        bounds.include_aabb(triangle.bounds);
+                    }
+                }
+                bounds
+            } else {
+                let mut bounds = nodes[node.left()].bounds;
+                bounds.include_aabb(nodes[node.right()].bounds);
+                bounds
+            };
+        }
+        nodes
+    }
+
+    /// Dual traversal of `left_nodes` (this hierarchy's nodes, possibly
+    /// refit, with an optional entry filter) against `other`.
+    fn for_each_pair(
+        &self,
+        left_nodes: &[BvhNode],
+        left_kept: Option<&[bool]>,
+        other: &Self,
+        right: Option<(&[BvhNode], &[bool])>,
+        stack: &mut Vec<(usize, usize)>,
+        mut visit: impl FnMut(usize, usize) -> bool,
+    ) {
+        stack.clear();
+        let (right_nodes, right_kept) = match right {
+            Some((nodes, kept)) => (nodes, Some(kept)),
+            None => (other.nodes.as_slice(), None),
+        };
+        if left_nodes.is_empty()
+            || right_nodes.is_empty()
+            || !left_nodes[0].bounds.overlaps(right_nodes[0].bounds)
+        {
+            return;
+        }
+        let left = Side {
+            nodes: left_nodes,
+            entries: &self.triangles,
+            kept: left_kept,
+        };
+        let right = Side {
+            nodes: right_nodes,
+            entries: &other.triangles,
+            kept: right_kept,
+        };
+        stack.push((0, 0));
+        while let Some((a_index, b_index)) = stack.pop() {
+            if descend_pair(left, right, a_index, b_index, stack, &mut visit) {
+                return;
             }
         }
     }
@@ -457,8 +674,8 @@ impl BooleanBvh {
         b: BvhNode,
         out: &mut Vec<BooleanCandidatePair>,
     ) {
-        for a_triangle in &self.triangles[a.start..a.end()] {
-            for b_triangle in &other.triangles[b.start..b.end()] {
+        for a_triangle in &self.triangles[a.start()..a.end()] {
+            for b_triangle in &other.triangles[b.start()..b.end()] {
                 if a_triangle.bounds.overlaps(b_triangle.bounds) {
                     out.push(BooleanCandidatePair {
                         a: a_triangle.reference,
@@ -470,9 +687,89 @@ impl BooleanBvh {
     }
 }
 
+/// One hierarchy taking part in a dual traversal: its nodes (possibly refit),
+/// its entries, and an optional filter on which entries take part.
+#[derive(Copy, Clone)]
+struct Side<'a> {
+    nodes: &'a [BvhNode],
+    entries: &'a [TriangleEntry],
+    kept: Option<&'a [bool]>,
+}
+
+/// Handles one node pair of a dual traversal, whose bounds overlap: compares
+/// the entries of two leaves, or splits the node with the larger extent (a
+/// leaf is never split) and pushes the child pairs that still overlap.
+/// Returns `true` when `visit` asks to stop.
+fn descend_pair(
+    left: Side<'_>,
+    right: Side<'_>,
+    a_index: usize,
+    b_index: usize,
+    stack: &mut Vec<(usize, usize)>,
+    visit: &mut impl FnMut(usize, usize) -> bool,
+) -> bool {
+    let (a, b) = (left.nodes[a_index], right.nodes[b_index]);
+    let split_left = match (a.is_leaf(), b.is_leaf()) {
+        (true, true) => {
+            // Only entries reaching into the other leaf's box can pair.
+            let mut candidates = [0_usize; LEAF_TRIANGLE_COUNT];
+            let mut count = 0;
+            for (j, r) in (b.start()..).zip(&right.entries[b.start()..b.end()]) {
+                if right.kept.is_none_or(|kept| kept[j]) && r.bounds.overlaps(a.bounds) {
+                    candidates[count] = j;
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                return false;
+            }
+            for (i, l) in (a.start()..).zip(&left.entries[a.start()..a.end()]) {
+                if left.kept.is_some_and(|kept| !kept[i]) || !l.bounds.overlaps(b.bounds) {
+                    continue;
+                }
+                for &j in &candidates[..count] {
+                    if l.bounds.overlaps(right.entries[j].bounds) && visit(i, j) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        (true, false) => false,
+        (false, true) => true,
+        (false, false) => extent(a.bounds) >= extent(b.bounds),
+    };
+    if split_left {
+        for child in [a.right(), a.left()] {
+            if left.nodes[child].bounds.overlaps(b.bounds) {
+                stack.push((child, b_index));
+            }
+        }
+    } else {
+        for child in [b.right(), b.left()] {
+            if a.bounds.overlaps(right.nodes[child].bounds) {
+                stack.push((a_index, child));
+            }
+        }
+    }
+    false
+}
+
+/// Sum of a box's side lengths, used to pick which node to split.
+fn extent(bounds: Aabb) -> f32 {
+    (0..3).map(|axis| bounds.max[axis] - bounds.min[axis]).sum()
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 struct TriangleEntry {
     reference: BooleanTriangleRef,
+    vertices: [VertexId; 3],
+    /// Whether this face's enumeration is a non-overlapping tiling of its
+    /// projected polygon: false only when robust triangulation fell back to
+    /// the fan. A fan's tiling is checked separately by operand validation.
+    tiles_face: bool,
+    /// Corner positions, in the winding of `vertices`.
+    points: [[f32; 3]; 3],
     bounds: Aabb,
     centroid: [f32; 3],
 }
@@ -480,90 +777,197 @@ struct TriangleEntry {
 #[derive(Copy, Clone, Debug, PartialEq)]
 struct BvhNode {
     bounds: Aabb,
-    start: usize,
-    len: usize,
-    left: usize,
-    right: usize,
+    /// Leaf: first entry. Branch: left child.
+    first: u32,
+    /// Leaf: entry count. Branch: `u32::MAX`.
+    count: u32,
+    /// Branch: right child.
+    second: u32,
 }
 
 impl BvhNode {
     const EMPTY: Self = Self {
         bounds: Aabb::EMPTY,
-        start: 0,
-        len: 0,
-        left: usize::MAX,
-        right: usize::MAX,
+        first: 0,
+        count: 0,
+        second: 0,
     };
 
     fn leaf(bounds: Aabb, start: usize, len: usize) -> Self {
         Self {
             bounds,
-            start,
-            len,
-            left: usize::MAX,
-            right: usize::MAX,
+            first: usize_to_u32(start),
+            count: usize_to_u32(len),
+            second: 0,
         }
     }
 
     fn branch(bounds: Aabb, left: usize, right: usize) -> Self {
         Self {
             bounds,
-            start: 0,
-            len: 0,
-            left,
-            right,
+            first: usize_to_u32(left),
+            count: u32::MAX,
+            second: usize_to_u32(right),
         }
     }
 
     fn is_leaf(self) -> bool {
-        self.left == usize::MAX
+        self.count != u32::MAX
+    }
+
+    fn start(self) -> usize {
+        self.first as usize
     }
 
     fn end(self) -> usize {
-        self.start + self.len
+        self.first as usize + self.count as usize
+    }
+
+    fn left(self) -> usize {
+        self.first as usize
+    }
+
+    fn right(self) -> usize {
+        self.second as usize
     }
 }
 
 fn collect_mesh_triangles(
     mesh: &Mesh,
+    faces: impl IntoIterator<Item = FaceId>,
     strategy: FaceTriangulation,
     triangles: &mut Vec<TriangleEntry>,
     scratch_faces: &mut Vec<[CornerId; 3]>,
     counters: &mut BooleanScratchCounters,
-) {
-    for face in mesh.faces() {
+    check: bool,
+) -> (SurfaceTally, Option<(FaceId, FaceDefect)>) {
+    let mut tally = SurfaceTally::default();
+    let mut first_defect = None;
+    let mut face_points: Vec<[[f32; 3]; 3]> = Vec::new();
+    for face in faces {
         // The kernel-owned enumeration is the single source of truth for
         // triangle indices (ADR-0008); re-deriving fans inline here would
         // silently couple stored references to one strategy. The buffer
         // variant reuses one allocation across every face.
-        let _ = mesh.face_triangles_into(face, strategy, scratch_faces);
+        let fell_back = mesh.face_triangles_into(face, strategy, scratch_faces);
         counters.face_enumerations += 1;
         // A valid polygon can contain collinear seam vertices. Fan
         // triangulation then emits some zero-area triangles even though the
         // face has positive area. They carry no surface and must not poison a
         // later boolean. Keep them only when the entire face is degenerate so
         // the narrow phase still reports genuinely invalid input.
-        // A lone triangle is kept either way, so it needs no area test.
-        let face_has_area = scratch_faces.len() > 1
-            && scratch_faces
+        face_points.clear();
+        face_points.extend(
+            scratch_faces
                 .iter()
-                .copied()
-                .any(|corners| !triangle_is_degenerate(mesh, corners));
-        for (triangle_index, corners) in scratch_faces.iter().copied().enumerate() {
-            if face_has_area && triangle_is_degenerate(mesh, corners) {
+                .map(|&corners| triangle_points(mesh, corners)),
+        );
+        let mut degenerate = 0;
+        let mut normal = [0.0_f64; 3];
+        let mut zero_area = 0_u64;
+        for (index, points) in face_points.iter().enumerate() {
+            let [a, b, c] = points.map(promote);
+            let area = cross(sub(b, a), sub(c, a));
+            if area == [0.0; 3] {
+                degenerate += 1;
+                zero_area |= 1 << index.min(63);
+            }
+            normal = add(normal, area);
+            tally.volume6 += dot(a, cross(b, c));
+        }
+        let face_has_area = scratch_faces.len() > 1 && degenerate < scratch_faces.len();
+        if degenerate == scratch_faces.len() && tally.degenerate_face.is_none() {
+            tally.degenerate_face = Some(face);
+        }
+        if strategy == FaceTriangulation::Fan
+            && scratch_faces.len() > 1
+            && tally.fan_unsafe_face.is_none()
+            && !fan_tiles(&face_points, normal)
+        {
+            tally.fan_unsafe_face = Some(face);
+        }
+        if check && first_defect.is_none() {
+            first_defect = if fell_back || scratch_faces.is_empty() {
+                Some((face, FaceDefect::NoTiling))
+            } else if degenerate > 0 {
+                Some((face, FaceDefect::ZeroArea))
+            } else {
+                None
+            };
+        }
+        for (triangle_index, (corners, points)) in
+            scratch_faces.iter().copied().zip(&face_points).enumerate()
+        {
+            let is_zero = if triangle_index < 63 {
+                zero_area & (1 << triangle_index) != 0
+            } else {
+                triangle_is_degenerate(mesh, corners)
+            };
+            if face_has_area && is_zero {
                 continue;
             }
-            let bounds = triangle_bounds(mesh, corners);
+            let bounds = Aabb::from_points(points);
             triangles.push(TriangleEntry {
                 reference: BooleanTriangleRef {
                     face,
                     triangle_index: usize_to_u32(triangle_index),
                 },
+                vertices: corners.map(|corner| {
+                    mesh.to_vertex(corner)
+                        .expect("triangulated corner must have a destination vertex")
+                }),
+                tiles_face: !fell_back,
+                points: *points,
                 bounds,
                 centroid: bounds.centroid(),
             });
         }
     }
+    (tally, first_defect)
+}
+
+/// Whether a fan's triangles all wind the same nonzero way in the projection
+/// that drops the dominant axis of the face's area vector. Equal signs make
+/// the signed fan areas sum to the polygon without overlap.
+fn fan_tiles(fan: &[[[f32; 3]; 3]], normal: [f64; 3]) -> bool {
+    let abs = normal.map(f64::abs);
+    let (u, v) = if abs[0] >= abs[1] && abs[0] >= abs[2] {
+        (1, 2)
+    } else if abs[1] >= abs[2] {
+        (2, 0)
+    } else {
+        (0, 1)
+    };
+    let mut winding = None;
+    for points in fan {
+        let [a, b, c] = points.map(|p| [f64::from(p[u]), f64::from(p[v])]);
+        let orientation = exedra_math::predicates::orient2d(a, b, c);
+        if orientation == exedra_math::predicates::Orientation::Collinear
+            || winding.is_some_and(|w| w != orientation)
+        {
+            return false;
+        }
+        winding = Some(orientation);
+    }
+    true
+}
+
+fn triangle_points(mesh: &Mesh, corners: [CornerId; 3]) -> [[f32; 3]; 3] {
+    corners.map(|corner| {
+        *mesh
+            .to_vertex(corner)
+            .and_then(|vertex| mesh.vertex_position(vertex))
+            .expect("live mesh vertex must have a required position")
+    })
+}
+
+/// Why a face's triangle enumeration is unusable as a stored surface.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum FaceDefect {
+    /// The robust triangulator fell back to a fan, or emitted nothing.
+    NoTiling,
+    /// Some triangle has zero area.
+    ZeroArea,
 }
 
 fn triangle_is_degenerate(mesh: &Mesh, corners: [CornerId; 3]) -> bool {
@@ -579,19 +983,6 @@ fn triangle_is_degenerate(mesh: &Mesh, corners: [CornerId; 3]) -> bool {
         );
     }
     cross(sub(points[1], points[0]), sub(points[2], points[0])) == [0.0; 3]
-}
-
-fn triangle_bounds(mesh: &Mesh, corners: [CornerId; 3]) -> Aabb {
-    let mut points = [[0.0; 3]; 3];
-    for (index, corner) in corners.into_iter().enumerate() {
-        let vertex = mesh
-            .to_vertex(corner)
-            .expect("fan-triangulated corner must have a destination vertex");
-        points[index] = *mesh
-            .vertex_position(vertex)
-            .expect("live mesh vertex must have a required position");
-    }
-    Aabb::from_points(&points)
 }
 
 /// Orders `items` along a Morton curve over their centroids.

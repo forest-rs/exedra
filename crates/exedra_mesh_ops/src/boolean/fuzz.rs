@@ -264,6 +264,9 @@ fn boolean_pipeline_fuzz_never_panics_and_honors_its_contract() {
                     typed_failures += 1;
                     assert_eq!(error, second_error, "pair {pair} {op:?}: rerun diverged");
                     match error {
+                        BooleanError::InvalidOperand { side, issue } => {
+                            panic!("pair {pair} {op:?}: corpus operand {side:?} invalid: {issue}")
+                        }
                         BooleanError::SuspectPatches { count } => {
                             assert!(*count > 0, "pair {pair} {op:?}");
                             assert!(
@@ -282,9 +285,6 @@ fn boolean_pipeline_fuzz_never_panics_and_honors_its_contract() {
                                     > 0,
                                 "pair {pair} {op:?}: contact refusal left no diagnostic"
                             );
-                        }
-                        BooleanError::Build(e) => {
-                            panic!("pair {pair} {op:?}: internal build failure {e:?}")
                         }
                         BooleanError::InvariantViolation { count } => {
                             panic!("pair {pair} {op:?}: {count} invariant violations")
@@ -395,7 +395,7 @@ fn prism(vertices: &[[f32; 3]]) -> Mesh {
 }
 
 #[test]
-fn edge_in_face_contact_is_refused_for_every_operation() {
+fn edge_in_face_contact_regularizes_for_every_operation() {
     let a = prism(&[
         [0.25, 2.0, 0.5],
         [-1.5, 0.25, 0.5],
@@ -423,21 +423,6 @@ fn edge_in_face_contact_is_refused_for_every_operation() {
             let mut scratch = BooleanScratch::new();
             let mut diagnostics = BooleanDiagnostics::default();
             let result = boolean_mesh(&a, &b, op, triangulation, &mut scratch, &mut diagnostics);
-            if op == BooleanOp::Difference {
-                // B's vertical edge lies in A's side face, so A - B is two
-                // regions touching along that segment: a zero-area edge
-                // contact the half-edge model cannot represent.
-                assert_eq!(
-                    result.err(),
-                    Some(BooleanError::NonManifoldContact),
-                    "{triangulation:?}"
-                );
-                assert!(
-                    diagnostics.count_of(super::BooleanFailureKind::NonManifoldContact) > 0,
-                    "{triangulation:?}: contact refusal left no diagnostic"
-                );
-                continue;
-            }
             let output =
                 result.unwrap_or_else(|error| panic!("{triangulation:?} {op:?}: {error:?}"));
             let errors = output.mesh.validate_deep();
@@ -446,6 +431,17 @@ fn edge_in_face_contact_is_refused_for_every_operation() {
                 signed_volume(&output.mesh) >= -1e-4,
                 "{triangulation:?} {op:?}"
             );
+            if op == BooleanOp::Difference {
+                // B's vertical edge lies in A's side face, so A - B leaves
+                // A's three corners, two of them touching along that segment.
+                // Each keeps its own copy of the contact edge.
+                assert_eq!(
+                    super::regularize::shell_count(&output.mesh),
+                    3,
+                    "{triangulation:?}"
+                );
+                assert!(diagnostics.is_clean(), "{triangulation:?}");
+            }
         }
     }
 }

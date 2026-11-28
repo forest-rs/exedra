@@ -19,22 +19,24 @@ use super::BooleanTriangleRef;
 #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[non_exhaustive]
 pub enum BooleanFailureKind {
-    /// Input topology is non-manifold where the pipeline requires
-    /// manifoldness.
+    /// An operand is not a closed 2-manifold: it has an open boundary or a
+    /// vertex where several fans of faces meet.
     NonManifoldInput,
     /// Individually manifold operands meet only along an edge in a way whose
     /// volumetric boundary would have more than two faces at that edge.
     NonManifoldContact,
-    /// A single input mesh intersects itself.
+    /// Two triangles of one operand cross or touch outside their shared
+    /// topology.
     SelfIntersectionDetected,
+    /// An operand encloses zero or negative volume: it is inside out or flat.
+    InvertedInput,
+    /// The requested face triangulation does not tile an operand face.
+    UnsupportedTriangulation,
     /// An exactly coplanar configuration outside the handled face-on-face
     /// contact envelope (non-planar faces hiding coplanar triangles,
     /// degenerate orientation probes, contact regions not cleanly carved);
     /// reported instead of guessed.
     CoplanarAmbiguity,
-    /// A quantity fell inside the tolerance band where classification is
-    /// unreliable.
-    ToleranceExceeded,
     /// Floating-point construction produced an unusable value (for
     /// example a zero plane-intersection direction for triangles the
     /// exact predicates say must cross).
@@ -46,7 +48,8 @@ pub enum BooleanFailureKind {
     /// mixed open chains and loops, dangling cuts, or ambiguous sub-loop
     /// assignment); the face is left unsplit and reported instead of guessed.
     SplitDeferred,
-    /// An input triangle is degenerate (zero area / collinear corners).
+    /// An input triangle or face is degenerate (zero area / collinear
+    /// corners).
     DegenerateTriangle,
 }
 
@@ -57,7 +60,8 @@ impl core::fmt::Display for BooleanFailureKind {
             Self::NonManifoldContact => "non-manifold operand contact",
             Self::SelfIntersectionDetected => "self-intersection detected",
             Self::CoplanarAmbiguity => "coplanar ambiguity",
-            Self::ToleranceExceeded => "tolerance exceeded",
+            Self::InvertedInput => "inverted input",
+            Self::UnsupportedTriangulation => "unsupported face triangulation",
             Self::NumericalInstability => "numerical instability",
             Self::InternalInvariantViolation => "internal invariant violation",
             Self::SplitDeferred => "splitting deferred for this configuration",
