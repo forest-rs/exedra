@@ -834,7 +834,9 @@ impl Creases {
     /// For each sample, the distance to the nearest sample of another line,
     /// or of the same line more than a few steps along it.
     fn feature_gaps(&self, settings: &Settings) -> Vec<Vec<f64>> {
-        let mut index = Protection::new(settings.max_step);
+        // Cubes as wide as the reach searched, so a search looks only at the
+        // cubes beside a point's.
+        let mut index = Protection::new(2.0 * settings.max_step);
         for (l, line) in self.lines.iter().enumerate() {
             for (i, &p) in line.iter().enumerate() {
                 index.add(
