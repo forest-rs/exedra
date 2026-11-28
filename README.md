@@ -26,6 +26,8 @@ primitive generation, analytic topology, implicit surfaces, command execution,
 glTF export, and interchange are opt-in features. Disable default features and
 select `libm` for a `no_std` application.
 
+What each release contains is recorded in [`CHANGELOG.md`](CHANGELOG.md).
+
 Depend directly on a focused crate when you are implementing a lower-level
 algorithm or only need that domain. The public family includes the facade and
 the `exedra_*` geometry, support, adapter, and export crates listed below.
