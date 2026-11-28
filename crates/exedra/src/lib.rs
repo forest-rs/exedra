@@ -83,6 +83,7 @@
 //! and [facade ADR](https://github.com/forest-rs/exedra/blob/main/crates/exedra/docs/adr-0001-facade-boundary.md)
 //! for feature selection and the facade boundary.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 
 #[cfg(feature = "std")]

@@ -57,6 +57,7 @@
 //! assert!((direction[2] - 0.8).abs() < 1.0e-12);
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 

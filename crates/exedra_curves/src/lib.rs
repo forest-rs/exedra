@@ -172,6 +172,7 @@
 //!   library.
 //! - `libm`: the same through `libm`, for `no_std` builds.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 

@@ -10,6 +10,12 @@ readme = "README.md"
 keywords = ["implicit", "sdf", "interval", "no_std"]
 categories = ["mathematics", "graphics", "no-std"]
 
+[package.metadata.docs.rs]
+all-features = true
+# There are no platform specific docs.
+default-target = "x86_64-unknown-linux-gnu"
+targets = []
+
 [lints]
 workspace = true
 

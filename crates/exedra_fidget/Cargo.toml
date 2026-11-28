@@ -6,8 +6,15 @@ rust-version = "1.92"
 license.workspace = true
 repository.workspace = true
 description = "Fidget expression-field adapter for Exedra implicit fields"
+readme = "README.md"
 keywords = ["implicit", "fidget", "isosurface", "sdf"]
 categories = ["graphics", "algorithms"]
+
+[package.metadata.docs.rs]
+all-features = true
+# There are no platform specific docs.
+default-target = "x86_64-unknown-linux-gnu"
+targets = []
 
 [dependencies]
 exedra_implicit = { features = ["std"], workspace = true }

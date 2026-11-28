@@ -95,6 +95,7 @@
 //! # Ok::<(), exedra_mesh::BuildError>(())
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 #[cfg(feature = "std")]

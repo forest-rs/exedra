@@ -10,6 +10,12 @@ readme = "README.md"
 keywords = ["geometry", "modeling", "mesh", "no_std"]
 categories = ["graphics", "data-structures"]
 
+[package.metadata.docs.rs]
+all-features = true
+# There are no platform specific docs.
+default-target = "x86_64-unknown-linux-gnu"
+targets = []
+
 [features]
 # The common geometry surface: recipes, independent compilation and direct mesh operations. Structure is opt-in.
 default = ["std", "compile", "mesh_ops"]

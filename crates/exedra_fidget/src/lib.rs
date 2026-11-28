@@ -35,6 +35,8 @@
 //! assert_eq!(values, [-1.0, 1.0]);
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 mod error;
 mod field;
 

@@ -27,6 +27,7 @@
 //! assert_eq!(bevel.as_degrees(), 45.0);
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 
 mod angle;

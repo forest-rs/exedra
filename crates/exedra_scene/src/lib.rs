@@ -21,6 +21,7 @@
 //! asset importer. Direct callers continue using `Recipe`, `evaluate`, part
 //! compilation and extraction without loading a scene implementation.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 

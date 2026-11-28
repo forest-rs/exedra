@@ -63,6 +63,7 @@
 //! assert!(tets.validate().is_ok());
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 

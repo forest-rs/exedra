@@ -41,6 +41,7 @@
 //! source before editing; later kernel failures may leave partial edits. See each
 //! operation's failure contract and finish the caller's change sink on error too.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 #[cfg(feature = "std")]

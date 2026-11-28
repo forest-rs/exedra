@@ -51,6 +51,7 @@
 //! assert!(result.triangles.iter().flatten().all(|&index| index < 4));
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 

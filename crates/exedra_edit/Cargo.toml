@@ -6,8 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Mesh command execution, preview and reporting for Exedra"
+readme = "README.md"
 keywords = ["mesh", "modeling", "operators", "no_std"]
 categories = ["data-structures", "algorithms"]
+
+[package.metadata.docs.rs]
+all-features = true
+# There are no platform specific docs.
+default-target = "x86_64-unknown-linux-gnu"
+targets = []
 
 [dependencies]
 exedra_mesh.workspace = true
