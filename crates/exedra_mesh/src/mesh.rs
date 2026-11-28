@@ -267,6 +267,12 @@ pub enum ValidationError {
         /// Vertex index.
         vertex: u32,
     },
+    /// A vertex with incident half-edges stores no outgoing half-edge, so
+    /// star traversal from it finds nothing.
+    VertexOutMissing {
+        /// Vertex index.
+        vertex: u32,
+    },
     /// Boundary modeling invariant is broken.
     BoundaryInvariantBroken {
         /// Half-edge index.
@@ -341,6 +347,9 @@ impl fmt::Display for ValidationError {
             ),
             Self::VertexStarNotClosed { vertex } => {
                 write!(f, "vertex star not closed: {vertex}")
+            }
+            Self::VertexOutMissing { vertex } => {
+                write!(f, "connected vertex {vertex} has no outgoing half-edge")
             }
             Self::BoundaryInvariantBroken { half_edge } => {
                 write!(f, "boundary invariant broken at half-edge {half_edge}")
@@ -2363,8 +2372,23 @@ impl Mesh {
             }
         }
 
+        // Every vertex some half-edge leaves must store an outgoing half-edge;
+        // only isolated vertices may leave it unset.
+        let mut connected = alloc::vec![false; self.vertices.slot_count()];
+        for (_, record) in self.half_edges.iter() {
+            if let Some(twin) = self.half_edges.get(record.twin.as_id())
+                && let Some(slot) = connected.get_mut(twin.to.index() as usize)
+            {
+                *slot = true;
+            }
+        }
         for (vertex_id, vertex_record) in self.vertices.iter() {
             if vertex_record.out == HalfEdgeId::INVALID {
+                if connected[vertex_id.index() as usize] {
+                    errors.push(ValidationError::VertexOutMissing {
+                        vertex: vertex_id.index(),
+                    });
+                }
                 continue;
             }
             // The stored outgoing half-edge must actually originate here;

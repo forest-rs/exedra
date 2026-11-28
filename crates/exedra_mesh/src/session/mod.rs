@@ -2866,6 +2866,62 @@ mod tests {
     }
 
     #[test]
+    fn add_face_gives_isolated_corners_an_outgoing_half_edge() {
+        let mut mesh = Mesh::new();
+        let mut txn = mesh.edit_with(ChangeSetBuilder::new());
+        let vertices = [
+            txn.add_vertex([0.0, 0.0, 0.0]),
+            txn.add_vertex([1.0, 0.0, 0.0]),
+            txn.add_vertex([0.0, 1.0, 0.0]),
+        ];
+        assert_eq!(txn.mesh().vertex_out(vertices[0]), None);
+        txn.add_face(&vertices).expect("triangle face");
+        let _ = txn.finish();
+        for vertex in vertices {
+            let out = mesh.vertex_out(vertex).expect("connected corner");
+            assert_eq!(mesh.from_vertex(out), Some(vertex));
+        }
+        assert!(mesh.validate_deep().is_empty());
+    }
+
+    #[test]
+    fn refaced_corners_keep_an_outgoing_half_edge() {
+        // Replacing a face leaves its corners isolated in between, as the
+        // Boolean split and edge rounding do; re-adding faces must restore
+        // the stored outgoing half-edges.
+        let (mut mesh, faces) = closed_box_mesh();
+        let corners: Vec<VertexId> = mesh
+            .face_loop(faces[0])
+            .filter_map(|half_edge| mesh.to_vertex(half_edge))
+            .collect();
+        let mut txn = mesh.edit_with(ChangeSetBuilder::new());
+        op::delete_faces(&mut txn, &faces[..1], DeletePolicy::KeepIsolated).expect("delete");
+        txn.add_face(&corners).expect("re-add");
+        let _ = txn.finish();
+        assert!(
+            mesh.validate_deep().is_empty(),
+            "{:?}",
+            mesh.validate_deep()
+        );
+    }
+
+    #[test]
+    fn validate_deep_rejects_connected_vertices_without_outgoing_half_edge() {
+        let (mut mesh, _) = closed_box_mesh();
+        let vertex = mesh.vertices().next().expect("vertex");
+        mesh.vertices
+            .get_mut(vertex.as_id())
+            .expect("live vertex")
+            .out = HalfEdgeId::INVALID;
+        assert!(
+            mesh.validate_deep()
+                .contains(&crate::ValidationError::VertexOutMissing {
+                    vertex: vertex.index()
+                })
+        );
+    }
+
+    #[test]
     fn add_face_reuses_boundary_half_edges_when_possible() {
         let mut mesh = Mesh::from_indexed_triangles(
             &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
