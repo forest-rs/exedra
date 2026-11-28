@@ -494,7 +494,12 @@ Design commitments (see the [constructive-domain scope](https://github.com/fores
   `libm` — even in std builds — and arc discretization is owned here rather
   than delegated to kurbo's trig, so identical recipes produce bit-identical
   meshes on every platform. Content hashes incorporate an evaluation schema
-  version so kurbo upgrades invalidate caches explicitly, never silently.
+  version so discretization-rule changes invalidate caches explicitly, never
+  silently. kurbo never supplies mesh coordinates or hash input; during
+  evaluation it only validates the profiles exact stretch rewrites, and a
+  profile it rejects falls back to mesh stretch, so a kurbo change (or, for
+  arcs, its `std` trig backend) could flip a borderline stretch between the
+  two.
 - **Closed by construction.** Profiles are endpoint-chained cyclic segment
   lists with bulge-parameterized arcs: both endpoints of every segment are
   stored exactly, so loop closure is structural, not tolerance-based.

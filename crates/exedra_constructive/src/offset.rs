@@ -35,8 +35,8 @@
 //! units instead of the legacy relative tolerances. It returns an
 //! [`OffsetResult`] with source correspondence, analytic/fitted method,
 //! requested fitting tolerance and charged work. Fitting is a tolerance
-//! target, **not a certified continuous error bound**: the pinned Kurbo
-//! fitter has a depth limit and may return an out-of-tolerance fit at that
+//! target, **not a certified continuous error bound**: Kurbo's fitter
+//! has a depth limit and may return an out-of-tolerance fit at that
 //! limit. Result checks use the bounded profile discretizer; their chord
 //! bounds do not certify continuous-curve topology or the fitted offset.
 //! A sampled clearance floor remains strictly positive: for nonzero

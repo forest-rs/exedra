@@ -148,9 +148,13 @@ layerstack = { default-features = false, git = "https://github.com/forest-rs/lay
 layerstack_schemas = { default-features = false, features = ["usd-geom", "usd-proc", "usd-shade"], git = "https://github.com/forest-rs/layerstack", rev = "f3b5232c81e4fb45aaba0ddf0959d7d961de48fc" }
 layerstack_usda = { default-features = false, git = "https://github.com/forest-rs/layerstack", rev = "f3b5232c81e4fb45aaba0ddf0959d7d961de48fc" }
 layerstack_wasm = { git = "https://github.com/forest-rs/layerstack", rev = "f3b5232c81e4fb45aaba0ddf0959d7d961de48fc" }
-# Pinned exactly: kurbo flattening output feeds content hashes and goldens in
-# the constructive domain; version bumps must be deliberate (EVAL_SCHEMA_VERSION).
-kurbo = { default-features = false, features = ["libm"], version = "=0.13.1" }
+# kurbo is a public dependency of `exedra_constructive` and takes an ordinary
+# caret requirement. It contributes no mesh coordinates and no fingerprint
+# bytes (curve sampling and tessellation go through `exedra_curves`), but it
+# backs profile validation, including the check that gates exact stretch, so
+# an update could move a borderline stretch to the mesh fallback. It also fits
+# cubic profile offsets and backs interop. Cargo.lock fixes the tested version.
+kurbo = { default-features = false, features = ["libm"], version = "0.13.1" }
 libm = "0.2.15"
 serde = { features = ["derive"], version = "1.0.228" }
 setout = { default-features = false, path = "crates/setout" }

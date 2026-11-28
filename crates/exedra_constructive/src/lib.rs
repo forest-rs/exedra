@@ -30,8 +30,15 @@
 //! Trig always routes through `libm` (never `std`), discretization counts
 //! derive from parameters rather than accumulated floats, and iteration
 //! never depends on hash order. [`EVAL_SCHEMA_VERSION`] stamps every content
-//! hash so an upgrade to kurbo or to any discretization rule invalidates
-//! caches and goldens explicitly.
+//! hash so a change to any discretization rule invalidates caches and goldens
+//! explicitly. kurbo never supplies mesh coordinates or hash input: curve
+//! sampling and tessellation go through `exedra_curves`. It backs profile
+//! validation, interop paths and cubic offset fitting, and evaluation reaches
+//! it in one place: exact stretch validates each profile it rewrites with
+//! [`Profile2::new`](profile::Profile2::new) and falls back to mesh stretch
+//! when that fails. Those checks run on kurbo paths (arcs through kurbo's own
+//! trig), so a kurbo update or trig backend could send a borderline stretch
+//! down the other branch.
 //!
 //! ## Recommended imports
 //!
@@ -136,9 +143,10 @@ pub(crate) fn len_u32(n: usize) -> u32 {
 /// Version stamp folded into every content hash.
 ///
 /// Bump on any change that can alter evaluation output for an unchanged
-/// recipe: a kurbo upgrade, a discretization-rule change, a canonical
-/// encoding change. Caches and goldens keyed on hashes then invalidate
-/// explicitly instead of silently drifting.
+/// recipe: a discretization-rule change, a change to the curve sampling it
+/// delegates to `exedra_curves`, a canonical encoding change. Caches and
+/// goldens keyed on hashes then invalidate explicitly instead of silently
+/// drifting.
 ///
 /// Schema 42 samples curves through `exedra_curves`: profile cubics and
 /// smooth-loft trajectories evaluate as its cubic spans and count their

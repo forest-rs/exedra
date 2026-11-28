@@ -36,13 +36,15 @@ together would break both.
   `i-1`'s endpoint, so no open state exists. Arcs store both endpoints
   exactly (bulge = tan(sweep/4), center derived), which kurbo's
   center-parameterized `Arc` cannot guarantee (endpoints via cos/sin).
-  kurbo (pinned, re-exported) is the *only* curve math engine — bulge→arc
-  conversion, cubic flattening, areas, winding, bounding boxes, affine
-  transforms all route through it; no parallel curve math is permitted
-  except bulge-arc discretization itself. Profile construction rejects hole
+  kurbo (re-exported) supplies the profile path representation for areas,
+  winding, bounding boxes, interop and cubic offset fitting. Bulge-arc
+  circles and cubic sampling on the evaluation path route through
+  `exedra_curves` instead, so kurbo never feeds tessellation. Profile construction rejects hole
   pairs that overlap, contain one another, or touch; curved boundaries use
   kurbo's cubic representation and a documented relative flattening
-  tolerance for that topology check.
+  tolerance for that topology check. Exact stretch reruns this validation
+  on the profiles it rewrites during evaluation (see the determinism
+  policy).
 - **Profile operations** are construction-time functions over `Profile2`,
   not IR nodes: their output is an ordinary segment profile that hashes and
   evaluates like any other, so adding one never touches
@@ -204,11 +206,29 @@ mesh-side merge tolerances.
   and goldens depend on them.
 - kurbo's flatten path is sqrt/arithmetic only (audited, `ec-c3ii`) and is
   safe to call; kurbo's arc trig dispatches to `std` when the `std` feature
-  is unified in by any downstream crate, so **the deterministic evaluation
-  path never calls kurbo arc trig** — arc discretization is owned here.
-- kurbo is pinned exactly; any upgrade bumps [`EVAL_SCHEMA_VERSION`], which
-  is folded into every content hash, so caches and goldens invalidate
-  explicitly.
+  is unified in by any downstream crate, so **no evaluated coordinate comes
+  from kurbo arc trig** — arc discretization is owned here.
+- kurbo is on the evaluation path in exactly one place, as a gate. Exact
+  stretch planning validates each profile it rewrites with `Profile2::new`,
+  whose winding (`BezPath::area`), bounding-box and hole-conflict
+  (`kurbo::flatten`, `BezPath::contains`) checks run on the kurbo path
+  rendering, with arcs rendered through `kurbo::Arc` and its trig. A
+  rejected profile is not an error: evaluation falls back to mesh stretch.
+  An accepted profile keeps the segments the planner built, so kurbo
+  supplies no output coordinates, but a borderline profile (winding or
+  bounds near degeneracy, holes within the relative flattening tolerance
+  of touching) could take the other branch under a different kurbo
+  version or, for arcs, a different trig backend.
+- kurbo takes an ordinary caret requirement: it is a public dependency
+  (profiles expose its point and path types), it contributes no bytes to
+  content hashes, and it supplies no mesh coordinates. A kurbo update can
+  change cubic offset fits (and so recipes authored from them), validation
+  decisions near tolerance, and, through the stretch gate above, which
+  branch a borderline stretch takes. `Cargo.lock` fixes the tested
+  version, and lockfile updates run the offset and stretch tests and the
+  goldens. [`EVAL_SCHEMA_VERSION`], folded into every content hash, is
+  bumped whenever evaluation output changes, so caches and goldens
+  invalidate explicitly.
 - Discretization counts derive from parameters via integer math, never from
   accumulated floats; no iteration depends on hash order.
 
