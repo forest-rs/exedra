@@ -22,8 +22,50 @@ use exedra_tetrahedralize::{TetId, Tetrahedralization, VertexId};
 
 use super::center::orthocenter;
 use super::crease::{BallId, Creases, Protection};
-use super::sample::{Sampler, circumcenter, distance, unit};
+use super::sample::{Sampler, add, circumcenter, distance, norm, unit};
 use super::{Refinements, Settings};
+
+/// The cosine of the smallest angle between the normals of a knife edge's
+/// sides: sides meeting under forty degrees face more than 140 degrees
+/// apart.
+const KNIFE_COS: f64 = -0.766;
+
+/// Whether the two sides of the crease through `p` meet at a knife edge.
+///
+/// Each side's normal is the field's gradient just across the crease's tie
+/// on that side. The gradients the field reports on the crease itself, of
+/// the piece it takes there and of the tie, depend on how the field is
+/// written: which operand of a `max` wins a tie, and how steep each piece
+/// is.
+fn is_knife(sampler: &Sampler<'_>, settings: &Settings, p: [f64; 3]) -> bool {
+    let Some(tie) = sampler.crease(p).ties[0].map(|tie| tie.function) else {
+        return false;
+    };
+    let Some(across) = unit(tie.gradient) else {
+        return false;
+    };
+    // Where the tie's linear model is zero, then a tolerance either side.
+    let onto = -tie.value / norm(tie.gradient);
+    if onto.is_nan() || onto.abs() > settings.cell {
+        return false;
+    }
+    let side = |offset: f64| {
+        let q = add(p, exedra_math::scale(across, onto + offset));
+        unit(sampler.gradient(q).gradient)
+    };
+    match (side(-settings.tolerance), side(settings.tolerance)) {
+        (Some(below), Some(above)) => dot(below, above) < KNIFE_COS,
+        _ => false,
+    }
+}
+
+/// How many radii from a protecting ball a face folding across a crease
+/// refines below the minimum size.
+const KNIFE_REACH: f64 = 4.0;
+
+/// The smallest such face, as a fraction of the ball's radius: enough for
+/// sides meeting at five degrees.
+const KNIFE_FLOOR: f64 = 0.05;
 
 /// Which side of the surface a vertex lies on, or on it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -58,6 +100,8 @@ enum Reason {
     Distance,
     Folded,
     Disk,
+    /// A crease sample's faces leave out the crease.
+    Crease,
 }
 
 /// A face queued for refinement, valid while its inside tetrahedron's slot
@@ -132,6 +176,10 @@ struct Scaffold<'a> {
     /// Seeds left out for crowding, held for surface they turn out to be
     /// needed for.
     spare: Vec<[f64; 3]>,
+    /// The vertex of each protecting ball inserted.
+    ball_vertices: HashMap<BallId, VertexId>,
+    /// The balls each ball on a knife edge has its crease run to.
+    crease_neighbors: HashMap<BallId, Vec<BallId>>,
 }
 
 /// Meshes the surface within `hull`, protecting `creases` and starting from
@@ -165,11 +213,29 @@ pub(super) fn refine(
         generations: Vec::new(),
         last,
         spare: Vec::new(),
+        ball_vertices: HashMap::new(),
+        crease_neighbors: HashMap::new(),
     };
     for (center, radius, ball) in creases.balls(settings) {
         scaffold.guard.add(center, radius, ball);
         if let Ok(v) = scaffold.tets.insert_weighted(center, radius * radius) {
             scaffold.added(v, Some(ball));
+            scaffold.ball_vertices.insert(ball, v);
+        }
+    }
+    // Only along a knife edge does a crease left out of its samples' faces
+    // need refining for: elsewhere the balls' splitting holds the crease,
+    // and points crowded against it only make slivers.
+    let knives: HashSet<BallId> = creases
+        .balls(settings)
+        .filter(|&(center, _, _)| is_knife(sampler, settings, center))
+        .map(|(_, _, ball)| ball)
+        .collect();
+    for (a, b) in creases.segments() {
+        for (from, to) in [(a, b), (b, a)] {
+            if knives.contains(&from) {
+                scaffold.crease_neighbors.entry(from).or_default().push(to);
+            }
         }
     }
     for &seed in seeds {
@@ -456,9 +522,19 @@ impl Scaffold<'_> {
             .map(|e| distance(p[e], p[(e + 1) % 3]))
             .fold(f64::INFINITY, f64::min);
         let on_crease = self.on_crease(face);
-        let folded = !on_crease && {
-            let normals = face.map(|v| self.normal(v));
-            (0..3).any(|e| dot(normals[e], normals[(e + 1) % 3]) < settings.normal_limit)
+        // Corners off the creases lie on one piece of the surface, unless the
+        // face folds across to another: their normals disagree.
+        let folded = {
+            let mut normals = [[0.0; 3]; 3];
+            let mut free = 0;
+            for v in face {
+                if self.balls[v.index()].is_none() {
+                    normals[free] = self.normal(v);
+                    free += 1;
+                }
+            }
+            (0..free)
+                .any(|a| (a + 1..free).any(|b| dot(normals[a], normals[b]) < settings.normal_limit))
         };
         // A face on a crease spans a kink, so it is measured by the field at
         // its centroid; elsewhere by how far its surface center strays from
@@ -473,9 +549,20 @@ impl Scaffold<'_> {
         };
         let reason = if face.iter().any(|&v| self.sides[v.index()] != Side::On) {
             Some(Reason::OffSurface)
-        } else if size < settings.min_size {
-            // Below the resolution floor only the disk condition refines,
-            // so degenerate spots such as tangencies cannot run away.
+        } else if size < settings.min_size
+            && !(folded
+                && self
+                    .guard
+                    .smallest_near(c, KNIFE_REACH)
+                    .is_some_and(|radius| size > KNIFE_FLOOR * radius))
+        {
+            // Below the resolution floor only faces off the surface and
+            // repairs of disks and knife edges refine, so degenerate spots
+            // such as tangencies cannot run away. A face folding across
+            // from one side of a sharp crease to the other still refines
+            // near the crease's balls: the sides part in proportion to the
+            // distance from the crease, so refinement stops where they are
+            // as far apart as the faces are large.
             None
         } else if size > settings.max_size {
             Some(Reason::Size)
@@ -575,7 +662,10 @@ impl Scaffold<'_> {
             .fold(0.0, f64::max);
         // Repairing a disk accepts closer points than refining for quality,
         // so it can always make progress.
-        let spacing = if reason == Reason::Disk { 0.2 } else { 0.5 };
+        let spacing = match reason {
+            Reason::Disk | Reason::Crease => 0.2,
+            _ => 0.5,
+        };
         match self
             .tets
             .insert_spaced(center, 0.0, corners[0], spacing * reach)
@@ -694,23 +784,34 @@ impl Scaffold<'_> {
         let mut checked = core::mem::take(&mut work.dirty_list);
         checked.sort_unstable();
         let mut violations = Vec::new();
+        let mut count = 0;
         for v in checked {
             work.dirty[v.index()] = false;
             if self.tets.is_hidden(v) || self.sides[v.index()] != Side::On {
                 continue;
             }
-            if !self.is_disk_at(v) {
+            let disk = self.is_disk_at(v);
+            count += usize::from(!disk);
+            // A crease left out of its samples' faces refines the same way;
+            // where it stays out, the pass counts it as cut.
+            if !disk || self.misses_crease(v) {
                 violations.push(v);
             }
         }
-        let count = violations.len();
         let mut any = false;
         for v in violations {
             // Refining an earlier violation may have changed this one.
             let umbrella = self.umbrella(v);
-            if umbrella.is_empty() || is_disk(v, umbrella.iter().map(|&(face, _)| face)) {
+            if umbrella.is_empty() {
                 continue;
             }
+            let reason = if !is_disk(v, umbrella.iter().map(|&(face, _)| face)) {
+                Reason::Disk
+            } else if self.misses_crease(v) {
+                Reason::Crease
+            } else {
+                continue;
+            };
             // Checked again once its surroundings change.
             work.mark(v);
             // A protected vertex whose faces do not close has a ball
@@ -737,7 +838,7 @@ impl Scaffold<'_> {
                     blocked.get_or_insert(ball);
                     continue;
                 }
-                if self.insert(work, r.inside, r.face, center, Reason::Disk) {
+                if self.insert(work, r.inside, r.face, center, reason) {
                     refined = true;
                     break;
                 }
@@ -786,7 +887,7 @@ impl Scaffold<'_> {
                 }
                 let (failures, refined) = self.close_disks(&mut work);
                 disk_failures = failures;
-                if failures == 0 || !refined || (!self.last && !work.requests.is_empty()) {
+                if !refined || (!self.last && !work.requests.is_empty()) {
                     break;
                 }
             }
@@ -836,6 +937,32 @@ impl Scaffold<'_> {
 
     fn generation(&self, t: TetId) -> u32 {
         self.generations.get(t.index()).copied().unwrap_or(0)
+    }
+
+    /// Whether a crease sample's faces leave out the crease running from it
+    /// to a neighboring sample that is a vertex.
+    fn misses_crease(&mut self, v: VertexId) -> bool {
+        let Some(ball) = self.balls[v.index()] else {
+            return false;
+        };
+        let Some(neighbors) = self.crease_neighbors.get(&ball) else {
+            return false;
+        };
+        let others: Vec<VertexId> = neighbors
+            .iter()
+            .filter_map(|b| self.ball_vertices.get(b).copied())
+            .filter(|&w| !self.tets.is_hidden(w))
+            .collect();
+        if others.is_empty() {
+            return false;
+        }
+        let umbrella = self.umbrella(v);
+        if umbrella.is_empty() {
+            return false;
+        }
+        others
+            .iter()
+            .any(|w| !umbrella.iter().any(|(face, _)| face.contains(w)))
     }
 
     /// Whether `v`'s restricted faces, if any, close into one disk.
@@ -1030,6 +1157,7 @@ impl Refinements {
             Reason::Distance => self.distance += 1,
             Reason::Folded => self.folded += 1,
             Reason::Disk => self.disk += 1,
+            Reason::Crease => self.crease += 1,
         }
     }
 }
@@ -1040,4 +1168,56 @@ impl Refinements {
 )]
 fn narrow(index: usize) -> u32 {
     index as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use exedra_implicit::{Formula, Number};
+
+    use super::super::{DelaunayParams, Settings};
+    use super::{Sampler, is_knife};
+
+    /// Two half spaces meeting along the z axis at `degrees`, the second's
+    /// field scaled by `scale`, joined in the order `swap` gives.
+    struct Crease {
+        degrees: f64,
+        scale: f64,
+        swap: bool,
+    }
+
+    impl Formula for Crease {
+        fn eval<N: Number>(&self, [x, y, _]: [N; 3]) -> N {
+            let (sin, cos) = exedra_math::Real::sin_cos(0.5 * self.degrees.to_radians());
+            let upper = x * -sin + y * cos;
+            let lower = (x * -sin - y * cos) * self.scale;
+            if self.swap {
+                lower.max(upper)
+            } else {
+                upper.max(lower)
+            }
+        }
+    }
+
+    #[test]
+    fn knife_edges_are_judged_by_the_angle_between_the_sides() {
+        let bounds = exedra_implicit::Aabb::new([-1.0; 3], [1.0; 3]).unwrap();
+        let settings = Settings::new(&DelaunayParams::new(bounds, 0.0625)).unwrap();
+        for scale in [1.0, 10.0, 0.01, 100.0] {
+            for swap in [false, true] {
+                for (degrees, knife) in [(90.0, false), (50.0, false), (30.0, true), (10.0, true)] {
+                    let field = Crease {
+                        degrees,
+                        scale,
+                        swap,
+                    };
+                    let sampler = Sampler::new(&field);
+                    assert_eq!(
+                        is_knife(&sampler, &settings, [0.0, 0.0, 0.3]),
+                        knife,
+                        "{degrees} degrees, scale {scale}, swapped {swap}"
+                    );
+                }
+            }
+        }
+    }
 }

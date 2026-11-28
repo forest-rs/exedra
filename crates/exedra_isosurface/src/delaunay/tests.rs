@@ -171,6 +171,74 @@ fn drilled_boxes_mesh_whole_at_every_resolution() {
     }
 }
 
+/// A wedge whose edge at `x = -0.6` is a knife of `degrees`.
+struct Wedge {
+    degrees: f64,
+}
+
+impl exedra_implicit::Formula for Wedge {
+    fn eval<N: exedra_implicit::Number>(&self, [x, y, z]: [N; 3]) -> N {
+        let (sin, cos) = exedra_math::Real::sin_cos(0.5 * self.degrees.to_radians());
+        let x = x + 0.6;
+        let upper = x * -sin + y * cos;
+        let lower = x * -sin - y * cos;
+        upper.max(lower).max(x - 1.2).max(z.abs() - 0.5)
+    }
+
+    fn claims(&self) -> exedra_implicit::Claims {
+        exedra_implicit::Claims {
+            metric: exedra_implicit::Metric::Lipschitz(1.0),
+            support: exedra_implicit::Support::Unknown,
+        }
+    }
+}
+
+/// The number of pieces `result`'s triangles fall into.
+fn components(result: &DelaunayResult) -> usize {
+    let mut parent: Vec<u32> = (0..u32::try_from(result.positions.len()).unwrap()).collect();
+    fn root(parent: &mut [u32], mut v: u32) -> u32 {
+        while parent[v as usize] != v {
+            v = parent[v as usize];
+        }
+        v
+    }
+    for t in &result.triangles {
+        let a = root(&mut parent, t[0]);
+        for &other in &t[1..] {
+            let b = root(&mut parent, other);
+            parent[b as usize] = a;
+        }
+    }
+    let mut roots: Vec<u32> = result
+        .triangles
+        .iter()
+        .map(|t| root(&mut parent, t[0]))
+        .collect();
+    roots.sort_unstable();
+    roots.dedup();
+    roots.len()
+}
+
+#[test]
+fn knife_edges_stay_sharp_and_whole() {
+    // Where the sides meet at twenty degrees, the samples beside the edge
+    // must be close enough that the mesh follows it rather than cutting
+    // across.
+    let result = mesh(&Wedge { degrees: 20.0 }, 32.0);
+    assert!(result.report.is_complete(), "{:?}", result.report);
+    assert_eq!(result.report.unresolved_creases, 0, "{:?}", result.report);
+    assert_closed(&result);
+    assert_eq!(components(&result), 1);
+    // At ten degrees this resolution does not follow the edge everywhere,
+    // and the report says so; the mesh is still one piece, with no bubbles
+    // pinched off along the edge.
+    let result = mesh(&Wedge { degrees: 10.0 }, 32.0);
+    assert!(!result.report.is_complete());
+    assert!(result.report.unresolved_creases > 0);
+    assert_eq!(result.mesh().is_ok(), result.report.disk_failures == 0);
+    assert_eq!(components(&result), 1);
+}
+
 #[test]
 fn faces_take_the_region_of_their_part() {
     // A post with its ends cut flat: circular rims, each traced as a loop.

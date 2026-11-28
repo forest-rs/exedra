@@ -1483,6 +1483,16 @@ impl Protection {
             .min()
     }
 
+    /// The radius of the smallest ball whose center lies within `scale` of
+    /// its radii from `p`, for a scale of at most four: radii are at most
+    /// the cube side.
+    pub(super) fn smallest_near(&self, p: [f64; 3], scale: f64) -> Option<f64> {
+        self.around(p, 4)
+            .filter(|&&(q, r, _)| distance(p, q) < scale * r)
+            .map(|&(_, r, _)| r)
+            .min_by(f64::total_cmp)
+    }
+
     /// The distance from `p` to the nearest center that `keep` accepts,
     /// if one lies within `reach`, which should be at most twice the cube
     /// side.
