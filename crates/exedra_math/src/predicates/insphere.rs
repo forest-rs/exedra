@@ -7,6 +7,7 @@ use core::cell::Cell;
 use core::cmp::Ordering;
 
 use super::dyadic::Accumulator;
+use super::two_sum;
 
 /// Position of a point relative to an oriented circumsphere.
 ///
@@ -116,7 +117,8 @@ pub fn insphere_evaluated(
         };
     }
     InsphereEvaluation {
-        position: sign_of_dyadic_lifted(points, [0.0; 5]),
+        position: sign_of_exact_differences(points, [0.0; 5])
+            .unwrap_or_else(|| sign_of_dyadic_lifted(points, [0.0; 5])),
         path: InspherePath::Dyadic,
     }
 }
@@ -172,7 +174,8 @@ pub fn insphere_weighted_evaluated(
         };
     }
     InsphereEvaluation {
-        position: sign_of_dyadic_lifted(points, weights),
+        position: sign_of_exact_differences(points, weights)
+            .unwrap_or_else(|| sign_of_dyadic_lifted(points, weights)),
         path: InspherePath::Dyadic,
     }
 }
@@ -285,6 +288,65 @@ const PERMUTATIONS: [([usize; 3], bool); 6] = [
     ([2, 1, 0], false),
 ];
 
+/// The exact sign from the differences to `e`, when every coordinate and
+/// weight difference is exact.
+///
+/// Shewchuk's adaptive middle stage, as for orient3d: grid-aligned and
+/// cospherical input, which the filter cannot decide, usually subtracts
+/// without loss, and the determinant of the differences then equals the
+/// lifted one. Each lift, three squares less a weight difference, times its
+/// row's 3×3 minor makes 72 exact five-factor monomials, 96 with weights,
+/// against the full expansion's 480.
+fn sign_of_exact_differences(points: [[f64; 3]; 5], weights: [f64; 5]) -> Option<InSphere> {
+    let e = points[4];
+    let mut rows = [[0.0; 3]; 4];
+    let mut shifts = [0.0; 4];
+    for i in 0..4 {
+        for k in 0..3 {
+            let (difference, tail) = two_sum(points[i][k], -e[k]);
+            if tail != 0.0 {
+                return None;
+            }
+            rows[i][k] = difference;
+        }
+        let (shift, tail) = two_sum(weights[i], -weights[4]);
+        if tail != 0.0 {
+            return None;
+        }
+        shifts[i] = shift;
+    }
+    let [a, b, c, d] = rows;
+    let mut sum = Accumulator::<5, DYADIC_LIMBS>::new();
+    let mut accumulated = true;
+    // det = lift(d) M(a, b, c) - lift(c) M(d, a, b) + lift(b) M(c, d, a)
+    //     - lift(a) M(b, c, d), the filter's expansion.
+    for (lifted, shift, [p, q, r], positive) in [
+        (d, shifts[3], [a, b, c], true),
+        (c, shifts[2], [d, a, b], false),
+        (b, shifts[1], [c, d, a], true),
+        (a, shifts[0], [b, c, d], false),
+    ] {
+        for (columns, even) in PERMUTATIONS {
+            let term = [p[columns[0]], q[columns[1]], r[columns[2]]];
+            let sign = positive == even;
+            for coordinate in lifted {
+                accumulated &= sum.add([coordinate, coordinate, term[0], term[1], term[2]], sign);
+            }
+            if shift != 0.0 {
+                accumulated &= sum.add([shift, 1.0, term[0], term[1], term[2]], !sign);
+            }
+        }
+    }
+    if !accumulated {
+        return None;
+    }
+    Some(match sum.sign() {
+        Ordering::Greater => InSphere::Inside,
+        Ordering::Less => InSphere::Outside,
+        Ordering::Equal => InSphere::Cospherical,
+    })
+}
+
 fn sign_of_dyadic_lifted(points: [[f64; 3]; 5], weights: [f64; 5]) -> InSphere {
     let mut sum = Accumulator::<5, DYADIC_LIMBS>::new();
 
@@ -386,6 +448,48 @@ mod tests {
             Orientation3d::Below
         );
         tetrahedron
+    }
+
+    #[test]
+    fn exact_differences_agree_with_the_full_expansion() {
+        // Lattice points, many of them cospherical, with and without
+        // weights, and offsets that keep every difference exact.
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |range: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            f64::from(u32::try_from(state % range).unwrap())
+        };
+        let mut decided = [0; 3];
+        for round in 0..4000 {
+            let points: [[f64; 3]; 5] =
+                core::array::from_fn(|_| core::array::from_fn(|_| 0.125 * next(9) - 0.5));
+            let weights: [f64; 5] = core::array::from_fn(|_| {
+                if round % 2 == 0 {
+                    0.0
+                } else {
+                    0.0625 * next(4)
+                }
+            });
+            let exact =
+                sign_of_exact_differences(points, weights).expect("lattice differences are exact");
+            assert_eq!(
+                exact,
+                sign_of_dyadic_lifted(points, weights),
+                "{points:?} {weights:?}"
+            );
+            decided[match exact {
+                InSphere::Inside => 0,
+                InSphere::Outside => 1,
+                InSphere::Cospherical => 2,
+            }] += 1;
+        }
+        assert!(decided.iter().all(|&count| count > 10), "{decided:?}");
+        // A difference that rounds defers to the full expansion.
+        let [a, b, c, d] = corner(1.0);
+        let e = [1.0e-30, 0.5, 0.5];
+        assert_eq!(sign_of_exact_differences([a, b, c, d, e], [0.0; 5]), None);
     }
 
     #[test]
