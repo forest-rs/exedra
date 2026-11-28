@@ -1,5 +1,11 @@
 # Handoff: `exedra_primitives` crate
 
+> Historical design brief. The crate now exists in
+> [`crates/exedra_primitives`](../crates/exedra_primitives/) and goes beyond
+> this list (cone, torus, icosphere and grid generators included); its README
+> and rustdoc are the current reference. Sketched signatures below, such as
+> the public `FaceSet` field, differ from the implemented API.
+
 This document is a handoff spec for implementing a new crate **`exedra_primitives`**: a small library of deterministic mesh primitive generators that produce **Exedra modeling meshes** plus **semantic selections** and **region tags**. The goal is to provide “hello world” content that immediately exercises Exedra’s invariants, validation, extraction, and (later) booleans — and that plugs naturally into Exedra Edit mesh workflows (like the Byzantine basilica ruin demo).
 
 This is **not** Exedra core. `exedra_primitives` is tooling/support code designed to accelerate development, testing, demos, and wind tunnels.
@@ -51,7 +57,7 @@ Create a new crate:
 Recommended companion crates already exist:
 
 - `crates/exedra_testkit/` — fixtures, golden dumps (may depend on `std`)
-- `crates/exedra_wind_tunnel/` — perf scenarios (may depend on `std`)
+- `benchmarks/exedra_wind_tunnel/` — perf scenarios (may depend on `std`)
 
 `exedra_primitives` should be usable from `exedra_testkit` later.
 

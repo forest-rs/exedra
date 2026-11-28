@@ -15,7 +15,13 @@
 //! tracked composed parameters and publishes through a caller-selected edit
 //! target, preserving partner opinions. Transforms and material bindings remain
 //! native stage data; changing them reuses local geometry. Returned snapshots
-//! retain recipes, topology, source maps, extraction buffers and reports.
+//! retain topology, source maps, extraction buffers and reports, plus the
+//! recipe for recipe-backed sources.
+//!
+//! Hosts add their own procedural schemas with
+//! [`SceneEvaluator::register_generator`], which may return recipe, native
+//! analytic or baked sources. [`native`] stores exact native boundary bodies as
+//! a versioned archive on ordinary prims and restores them.
 //!
 //! This is an initial scene-authoring surface, not a complete recipe schema or
 //! asset importer. Direct callers continue using `Recipe`, `evaluate`, part

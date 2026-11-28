@@ -47,12 +47,15 @@
 //! Zero-area operand contacts are regularized only when the half-edge model
 //! can still represent the result. An isolated shared point retains one
 //! shell-local vertex per operand, yielding two valid closed shells. A shared
-//! edge would put four boundary faces on one edge, so it is refused as
+//! edge would put four boundary faces on one edge; the faces are paired by
+//! solid wedge and each wedge gets its own copies of the edge's vertices, so
+//! the result is closed shells that touch geometrically but not topologically.
+//! That holds for every operation and whether the contact is an edge of both
+//! operands or an edge of one lying in the other's face (for example a
+//! difference that cuts one region into two pieces touching along a line).
+//! A contact whose wedges cannot be paired unambiguously is refused as
 //! [`BooleanError::NonManifoldContact`] instead of leaking a mesh-builder
-//! invariant error. That holds for every operation and whether the contact
-//! is an edge of both operands or an edge of one lying in the other's face
-//! (for example a difference that cuts one region into two pieces touching
-//! along a line).
+//! invariant error.
 //!
 //! Suspect patches are typed poison: the operation fails with
 //! [`BooleanError::SuspectPatches`] rather than emitting geometry that
@@ -230,9 +233,10 @@ pub enum BooleanError {
     /// solid. The witness identifies the output face and its stored geometry.
     OutputSurface(BooleanOutputFaceWitness),
     /// The operands meet along a zero-area edge whose selected volumetric
-    /// boundary would be non-manifold. Both inputs may be valid manifold
-    /// meshes; it is their contact that cannot be represented by this
-    /// half-edge result.
+    /// boundary would be non-manifold, and whose incident faces cannot be
+    /// paired unambiguously into touching shells. Both inputs may be valid
+    /// manifold meshes; it is their contact that cannot be represented by
+    /// this half-edge result.
     NonManifoldContact,
     /// The operands register a caller-defined layer under one name with
     /// different storage, value type, default or propagation rule, so the
@@ -343,10 +347,9 @@ impl core::error::Error for BooleanError {}
 /// [`BooleanError::SuspectPatches`] when the pipeline could not soundly
 /// represent or decide every region (deferred splits, exhausted rays,
 /// coplanar overlap, stored-position seam collapse, invalid output surface);
-/// [`BooleanError::NonManifoldContact`] when the result would touch itself
-/// only along an edge, with four incident result faces there (the operands
-/// may overlap in volume; it is the result's contact that cannot be
-/// represented);
+/// [`BooleanError::NonManifoldContact`] when the result touches itself along
+/// an edge whose incident faces cannot be paired unambiguously into separate
+/// shells (an ordinary edge contact is returned as touching shells);
 /// [`BooleanError::InvariantViolation`] when any stage diagnosed an
 /// internal invariant violation (always a pipeline bug, never an input
 /// problem — the result is withheld rather than returned wrong);

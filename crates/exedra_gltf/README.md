@@ -163,10 +163,6 @@ values the chosen `IntegerEncoding` cannot hold exactly are typed errors.
 `GltfStats` counts unmapped and missing streams. See
 [ADR-0002](docs/adr-0002-vertex-attribute-export.md).
 
-## License
-
-Apache-2.0 OR MIT
-
 ## Texture resources
 
 `MaterialResolver::resolve_texture` supplies encoded PNG/JPEG bytes and an
@@ -301,3 +297,7 @@ impl MaterialResolver for Finish<'_> {
 
 `GltfStats` now includes `images`, `textures`, and `image_bytes`. For hand-built
 stats values, initialize those counters or use `..GltfStats::default()`.
+
+## License
+
+Apache-2.0 OR MIT

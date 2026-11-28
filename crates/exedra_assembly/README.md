@@ -142,7 +142,7 @@ level 0 by default; `FlattenOptions::default().with_lods(LodEmission::AllLevels)
 emits every level, each tagged with a `LodTag`. See
 [ADR-0004](docs/adr-0004-level-of-detail.md).
 
-The crate accepts both recipe-backed and baked-mesh parts. It owns their
+The crate accepts recipe-backed, native analytic and baked-mesh parts. It owns their
 placement and identity, not their geometry algorithms or rendering.
 
 The optional `serde` feature exposes host-side interchange. Core assembly and
@@ -257,12 +257,11 @@ queries and snapshot cache hits do not repeat recipe evaluation. See the
 [attachment and clearance contract](../exedra_constructive/docs/adr-0014-semantic-attachments.md)
 and the `material_gallery` `semantic_attachments` example for the complete flow.
 
-## Compile policy migration
+## Compile policy
 
-`PartCompiler::compile_parts` and `compile::policy_fingerprint` now accept
-`CompilePolicy` in place of `EvalPolicy`. Use `CompilePolicy::default()` for
-the existing generated-normal behavior, or wrap an evaluation policy with
-`CompilePolicy::from(evaluation)`.
+`PartCompiler::compile_parts` and `compile::policy_fingerprint` accept a
+`CompilePolicy`. Use `CompilePolicy::default()` for generated normals, or wrap
+an evaluation policy with `CompilePolicy::from(evaluation)`.
 
 To preserve imported corner normals alongside generated geometry, set
 `CompilePolicy::normals` to `NormalsSource::CustomOrDerived`. Missing overrides
@@ -278,17 +277,14 @@ ranges without coverage. `UvSource::CustomOrBoxProjected { scale }` box-projects
 every unauthored corner on its face's dominant-axis plane, multiplied by
 `scale`, using the same math as the `uv.box` operator; authored UVs are never
 overwritten. Meshes authored in meters get one UV unit per meter with
-`scale: 1.0`. Adding the UV source to the policy advanced `policy_fingerprint`
-to the `assembly-compile-v2` prefix, so persisted policy fingerprints must be
-recomputed; defaults still produce the same render bytes as before.
+`scale: 1.0`. The UV source participates in `policy_fingerprint`.
 
-Compiled baked-part fingerprints now include built-in render attributes.
-Persisted compilation content and policy fingerprints must be recomputed.
-The v1 JSON interchange still represents baked positions and faces only;
-its structural `assembly_fingerprint` is not a rendering cache key.
+Compiled baked-part fingerprints include built-in render attributes. The v1
+JSON interchange represents baked positions and faces only; its structural
+`assembly_fingerprint` is not a rendering cache key.
 
-For mixed-material CSG, `CompiledBody::material_slot` moves to
-`RegionRange::material_slot`. A geometric region may now have several ranges,
+For mixed-material CSG, material slots live on `RegionRange::material_slot`.
+A geometric region may have several ranges,
 one for each effective slot. Ranges sort by `(region, slot)`, unassigned first,
 and preserve triangle order within each pair. `flatten` resolves each range's
 authored slot before considering the part's region/default mappings. Consumers
@@ -304,10 +300,6 @@ The returned settings also expose normal selection, UV fallback, carried
 attributes and tangents. Stored-UV quality surveys do not synthesize
 missing-coordinate fallbacks. Migration: this method is additive and leaves
 compilation and policy fingerprints unchanged.
-
-## License
-
-Apache-2.0 OR MIT
 
 ### UV coverage
 
@@ -353,3 +345,7 @@ The public consumer regression exercises an ambiguous cap, inspection of named
 alternatives, explicit resolution, and clearance verification without private mesh
 access. [Constructive ADR 0016](../exedra_constructive/docs/adr-0016-surface-inspection.md)
 owns the query and diagnostic contract.
+
+## License
+
+Apache-2.0 OR MIT

@@ -65,8 +65,10 @@ of display tolerance. Cloning the source shares that installation.
 budgets. Compile the same prepared input at coarse and fine tolerances; each
 snapshot retains its mesh and `native_realization()` report/correspondence while
 `SnapshotBody::native()` exposes the original immutable constructor. Native area
-and volume queries avoid meshing; unsupported measures, currently ruled-loft
-area/volume, return a typed availability error. Use the original typed extrusion for tagged floor queries and generic-body CAD export.
+and volume queries avoid meshing. Unsupported measures return a typed
+availability error: area and volume of ruled lofts and of bodies installed
+without exact integrals (such as through `from_body`), and any
+extrusion measure that a Bezier segment would make an estimate. Use the original typed extrusion for tagged floor queries and generic-body CAD export.
 `NativeSource::face_tags(face)` yields distinct authored tags without allocation,
 including both source-section labels on loft walls.
 `NativeSource::planar_frame(face)` queries the oriented supporting plane across
@@ -127,10 +129,6 @@ validation do not scan baked attributes again. To edit, consume with
 `into_source`, then install a new prepared source. Assembly uses this same
 installation boundary for part registration and replacement.
 
-## License
-
-Apache-2.0 OR MIT
-
 Native measure results are positive and finite when available. Unsupported family queries
 return `NativeMeasureError::Unavailable`; a supported calculation failing to produce a positive finite result returns `NumericLimit`, naming the family and measure.
 Other queries on that immutable source remain available.
@@ -179,11 +177,16 @@ intact. Installation checks the rigid occurrence frame and captures content
 identity independently of installation/selection scope. `NativeGeometryRef::Body`
 provides the retained boundary directly. Face selections, conservative support
 bounds, display realization and native STEP export use the same paths as retained
-constructors. Generic bodies have no constructor caps or construction chart;
-exact volume and area explicitly report `NativeMeasureError::Unavailable`.
+constructors. Generic bodies have no constructor caps or construction chart. Their exact
+volume and area are available only when installation carried the integrals,
+as recipe lowering does; otherwise they report `NativeMeasureError::Unavailable`.
 
 `NativeSource::to_body()` and the borrowed `NativeGeometryRef::to_body()` copy
 boundary tables into the tagged generic representation. They retain all local
 IDs and sparse face-local trims; constructor roles become feature tags and edge
 metadata becomes unit metadata. Content identity includes the full ordered trim
 correspondence, including periodic chart copies, coefficients and ranges.
+
+## License
+
+Apache-2.0 OR MIT

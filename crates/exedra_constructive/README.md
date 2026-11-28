@@ -655,11 +655,7 @@ work policy. Results distinguish containment from nearest boundary distance and
 carry source witnesses for crossings, exterior intervals and covered holes.
 The `footprint_clearance` example queries retained snapshots and exports a GLB.
 
-## License
-
-Apache-2.0 OR MIT
-
-### Planar measurements
+## Planar measurements
 
 `PlanarPatch::measure()` and `PlaneSection::measure()` report material area,
 total perimeter (including holes), area centroid, local XY bounds, and edges
@@ -692,3 +688,7 @@ carried by the cursor. It shares analytic arc evaluation with sampling,
 including exact full-turn closure. Smooth joins remain the default; sharp
 corners require an explicit miter policy. This improves authoring without
 changing the sweep's geometric capabilities or hiding its foldover refusals.
+
+## License
+
+Apache-2.0 OR MIT
