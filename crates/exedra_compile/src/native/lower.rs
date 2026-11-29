@@ -15,7 +15,9 @@ use exedra_analytic::{
     },
     loft::{Loft, LoftError, LoftPolicy},
     machining::{
-        CylinderTool, MachiningError, MachiningPolicy, MachiningReport,
+        BoreDepth, BoreError, BoreReport, BoreStep, BoreTool, CylinderTool, FaceChange,
+        MachiningError, MachiningPolicy, MachiningReport, PassageError, PassageReport,
+        subtract_bore_with_roles, subtract_parallel_passages_with_roles,
         subtract_through_cylinder_with_roles,
     },
     rectilinear::{
@@ -27,8 +29,8 @@ use exedra_analytic::{
 };
 use exedra_constructive::{
     ir::{
-        CapMode, CsgOp, ExtrusionEnd, LoftPolicy as Interpolation, NodeId, NodeKind, Placement3,
-        Plane3, PlaneSide, ProfileId, Recipe,
+        BoreEnd, CapMode, CsgOp, ExtrusionEnd, LoftPolicy as Interpolation, NodeId, NodeKind,
+        Placement3, Plane3, PlaneSide, ProfileId, Recipe,
     },
     profile::ToProfileError,
     section_law::SectionLaw,
@@ -49,7 +51,7 @@ pub struct NativeLoweringPolicy {
     pub workplane: WorkplanePolicy,
     /// Limits of exact Booleans of axis-aligned bodies.
     pub boolean: RectilinearPolicy,
-    /// Clearances of exact through cuts.
+    /// Clearances of exact through cuts, bores and passages.
     pub machining: MachiningPolicy,
     /// Gap and vertex clearance of exact plane cuts.
     pub clip: ClipPolicy,
@@ -137,6 +139,20 @@ pub enum NativeLoweringError {
         node: NodeId,
         /// Why.
         error: ClipError,
+    },
+    /// The bore could not be cut.
+    Bore {
+        /// The node.
+        node: NodeId,
+        /// Why.
+        error: BoreError,
+    },
+    /// The passages could not be cut.
+    Passages {
+        /// The node.
+        node: NodeId,
+        /// Why.
+        error: PassageError,
     },
     /// The node's exact result has no material. Mesh evaluation emits no
     /// body for it, and a native source is one solid.
@@ -245,6 +261,8 @@ impl core::fmt::Display for NativeLoweringError {
                 write!(f, "node {}: the transform is not rigid: {error}", node.0)
             }
             Self::PlaneCut { node, error } => write!(f, "node {}: {error}", node.0),
+            Self::Bore { node, error } => write!(f, "node {}: {error}", node.0),
+            Self::Passages { node, error } => write!(f, "node {}: {error}", node.0),
             Self::Empty { node } => write!(f, "node {}: the exact result is empty", node.0),
             Self::Depth { node, maximum } => {
                 write!(f, "node {}: nested more than {maximum} deep", node.0)
@@ -273,6 +291,8 @@ impl core::error::Error for NativeLoweringError {
             Self::Attachment { error, .. } => Some(error),
             Self::Transform { error, .. } => Some(error),
             Self::PlaneCut { error, .. } => Some(error),
+            Self::Bore { error, .. } => Some(error),
+            Self::Passages { error, .. } => Some(error),
             Self::Boolean { error, .. } => Some(error),
         }
     }
@@ -324,7 +344,8 @@ pub struct LoweredRecipe {
     /// The built solid.
     pub source: NativeSource,
     /// The origin of each face a surface selector can name, ordered by
-    /// face: caps, pocket floors and plane cut caps, followed through every later
+    /// face: caps, pocket floors, bore shoulders and floors and plane cut
+    /// caps, followed through every later
     /// operation, under the labels of the nodes that generated them, as
     /// mesh evaluation records them. A face that merges surfaces of
     /// several operands appears once for each.
@@ -369,6 +390,34 @@ pub enum NativeOperation {
         /// What the cut did.
         report: MachiningReport,
     },
+    /// A lone passage cut through a body, as a through cut, which also
+    /// leaves the faces it crosses obliquely.
+    Passage {
+        /// The passages node.
+        node: NodeId,
+        /// The passage's cylinder, in the cut body's frame.
+        tool: CylinderTool,
+        /// What the cut did.
+        report: MachiningReport,
+    },
+    /// A bore drilled into a body.
+    Bore {
+        /// The bore node.
+        node: NodeId,
+        /// The bore, in the drilled body's frame.
+        tool: BoreTool,
+        /// What the bore did.
+        report: BoreReport,
+    },
+    /// Parallel passages cut through a body together.
+    Passages {
+        /// The passages node.
+        node: NodeId,
+        /// The passages' cylinders, in the cut body's frame.
+        tools: Vec<CylinderTool>,
+        /// What the cut did.
+        report: PassageReport,
+    },
     /// A body cut by a plane, keeping the half the recipe asks for.
     PlaneCut {
         /// The plane cut node.
@@ -387,8 +436,8 @@ impl NativeSource {
     /// under any rigid transforms, placed on a workplane attached to another
     /// such solid's cap or pocket floor, which is not emitted, combined by
     /// Booleans that are exact on axis-aligned bodies or cut circular
-    /// extrusions through them, and cut by planes where they are convex
-    /// polyhedra. Profiles are validated under `policy`;
+    /// extrusions through them, drilled by bores and passages, and cut by
+    /// planes where they are convex polyhedra. Profiles are validated under `policy`;
     /// segment tags become the solid's face tags.
     ///
     /// Lowering is the caller's explicit choice. A caller that requires
@@ -497,6 +546,8 @@ fn lower(
             maximum: policy.max_depth,
         });
     }
+    // Recursion passes through here, so each node's construction is built
+    // in a function of its own, off the recursive path's stack.
     let mut outer = Placement3::IDENTITY;
     // Where the node lies on the support it was last attached to, exactly.
     let mut placed: Option<Placed> = None;
@@ -514,38 +565,14 @@ fn lower(
         if node.issue.is_some() {
             return unkept(UnkeptRequest::Issue);
         }
-        let profile = |profile: ProfileId| -> Result<Profile, NativeLoweringError> {
-            recipe
-                .profile(profile)
-                .expect("a recipe's profiles resolve")
-                .to_profile(&policy.profile)
-                .map_err(|error| NativeLoweringError::Profile { node: id, error })
+        let lowered = |child, operations: &mut Vec<NativeOperation>| {
+            lower(recipe, child, policy, depth + 1, operations)
         };
-        // A leaf's caps, under its label, and, for an extrusion or
-        // revolution, which `own` places, where it lies on its support,
-        // `placed` there.
-        let leaf = |source: NativeSource, own: Option<Placement3>, placed: Option<Placed>| {
-            let label: Option<Arc<str>> = recipe.source_of(id).map(Arc::from);
-            let surfaces = [(End::Start, Feature::CapStart), (End::End, Feature::CapEnd)]
-                .into_iter()
-                .filter_map(|(end, feature)| {
-                    let face = source.cap(end)?;
-                    let source = label.clone();
-                    Some((face, SurfaceOrigin { feature, source }))
-                })
-                .collect();
-            Lowered {
-                source,
-                producer: id,
-                surfaces,
-                merged: Vec::new(),
-                placed: placed.zip(own).map(|(placed, own)| {
-                    Box::new(Placed {
-                        local: placed.local * own,
-                        ..placed
-                    })
-                }),
-            }
+        let here = Located {
+            recipe,
+            id,
+            outer,
+            placed,
         };
         match &node.kind {
             NodeKind::Transform { child, xf } => {
@@ -581,7 +608,7 @@ fn lower(
                 }
                 // The support stands in this node's coordinates, unemitted,
                 // so what built it did not build this node's solid.
-                let support = lower(recipe, *support, policy, depth + 1, &mut Vec::new())?;
+                let support = lowered(*support, &mut Vec::new())?;
                 let (frame, local) = attach(recipe, id, &support, attachment, &policy.workplane)?;
                 placed = Some(Placed {
                     support: outer * support.source.frame(),
@@ -592,7 +619,7 @@ fn lower(
             }
             NodeKind::Pocket {
                 base,
-                profile: p,
+                profile,
                 end,
                 depth,
                 tag,
@@ -601,24 +628,157 @@ fn lower(
                     ExtrusionEnd::Start => End::Start,
                     ExtrusionEnd::End => End::End,
                 };
-                pockets.push((id, profile(*p)?, end, *depth, *tag));
+                pockets.push((id, here.profile(*profile, policy)?, end, *depth, *tag));
                 id = *base;
             }
+            NodeKind::PlaneCut {
+                child,
+                plane,
+                side,
+                cap,
+            } => {
+                // The cap's region is a mesh attribute, as every native
+                // face's is; its material would be lost.
+                if cap.material.is_some() {
+                    return unkept(UnkeptRequest::Material);
+                }
+                let child = lowered(*child, operations)?;
+                return here.cut(child, *plane, *side, cap.tag, policy, operations);
+            }
+            NodeKind::Bore {
+                base,
+                entry,
+                direction,
+                steps,
+                tag,
+            } => {
+                let base = lowered(*base, operations)?;
+                return here.bored(base, [*entry, *direction], steps, *tag, policy, operations);
+            }
+            NodeKind::Passages {
+                base,
+                passages,
+                tag,
+            } => {
+                let base = lowered(*base, operations)?;
+                return here.passed(base, passages, *tag, policy, operations);
+            }
+            NodeKind::Csg { op, operands } => {
+                return here.combined(*op, operands, policy, depth, operations);
+            }
+            NodeKind::Extrude { .. }
+            | NodeKind::Revolve { .. }
+            | NodeKind::Sweep { .. }
+            | NodeKind::Loft { .. } => return here.leaf(pockets, policy),
+            _ => return Err(NativeLoweringError::Unsupported { node: id }),
+        }
+    }
+}
+
+/// A pocket met on the way down to its extrusion: its node, region, end,
+/// depth and tag.
+type PocketNode = (NodeId, Profile, End, f64, Option<SegTag>);
+
+/// A node being lowered, under the transforms above it.
+#[derive(Clone, Copy)]
+struct Located<'r> {
+    recipe: &'r Recipe,
+    id: NodeId,
+    outer: Placement3,
+    /// Where the node lies on its support, where it is attached to one.
+    placed: Option<Placed>,
+}
+
+impl Located<'_> {
+    fn unkept(self, request: UnkeptRequest) -> NativeLoweringError {
+        NativeLoweringError::Unkept {
+            node: self.id,
+            request,
+        }
+    }
+
+    /// Where a body this node made, standing in its operands' coordinates
+    /// on `frame`, lies on a support. Attached, it lies on the support it
+    /// was attached to, as a leaf does, by the attachment's own placement
+    /// composed with `frame`; otherwise, where its operand `below` lay on
+    /// its own support, moved with it by the transforms above the node.
+    fn placed_on(self, frame: Placement3, below: Option<Box<Placed>>) -> Option<Box<Placed>> {
+        match self.placed {
+            Some(placed) => Some(Box::new(Placed {
+                local: placed.local * frame,
+                ..placed
+            })),
+            None if self.outer == Placement3::IDENTITY => below,
+            None => below.map(|placed| {
+                Box::new(Placed {
+                    support: self.outer * placed.support,
+                    ..*placed
+                })
+            }),
+        }
+    }
+
+    fn label(self) -> Option<Arc<str>> {
+        self.recipe.source_of(self.id).map(Arc::from)
+    }
+
+    /// The shared form of one of the recipe's profiles.
+    fn profile(
+        self,
+        profile: ProfileId,
+        policy: &NativeLoweringPolicy,
+    ) -> Result<Profile, NativeLoweringError> {
+        self.recipe
+            .profile(profile)
+            .expect("a recipe's profiles resolve")
+            .to_profile(&policy.profile)
+            .map_err(|error| NativeLoweringError::Profile {
+                node: self.id,
+                error,
+            })
+    }
+
+    /// A leaf built natively, with any pockets met above it cut into it,
+    /// and its caps and floors under their nodes' labels.
+    #[inline(never)]
+    fn leaf(
+        self,
+        pockets: Vec<PocketNode>,
+        policy: &NativeLoweringPolicy,
+    ) -> Result<Lowered, NativeLoweringError> {
+        let Self {
+            recipe, id, outer, ..
+        } = self;
+        let mut floors = Vec::new();
+        let kind = &recipe.node(id).expect("a recipe's nodes resolve").kind;
+        // An extrusion or revolution is placed by its own placement under
+        // the transforms above it; sweeps and lofts frame themselves.
+        let placed = match kind {
+            NodeKind::Extrude { placement, .. } | NodeKind::Revolve { placement, .. } => {
+                self.placed.map(|placed| {
+                    Box::new(Placed {
+                        local: placed.local * *placement,
+                        ..placed
+                    })
+                })
+            }
+            _ => None,
+        };
+        let source = match kind {
             NodeKind::Extrude {
-                profile: p,
+                profile,
                 placement,
                 height,
                 caps,
             } => {
                 if *caps != CapMode::Both {
-                    return unkept(UnkeptRequest::OpenCaps);
+                    return Err(self.unkept(UnkeptRequest::OpenCaps));
                 }
-                let mut solid = Extrusion::new(profile(*p)?, outer * *placement, *height)
-                    .map_err(|error| NativeLoweringError::Extrusion { node: id, error })?;
-                let mut floors = Vec::new();
-                let outermost = pockets.first().map(|pocket| pocket.0);
+                let mut solid =
+                    Extrusion::new(self.profile(*profile, policy)?, outer * *placement, *height)
+                        .map_err(|error| NativeLoweringError::Extrusion { node: id, error })?;
                 for (index, (node, region, end, depth, tag)) in
-                    pockets.into_iter().rev().enumerate()
+                    pockets.iter().rev().cloned().enumerate()
                 {
                     let refused = |error| NativeLoweringError::Extrusion { node, error };
                     let mut pocket =
@@ -632,58 +792,51 @@ fn lower(
                     solid = solid
                         .with_pocket(pocket, &policy.profile)
                         .map_err(refused)?;
-                    floors.push((recipe.source_of(node).map(Arc::from), index));
                 }
-                let floor = |pocket| {
+                // Each pocket renumbers the faces, so floors are found once
+                // all are cut.
+                for (index, (node, ..)) in pockets.iter().rev().enumerate() {
                     let at = solid
                         .body()
                         .faces()
                         .iter()
-                        .position(|face| face.role == FaceRole::Floor { pocket })
+                        .position(|face| face.role == FaceRole::Floor { pocket: index })
                         .expect("every pocket has a floor");
-                    FaceId(u32::try_from(at).expect("native face ids fit u32"))
-                };
-                let floors: Vec<_> = floors
-                    .into_iter()
-                    .map(|(source, pocket)| {
-                        let feature = Feature::PocketFloor;
-                        (floor(pocket), SurfaceOrigin { feature, source })
-                    })
-                    .collect();
-                let mut lowered = leaf(NativeSource::from(solid), Some(*placement), placed);
-                lowered.surfaces.extend(floors);
-                // The outermost pocket produced the body.
-                lowered.producer = outermost.unwrap_or(id);
-                return Ok(lowered);
+                    let face = FaceId(u32::try_from(at).expect("native face ids fit u32"));
+                    let source = recipe.source_of(*node).map(Arc::from);
+                    let feature = Feature::PocketFloor;
+                    floors.push((face, SurfaceOrigin { feature, source }));
+                }
+                NativeSource::from(solid)
             }
             NodeKind::Revolve {
-                profile: p,
+                profile,
                 placement,
                 sweep,
                 caps,
             } => {
                 if *caps != CapMode::Both {
-                    return unkept(UnkeptRequest::OpenCaps);
+                    return Err(self.unkept(UnkeptRequest::OpenCaps));
                 }
-                return Revolution::new(profile(*p)?, outer * *placement, *sweep)
-                    .map(|solid| leaf(NativeSource::from(solid), Some(*placement), placed))
-                    .map_err(|error| NativeLoweringError::Revolution { node: id, error });
+                Revolution::new(self.profile(*profile, policy)?, outer * *placement, *sweep)
+                    .map(NativeSource::from)
+                    .map_err(|error| NativeLoweringError::Revolution { node: id, error })?
             }
             NodeKind::Sweep {
-                profile: p,
+                profile,
                 path,
                 section,
                 caps,
             } => {
                 if *caps != CapMode::Both {
-                    return unkept(UnkeptRequest::OpenCaps);
+                    return Err(self.unkept(UnkeptRequest::OpenCaps));
                 }
                 if *section != SectionLaw::IDENTITY {
-                    return unkept(UnkeptRequest::SectionLaw);
+                    return Err(self.unkept(UnkeptRequest::SectionLaw));
                 }
-                return Sweep::new(profile(*p)?, path, outer)
-                    .map(|solid| leaf(NativeSource::from(solid), None, None))
-                    .map_err(|error| NativeLoweringError::Sweep { node: id, error });
+                Sweep::new(self.profile(*profile, policy)?, path, outer)
+                    .map(NativeSource::from)
+                    .map_err(|error| NativeLoweringError::Sweep { node: id, error })?
             }
             NodeKind::Loft {
                 sections,
@@ -691,10 +844,10 @@ fn lower(
                 caps,
             } => {
                 if *caps != CapMode::Both {
-                    return unkept(UnkeptRequest::OpenCaps);
+                    return Err(self.unkept(UnkeptRequest::OpenCaps));
                 }
                 if *interpolation != Interpolation::Ruled {
-                    return unkept(UnkeptRequest::SmoothInterpolation);
+                    return Err(self.unkept(UnkeptRequest::SmoothInterpolation));
                 }
                 let sections = sections.iter().map(|section| {
                     let profile = recipe
@@ -702,124 +855,286 @@ fn lower(
                         .expect("a recipe's profiles resolve");
                     (section.placement, profile)
                 });
-                return Loft::from_profiles(sections, outer, &LoftPolicy::new(policy.profile))
-                    .map(|solid| leaf(NativeSource::from(solid), None, None))
-                    .map_err(|error| NativeLoweringError::Loft { node: id, error });
+                Loft::from_profiles(sections, outer, &LoftPolicy::new(policy.profile))
+                    .map(NativeSource::from)
+                    .map_err(|error| NativeLoweringError::Loft { node: id, error })?
             }
-            NodeKind::PlaneCut {
-                child,
-                plane,
-                side,
-                cap,
-            } => {
-                // The cap's region is a mesh attribute, as every native
-                // face's is; its material would be lost.
-                if cap.material.is_some() {
-                    return unkept(UnkeptRequest::Material);
-                }
-                let lowered = lower(recipe, *child, policy, depth + 1, operations)?;
-                let refused = |error| NativeLoweringError::PlaneCut { node: id, error };
-                let frame = lowered.source.frame();
-                let halfspace = kept_half(frame, *plane, *side)
-                    .map_err(|error| refused(ClipError::Geometry(error)))?;
-                let result = intersect_half_space_with_roles(
-                    &lowered.source.to_body(),
-                    &halfspace,
-                    &policy.clip,
-                    cap.tag.into_iter().collect(),
-                    (),
-                )
-                .map_err(refused)?;
-                let report = result.report;
-                if report.outcome == ClipOutcome::Empty {
-                    return Err(NativeLoweringError::Empty { node: id });
-                }
-                let mut surfaces: Vec<_> = carried(lowered.surfaces, |face| {
-                    report.faces[face.index()].result.into_iter().collect()
-                })
-                .collect();
-                if let Some(face) = report.cap {
-                    let source = recipe.source_of(id).map(Arc::from);
-                    let feature = Feature::PlaneCutCap;
-                    surfaces.push((face, SurfaceOrigin { feature, source }));
-                }
-                let source = NativeSource::from_measured_body(result.body, outer * frame, None)
-                    .map_err(|_| refused(ClipError::Geometry(GeometryError::NonFinite)))?;
-                let merged = moved(lowered.merged, |face| {
-                    report.faces[face.index()].result.into_iter().collect()
-                });
-                operations.push(NativeOperation::PlaneCut {
-                    node: id,
-                    halfspace,
-                    report,
-                });
-                return Ok(Lowered {
-                    source,
-                    producer: id,
-                    surfaces,
-                    merged,
-                    placed: placed_on(placed, outer, frame, lowered.placed),
-                });
-            }
-            NodeKind::Csg { op, operands } => {
-                let refused = |operand, error| NativeLoweringError::Boolean {
-                    node: id,
-                    operand,
-                    error,
-                };
-                let mut combined =
-                    Combined::from(lower(recipe, operands[0], policy, depth + 1, operations)?);
-                for (index, &operand) in operands.iter().enumerate().skip(1) {
-                    let other = lower(recipe, operand, policy, depth + 1, operations)?;
-                    let operation;
-                    (combined, operation) = combined
-                        .with(*op, other, policy)
-                        .map_err(|error| refused(index, error))?;
-                    operations.push(operation.at(id, index));
-                }
-                let source = NativeSource::from_measured_body(
-                    combined.body,
-                    outer * combined.frame,
-                    combined.integrals,
-                )
-                .map_err(|_| refused(0, NativeBooleanError::Geometry(GeometryError::NonFinite)))?;
-                // A union keeps its first operand's frame.
-                return Ok(Lowered {
-                    source,
-                    producer: id,
-                    surfaces: combined.surfaces,
-                    merged: combined.merged,
-                    placed: placed_on(placed, outer, combined.frame, combined.placed),
-                });
-            }
-            _ => return Err(NativeLoweringError::Unsupported { node: id }),
-        }
-    }
-}
-
-/// Where a body built in its operands' coordinates on `frame`, under the
-/// transforms `outer`, lies on a support. Attached, as `placed` says, it
-/// lies on the support it was attached to as a leaf does, by the
-/// attachment's own placement composed with `frame`; otherwise where its
-/// operand lay on its own support, `below`, moved with it by `outer`.
-fn placed_on(
-    placed: Option<Placed>,
-    outer: Placement3,
-    frame: Placement3,
-    below: Option<Box<Placed>>,
-) -> Option<Box<Placed>> {
-    match placed {
-        Some(placed) => Some(Box::new(Placed {
-            local: placed.local * frame,
-            ..placed
-        })),
-        None if outer == Placement3::IDENTITY => below,
-        None => below.map(|placed| {
-            Box::new(Placed {
-                support: outer * placed.support,
-                ..*placed
+            _ => unreachable!("only leaves are built as leaves"),
+        };
+        // A leaf's caps, under its label.
+        let label = self.label();
+        let mut surfaces: Vec<_> = [(End::Start, Feature::CapStart), (End::End, Feature::CapEnd)]
+            .into_iter()
+            .filter_map(|(end, feature)| {
+                let face = source.cap(end)?;
+                let source = label.clone();
+                Some((face, SurfaceOrigin { feature, source }))
             })
-        }),
+            .collect();
+        surfaces.extend(floors);
+        Ok(Lowered {
+            source,
+            // The outermost pocket produced the body.
+            producer: pockets.first().map_or(id, |pocket| pocket.0),
+            surfaces,
+            merged: Vec::new(),
+            placed,
+        })
+    }
+
+    /// `child` cut by `plane`, keeping `side`, with the cap tagged `tag`.
+    #[inline(never)]
+    fn cut(
+        self,
+        child: Lowered,
+        plane: Plane3,
+        side: PlaneSide,
+        tag: Option<SegTag>,
+        policy: &NativeLoweringPolicy,
+        operations: &mut Vec<NativeOperation>,
+    ) -> Result<Lowered, NativeLoweringError> {
+        let refused = |error| NativeLoweringError::PlaneCut {
+            node: self.id,
+            error,
+        };
+        let frame = child.source.frame();
+        let child_placed = child.placed;
+        let halfspace =
+            kept_half(frame, plane, side).map_err(|error| refused(ClipError::Geometry(error)))?;
+        let result = intersect_half_space_with_roles(
+            &child.source.to_body(),
+            &halfspace,
+            &policy.clip,
+            tag.into_iter().collect(),
+            (),
+        )
+        .map_err(refused)?;
+        let report = result.report;
+        if report.outcome == ClipOutcome::Empty {
+            return Err(NativeLoweringError::Empty { node: self.id });
+        }
+        let mut surfaces: Vec<_> = carried(child.surfaces, |face| {
+            report.faces[face.index()].result.into_iter().collect()
+        })
+        .collect();
+        if let Some(face) = report.cap {
+            let (feature, source) = (Feature::PlaneCutCap, self.label());
+            surfaces.push((face, SurfaceOrigin { feature, source }));
+        }
+        let source = NativeSource::from_measured_body(result.body, self.outer * frame, None)
+            .map_err(|_| refused(ClipError::Geometry(GeometryError::NonFinite)))?;
+        let merged = moved(child.merged, |face| {
+            report.faces[face.index()].result.into_iter().collect()
+        });
+        operations.push(NativeOperation::PlaneCut {
+            node: self.id,
+            halfspace,
+            report,
+        });
+        Ok(Lowered {
+            source,
+            producer: self.id,
+            surfaces,
+            merged,
+            placed: self.placed_on(frame, child_placed),
+        })
+    }
+
+    /// `base` drilled from `axis`'s entry along its direction in `steps`,
+    /// the faces made tagged `tag`.
+    #[inline(never)]
+    fn bored(
+        self,
+        base: Lowered,
+        axis: [[f64; 3]; 2],
+        steps: &[exedra_constructive::ir::BoreStep],
+        tag: Option<SegTag>,
+        policy: &NativeLoweringPolicy,
+        operations: &mut Vec<NativeOperation>,
+    ) -> Result<Lowered, NativeLoweringError> {
+        let refused = |error| NativeLoweringError::Bore {
+            node: self.id,
+            error,
+        };
+        let frame = base.source.frame();
+        let child_placed = base.placed;
+        let steps: Vec<_> = steps
+            .iter()
+            .map(|step| BoreStep {
+                radius: step.radius,
+                end: match step.end {
+                    BoreEnd::Depth(depth) => BoreDepth::ToDepth(depth),
+                    BoreEnd::Through => BoreDepth::Through,
+                },
+            })
+            .collect();
+        let [entry, direction] = axis;
+        let tool = BoreTool::new(
+            local(frame, entry, 1.0),
+            local(frame, direction, 0.0),
+            &steps,
+        )
+        .map_err(refused)?;
+        let result = subtract_bore_with_roles(
+            &base.source.to_body(),
+            &tool,
+            &policy.machining,
+            tag.into_iter().collect(),
+            (),
+        )
+        .map_err(refused)?;
+        let report = result.report;
+        let label = self.label();
+        let mut surfaces: Vec<_> =
+            carried(base.surfaces, |face| images(&report.faces, face)).collect();
+        let made = report
+            .shoulders
+            .iter()
+            .enumerate()
+            .map(|(step, &face)| {
+                let step = u16::try_from(step).expect("at most 256 steps");
+                (face, Feature::BoreShoulder { step })
+            })
+            .chain(report.floor.map(|face| (face, Feature::BoreFloor)));
+        for (face, feature) in made {
+            let source = label.clone();
+            surfaces.push((face, SurfaceOrigin { feature, source }));
+        }
+        let integrals = integrals(&base.source)
+            .map(|[v, a]| [v - report.removed_volume, a + report.surface_area_delta]);
+        let source = NativeSource::from_measured_body(result.body, self.outer * frame, integrals)
+            .map_err(|_| refused(MachiningError::NumericLimit.into()))?;
+        let merged = moved(base.merged, |face| images(&report.faces, face));
+        operations.push(NativeOperation::Bore {
+            node: self.id,
+            tool,
+            report,
+        });
+        Ok(Lowered {
+            source,
+            producer: self.id,
+            surfaces,
+            merged,
+            placed: self.placed_on(frame, child_placed),
+        })
+    }
+
+    /// `base` cut through by `passages`, their walls tagged `tag`.
+    #[inline(never)]
+    fn passed(
+        self,
+        base: Lowered,
+        passages: &[exedra_constructive::ir::Passage],
+        tag: Option<SegTag>,
+        policy: &NativeLoweringPolicy,
+        operations: &mut Vec<NativeOperation>,
+    ) -> Result<Lowered, NativeLoweringError> {
+        let refused = |error| NativeLoweringError::Passages {
+            node: self.id,
+            error,
+        };
+        let frame = base.source.frame();
+        let tools = passages
+            .iter()
+            .map(|passage| {
+                CylinderTool::new(
+                    local(frame, passage.point, 1.0),
+                    local(frame, passage.direction, 0.0),
+                    passage.radius,
+                )
+                .map_err(|error| refused(MachiningError::Geometry(error).into()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let body = base.source.to_body();
+        let tags: Vec<_> = tag.into_iter().collect();
+        // One passage is a through cut, which also leaves through faces
+        // oblique to it; several are cut together.
+        let (body, faces, delta, operation) = if let [tool] = &tools[..] {
+            let result =
+                subtract_through_cylinder_with_roles(&body, tool, &policy.machining, tags, ())
+                    .map_err(|error| refused(error.into()))?;
+            let report = result.report;
+            (
+                result.body,
+                report.faces.clone(),
+                [report.removed_volume, report.surface_area_delta],
+                NativeOperation::Passage {
+                    node: self.id,
+                    tool: tool.clone(),
+                    report,
+                },
+            )
+        } else {
+            let result =
+                subtract_parallel_passages_with_roles(&body, &tools, &policy.machining, tags, ())
+                    .map_err(refused)?;
+            let report = result.report;
+            (
+                result.body,
+                report.faces.clone(),
+                [report.removed_volume, report.surface_area_delta],
+                NativeOperation::Passages {
+                    node: self.id,
+                    tools,
+                    report,
+                },
+            )
+        };
+        let surfaces = carried(base.surfaces, |face| images(&faces, face)).collect();
+        let integrals = integrals(&base.source).map(|[v, a]| [v - delta[0], a + delta[1]]);
+        let source = NativeSource::from_measured_body(body, self.outer * frame, integrals)
+            .map_err(|_| refused(PassageError::from(MachiningError::NumericLimit)))?;
+        operations.push(operation);
+        Ok(Lowered {
+            source,
+            producer: self.id,
+            surfaces,
+            merged: moved(base.merged, |face| images(&faces, face)),
+            placed: self.placed_on(frame, base.placed),
+        })
+    }
+
+    /// `operands` lowered and combined by `op`, one level deeper than
+    /// `depth`.
+    #[inline(never)]
+    fn combined(
+        self,
+        op: CsgOp,
+        operands: &[NodeId],
+        policy: &NativeLoweringPolicy,
+        depth: u32,
+        operations: &mut Vec<NativeOperation>,
+    ) -> Result<Lowered, NativeLoweringError> {
+        let refused = |operand, error| NativeLoweringError::Boolean {
+            node: self.id,
+            operand,
+            error,
+        };
+        let lowered = |operand, operations: &mut Vec<NativeOperation>| {
+            lower(self.recipe, operand, policy, depth + 1, operations)
+        };
+        let mut combined = Combined::from(lowered(operands[0], operations)?);
+        for (index, &operand) in operands.iter().enumerate().skip(1) {
+            let other = lowered(operand, operations)?;
+            let operation;
+            (combined, operation) = combined
+                .with(op, other, policy)
+                .map_err(|error| refused(index, error))?;
+            operations.push(operation.at(self.id, index));
+        }
+        let source = NativeSource::from_measured_body(
+            combined.body,
+            self.outer * combined.frame,
+            combined.integrals,
+        )
+        .map_err(|_| refused(0, NativeBooleanError::Geometry(GeometryError::NonFinite)))?;
+        Ok(Lowered {
+            source,
+            producer: self.id,
+            surfaces: combined.surfaces,
+            merged: combined.merged,
+            placed: self.placed_on(combined.frame, combined.placed),
+        })
     }
 }
 
@@ -1079,6 +1394,24 @@ fn moved(faces: Vec<FaceId>, images: impl Fn(FaceId) -> Vec<FaceId>) -> Vec<Face
     faces.into_iter().flat_map(images).collect()
 }
 
+/// The source's exact volume and area, where it has both.
+fn integrals(source: &NativeSource) -> Option<[f64; 2]> {
+    source
+        .volume()
+        .ok()
+        .zip(source.surface_area().ok())
+        .map(Into::into)
+}
+
+/// The faces a machining cut left of `face`.
+fn images(changes: &[FaceChange], face: FaceId) -> Vec<FaceId> {
+    changes
+        .iter()
+        .filter(|change| change.source == face)
+        .map(|change| change.result)
+        .collect()
+}
+
 /// The origins `surfaces` pass to their faces' images.
 fn carried(
     surfaces: Vec<(FaceId, SurfaceOrigin)>,
@@ -1097,11 +1430,7 @@ impl Combined {
         Self {
             body: source.to_body(),
             frame: source.frame(),
-            integrals: source
-                .volume()
-                .ok()
-                .zip(source.surface_area().ok())
-                .map(Into::into),
+            integrals: integrals(&source),
             surfaces: lowered.surfaces,
             merged: lowered.merged,
             placed: lowered.placed,
@@ -1136,14 +1465,7 @@ impl Combined {
                 ]
             });
             // The cutter leaves only its wall, which carries its tags.
-            let images = |face| {
-                report
-                    .faces
-                    .iter()
-                    .filter(|change| change.source == face)
-                    .map(|change| change.result)
-                    .collect()
-            };
+            let images = |face| images(&report.faces, face);
             let surfaces = carried(self.surfaces, images).collect();
             let combined = Self {
                 body: result.body,
@@ -1298,21 +1620,10 @@ impl Combined {
             return Ok(None);
         }
         // The axis, from the cutter's frame into these operands'.
-        let place = |frame: Placement3, p: [f64; 3], w: f64| -> [f64; 3] {
-            core::array::from_fn(|i| {
-                (0..3).map(|j| frame.rows[i][j] * p[j]).sum::<f64>() + w * frame.rows[i][3]
-            })
-        };
-        let unplace = |p: [f64; 3], w: f64| -> [f64; 3] {
-            let d: [f64; 3] = core::array::from_fn(|i| p[i] - w * self.frame.rows[i][3]);
-            core::array::from_fn(|i| (0..3).map(|j| self.frame.rows[j][i] * d[j]).sum())
-        };
         let frame = extrusion.frame();
-        let point = unplace(
-            place(frame, [first.center[0], first.center[1], 0.0], 1.0),
-            1.0,
-        );
-        let direction = unplace(place(frame, [0.0, 0.0, 1.0], 0.0), 0.0);
+        let center = frame.transform_point([first.center[0], first.center[1], 0.0]);
+        let point = local(self.frame, center, 1.0);
+        let direction = local(self.frame, frame.transform_vector([0.0, 0.0, 1.0]), 0.0);
         let [lo, hi] = self
             .body
             .conservative_bounds_in(Placement3::IDENTITY)
@@ -1483,7 +1794,7 @@ mod tests {
         profile::{Loop2, Profile2, Seg2, SegKind},
     };
     use exedra_curves::profile::SegTag;
-    use exedra_math::{add, scale};
+    use exedra_math::{add, cross, scale};
 
     const POLICY: ProfilePolicy = ProfilePolicy::new(1e-9);
 
@@ -1770,6 +2081,51 @@ mod tests {
             SurfaceSelector::SourceFloor("recess".into()),
         ] {
             agree(both_ways(peg(surface, "recess")), 1e-4);
+        }
+    }
+
+    #[test]
+    fn attachments_find_each_of_several_pocket_floors() {
+        // Two recesses into the end cap of a block 3 tall, 2 and 2.5 deep,
+        // and a peg on the floor of either; the second renumbers the faces
+        // of the first.
+        for (label, at, floor) in [("first", -2.5, 1.0), ("second", 2.5, 0.5)] {
+            let mut builder = RecipeBuilder::new();
+            let profile = builder.add_profile(builders::rect_centered(10.0, 4.0).unwrap());
+            let mut support = builder
+                .add_node(NodeKind::Extrude {
+                    profile,
+                    placement: Placement3::IDENTITY,
+                    height: 3.0,
+                    caps: CapMode::Both,
+                })
+                .unwrap();
+            for (name, x, depth) in [("first", -2.5, 2.0), ("second", 2.5, 2.5)] {
+                let recess = builder.add_profile(
+                    builders::rect_centered(2.0, 2.0)
+                        .unwrap()
+                        .translated((x, 0.0))
+                        .unwrap(),
+                );
+                let source = builder.source_ref(name);
+                support = builder
+                    .add_node(
+                        Node::new(NodeKind::Pocket {
+                            base: support,
+                            profile: recess,
+                            end: ExtrusionEnd::End,
+                            depth,
+                            tag: None,
+                        })
+                        .with_source(source),
+                    )
+                    .unwrap();
+            }
+            let surface = SurfaceSelector::SourceFloor(label.into());
+            let root = peg_on(&mut builder, support, surface, [at, 0.0]);
+            let both = both_ways(builder.finish(root).unwrap());
+            assert!((both[1].1[0][2] - floor).abs() < 1e-12, "{label}: {both:?}");
+            agree(both, 1e-6);
         }
     }
 
@@ -2185,6 +2541,63 @@ mod tests {
     }
 
     #[test]
+    fn machined_solids_on_a_support_stay_exactly_on_it() {
+        // Where each stands on the host's cap, exactly: a bored or passed
+        // block keeps the block's frame, and so stands where it does.
+        let placed = |stand: Stand<'_>| {
+            let (builder, _, attached) = on_far_cap(stand);
+            let recipe = builder.finish(attached).unwrap();
+            let lowered = lower(&recipe, attached, &lowering(), 0, &mut Vec::new()).unwrap();
+            lowered.placed.map(|placed| (placed.support, placed.local))
+        };
+        let passages = |builder: &mut RecipeBuilder, base, at: &[f64], radius| {
+            let passages = at
+                .iter()
+                .map(|&x| exedra_constructive::ir::Passage {
+                    point: [x, 0.0, 0.0],
+                    direction: [0.0, 0.0, 1.0],
+                    radius,
+                })
+                .collect();
+            builder
+                .add_node(NodeKind::Passages {
+                    base,
+                    passages,
+                    tag: None,
+                })
+                .unwrap()
+        };
+        let bored = |builder: &mut RecipeBuilder, base| {
+            builder
+                .add_node(NodeKind::Bore {
+                    base,
+                    entry: [0.0, 0.0, 1.0],
+                    direction: [0.0, 0.0, -1.0],
+                    steps: alloc::vec![exedra_constructive::ir::BoreStep {
+                        radius: 0.2,
+                        end: BoreEnd::Through,
+                    }],
+                    tag: None,
+                })
+                .unwrap()
+        };
+        let block = placed(&|_, unit| unit);
+        assert!(block.is_some());
+        let stands: [(&str, Stand<'_>); 3] = [
+            ("bore", &bored),
+            ("passage", &|builder, unit| {
+                passages(builder, unit, &[0.0], 0.2)
+            }),
+            ("passages", &|builder, unit| {
+                passages(builder, unit, &[-0.25, 0.25], 0.1)
+            }),
+        ];
+        for (name, stand) in stands {
+            assert_eq!(placed(stand), block, "{name}");
+        }
+    }
+
+    #[test]
     fn axis_aligned_booleans_lower_exactly() {
         // 4 x 4 x 2 and 2 x 2 x 4, overlapping in a 2 x 2 x 1 block.
         for (op, volume) in [
@@ -2571,6 +2984,211 @@ mod tests {
             Some(NativeLoweringError::PlaneCut {
                 node,
                 error: ClipError::UnsupportedFace { .. },
+            }) if node == root
+        ));
+    }
+
+    /// A labelled 4 x 3 block, 2 tall, turned and moved, and its placement.
+    fn turned_block(builder: &mut RecipeBuilder) -> (NodeId, Placement3) {
+        let placement = Placement3::rotate_z_then_translate(0.4, 5.0, -2.0, 1.0);
+        let profile = builder.add_profile(builders::rect_centered(4.0, 3.0).unwrap());
+        let label = builder.source_ref("block");
+        let block = builder
+            .add_node(
+                Node::new(NodeKind::Extrude {
+                    profile,
+                    placement,
+                    height: 2.0,
+                    caps: CapMode::Both,
+                })
+                .with_source(label),
+            )
+            .unwrap();
+        (block, placement)
+    }
+
+    /// The native volume is `exact`, and both meshes' are within what
+    /// chording circles changes of it, in the same box; and the native
+    /// body's cylindrical walls are exactly `walls`, each a point on its
+    /// axis, the axis's direction and the radius, in recipe coordinates,
+    /// so that a cut in the wrong place or along the wrong axis, which
+    /// could keep the volume and box, is caught.
+    fn machined(recipe: Recipe, exact: f64, walls: &[([f64; 3], [f64; 3], f64)]) {
+        let native = NativeSource::from_recipe(&recipe, &lowering()).unwrap();
+        assert!((native.volume().unwrap() - exact).abs() < 1e-9 * exact);
+        let mut found: Vec<_> = native
+            .to_body()
+            .faces()
+            .iter()
+            .filter_map(|face| match &face.surface {
+                Surface::Cylinder(cylinder) => {
+                    let frame = native.frame() * cylinder.frame();
+                    let column = |k: usize| frame.rows.map(|row| row[k]);
+                    Some((column(3), column(2), cylinder.radius()))
+                }
+                _ => None,
+            })
+            .collect();
+        for &(point, direction, radius) in walls {
+            let direction = normalize(direction).unwrap();
+            let at = found.iter().position(|&(origin, axis, r)| {
+                let across = sub(point, origin);
+                let off_axis = sub(across, scale(axis, dot(across, axis)));
+                (r - radius).abs() < 1e-12
+                    && norm(cross(axis, direction)) < 1e-12
+                    && norm(off_axis) < 1e-9
+            });
+            let at = at.unwrap_or_else(|| panic!("no wall {point:?} {direction:?} {radius}"));
+            found.remove(at);
+        }
+        assert!(found.is_empty(), "walls nothing cut: {found:?}");
+        let [(meshed, a), (realized, b)] = both_ways(recipe);
+        for volume in [meshed, realized] {
+            assert!(
+                (volume - exact).abs() < 3e-2 * (24.0 - exact),
+                "{volume} {exact}"
+            );
+        }
+        for k in 0..2 {
+            for axis in 0..3 {
+                assert!((a[k][axis] - b[k][axis]).abs() < 1e-6, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn bores_lower_to_exact_stepped_cuts() {
+        use core::f64::consts::PI;
+        use exedra_constructive::ir::{BoreStep, Passage};
+        // A counterbore 1 wide and 0.5 deep, then a 0.5 bore stopping at
+        // 1.5 or going through.
+        for (last, removed) in [
+            (BoreEnd::Depth(1.5), PI * (0.5 + 0.25)),
+            (BoreEnd::Through, PI * (0.5 + 0.25 * 1.5)),
+        ] {
+            let mut builder = RecipeBuilder::new();
+            let (base, at) = turned_block(&mut builder);
+            let label = builder.source_ref("port");
+            let root = builder
+                .add_node(
+                    Node::new(NodeKind::Bore {
+                        base,
+                        entry: at.transform_point([-0.5, 0.25, 2.0]),
+                        direction: [0.0, 0.0, -1.0],
+                        steps: alloc::vec![
+                            BoreStep {
+                                radius: 1.0,
+                                end: BoreEnd::Depth(0.5),
+                            },
+                            BoreStep {
+                                radius: 0.5,
+                                end: last,
+                            },
+                        ],
+                        tag: Some(SegTag(5)),
+                    })
+                    .with_source(label),
+                )
+                .unwrap();
+            let recipe = builder.finish(root).unwrap();
+            let lowered = NativeSource::lower_recipe(&recipe, &lowering()).unwrap();
+            assert!(matches!(
+                lowered.operations[..],
+                [NativeOperation::Bore { node, .. }] if node == root
+            ));
+            // The shoulder and any floor are the bore's, tagged; the
+            // block's caps survive under its label.
+            let body = lowered.source.to_body();
+            let made: Vec<_> = lowered
+                .surfaces
+                .iter()
+                .filter(|(_, origin)| origin.source.as_deref() == Some("port"))
+                .map(|(face, origin)| (origin.feature, body.faces()[face.index()].role.clone()))
+                .collect();
+            let mut expected =
+                alloc::vec![(Feature::BoreShoulder { step: 0 }, alloc::vec![SegTag(5)])];
+            if last != BoreEnd::Through {
+                expected.push((Feature::BoreFloor, alloc::vec![SegTag(5)]));
+            }
+            assert_eq!(made, expected);
+            let entry = at.transform_point([-0.5, 0.25, 2.0]);
+            let down = [0.0, 0.0, -1.0];
+            machined(
+                recipe,
+                24.0 - removed,
+                &[(entry, down, 1.0), (entry, down, 0.5)],
+            );
+        }
+        // Two passages crossing along the block's height, and one across
+        // it, alone.
+        let mut builder = RecipeBuilder::new();
+        let (base, at) = turned_block(&mut builder);
+        let passages = [-0.5, 0.5].map(|x| Passage {
+            point: at.transform_point([x, 0.0, 7.0]),
+            direction: [0.0, 0.0, 1.0],
+            radius: 1.0,
+        });
+        let root = builder
+            .add_node(NodeKind::Passages {
+                base,
+                passages: passages.to_vec(),
+                tag: None,
+            })
+            .unwrap();
+        let recipe = builder.finish(root).unwrap();
+        let lowered = NativeSource::lower_recipe(&recipe, &lowering()).unwrap();
+        assert!(matches!(
+            lowered.operations[..],
+            [NativeOperation::Passages { node, .. }] if node == root
+        ));
+        let lens = 2.0 * 0.5_f64.acos() - 0.5 * 3.0_f64.sqrt();
+        let walls = passages.map(|passage| (passage.point, passage.direction, passage.radius));
+        machined(recipe, 24.0 - 2.0 * (2.0 * PI - lens), &walls);
+        let mut builder = RecipeBuilder::new();
+        let (base, at) = turned_block(&mut builder);
+        let root = builder
+            .add_node(NodeKind::Passages {
+                base,
+                passages: alloc::vec![Passage {
+                    point: at.transform_point([0.0, 0.0, 1.0]),
+                    direction: sub(
+                        at.transform_point([1.0, 0.0, 1.0]),
+                        at.transform_point([0.0, 0.0, 1.0])
+                    ),
+                    radius: 0.5,
+                }],
+                tag: None,
+            })
+            .unwrap();
+        let recipe = builder.finish(root).unwrap();
+        let lowered = NativeSource::lower_recipe(&recipe, &lowering()).unwrap();
+        assert!(matches!(
+            lowered.operations[..],
+            [NativeOperation::Passage { node, .. }] if node == root
+        ));
+        let across = at.transform_vector([1.0, 0.0, 0.0]);
+        let wall = (at.transform_point([0.0, 0.0, 1.0]), across, 0.5);
+        machined(recipe, 24.0 - PI * 0.25 * 4.0, &[wall]);
+        // A bore whose entry is off the block's surface.
+        let mut builder = RecipeBuilder::new();
+        let (base, at) = turned_block(&mut builder);
+        let root = builder
+            .add_node(NodeKind::Bore {
+                base,
+                entry: at.transform_point([0.0, 0.0, 1.5]),
+                direction: [0.0, 0.0, -1.0],
+                steps: alloc::vec![BoreStep {
+                    radius: 0.5,
+                    end: BoreEnd::Depth(0.5),
+                }],
+                tag: None,
+            })
+            .unwrap();
+        assert!(matches!(
+            NativeSource::from_recipe(&builder.finish(root).unwrap(), &lowering()),
+            Err(NativeLoweringError::Bore {
+                node,
+                error: BoreError::Entry { .. },
             }) if node == root
         ));
     }

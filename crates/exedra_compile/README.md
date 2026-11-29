@@ -97,47 +97,55 @@ Held sources and snapshots can outlive cache eviction and remain usable.
 
 `NativeSource::from_recipe(&recipe, &NativeLoweringPolicy::new(profile_policy))`
 builds a constructive recipe's root natively, so its measures, selections and
-STEP export are exact: an extrusion of a profile with any pockets cut into it, a
-revolution, a constant-section sweep or a ruled loft, under rigid transforms,
-with segment tags carried to face tags, and a pocket's or cut cap's own tag to
-the faces it makes. A solid on an `OnWorkplane` attachment
-is placed on its native support's cap or pocket floor, named as mesh evaluation
-names it, and resolves to the same frame, resolved in the face's own frame so
-that a solid authored on the face's origin and X keeps its support's axes; the
-support is not emitted. A `Csg` node lowers where it is exact: unions,
-intersections and differences of axis-aligned bodies whose axes agree exactly,
-each possibly reversed, by their exact arrangement, an operand attached to
-another moved onto it by the attachment's own placement in the support's body,
-so a boss on its support's cap stands exactly on it however far from the
-origin, and other operands by their frames, whose translation rounds; nothing is
-snapped, and planes left apart are refused as too close. And differences whose
-cutter is a circular extrusion reaching past the base's conservative bounds at
-both ends, by a through cut. Faces keep their operands' tags, and the result
-reports the exact volume and area its operations carry; anything else is a
-`NativeBooleanError` naming the operand. A `PlaneCut` lowers onto the exact
-half-space cut where its child is a convex polyhedron, keeping the half it asks
-for; its cap originates from the cut under the cut's label, a cap material is
-refused as unkept, an empty half as `NativeLoweringError::Empty`, and the cut
-body's measures are unavailable, since the cut reports none. The lowered source takes the label of
-the node that produced its body, as mesh evaluation attributes it, so a snapshot
-resolves it by that label either way. Lowering is the caller's explicit choice.
+STEP export are exact. Lowering builds:
+
+- extrusions of profiles, with any `Pocket`s cut into them, revolutions,
+  constant-section sweeps and ruled lofts, under rigid transforms, with segment
+  tags carried to face tags and a pocket's own tag to its floor and walls;
+- `OnWorkplane` attachments, placing the child on its native support's cap or
+  pocket floor, named as mesh evaluation names it, in the same frame, resolved
+  in the face's own frame so that a child authored on the face's origin and X
+  keeps its support's axes; the support is not emitted;
+- `Csg` nodes where they are exact: unions, intersections and differences of
+  axis-aligned bodies whose axes agree exactly, each possibly reversed, by their
+  exact arrangement, an operand attached to another moved onto it by the
+  attachment's own placement in the support's body, so a boss on its support's
+  cap stands exactly on it however far from the origin, and other operands by
+  their frames, whose translation rounds; nothing is snapped, and planes left
+  apart are refused as too close. And differences whose cutter is a circular
+  extrusion reaching past the base's
+  conservative bounds at both ends, by a through cut, with faces keeping their
+  operands' tags and the result measured exactly;
+- `Bore`s, by the exact stepped bore, and `Passages`, by the exact through cut
+  of one cylinder or the joint cut of several parallel ones, measured exactly,
+  their faces tagged with the node's tag;
+- `PlaneCut`s of convex polyhedra, by the exact half-space cut, keeping the half
+  asked for, with the cap tagged with the cap's tag; the cut reports no
+  integrals, so the cut body's measures are unavailable.
+
+The lowered source takes the label of the node that produced its body, as mesh
+evaluation attributes it, so a snapshot resolves it by that label either way.
 `NativeSource::lower_recipe` returns the same source as a `LoweredRecipe`, with
-the origin of each cap, pocket floor and cut cap, followed through every later operation
-under the label of the node that generated it, and each `NativeOperation` that
-combined or cut bodies, with its analytic report. Attachments select by those origins,
-so a cap trimmed by a Boolean is still its node's cap; the selected faces must
-form one connected patch on one plane, as mesh evaluation requires. Where a
-Boolean merged surfaces of different origins into one native face, which keeps no
-boundary between them, the face stands for none of them: `LoweredRecipe::merged`
-lists such faces, and attaching to one is refused as unkept.
-A caller that requires exact geometry propagates `NativeLoweringError`, which
-names the first node that has no native construction, asks for something native
-construction would not keep (a material, chart, issue, open caps, a varying
-sweep section, smooth loft interpolation or a region attachment), is a transform
-that, composed with those above it, scales or reflects, or whose construction
-refuses its parameters; a caller that prefers exact geometry falls
-back to `PartSource::Recipe`, whose mesh evaluation covers every node. Booleans
-and attachments nest at most `NativeLoweringPolicy::max_depth` deep.
+the origin of each cap, pocket floor, bore shoulder and floor and cut cap,
+followed through every later operation under the label of the node that
+generated it, and each `NativeOperation` that combined or cut the bodies it is
+built from, with its analytic report; an attachment's support is not emitted, so
+the operations that built it are not reported. Attachments select by those origins, so a cap trimmed by a
+Boolean is still its node's cap; the selected faces must form one connected
+patch on one plane, as mesh evaluation requires. Where a Boolean merged surfaces
+of different origins into one native face, which keeps no boundary between them,
+the face stands for none of them: `LoweredRecipe::merged` lists such faces.
+
+Lowering is the caller's explicit choice. A caller that requires exact geometry
+propagates `NativeLoweringError`, which names the first node that has no native
+construction, asks for something native construction would not keep (a
+material, chart, issue, open caps, a varying sweep section, smooth loft
+interpolation, a region attachment, a merged surface or a cut cap's material),
+is a transform that, composed with those above it, scales or reflects, whose
+construction refuses its parameters, with that construction's own error, or
+whose exact result is empty; a caller that prefers exact geometry falls back
+to `PartSource::Recipe`, whose mesh evaluation covers every node. Booleans,
+attachments and cuts nest at most `NativeLoweringPolicy::max_depth` deep.
 
 ## Input identity
 
