@@ -142,6 +142,7 @@ pub(super) struct Pass {
     pub(super) refinements: Refinements,
     pub(super) disk_failures: usize,
     pub(super) hit_point_limit: bool,
+    pub(super) hit_round_limit: bool,
     pub(super) tetrahedra: usize,
 }
 
@@ -854,6 +855,28 @@ impl Scaffold<'_> {
         }
     }
 
+    /// Among the vertices whose faces changed since they were checked, how
+    /// many have faces that do not close into one disk, and whether any
+    /// has a flaw at all, without refining.
+    fn unmet(&mut self, work: &Work) -> (usize, bool) {
+        let mut disks = 0;
+        let mut any = false;
+        for &v in &work.dirty_list {
+            if self.tets.is_hidden(v) || self.sides[v.index()] != Side::On {
+                continue;
+            }
+            match self.flaw(v) {
+                Some(Reason::Disk) => {
+                    disks += 1;
+                    any = true;
+                }
+                Some(_) => any = true,
+                None => {}
+            }
+        }
+        (disks, any)
+    }
+
     /// Refines around vertices whose faces do not close into one disk.
     /// Returns how many there were and whether any was refined.
     fn close_disks(&mut self, work: &mut Work) -> (usize, bool) {
@@ -952,9 +975,12 @@ impl Scaffold<'_> {
             }
         }
         let mut hit_point_limit = false;
+        let mut hit_round_limit;
         let mut disk_failures = 0;
         let (positions, triangles, index) = loop {
-            for _ in 0..=settings.max_disk_rounds {
+            hit_round_limit = false;
+            let mut rounds = 0;
+            loop {
                 if !self.drain(&mut work) {
                     hit_point_limit = true;
                     break;
@@ -962,6 +988,15 @@ impl Scaffold<'_> {
                 if (!self.last && !work.requests.is_empty()) || work.dirty_list.is_empty() {
                     break;
                 }
+                if rounds > settings.max_disk_rounds {
+                    // Every round refined something; what the last one
+                    // changed is judged, but not refined.
+                    let (failures, unmet) = self.unmet(&work);
+                    disk_failures = failures;
+                    hit_round_limit = unmet;
+                    break;
+                }
+                rounds += 1;
                 let (failures, refined) = self.close_disks(&mut work);
                 disk_failures = failures;
                 if !refined || (!self.last && !work.requests.is_empty()) {
@@ -1008,6 +1043,7 @@ impl Scaffold<'_> {
             refinements: work.refinements,
             disk_failures,
             hit_point_limit,
+            hit_round_limit,
             tetrahedra: self.tets.tetrahedron_count(),
         }
     }

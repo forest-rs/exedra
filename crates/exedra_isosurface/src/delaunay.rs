@@ -98,7 +98,8 @@ pub struct DelaunayParams {
     /// - A vertex whose faces do not close into one disk, or along a knife
     ///   edge leave out the crease to a neighboring sample, takes a point at
     ///   any size: one per such vertex per round, for a fixed number of
-    ///   rounds after each reseeding.
+    ///   rounds after each reseeding, which
+    ///   [`DelaunayReport::hit_round_limit`] reports running out.
     ///
     /// All refinement stops at [`max_points`](Self::max_points).
     pub min_size: f64,
@@ -275,6 +276,10 @@ pub struct DelaunayReport {
     pub pending_balls: usize,
     /// Whether a pass stopped at [`DelaunayParams::max_points`].
     pub hit_point_limit: bool,
+    /// Whether refinement stopped at its budget of rounds with a vertex
+    /// whose faces do not close into one disk, or leave out a knife edge's
+    /// crease, which more rounds might have met.
+    pub hit_round_limit: bool,
     /// Whether tracing creases stopped at its budget of samples, so some
     /// creases may not be followed.
     pub hit_crease_limit: bool,
@@ -298,6 +303,7 @@ impl DelaunayReport {
     #[must_use]
     pub fn is_complete(&self) -> bool {
         !self.hit_point_limit
+            && !self.hit_round_limit
             && !self.hit_crease_limit
             && self.pending_balls == 0
             && self.disk_failures == 0
@@ -470,7 +476,16 @@ pub fn delaunay_mesh(
     field: &dyn ScalarField,
     params: &DelaunayParams,
 ) -> Result<DelaunayResult, DelaunayError> {
-    let settings = Settings::new(params)?;
+    mesh_with(field, params, &Settings::new(params)?)
+}
+
+/// [`delaunay_mesh`] with `settings` derived from `params`.
+fn mesh_with(
+    field: &dyn ScalarField,
+    params: &DelaunayParams,
+    settings: &Settings,
+) -> Result<DelaunayResult, DelaunayError> {
+    let settings = *settings;
     let sampler = Sampler::new(field);
     let grid = Grid::covering(&params.bounds, settings.cell);
 
@@ -519,6 +534,7 @@ pub fn delaunay_mesh(
             report.clipped |= pass.positions.iter().any(|&p| !params.bounds.contains(p));
             report.pending_balls = pass.requests.len();
             report.hit_point_limit = pass.hit_point_limit;
+            report.hit_round_limit = pass.hit_round_limit;
             let regions = if params.regions {
                 regions(&sampler, &pass.positions, &pass.triangles)
             } else {

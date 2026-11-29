@@ -240,6 +240,27 @@ fn knife_edges_stay_sharp_and_whole() {
 }
 
 #[test]
+fn refinement_cut_short_is_not_complete() {
+    use super::{Settings, mesh_with};
+    // Along a knife edge, the last round of repair can leave faces it
+    // changed folded or unclosed; the report says so rather than judging
+    // the mesh before that round.
+    let bounds = Aabb::new([-1.0; 3], [1.0; 3]).unwrap();
+    let params = DelaunayParams::new(bounds, 2.0 / 32.0);
+    for rounds in [0, 2] {
+        let mut settings = Settings::new(&params).unwrap();
+        settings.max_disk_rounds = rounds;
+        let result = mesh_with(&Wedge { degrees: 20.0 }, &params, &settings).unwrap();
+        assert!(
+            result.report.hit_round_limit,
+            "{rounds}: {:?}",
+            result.report
+        );
+        assert!(!result.report.is_complete());
+    }
+}
+
+#[test]
 fn faces_take_the_region_of_their_part() {
     // A post with its ends cut flat: circular rims, each traced as a loop.
     let post = Intersection::new(
