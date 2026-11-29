@@ -74,6 +74,10 @@ impl I {
     /// The Euclidean length of `v`, scaled by its largest magnitude first
     /// so that no square overflows or underflows on the way.
     pub(crate) fn norm<const N: usize>(v: [Self; N]) -> Self {
+        // A NaN bound would vanish from the scale below, leaving zero.
+        if !v.iter().all(|i| i.valid()) {
+            return Self::INVALID;
+        }
         let scale = v
             .iter()
             .map(|i| i.lo.abs().max(i.hi.abs()))
@@ -91,10 +95,11 @@ impl I {
     }
     /// The point at fraction `t`, within `[0, 1]`, of the way from `self` to
     /// `other`, held within the two: a convex combination cannot leave
-    /// them, however wide `t` is.
+    /// them, however wide `t` is. A fraction outside `[0, 1]` is no convex
+    /// combination, so holding it within them would be wrong: it is
+    /// invalid.
     pub(crate) fn lerp(self, other: Self, t: Self) -> Self {
-        debug_assert!(Self::UNIT.contains(t), "a fraction of the way");
-        if !(self.valid() && other.valid()) {
+        if !(self.valid() && other.valid() && t.valid() && Self::UNIT.contains(t)) {
             return Self::INVALID;
         }
         // This also spares two equal wide intervals the widening their
@@ -233,6 +238,17 @@ mod tests {
         assert!(!((I::ONE - I::UNIT) * large + I::UNIT * large).valid());
         let found = large.lerp(large, I::UNIT);
         assert_eq!([found.lo, found.hi], [large.lo, large.hi]);
+        // A fraction outside the unit range is no blend of the two.
+        let (a, b) = (I::p(1.0), I::p(2.0));
+        for t in [
+            I::p(-0.5),
+            I::p(1.5),
+            I { lo: 0.5, hi: 1.5 },
+            I::p(f64::NAN),
+        ] {
+            assert!(!a.lerp(b, t).valid());
+            assert!(!a.lerp(a, t).valid());
+        }
     }
 
     #[test]
@@ -243,6 +259,13 @@ mod tests {
             assert!(length.lo <= 5.0 * scale && 5.0 * scale <= length.hi);
         }
         assert!(!I::norm([I::p(f64::INFINITY)]).valid());
+        // NaN bounds are no length, not zero.
+        let nan = I {
+            lo: f64::NAN,
+            hi: f64::NAN,
+        };
+        assert!(!I::norm([nan, nan]).valid());
+        assert!(!I::norm([I::p(1.0), nan]).valid());
     }
 
     #[test]
