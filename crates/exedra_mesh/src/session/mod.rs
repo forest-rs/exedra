@@ -1073,7 +1073,8 @@ impl<S: ChangeSink> EditSession<'_, S> {
     /// leave the boundary caches at both endpoints. Pair with
     /// [`Self::refresh_outgoing_index`] for the half-edges created afterwards;
     /// together they keep a face deletion proportional to the deleted faces
-    /// instead of rebuilding the whole-mesh index.
+    /// and the valence of their vertices, whose ordered entry lists shift on
+    /// each removal, instead of rebuilding the whole-mesh index.
     pub(crate) fn unindex_half_edges(&mut self, half_edges: &[HalfEdgeId]) {
         let _ = self.ensure_outgoing_index();
         for &half_edge in half_edges {
@@ -1174,7 +1175,7 @@ impl<S: ChangeSink> EditSession<'_, S> {
 
     pub(crate) fn has_undirected_edge(&mut self, a: VertexId, b: VertexId) -> bool {
         let index = self.ensure_outgoing_index();
-        has_undirected_edge_in_index(index, a, b)
+        find_edge_in_index(index, a, b).is_some()
     }
 
     #[cfg(test)]
@@ -1192,19 +1193,36 @@ impl<S: ChangeSink> EditSession<'_, S> {
     /// orientation or interior use means the undirected edge is occupied.
     pub(crate) fn face_edge_use(&mut self, from: VertexId, to: VertexId) -> FaceEdgeUse {
         let index = self.ensure_outgoing_index();
-        face_edge_use_in_index(index, from, to)
+        let forward = match find_edge_in_index(index, from, to) {
+            None => return FaceEdgeUse::Vacant,
+            Some(EdgeMatch::Forward(entry)) => Some((entry.half_edge, entry.face)),
+            Some(EdgeMatch::Reverse(entry)) => self.mesh.twin(entry.half_edge).and_then(|twin| {
+                let edge = self.mesh.half_edges.get(twin.as_id())?;
+                Some((twin, edge.face))
+            }),
+        };
+        match forward {
+            Some((half_edge, FaceId::OUTSIDE)) => FaceEdgeUse::Boundary(half_edge),
+            _ => FaceEdgeUse::Occupied,
+        }
     }
 
     /// Finds an edge joining two live vertices, preferring `from` to `to`.
     ///
-    /// The result may be an outside half-edge. If only the reverse direction
-    /// is present during an edit, that half-edge is returned instead.
+    /// The result may be an outside half-edge. Every half-edge has a live
+    /// twin, so an existing edge is always returned in the `from` to `to`
+    /// direction.
+    ///
     /// The first lookup builds a session-local adjacency index in linear time;
-    /// subsequent lookups inspect only the endpoints' outgoing edges. Kernel
+    /// subsequent lookups scan only the outgoing edges of whichever endpoint
+    /// has fewer, so a lookup costs the smaller endpoint valence. Kernel
     /// mutations maintain this index for the lifetime of the edit session.
     pub fn find_half_edge(&mut self, from: VertexId, to: VertexId) -> Option<HalfEdgeId> {
         let index = self.ensure_outgoing_index();
-        find_half_edge_in_index(index, from, to)
+        match find_edge_in_index(index, from, to)? {
+            EdgeMatch::Forward(entry) => Some(entry.half_edge),
+            EdgeMatch::Reverse(entry) => self.mesh.twin(entry.half_edge).or(Some(entry.half_edge)),
+        }
     }
 
     /// Finds the first loop vertex whose post-add OUTSIDE fan would not be
@@ -1375,24 +1393,6 @@ fn vertex_has_incident_half_edge_in_index(
     !outgoing_for_vertex(outgoing_index, vertex).is_empty()
 }
 
-fn has_undirected_edge_in_index(
-    outgoing_index: &OutgoingBuckets,
-    a: VertexId,
-    b: VertexId,
-) -> bool {
-    for entry in outgoing_for_vertex(outgoing_index, a) {
-        if entry.to == b {
-            return true;
-        }
-    }
-    for entry in outgoing_for_vertex(outgoing_index, b) {
-        if entry.to == a {
-            return true;
-        }
-    }
-    false
-}
-
 #[cfg(test)]
 fn find_boundary_half_edge_in_index(
     outgoing_index: &OutgoingBuckets,
@@ -1406,46 +1406,54 @@ fn find_boundary_half_edge_in_index(
         })
 }
 
+/// Which direction of a looked-up edge the index matched.
+#[derive(Copy, Clone, Debug)]
+enum EdgeMatch {
+    /// The entry for the half-edge from the first vertex to the second.
+    Forward(OutgoingAdj),
+    /// The entry for the half-edge from the second vertex back to the first.
+    Reverse(OutgoingAdj),
+}
+
+/// The one bucket an edge lookup between `from` and `to` scans, and whether
+/// it is `to`'s bucket, holding the reverse direction.
+///
+/// Every indexed half-edge has a live twin that is indexed too, so either
+/// bucket alone answers whether the edge exists. Choosing the smaller one
+/// keeps a lookup between a high-valence hub and one of its spokes
+/// proportional to the spoke's valence rather than the hub's.
 #[inline]
-fn face_edge_use_in_index(
+fn edge_lookup_bucket(
     outgoing_index: &OutgoingBuckets,
     from: VertexId,
     to: VertexId,
-) -> FaceEdgeUse {
-    for entry in outgoing_for_vertex(outgoing_index, from) {
-        if entry.to != to {
-            continue;
-        }
-        return if entry.face == FaceId::OUTSIDE {
-            FaceEdgeUse::Boundary(entry.half_edge)
-        } else {
-            FaceEdgeUse::Occupied
-        };
-    }
-    if outgoing_for_vertex(outgoing_index, to)
-        .iter()
-        .any(|entry| entry.to == from)
-    {
-        FaceEdgeUse::Occupied
+) -> (&[OutgoingAdj], bool) {
+    let forward = outgoing_for_vertex(outgoing_index, from);
+    let reverse = outgoing_for_vertex(outgoing_index, to);
+    if forward.len() <= reverse.len() {
+        (forward, false)
     } else {
-        FaceEdgeUse::Vacant
+        (reverse, true)
     }
 }
 
-fn find_half_edge_in_index(
+/// Finds the edge joining `from` and `to` by scanning the bucket chosen by
+/// [`edge_lookup_bucket`]. The caller recovers the requested direction from
+/// a reverse match through its twin.
+#[inline]
+fn find_edge_in_index(
     outgoing_index: &OutgoingBuckets,
     from: VertexId,
     to: VertexId,
-) -> Option<HalfEdgeId> {
-    if let Some(half_edge) = outgoing_for_vertex(outgoing_index, from)
-        .iter()
-        .find_map(|entry| (entry.to == to).then_some(entry.half_edge))
-    {
-        return Some(half_edge);
-    }
-    outgoing_for_vertex(outgoing_index, to)
-        .iter()
-        .find_map(|entry| (entry.to == from).then_some(entry.half_edge))
+) -> Option<EdgeMatch> {
+    let (bucket, reverse) = edge_lookup_bucket(outgoing_index, from, to);
+    let target = if reverse { from } else { to };
+    let entry = *bucket.iter().find(|entry| entry.to == target)?;
+    Some(if reverse {
+        EdgeMatch::Reverse(entry)
+    } else {
+        EdgeMatch::Forward(entry)
+    })
 }
 
 fn build_outgoing_index(mesh: &Mesh) -> OutgoingBuckets {
@@ -3078,6 +3086,102 @@ mod tests {
             .expect("close with reused slots");
         txn.assert_outgoing_index_consistent();
         assert!(txn.mesh().validate_deep().is_empty());
+    }
+
+    #[test]
+    fn hub_edge_lookups_answer_in_the_requested_direction() {
+        use crate::math::FloatExt;
+
+        // An open fan: the hub's bucket is far larger than any rim vertex's,
+        // so lookups from the hub are answered from the rim's reverse entry.
+        let mut mesh = Mesh::new();
+        let mut txn = mesh.edit();
+        let hub = txn.add_vertex([0.0, 0.0, 0.0]);
+        let rim: Vec<VertexId> = (0..16)
+            .map(|i| {
+                let angle = core::f32::consts::PI * i as f32 / 16.0;
+                txn.add_vertex([angle.cos_ext(), angle.sin_ext(), 0.0])
+            })
+            .collect();
+        for pair in rim.windows(2) {
+            txn.add_face(&[hub, pair[0], pair[1]])
+                .expect("fan triangle");
+        }
+        let directed = |mesh: &Mesh, from: VertexId, to: VertexId| {
+            mesh.half_edges().find(|&half_edge| {
+                mesh.from_vertex(half_edge) == Some(from) && mesh.to_vertex(half_edge) == Some(to)
+            })
+        };
+        for &spoke in &rim {
+            for (from, to) in [(hub, spoke), (spoke, hub)] {
+                let expected = directed(txn.mesh(), from, to).expect("spoke edge");
+                assert_eq!(txn.find_half_edge(from, to), Some(expected));
+                assert!(txn.has_undirected_edge(from, to));
+                let boundary = txn.mesh().face(expected) == Some(FaceId::OUTSIDE);
+                match txn.face_edge_use(from, to) {
+                    FaceEdgeUse::Boundary(half_edge) => {
+                        assert!(boundary);
+                        assert_eq!(half_edge, expected);
+                    }
+                    FaceEdgeUse::Occupied => assert!(!boundary),
+                    FaceEdgeUse::Vacant => panic!("spoke edges exist"),
+                }
+            }
+        }
+        // The open fan's first and last spokes border OUTSIDE.
+        assert!(matches!(
+            txn.face_edge_use(rim[0], hub),
+            FaceEdgeUse::Boundary(_)
+        ));
+        assert!(matches!(
+            txn.face_edge_use(hub, rim[15]),
+            FaceEdgeUse::Boundary(_)
+        ));
+        assert_eq!(txn.find_half_edge(rim[0], rim[2]), None);
+        assert!(!txn.has_undirected_edge(rim[0], rim[2]));
+        assert!(matches!(
+            txn.face_edge_use(rim[0], rim[2]),
+            FaceEdgeUse::Vacant
+        ));
+    }
+
+    #[test]
+    fn hub_edge_lookups_scan_only_the_spoke_bucket() {
+        use crate::math::FloatExt;
+
+        // Total entries scanned by every hub/spoke lookup, both directions,
+        // in an open fan of `spokes` triangles around one hub.
+        fn scanned_entries(spokes: u16) -> usize {
+            let mut mesh = Mesh::new();
+            let mut txn = mesh.edit();
+            let hub = txn.add_vertex([0.0, 0.0, 0.0]);
+            let rim: Vec<VertexId> = (0..=spokes)
+                .map(|i| {
+                    let angle = core::f32::consts::PI * f32::from(i) / f32::from(spokes);
+                    txn.add_vertex([angle.cos_ext(), angle.sin_ext(), 0.0])
+                })
+                .collect();
+            for pair in rim.windows(2) {
+                txn.add_face(&[hub, pair[0], pair[1]])
+                    .expect("fan triangle");
+            }
+            let index = txn.ensure_outgoing_index();
+            let mut scanned = 0;
+            for &spoke in &rim {
+                for (from, to) in [(hub, spoke), (spoke, hub)] {
+                    let (bucket, _) = edge_lookup_bucket(index, from, to);
+                    // A rim vertex has at most three outgoing edges.
+                    assert!(bucket.len() <= 3, "scanned {} entries", bucket.len());
+                    scanned += bucket.len();
+                }
+            }
+            scanned
+        }
+
+        // Linear in the spoke count; scanning the hub would be quadratic.
+        let small = scanned_entries(64);
+        let large = scanned_entries(256);
+        assert!(large <= 4 * small + 8, "{small} then {large} entries");
     }
 
     #[test]
