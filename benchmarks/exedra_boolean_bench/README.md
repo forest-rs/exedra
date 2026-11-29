@@ -32,3 +32,47 @@ operation. Each operation is evaluated twice and must produce the same mesh
 signature (positions, face loops and edge tags), or the same typed refusal,
 before it is timed. A refusal is reported as `status=refused` with its
 `refusal` message and the sweep continues.
+
+## Comparison with Manifold
+
+`manifold_compare.py` builds the same `icosphere_pair` operands and times
+[Manifold](https://github.com/elalish/manifold)'s Python bindings from
+operands already built as `Manifold`s to the evaluated result, printing the
+same keys. Exedra's time includes operand validation and certification of
+the created faces.
+
+```sh
+cargo run --release -p exedra_boolean_bench -- 5 6 7 8 --reps 5 --scenario icosphere_pair
+python benchmarks/exedra_boolean_bench/manifold_compare.py 5 6 7 8 --reps 5
+```
+
+Measured 2026-11-29 on an Apple M3 Max (12 performance and 4 efficiency
+cores, 64 GB) under macOS 27.2, with Rust 1.100.0, Python 3.12, numpy 2.5.5
+and manifold3d 3.5.5 in two builds: the PyPI wheel, which runs in parallel
+through TBB, and a source build without TBB
+(`pip install --no-binary manifold3d manifold3d==3.5.5`), which runs on one
+thread. Each level ran Exedra and both Manifold builds in turn, twice; the
+table gives the lower of each one's two medians of five runs, in
+milliseconds. The two rounds agreed within 2%. The machine was not idle (load
+average about 5), which affects the parallel build most.
+
+| Level | Operand triangles | Operation | Exedra | Manifold, 1 thread | Manifold, TBB | Exedra / 1 thread | Exedra / TBB |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 5 | 20,480 | Union | 18.3 | 14.7 | 5.3 | 1.24x | 3.4x |
+| 5 | 20,480 | Intersection | 15.3 | 10.8 | 4.0 | 1.41x | 3.8x |
+| 5 | 20,480 | Difference | 16.6 | 12.5 | 4.4 | 1.33x | 3.8x |
+| 6 | 81,920 | Union | 61.6 | 53.2 | 10.1 | 1.16x | 6.1x |
+| 6 | 81,920 | Intersection | 51.0 | 37.9 | 8.6 | 1.35x | 6.0x |
+| 6 | 81,920 | Difference | 56.0 | 44.4 | 9.7 | 1.26x | 5.7x |
+| 7 | 327,680 | Union | 237.0 | 202.4 | 27.8 | 1.17x | 8.5x |
+| 7 | 327,680 | Intersection | 190.5 | 140.8 | 19.8 | 1.35x | 9.6x |
+| 7 | 327,680 | Difference | 213.2 | 167.9 | 22.9 | 1.27x | 9.3x |
+| 8 | 1,310,720 | Union | 926.0 | 794.3 | 91.7 | 1.17x | 10.1x |
+| 8 | 1,310,720 | Intersection | 743.1 | 543.9 | 64.6 | 1.37x | 11.5x |
+| 8 | 1,310,720 | Difference | 818.0 (refused) | 658.2 | 78.2 | 1.24x | 10.5x |
+
+Exedra takes 1.16-1.41x as long as single-threaded Manifold at every level,
+and 8.5-11.5x as long as the parallel build from level 7 up. At level 8 it
+refuses the difference: storing the cut's points as `f32` tilts a created
+face through its neighbour, which `RoundingCrossingPolicy::Refuse`
+withholds; the time shown is the whole pipeline up to that refusal.
