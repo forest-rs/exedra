@@ -56,6 +56,15 @@ impl Bezier {
         self.0.weights.as_deref()
     }
 
+    /// Whether the curve is a polynomial: it has no weights, or all its
+    /// weights are equal, which describes the same curve. Its area and
+    /// moments are then closed forms ([`super::Profile::area`]).
+    #[must_use]
+    pub fn is_polynomial(&self) -> bool {
+        self.weights()
+            .is_none_or(|w| w.iter().all(|&x| x.to_bits() == w[0].to_bits()))
+    }
+
     /// Controls per segment: the interior ones and the two ends.
     #[must_use]
     pub fn order(&self) -> usize {
@@ -235,9 +244,7 @@ impl BezierPiece {
     /// whose Bernstein coefficients the controls give, and the integral of
     /// a Bernstein polynomial over `[0, 1]` is its coefficients' mean.
     fn polynomial_integrals(&self) -> Option<(f64, [f64; 2])> {
-        if let Some(w) = self.bezier.weights()
-            && w.iter().any(|&x| x.to_bits() != w[0].to_bits())
-        {
+        if !self.bezier.is_polynomial() {
             return None;
         }
         let points: Vec<[f64; 2]> = self

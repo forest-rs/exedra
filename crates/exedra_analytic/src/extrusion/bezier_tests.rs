@@ -487,12 +487,11 @@ fn measures_say_whether_they_are_exact() {
     let rational = Extrusion::new(profile([1.0, 1.4, 0.7, 1.0]), place, 2.0).unwrap();
     assert!(!rational.volume_is_exact());
     assert!(!rational.surface_area_is_exact());
-    // Polynomial: the area is, the length still is not.
-    let polynomial = Extrusion::new(profile([1.0; 4]), place, 2.0).unwrap();
-    assert!(
-        !polynomial.volume_is_exact(),
-        "weights given, even unit ones"
-    );
+    // Polynomial, weights given but all equal: the area is, in closed
+    // form, the length still is not.
+    let polynomial = Extrusion::new(profile([1.5; 4]), place, 2.0).unwrap();
+    assert!(polynomial.volume_is_exact());
+    assert!(!polynomial.surface_area_is_exact());
     let plain = Profile::new(
         Loop::new(vec![
             Segment::line([4.0, 0.0]),
@@ -506,6 +505,8 @@ fn measures_say_whether_they_are_exact() {
     let plain = Extrusion::new(plain, place, 2.0).unwrap();
     assert!(plain.volume_is_exact());
     assert!(!plain.surface_area_is_exact());
+    // The same curve, so the same volume, less the hole.
+    assert!((polynomial.volume() - (plain.volume() - 2.0 * 0.3)).abs() < 1e-12);
     // Lines and arcs: both are.
     let block = Profile::new(
         Loop::new(vec![

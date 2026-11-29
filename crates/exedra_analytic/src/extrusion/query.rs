@@ -107,13 +107,14 @@ impl Extrusion {
     }
 
     /// Whether [`Self::volume`] is exact: whether no profile or pocket
-    /// segment is a rational Bezier, whose area is estimated.
+    /// segment is a rational Bezier of unequal weights, whose area is
+    /// estimated ([`exedra_curves::profile::Bezier::is_polynomial`]).
     #[must_use]
     pub fn volume_is_exact(&self) -> bool {
         !self
             .outlines()
             .flat_map(|loop_| loop_.segments())
-            .any(|s| matches!(&s.curve, Curve::Bezier(b) if b.weights().is_some()))
+            .any(|s| matches!(&s.curve, Curve::Bezier(b) if !b.is_polynomial()))
     }
 
     /// Whether [`Self::surface_area`] is exact: whether no profile or
