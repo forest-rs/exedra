@@ -521,3 +521,120 @@ fn measures_say_whether_they_are_exact() {
     let block = Extrusion::new(block, place, 2.0).unwrap();
     assert!(block.volume_is_exact() && block.surface_area_is_exact());
 }
+
+/// A 4 x 3 rectangle whose bottom is a cubic through `interior`, weighted
+/// by `weights`.
+fn cupped(interior: Vec<[f64; 2]>, weights: Option<Vec<f64>>) -> Profile {
+    let outer = Loop::new(vec![
+        Segment::bezier([4.0, 0.0], Bezier::new(interior, weights)).tagged(CROWN),
+        Segment::line([4.0, 3.0]),
+        Segment::line([0.0, 3.0]),
+        Segment::line([0.0, 0.0]),
+    ])
+    .unwrap();
+    Profile::new(outer, vec![], &POLICY).unwrap()
+}
+
+#[test]
+fn walls_of_cubics_with_retracted_handles_are_ruled_exactly() {
+    for (interior, stopped) in [
+        (vec![[0.0, 0.0], [3.0, -1.0]], [true, false]),
+        (vec![[1.0, -1.0], [4.0, 0.0]], [false, true]),
+        (vec![[0.0, 0.0], [4.0, 0.0]], [true, true]),
+    ] {
+        let profile = cupped(interior.clone(), None);
+        let area = profile.area();
+        let solid = Extrusion::new(profile, Placement3::translate(1.0, 2.0, 3.0), 2.0)
+            .unwrap_or_else(|e| panic!("{interior:?}: {e}"));
+        assert!(solid.is_closed());
+        assert!(
+            solid
+                .body()
+                .validate_boundary(&crate::validation::BoundaryValidationPolicy::default())
+                .is_ok()
+        );
+        assert!(solid.volume_is_exact());
+        assert!((solid.volume() - 2.0 * area).abs() < 1e-12);
+        let crown = solid.faces_tagged(CROWN).next().unwrap().0;
+        // Along the edge where the curve stops, the normal is the limit
+        // of the normals just inside it, outward, down and out of the cup.
+        for (end, stops) in stopped.into_iter().enumerate() {
+            let u = if end == 0 { 0.0 } else { 1.0 };
+            let inside = if end == 0 { 1e-7 } else { 1.0 - 1e-7 };
+            for v in [0.0, 0.5, 1.0] {
+                let at = solid.evaluate(crown, [u, v]).unwrap().normal;
+                let near = solid.evaluate(crown, [inside, v]).unwrap().normal;
+                assert!(
+                    norm(sub(at, near)) < 1e-6,
+                    "{interior:?} {u} {at:?} {near:?}"
+                );
+                assert!(at[1] < 0.0, "outward from the cup");
+                if !stops {
+                    continue;
+                }
+                let wall = solid.body().face(crown).unwrap();
+                let Surface::Ruled(ruled) = &wall.surface else {
+                    panic!("a ruled wall");
+                };
+                assert_eq!(ruled.curves()[0].evaluate(u).unwrap().first, [0.0; 3]);
+            }
+        }
+        for tolerance in [0.05, 0.001] {
+            let result = solid
+                .body()
+                .realize(
+                    solid.frame(),
+                    &RealizationPolicy {
+                        tolerance,
+                        ..RealizationPolicy::default()
+                    },
+                )
+                .unwrap();
+            assert!(result.report.within_tolerance(), "{:?}", result.report);
+            assert!(result.mesh.boundary_loops().unwrap().is_empty());
+            let shared = solid
+                .tessellate(&TessellationPolicy {
+                    chord_tolerance: tolerance,
+                    ..TessellationPolicy::default()
+                })
+                .unwrap();
+            assert!(shared.report.within_tolerance(), "{:?}", shared.report);
+            assert!(shared.mesh.boundary_loops().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn walls_of_stopped_curves_far_from_the_origin_are_certified() {
+    // Restricting the hodograph there rounds by its controls' magnitude,
+    // which the certificate must cover, not only each control's own size.
+    for offset in [1e3, 1e5] {
+        let profile = cupped(vec![[0.0, 0.0], [3.0, -1.0]], None)
+            .translated([offset, -offset], &POLICY)
+            .unwrap();
+        let area = profile.area();
+        let solid = Extrusion::new(profile, Placement3::IDENTITY, 2.0).unwrap();
+        assert!(solid.is_closed());
+        assert!((solid.volume() - 2.0 * area).abs() < 1e-6 * area);
+    }
+}
+
+#[test]
+fn walls_whose_regularity_cannot_be_certified_name_their_segment() {
+    // Weighted unevenly, a stopped end's hodograph is no polynomial's, and
+    // the wall beside it is refused as the segment's.
+    let profile = cupped(
+        vec![[0.0, 0.0], [3.0, -1.0]],
+        Some(vec![1.0, 2.0, 1.0, 1.0]),
+    );
+    assert!(matches!(
+        Extrusion::new(profile, Placement3::IDENTITY, 2.0),
+        Err(ExtrusionError::Bezier {
+            segment: BoundarySegment {
+                boundary: Boundary::Profile(LoopRef::Outer),
+                segment: 0,
+            },
+            source: GeometryError::NonRegularRuled { .. },
+        })
+    ));
+}

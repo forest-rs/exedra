@@ -9,6 +9,7 @@ pub(crate) use budget::SourceBudget;
 pub(crate) use domain::RuledBoundaries;
 
 use super::{Curve, CurveEvaluation, GeometryError, NurbsCurve, ParameterDomain, ParameterRange};
+use alloc::vec::Vec;
 use exedra_math::{add, cross, dot, lerp, norm, normalize, scale, sub};
 
 /// Immutable preparation for one bounded operation. Keeping this on the
@@ -312,6 +313,63 @@ impl CurveSpan {
     }
 }
 
+/// The controls of `span`'s hodograph over `interval` of its normalized
+/// parameter, scaled by no more than a positive factor, where the span is
+/// one polynomial Bezier: one span of equal weights. Restriction keeps an
+/// end control that repeats its neighbour repeating it exactly, so a
+/// stopped end's hodograph control stays exactly zero. With them, how far
+/// restriction's rounding may have moved each from its exact value.
+fn hodograph(span: &CurveSpan, [lo, hi]: [f64; 2]) -> Option<(Vec<[f64; 3]>, f64)> {
+    let curve = span.nurbs()?;
+    let order = curve.order() as usize;
+    if order < 2
+        || curve.points().len() != order
+        || curve
+            .weights()
+            .is_some_and(|w| w.iter().any(|&weight| weight != w[0]))
+    {
+        return None;
+    }
+    // De Casteljau at `hi`, keeping the part before it, then at `lo` of
+    // that, keeping the part after: each step `p + t (q - p)`, which a
+    // repeated point leaves exactly.
+    let split = |points: &mut [[f64; 3]], t: f64, keep_left: bool| {
+        let n = points.len();
+        if keep_left {
+            for level in 1..n {
+                for i in (level..n).rev() {
+                    points[i] = add(points[i - 1], scale(sub(points[i], points[i - 1]), t));
+                }
+            }
+        } else {
+            for level in 1..n {
+                for i in 0..n - level {
+                    points[i] = add(points[i], scale(sub(points[i + 1], points[i]), t));
+                }
+            }
+        }
+    };
+    let mut points = curve.points().to_vec();
+    // Each level of a split moves a point by its rounding, within `4
+    // EPSILON` of the controls' magnitude, the convex blends never leaving
+    // it; the two splits take fewer than `2 order` levels, and a
+    // difference of two points doubles it.
+    let magnitude = points.iter().flatten().fold(0.0_f64, |m, v| m.max(v.abs()));
+    let mut levels = 0;
+    if hi < 1.0 {
+        split(&mut points, hi, true);
+        levels += order;
+    }
+    if lo > 0.0 {
+        split(&mut points, lo / hi, false);
+        levels += order;
+    }
+    let error = 16.0 * levels as f64 * f64::EPSILON * magnitude;
+    let controls: Vec<_> = points.windows(2).map(|p| sub(p[1], p[0])).collect();
+    (controls.iter().flatten().all(|v| v.is_finite()) && error.is_finite())
+        .then_some((controls, error))
+}
+
 /// Bounds the derivative of B-A when both rational curves share their basis.
 /// Subtracting one control difference removes translation before taking a
 /// derivative. The residual rational curve has position radius R, weighted
@@ -420,10 +478,21 @@ fn nurbs_difference(a: &CurveSpan, b: &CurveSpan) -> Option<(f64, bool)> {
 /// Both parameters are normalized. Construction certifies nonzero `du × dv`
 /// throughout the unit square with conservative interval bounds. This is a
 /// local regularity certificate, not an intersection or solid-validity test.
+///
+/// One exception is certified instead of refused: an end where both curves
+/// stop, as a polynomial Bezier does whose end control repeats its
+/// neighbour, a handle retracted onto its end. There `du` vanishes along
+/// the whole ruling, but the surface is still smooth: its normal is the
+/// limit `±(duu × dv)`, from the second derivative, which is what
+/// evaluation reports along that edge, and the certificate proves `du ×
+/// dv` turns the same way just inside it, from the sign of the curves'
+/// hodograph controls.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ruled {
     curves: [CurveSpan; 2],
     mixed_bound: f64,
+    /// The ends, `u = 0` and `u = 1`, where both curves stop.
+    stopped: [bool; 2],
 }
 impl Ruled {
     pub(super) fn new(a: CurveSpan, b: CurveSpan) -> Result<Self, GeometryError> {
@@ -436,9 +505,20 @@ impl Ruled {
                 return Err(GeometryError::Kinked { knot });
             }
         }
+        // Both curves stop at an end where their hodographs' end controls
+        // are both zero, exactly.
+        let stopped = [0, 1].map(|end| {
+            [&a, &b].into_iter().all(|span| {
+                hodograph(span, [0.0, 1.0]).is_some_and(|(q, _)| {
+                    let k = if end == 0 { 0 } else { q.len() - 1 };
+                    q[k] == [0.0; 3]
+                })
+            })
+        });
         let mut result = Self {
             curves: [a, b],
             mixed_bound: 0.0,
+            stopped,
         };
         let bounds = result.curves.each_ref().map(CurveSpan::bounds);
         result.mixed_bound = result.bound_mixed_with(&bounds)?;
@@ -558,14 +638,28 @@ impl Ruled {
         ];
         let du = lerp(a.first, b.first, uv[1]);
         let dv = sub(b.point, a.point);
+        let duu = lerp(a.second, b.second, uv[1]);
+        // Along an edge where both curves stop, the normal is the limit
+        // of `du × dv`, which there turns with `duu` inwards.
+        let limit = |end: usize, inwards: f64| {
+            (self.stopped[end] && du == [0.0; 3])
+                .then(|| normalize(cross(scale(duu, inwards), dv)))
+                .flatten()
+        };
+        let normal = match uv[0] {
+            0.0 => limit(0, 1.0),
+            1.0 => limit(1, -1.0),
+            _ => None,
+        }
+        .or_else(|| normalize(cross(du, dv)))?;
         let result = super::SurfaceEvaluation {
             point: lerp(a.point, b.point, uv[1]),
             du,
             dv,
-            duu: lerp(a.second, b.second, uv[1]),
+            duu,
             duv: sub(b.first, a.first),
             dvv: [0.0; 3],
-            normal: normalize(cross(du, dv))?,
+            normal,
         };
         [
             result.point,
@@ -620,11 +714,79 @@ impl Ruled {
         if regular {
             return Ok(());
         }
+        // Beside an end where both curves stop, `du × dv` vanishes at the
+        // end itself, so only its sign just inside can be proved.
+        let end = if interval[0] == 0.0 && self.stopped[0] {
+            Some(0)
+        } else if interval[1] == 1.0 && self.stopped[1] {
+            Some(1)
+        } else {
+            None
+        };
+        if let Some(end) = end
+            && self.stops_regularly(end, interval, bounds)
+        {
+            return Ok(());
+        }
         if depth == 20 {
             return Err(failure());
         }
         self.certify([interval[0], u], depth + 1, work, bounds)?;
         self.certify([u, interval[1]], depth + 1, work, bounds)
+    }
+    /// Whether `du × dv` turns one way throughout `interval`, which
+    /// reaches the end `end` where both curves stop, but there.
+    ///
+    /// Each curve's derivative over the interval is a nonnegative blend of
+    /// its hodograph's controls there, `q_i`; at the stopped end only the
+    /// first (or last) is zero, so everywhere else at least one other has
+    /// positive weight. If every other `q_i`, crossed with any ruling over
+    /// the interval, points along one reference with room for rounding,
+    /// so does `du × dv` at every `v`, which blends the two curves'.
+    fn stops_regularly(&self, end: usize, interval: [f64; 2], bounds: &[CurveBounds; 2]) -> bool {
+        let Some(controls) = self
+            .curves
+            .each_ref()
+            .map(|span| hodograph(span, interval))
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        let u = 0.5 * (interval[0] + interval[1]);
+        let (Some(a), Some(b)) = (self.curves[0].evaluate(u), self.curves[1].evaluate(u)) else {
+            return false;
+        };
+        let ruling = sub(b.point, a.point);
+        // How far the ruling moves over the interval.
+        let reach = 0.5 * (interval[1] - interval[0]) * (bounds[0].speed + bounds[1].speed);
+        let Some(reference) = normalize(
+            controls
+                .iter()
+                .flat_map(|(q, _)| q)
+                .fold([0.0; 3], |sum, &q| add(sum, cross(q, ruling))),
+        ) else {
+            return false;
+        };
+        let magnitude = bounds[0].magnitude + bounds[1].magnitude;
+        controls.iter().all(|(q, error)| {
+            let stopped = if end == 0 { 0 } else { q.len() - 1 };
+            q.iter().enumerate().all(|(k, &control)| {
+                if k == stopped {
+                    return control == [0.0; 3];
+                }
+                // The control may lie `error` from the exact one, whatever
+                // its own size, and the ruling `reach` from this one; the
+                // products and the ruling round within the rest.
+                let size = norm(control) + error;
+                let headroom = 512.0 * f64::EPSILON * size * (norm(ruling) + reach + magnitude);
+                let lower = dot(cross(control, ruling), reference)
+                    - error * norm(ruling)
+                    - size * reach
+                    - headroom;
+                lower.is_finite() && lower > 0.0
+            })
+        })
     }
     pub(crate) fn boundary(&self, side: usize) -> Option<CurveSpan> {
         match side {
@@ -770,6 +932,7 @@ mod tests {
                     let ruled = Ruled {
                         curves: [make(0.), make(2.)],
                         mixed_bound: 0.,
+                        stopped: [false; 2],
                     };
                     for [lo, hi] in [[0.0, 0.37], [0.37, 0.73], [0.73, 1.0], [0.37, 0.37000001]] {
                         let domain = ParameterDomain {
@@ -831,6 +994,7 @@ mod tests {
             let ruled = Ruled {
                 curves: [make(0.), make(1.)],
                 mixed_bound: 0.,
+                stopped: [false; 2],
             };
             let domain = ParameterDomain {
                 u: ParameterRange::new(0., 0.5).unwrap(),
@@ -1063,6 +1227,7 @@ mod tests {
         let ruled = Ruled {
             curves: [a, b],
             mixed_bound: 0.0,
+            stopped: [false; 2],
         };
         assert!(
             ruled.bound_mixed().unwrap() >= 1e-170,
@@ -1144,6 +1309,7 @@ mod tests {
         let same = Ruled {
             curves: [a.clone(), translated],
             mixed_bound: 0.0,
+            stopped: [false; 2],
         };
         assert!(same.bound_mixed().unwrap() < 1e-10);
         for reversed in [false, true] {
@@ -1157,6 +1323,7 @@ mod tests {
             let ruled = Ruled {
                 curves: [a.clone(), b],
                 mixed_bound: 0.0,
+                stopped: [false; 2],
             };
             let bound = ruled.bound_mixed().unwrap();
             for i in 0..=1000 {
