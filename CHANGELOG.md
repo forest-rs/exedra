@@ -25,9 +25,11 @@ and report unsupported cases as typed refusals rather than repaired output.
   sessions with change and dirty summaries, polygon-soup preparation, UV
   projection and deterministic render extraction.
 - `exedra_mesh_ops`: direct mesh modeling and queries: face edits, bridges,
-  tube junctions, staged Booleans with typed refusals, edge rounding,
-  sections, workplanes, clearance, stretch, measurement, normal edits and UV
-  authoring with quality inspection, all with source correspondence.
+  tube junctions, Booleans with measured near-linear scaling on well-shaped
+  meshes, operand checks, certified created faces and typed refusals, edge
+  rounding, sections, workplanes, clearance, stretch, measurement, normal
+  edits and UV authoring with quality inspection, all with source
+  correspondence.
 - `exedra_edit`: optional mesh command execution: compile, preview-on-clone
   and apply, stale-plan rejection, diagnostics, timings, change reports and
   Boolean orchestration.
@@ -46,17 +48,21 @@ and report unsupported cases as typed refusals rather than repaired output.
 
 - `exedra_constructive`: immutable, fingerprinted recipes over 2D profiles:
   extrude, revolve, loft, planar and curved sweeps, grids, primitives,
-  stretch, implicit leaves, CSG, edge finishes, plane cuts, UV mapping,
-  transforms and instances, with deterministic tessellation, source maps,
-  regions, fidelity reports, plane sections, JSON interchange (`serde`) and
-  evaluation caching.
+  stretch, implicit leaves, CSG, blind pockets, edge finishes, plane cuts,
+  UV mapping, workplane attachments, transforms and instances, with
+  deterministic tessellation, source maps, regions, fidelity reports, plane
+  sections, JSON interchange (`serde`) and evaluation caching. Profiles lower
+  to the shared exact profiles, cubic segments included.
 - `exedra_curves`: cubic, Hermite and rational B-spline evaluation,
   tolerance-driven sampling, arc length, rotation-minimizing frames, tubes
-  and ribbons, realization plans for GPU tessellation, and the exact line and
-  arc profiles shared by the constructive and analytic heads.
+  and ribbons, realization plans for GPU tessellation, and the exact line,
+  arc and rational Bezier profiles shared by the constructive and analytic
+  heads, validated by outward-rounded enclosure proofs.
 - `exedra_compile`: scene-independent compilation of recipes, analytic
   bodies and baked meshes into content-cached snapshots with extraction
-  buffers and retained geometric queries.
+  buffers and retained geometric queries, and explicit lowering of recipes
+  to exact native bodies (`NativeSource::from_recipe`) with typed
+  `NativeLoweringError` refusals.
 - `exedra_assembly`: part definitions, instance trees with stable paths,
   material-slot binding, shared part compilation and deterministic
   flattening.
@@ -69,7 +75,8 @@ and report unsupported cases as typed refusals rather than repaired output.
 
 - `exedra_analytic`: retained boundary bodies over plane, cylinder, cone,
   sphere, torus and ruled surfaces bounded by line, circle, ellipse and NURBS
-  edges; extrusion, revolution, sweep, loft and bored-plate constructors;
+  edges; extrusions and pockets of line, arc and rational Bezier profiles,
+  revolution, sweep, loft and bored-plate constructors;
   bounded Booleans (exact rectilinear arrangements, plane clips of convex
   planar solids, through-cylinder machining); boundary validation and
   certified mesh realization. It is not a general B-rep kernel.
