@@ -756,6 +756,21 @@ impl Profile2 {
         &self,
         policy: &exedra_curves::profile::ProfilePolicy,
     ) -> Result<exedra_curves::profile::Profile, ToProfileError> {
+        let (outer, holes) = self.to_loops()?;
+        exedra_curves::profile::Profile::new(outer, holes, policy).map_err(ToProfileError::Profile)
+    }
+
+    /// The shared outer loop and holes [`Self::to_profile`] validates,
+    /// not yet validated as a profile.
+    pub(crate) fn to_loops(
+        &self,
+    ) -> Result<
+        (
+            exedra_curves::profile::Loop,
+            Vec<exedra_curves::profile::Loop>,
+        ),
+        ToProfileError,
+    > {
         use exedra_curves::profile::{Bezier, Segment};
         let convert = |loop_: &Loop2, hole: Option<usize>| {
             let segments = loop_
@@ -793,7 +808,7 @@ impl Profile2 {
             .enumerate()
             .map(|(hole, loop_)| convert(loop_, Some(hole)))
             .collect::<Result<Vec<_>, _>>()?;
-        exedra_curves::profile::Profile::new(outer, holes, policy).map_err(ToProfileError::Profile)
+        Ok((outer, holes))
     }
 
     /// The constructive form of a shared profile, as built by its shared

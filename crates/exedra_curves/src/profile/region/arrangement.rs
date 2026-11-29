@@ -79,30 +79,18 @@ impl Profile {
                 return Err(RegionError::InvalidBudget { resource, maximum });
             }
         }
+        // Bezier segments are refused before either profile is proved.
+        for (operand, profile) in [(Operand::Left, self), (Operand::Right, other)] {
+            if let Some(segment) = profile.bezier_segment() {
+                return Err(RegionError::UnsupportedCurve {
+                    source: InputSegment { operand, segment },
+                });
+            }
+        }
         for (operand, profile) in [(Operand::Left, self), (Operand::Right, other)] {
             profile
                 .validate(&policy.profile)
                 .map_err(|error| RegionError::Input { operand, error })?;
-            for (loop_ref, loop_) in core::iter::once((LoopRef::Outer, profile.outer())).chain(
-                profile
-                    .holes()
-                    .iter()
-                    .enumerate()
-                    .map(|(i, hole)| (LoopRef::Hole(i), hole)),
-            ) {
-                if let Some(segment) = loop_
-                    .segments()
-                    .iter()
-                    .position(|s| matches!(s.curve, Curve::Bezier(_)))
-                {
-                    return Err(RegionError::UnsupportedCurve {
-                        source: InputSegment {
-                            operand,
-                            segment: SegmentRef { loop_ref, segment },
-                        },
-                    });
-                }
-            }
         }
         let left = inputs(self, Operand::Left);
         let split = left.len();

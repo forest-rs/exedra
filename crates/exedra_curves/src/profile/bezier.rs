@@ -1320,6 +1320,10 @@ mod tests {
         assert!((near.boundary_distance - (1.0 - 0.7 * 2.0_f64.sqrt())).abs() < 1e-12);
     }
 
+    fn square_profile() -> Profile {
+        Profile::new(square([0.0; 2], [0.5; 2]), vec![], &POLICY).unwrap()
+    }
+
     #[test]
     fn corners_carry_bezier_segments_and_regions_refuse_them() {
         let profile = Profile::new(bowed_square(), vec![], &POLICY).unwrap();
@@ -1346,6 +1350,27 @@ mod tests {
             ),
             Err(RegionError::UnsupportedCurve { .. })
         ));
+        // Refused for the curve before either profile is proved again: one
+        // its policy could not prove is still an unsupported curve.
+        let hole = square([0.4, 0.8], [0.6, 1.36 - 1e-6]).reversed();
+        let near = Profile::new(bowed_square(), vec![hole], &POLICY).unwrap();
+        let unprovable = RegionPolicy::new(ProfilePolicy {
+            max_proof_pieces: 0,
+            ..POLICY
+        });
+        assert!(near.validate(&unprovable.profile).is_err());
+        assert_eq!(
+            square_profile().combine(&near, RegionOp::Union, &unprovable),
+            Err(RegionError::UnsupportedCurve {
+                source: crate::profile::InputSegment {
+                    operand: crate::profile::Operand::Right,
+                    segment: SegmentRef {
+                        loop_ref: LoopRef::Outer,
+                        segment: 2
+                    }
+                }
+            })
+        );
     }
     #[test]
     fn weights_spread_past_f64_and_shapes_below_it_are_refused() {

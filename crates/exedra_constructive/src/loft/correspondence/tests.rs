@@ -303,6 +303,29 @@ fn cubics_and_missing_holes_keep_authored_refusal_context() {
             }
         })
     ));
+    // Refused for its cubic before it is proved: one bulging across the
+    // far side is not refused as a profile.
+    let looping = Profile2::simple(
+        Loop2::new(vec![
+            Seg2::line((4.0, 0.0)),
+            Seg2::cubic((4.0, 2.0), (-2.0, 0.0), (-2.0, 2.0)),
+            Seg2::line((0.0, 2.0)),
+            Seg2::line((0.0, 0.0)),
+        ])
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(looping.to_profile(&POLICY.profile).is_err());
+    assert!(matches!(
+        correspond_profiles(
+            &[
+                CorrespondenceProfile::new(&a),
+                CorrespondenceProfile::new(&looping)
+            ],
+            &POLICY
+        ),
+        Err(CorrespondenceError::Curve { section: 1, .. })
+    ));
     let b = CorrespondenceProfile::new(&a)
         .with_landmarks(LoopRef::Hole(usize::MAX), [BoundaryPoint::new(0, 0.0)]);
     assert!(matches!(

@@ -351,9 +351,16 @@ impl Loop {
 
     /// Whether any segment is a rational Bezier.
     pub(crate) fn has_bezier(&self) -> bool {
+        self.bezier_segment().is_some()
+    }
+
+    /// The first rational Bezier segment, if any: a consumer that builds
+    /// only lines and arcs refuses the loop there, before validating it.
+    #[must_use]
+    pub fn bezier_segment(&self) -> Option<usize> {
         self.segments
             .iter()
-            .any(|segment| matches!(segment.curve, Curve::Bezier(_)))
+            .position(|segment| matches!(segment.curve, Curve::Bezier(_)))
     }
 
     /// The index of the vertex with the least `y`, then the least `x`.
@@ -782,9 +789,7 @@ impl Profile {
             )
             .find_map(|(loop_ref, loop_)| {
                 loop_
-                    .segments
-                    .iter()
-                    .position(|s| matches!(s.curve, Curve::Bezier(_)))
+                    .bezier_segment()
                     .map(|segment| SegmentRef { loop_ref, segment })
             })
     }

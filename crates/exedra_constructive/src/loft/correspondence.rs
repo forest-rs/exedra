@@ -391,13 +391,21 @@ pub fn correspond_profiles(
         .iter()
         .enumerate()
         .map(|(section, p)| {
-            p.profile
-                .to_profile(&policy.profile)
-                .map_err(|error| CorrespondenceError::Profile { section, error })
-                .and_then(|profile| match profile.bezier_segment() {
-                    Some(segment) => Err(CorrespondenceError::Curve { section, segment }),
-                    None => Ok(profile),
-                })
+            let refused = |error| CorrespondenceError::Profile { section, error };
+            let (outer, holes) = p.profile.to_loops().map_err(refused)?;
+            // A Bezier segment is refused before the profile is proved.
+            let first = core::iter::once((LoopRef::Outer, &outer))
+                .chain(holes.iter().enumerate().map(|(i, h)| (LoopRef::Hole(i), h)))
+                .find_map(|(loop_ref, loop_)| {
+                    loop_
+                        .bezier_segment()
+                        .map(|segment| SegmentRef { loop_ref, segment })
+                });
+            if let Some(segment) = first {
+                return Err(CorrespondenceError::Curve { section, segment });
+            }
+            Profile::new(outer, holes, &policy.profile)
+                .map_err(|error| refused(ToProfileError::Profile(error)))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let loops = native[0].holes().len() + 1;
