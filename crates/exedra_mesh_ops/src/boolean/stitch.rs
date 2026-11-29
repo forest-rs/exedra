@@ -953,8 +953,13 @@ fn stitch(
                 &mut pinched_loops
             };
             // A walk that lost or split corners no longer has the source
-            // face's corners.
-            fresh |= face_loops.len() != 1 || face_loops[0].len() != corner_count;
+            // face's corners. A reversed face keeps them, but a triangulation
+            // of the reversed sequence need not mirror the source's, and on a
+            // face that is not exactly planar a different diagonal is a
+            // different surface; only a triangle is safe.
+            fresh |= face_loops.len() != 1
+                || face_loops[0].len() != corner_count
+                || (flip && corner_count > 3);
             if face_loops.is_empty() {
                 // The source face narrowed entirely onto a seam point or
                 // segment. Its captured attributes have no surviving edge.
@@ -968,6 +973,14 @@ fn stitch(
             for loop_indices in face_loops {
                 if flip {
                     loop_indices.reverse();
+                } else if !fresh {
+                    // The builder starts a face at the edge from its first
+                    // listed corner to the second, one corner past where
+                    // the source's `to_vertex` walk began. Certification
+                    // takes an unchanged face's triangles from its source,
+                    // so it must come back with the same starting corner
+                    // and therefore the same triangulation.
+                    loop_indices.rotate_right(1);
                 }
                 if !fresh {
                     unchanged_rows.push((side_slot, face.index(), faces.len()));
@@ -1851,6 +1864,76 @@ mod tests {
                 check_whole_surface_under(&mesh, RoundingCrossingPolicy::Accept, &mut diagnostics),
                 Err(BooleanError::OutputSurface(_))
             ));
+        }
+    }
+
+    /// A box with a twisted roof whose robust triangulation depends on the
+    /// roof's starting corner, and a small box beneath the roof's middle that
+    /// the roof clears along one diagonal but not the other.
+    fn twisted_roof_over_post() -> Mesh {
+        let eighth = 0.125;
+        let mut builder = MeshBuilder::new();
+        for point in [
+            [-1.0, -1.0, -1.0],
+            [1.0, -1.0, -1.0],
+            [1.0, 1.0, -1.0],
+            [-1.0, 1.0, -1.0],
+            [-1.0, -1.0, 0.0],
+            [1.0, -1.0, 1.0],
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 1.0],
+        ] {
+            builder.push_vertex(point);
+        }
+        for z in [0.25, 1.25] {
+            for [x, y] in [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]] {
+                builder.push_vertex([x * eighth, y * eighth, z]);
+            }
+        }
+        for base in [0, 8] {
+            for face in [
+                [0, 3, 2, 1],
+                [4, 5, 6, 7],
+                [0, 1, 5, 4],
+                [1, 2, 6, 5],
+                [2, 3, 7, 6],
+                [3, 0, 4, 7],
+            ] {
+                builder
+                    .add_face(&face.map(|corner| base + corner))
+                    .expect("valid face");
+            }
+        }
+        builder.build().expect("two closed shells").mesh
+    }
+
+    #[test]
+    fn unchanged_faces_keep_their_triangulation() {
+        let roofed = twisted_roof_over_post();
+        let mut diagnostics = BooleanDiagnostics::default();
+        check_whole_surface(&roofed, &mut diagnostics).expect("the roof clears the post");
+        // Every face of the roofed shell is carried into the result unchanged
+        // (reversed in the difference). Whatever certification passes must
+        // hold for the whole stored surface.
+        let enclosure = exedra_testkit::box_at([4.0; 3], [0.0; 3]);
+        for (a, b, op) in [
+            (&roofed, &Mesh::new(), BooleanOp::Union),
+            (&enclosure, &roofed, BooleanOp::Difference),
+        ] {
+            let result = boolean_mesh(
+                a,
+                b,
+                op,
+                BooleanParams::new(FaceTriangulation::Robust),
+                &mut BooleanScratch::default(),
+                &mut BooleanDiagnostics::default(),
+            );
+            if let Ok(output) = result {
+                assert!(
+                    check_whole_surface(&output.mesh, &mut BooleanDiagnostics::default()).is_ok(),
+                    "{op:?}: certified result crosses itself"
+                );
+            }
         }
     }
 
