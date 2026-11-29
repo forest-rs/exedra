@@ -8,7 +8,7 @@ use alloc::{boxed::Box, collections::BTreeSet, sync::Arc, vec::Vec};
 use exedra_analytic::{
     End,
     body::{Body, BodyError, EdgeGeometry, FaceId, ValidationPolicy},
-    extrusion::{Extrusion, ExtrusionError, FRAME_TOLERANCE, FaceRole, Pocket},
+    extrusion::{AxialFinishError, Extrusion, ExtrusionError, FRAME_TOLERANCE, FaceRole, Pocket},
     geometry::{Curve, GeometryError, Surface},
     halfspace::{
         ClipError, ClipOutcome, ClipPolicy, ClipReport, HalfSpace, intersect_half_space_with_roles,
@@ -28,9 +28,10 @@ use exedra_analytic::{
     sweep::{Sweep, SweepError},
 };
 use exedra_constructive::{
+    axial_finish,
     ir::{
-        BoreEnd, CapMode, CsgOp, ExtrusionEnd, LoftPolicy as Interpolation, NodeId, NodeKind,
-        Placement3, Plane3, PlaneSide, ProfileId, Recipe,
+        BoreEnd, CapMode, CornerFinish, CsgOp, ExtrusionEnd, LoftPolicy as Interpolation, NodeId,
+        NodeKind, Placement3, Plane3, PlaneSide, ProfileId, Recipe,
     },
     profile::ToProfileError,
     section_law::SectionLaw,
@@ -38,7 +39,7 @@ use exedra_constructive::{
     tessellate::Feature,
     workplane::{SurfaceSelector, WorkplaneAttachment, WorkplaneError, WorkplanePolicy},
 };
-use exedra_curves::profile::{Profile, ProfilePolicy, SegTag};
+use exedra_curves::profile::{CornerTreatment, Profile, ProfilePolicy, SegTag};
 use exedra_math::{FrameError, add, dot, norm, normalize, scale, sub};
 
 /// What lowering holds a recipe's native constructions to.
@@ -139,6 +140,21 @@ pub enum NativeLoweringError {
         node: NodeId,
         /// Why.
         error: ClipError,
+    },
+    /// The axial finish selects no corners of its extrusion, refused for
+    /// the reason mesh evaluation gives.
+    FinishSelection {
+        /// The node.
+        node: NodeId,
+        /// Why.
+        error: axial_finish::AxialFinishError,
+    },
+    /// The axial finish refused its extrusion's corners.
+    AxialFinish {
+        /// The node.
+        node: NodeId,
+        /// Why.
+        error: AxialFinishError,
     },
     /// The bore could not be cut.
     Bore {
@@ -262,6 +278,8 @@ impl core::fmt::Display for NativeLoweringError {
             }
             Self::PlaneCut { node, error } => write!(f, "node {}: {error}", node.0),
             Self::Bore { node, error } => write!(f, "node {}: {error}", node.0),
+            Self::FinishSelection { node, error } => write!(f, "node {}: {error}", node.0),
+            Self::AxialFinish { node, error } => write!(f, "node {}: {error}", node.0),
             Self::Passages { node, error } => write!(f, "node {}: {error}", node.0),
             Self::Empty { node } => write!(f, "node {}: the exact result is empty", node.0),
             Self::Depth { node, maximum } => {
@@ -290,8 +308,10 @@ impl core::error::Error for NativeLoweringError {
             Self::Loft { error, .. } => Some(error),
             Self::Attachment { error, .. } => Some(error),
             Self::Transform { error, .. } => Some(error),
+            Self::FinishSelection { error, .. } => Some(error),
             Self::PlaneCut { error, .. } => Some(error),
             Self::Bore { error, .. } => Some(error),
+            Self::AxialFinish { error, .. } => Some(error),
             Self::Passages { error, .. } => Some(error),
             Self::Boolean { error, .. } => Some(error),
         }
@@ -551,8 +571,9 @@ fn lower(
     let mut outer = Placement3::IDENTITY;
     // Where the node lies on the support it was last attached to, exactly.
     let mut placed: Option<Placed> = None;
-    // Pockets met on the way down, outermost first.
+    // Pockets and axial finishes met on the way down, outermost first.
     let mut pockets = Vec::new();
+    let mut finishes = Vec::new();
     loop {
         let node = recipe.node(id).expect("a recipe's nodes resolve");
         let unkept = |request| Err(NativeLoweringError::Unkept { node: id, request });
@@ -631,6 +652,15 @@ fn lower(
                 pockets.push((id, here.profile(*profile, policy)?, end, *depth, *tag));
                 id = *base;
             }
+            NodeKind::AxialFinish {
+                base,
+                tag,
+                finish,
+                transition,
+            } => {
+                finishes.push((id, *tag, *finish, *transition));
+                id = *base;
+            }
             NodeKind::PlaneCut {
                 child,
                 plane,
@@ -669,7 +699,7 @@ fn lower(
             NodeKind::Extrude { .. }
             | NodeKind::Revolve { .. }
             | NodeKind::Sweep { .. }
-            | NodeKind::Loft { .. } => return here.leaf(pockets, policy),
+            | NodeKind::Loft { .. } => return here.leaf(&finishes, pockets, policy),
             _ => return Err(NativeLoweringError::Unsupported { node: id }),
         }
     }
@@ -678,6 +708,10 @@ fn lower(
 /// A pocket met on the way down to its extrusion: its node, region, end,
 /// depth and tag.
 type PocketNode = (NodeId, Profile, End, f64, Option<SegTag>);
+
+/// An axial finish met on the way down to its extrusion: its node, the
+/// tag its corners lie between, its treatment and its transition tag.
+type FinishNode = (NodeId, SegTag, CornerFinish, Option<SegTag>);
 
 /// A node being lowered, under the transforms above it.
 #[derive(Clone, Copy)]
@@ -738,11 +772,13 @@ impl Located<'_> {
             })
     }
 
-    /// A leaf built natively, with any pockets met above it cut into it,
-    /// and its caps and floors under their nodes' labels.
+    /// A leaf built natively, with any axial finishes and pockets met
+    /// above it applied, innermost first, and its caps and floors under
+    /// their nodes' labels.
     #[inline(never)]
     fn leaf(
         self,
+        finishes: &[FinishNode],
         pockets: Vec<PocketNode>,
         policy: &NativeLoweringPolicy,
     ) -> Result<Lowered, NativeLoweringError> {
@@ -777,6 +813,28 @@ impl Located<'_> {
                 let mut solid =
                     Extrusion::new(self.profile(*profile, policy)?, outer * *placement, *height)
                         .map_err(|error| NativeLoweringError::Extrusion { node: id, error })?;
+                for &(node, tag, finish, transition) in finishes.iter().rev() {
+                    let corners: Vec<_> = solid
+                        .profile_axial_edges_tagged(tag)
+                        .map(|(edge, _)| edge)
+                        .collect();
+                    if corners.is_empty() {
+                        return Err(NativeLoweringError::FinishSelection {
+                            node,
+                            error: axial_finish::AxialFinishError::NoCorners { tag },
+                        });
+                    }
+                    // The treatment mesh evaluation gives the profile.
+                    let treatment = match finish {
+                        CornerFinish::Fillet { radius } => CornerTreatment::fillet(radius),
+                        CornerFinish::Chamfer { distance } => CornerTreatment::chamfer(distance),
+                    }
+                    .tagged(transition.unwrap_or(tag));
+                    solid = solid
+                        .with_axial_corners(corners, treatment, &policy.profile)
+                        .map_err(|error| NativeLoweringError::AxialFinish { node, error })?
+                        .solid;
+                }
                 for (index, (node, region, end, depth, tag)) in
                     pockets.iter().rev().cloned().enumerate()
                 {
@@ -861,8 +919,13 @@ impl Located<'_> {
             }
             _ => unreachable!("only leaves are built as leaves"),
         };
-        // A leaf's caps, under its label.
-        let label = self.label();
+        // A leaf's caps, under its label, or, for a finished extrusion
+        // without one, its outermost finish's, as mesh evaluation labels
+        // the surfaces of the extrusion it finishes.
+        let label = self.label().or_else(|| {
+            let (finish, ..) = finishes.first()?;
+            recipe.source_of(*finish).map(Arc::from)
+        });
         let mut surfaces: Vec<_> = [(End::Start, Feature::CapStart), (End::End, Feature::CapEnd)]
             .into_iter()
             .filter_map(|(end, feature)| {
@@ -874,8 +937,12 @@ impl Located<'_> {
         surfaces.extend(floors);
         Ok(Lowered {
             source,
-            // The outermost pocket produced the body.
-            producer: pockets.first().map_or(id, |pocket| pocket.0),
+            // The outermost pocket or finish produced the body.
+            producer: pockets
+                .first()
+                .map(|pocket| pocket.0)
+                .or_else(|| finishes.first().map(|finish| finish.0))
+                .unwrap_or(id),
             surfaces,
             merged: Vec::new(),
             placed,
@@ -3277,6 +3344,101 @@ mod tests {
                 assert!((a[k][axis] - b[k][axis]).abs() < 0.1, "{a:?} {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn axial_finishes_lower_to_exact_corners() {
+        use exedra_constructive::ir::CornerFinish;
+        const SIDE: SegTag = SegTag(7);
+        // A turned block, labelled, with its sides tagged by `tags`.
+        let block = |builder: &mut RecipeBuilder, tags: [SegTag; 4]| {
+            let corners = [(2.0, -1.0), (2.0, 1.0), (-2.0, 1.0), (-2.0, -1.0)];
+            let segs = corners
+                .into_iter()
+                .zip(tags)
+                .map(|(to, tag)| Seg2::line(to).tagged(tag))
+                .collect();
+            let profile = builder.add_profile(Profile2::simple(Loop2::new(segs).unwrap()).unwrap());
+            let label = builder.source_ref("block");
+            builder
+                .add_node(
+                    Node::new(NodeKind::Extrude {
+                        profile,
+                        placement: Placement3::rotate_z_then_translate(0.3, 1.0, 2.0, -1.0),
+                        height: 3.0,
+                        caps: CapMode::Both,
+                    })
+                    .with_source(label),
+                )
+                .unwrap()
+        };
+        let finished = |builder: &mut RecipeBuilder, base, finish| {
+            builder
+                .add_node(NodeKind::AxialFinish {
+                    base,
+                    tag: SIDE,
+                    finish,
+                    transition: Some(SegTag(8)),
+                })
+                .unwrap()
+        };
+        // Every corner filleted: an exact extrusion, its four fillets
+        // tagged as transitions.
+        let mut builder = RecipeBuilder::new();
+        let base = block(&mut builder, [SIDE; 4]);
+        let root = finished(&mut builder, base, CornerFinish::Fillet { radius: 0.5 });
+        let recipe = builder.finish(root).unwrap();
+        let native = NativeSource::from_recipe(&recipe, &lowering()).unwrap();
+        let extrusion = native.as_extrusion().unwrap();
+        assert_eq!(extrusion.faces_tagged(SegTag(8)).count(), 4);
+        let exact = (8.0 - (1.0 - core::f64::consts::PI / 4.0)) * 3.0;
+        assert!((native.volume().unwrap() - exact).abs() < 1e-9 * exact);
+        let [(meshed, a), (realized, b)] = both_ways(recipe);
+        for volume in [meshed, realized] {
+            assert!((volume - exact).abs() < 5e-3 * exact, "{volume} {exact}");
+        }
+        for k in 0..2 {
+            for axis in 0..3 {
+                assert!((a[k][axis] - b[k][axis]).abs() < 1e-6, "{a:?} {b:?}");
+            }
+        }
+        // One tagged corner chamfered, then pocketed, and a peg on the
+        // block's end cap.
+        let pocketed = |builder: &mut RecipeBuilder| {
+            let base = block(builder, [SIDE, SIDE, SegTag(1), SegTag(2)]);
+            let base = finished(builder, base, CornerFinish::Chamfer { distance: 0.5 });
+            let recess = builder.add_profile(builders::rect_centered(1.0, 1.0).unwrap());
+            builder
+                .add_node(NodeKind::Pocket {
+                    base,
+                    profile: recess,
+                    end: ExtrusionEnd::End,
+                    depth: 1.0,
+                    tag: None,
+                })
+                .unwrap()
+        };
+        let mut builder = RecipeBuilder::new();
+        let root = pocketed(&mut builder);
+        let native = NativeSource::from_recipe(&builder.finish(root).unwrap(), &lowering());
+        let exact = (8.0 - 0.125) * 3.0 - 1.0;
+        assert!((native.unwrap().volume().unwrap() - exact).abs() < 1e-9 * exact);
+        let mut builder = RecipeBuilder::new();
+        let support = pocketed(&mut builder);
+        let surface = SurfaceSelector::SourceEndCap("block".into());
+        let root = peg_on(&mut builder, support, surface, [2.5, 1.0]);
+        agree(both_ways(builder.finish(root).unwrap()), 1e-6);
+        // A tag that meets at no corner.
+        let mut builder = RecipeBuilder::new();
+        let base = block(&mut builder, [SIDE, SegTag(1), SIDE, SegTag(2)]);
+        let root = finished(&mut builder, base, CornerFinish::Fillet { radius: 0.5 });
+        assert_eq!(
+            NativeSource::from_recipe(&builder.finish(root).unwrap(), &lowering()).err(),
+            Some(NativeLoweringError::FinishSelection {
+                node: root,
+                error: axial_finish::AxialFinishError::NoCorners { tag: SIDE }
+            })
+        );
     }
 
     #[test]

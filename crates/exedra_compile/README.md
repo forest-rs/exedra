@@ -99,9 +99,10 @@ Held sources and snapshots can outlive cache eviction and remain usable.
 builds a constructive recipe's root natively, so its measures, selections and
 STEP export are exact. Lowering builds:
 
-- extrusions of profiles, with any `Pocket`s cut into them, revolutions,
-  constant-section sweeps and ruled lofts, under rigid transforms, with segment
-  tags carried to face tags and a pocket's own tag to its floor and walls;
+- extrusions of profiles, with any `AxialFinish`es and `Pocket`s applied,
+  revolutions, constant-section sweeps and ruled lofts, under rigid
+  transforms, with segment tags carried to face tags, a finish's transition
+  tag to the faces it makes and a pocket's own tag to its floor and walls;
 - `OnWorkplane` attachments, placing the child on its native support's cap or
   pocket floor, named as mesh evaluation names it, in the same frame, resolved
   in the face's own frame so that a child authored on the face's origin and X
