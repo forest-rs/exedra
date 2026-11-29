@@ -31,7 +31,9 @@ impl core::fmt::Display for ProfileTranslationError {
 impl core::error::Error for ProfileTranslationError {}
 
 impl Loop {
-    /// Moves endpoints and explicit arc centers by `offset`, preserving direction, bulges, tags and order.
+    /// Moves endpoints, explicit arc centers and Bezier controls by
+    /// `offset`, preserving direction, bulges, weights, tags and order. A
+    /// center's coordinate the offset leaves alone is kept bit for bit.
     ///
     /// # Errors
     ///

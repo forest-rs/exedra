@@ -825,45 +825,13 @@ fn smooth_at(
     next: usize,
     angle: f64,
 ) -> bool {
-    let leaving = end_tangent(loop_, segment, true);
-    let entering = end_tangent(loop_, next, false);
+    let tangent = |index, at_end| loop_.tangent(index, at_end).expect("a segment of the loop");
+    let (leaving, entering) = (tangent(segment, true), tangent(next, false));
     let turn = libm::atan2(
         leaving[0] * entering[1] - leaving[1] * entering[0],
         leaving[0] * entering[0] + leaving[1] * entering[1],
     );
     turn.abs() <= angle
-}
-
-/// Unit tangent of segment `index` at its end (`at_end`) or start.
-fn end_tangent(loop_: &exedra_curves::profile::Loop, index: usize, at_end: bool) -> [f64; 2] {
-    let segments = loop_.segments();
-    let from = segments[(index + segments.len() - 1) % segments.len()].to;
-    let to = segments[index].to;
-    let direction = match &segments[index].curve {
-        Curve::Arc { .. } | Curve::ArcCenter { .. } => {
-            let arc = loop_.arc(index).expect("validated arc");
-            let point = if at_end { to } else { from };
-            let radial = [point[0] - arc.center[0], point[1] - arc.center[1]];
-            // Counter-clockwise travel turns the radius a quarter turn left.
-            let sense = arc.sweep.signum();
-            [-radial[1] * sense, radial[0] * sense]
-        }
-        Curve::Line => [to[0] - from[0], to[1] - from[1]],
-        // Positive weights point a Bezier curve's end along its first
-        // control apart from that end.
-        Curve::Bezier(bezier) => {
-            let controls: Vec<[f64; 2]> = bezier.controls(from, to).collect();
-            if at_end {
-                let other = controls.iter().rev().find(|&&c| c != to).unwrap_or(&from);
-                [to[0] - other[0], to[1] - other[1]]
-            } else {
-                let other = controls.iter().find(|&&c| c != from).unwrap_or(&to);
-                [other[0] - from[0], other[1] - from[1]]
-            }
-        }
-    };
-    let length = libm::hypot(direction[0], direction[1]);
-    [direction[0] / length, direction[1] / length]
 }
 
 /// A Bezier segment's curve in the profile plane, how far its chords stray

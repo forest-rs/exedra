@@ -320,8 +320,9 @@ fn spacing(value: f64) -> f64 {
 ///
 /// Pairs with a Bezier piece are proved by enclosures
 /// ([`crate::enclosure::BezierEnclosure`]), not by the closed forms here:
-/// the pairwise methods answer conservatively for them, a Bezier piece
-/// being as near as anything and meeting nothing on its own.
+/// [`Self::distance`] answers conservatively for them, a Bezier piece
+/// being as near as anything, and where pieces meet, which has no closed
+/// form for a Bezier piece, is never asked of one.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Piece {
     Line([f64; 2], [f64; 2]),
@@ -477,7 +478,10 @@ impl Piece {
     pub(crate) fn meetings(&self, other: &Self) -> Few<[f64; 2]> {
         let mut points = Few::default();
         match (self, other) {
-            (Self::Line(..), Self::Line(..)) | (Self::Bezier(_), _) | (_, Self::Bezier(_)) => {}
+            (Self::Bezier(_), _) | (_, Self::Bezier(_)) => {
+                unreachable!("Bezier pieces are proved by enclosures, never met in closed form")
+            }
+            (Self::Line(..), Self::Line(..)) => {}
             (Self::Line(from, to), Self::Arc(arc)) | (Self::Arc(arc), Self::Line(from, to)) => {
                 for t in line_circle(*from, *to, arc.center, arc.radius).iter() {
                     points.push([
@@ -504,7 +508,9 @@ impl Piece {
                 (0.0..=1.0).contains(&t)
             }
             Self::Arc(arc) => arc.holds(point),
-            Self::Bezier(_) => false,
+            Self::Bezier(_) => {
+                unreachable!("Bezier pieces are proved by enclosures, never met in closed form")
+            }
         }
     }
 
@@ -521,22 +527,19 @@ impl Piece {
             }
             // A Bezier leaves along its first distinct control and arrives
             // along its last.
+            // A segment's ends differ, so some control differs from each.
             Self::Bezier(bezier) => {
                 let controls: alloc::vec::Vec<[f64; 2]> =
                     bezier.bezier.controls(bezier.from, bezier.to).collect();
+                let distinct = "a segment's ends differ";
                 if at_end {
                     let end = controls[controls.len() - 1];
-                    controls
-                        .iter()
-                        .rev()
-                        .find(|&&p| p != end)
-                        .map_or([0.0; 2], |&p| sub(end, p))
+                    let other = controls.iter().rev().find(|&&p| p != end).expect(distinct);
+                    sub(end, *other)
                 } else {
                     let start = controls[0];
-                    controls
-                        .iter()
-                        .find(|&&p| p != start)
-                        .map_or([0.0; 2], |&p| sub(p, start))
+                    let other = controls.iter().find(|&&p| p != start).expect(distinct);
+                    sub(*other, start)
                 }
             }
         };

@@ -1175,6 +1175,21 @@ mod tests {
                 Profile::new(cupped(interior.clone()), vec![], &lean).unwrap();
             }
         }
+        // It leaves along its next control, and arrives along its last.
+        let tangent = cupped(vec![[0.0, 0.0], [3.0, -1.0]])
+            .tangent(0, false)
+            .unwrap();
+        let expected = [3.0 / libm::sqrt(10.0), -1.0 / libm::sqrt(10.0)];
+        assert!(libm::hypot(tangent[0] - expected[0], tangent[1] - expected[1]) < 1e-15);
+        let tangent = cupped(vec![[1.0, -1.0], [4.0, 0.0]])
+            .tangent(0, true)
+            .unwrap();
+        let expected = [3.0 / libm::sqrt(10.0), 1.0 / libm::sqrt(10.0)];
+        assert!(libm::hypot(tangent[0] - expected[0], tangent[1] - expected[1]) < 1e-15);
+        assert_eq!(
+            cupped(vec![[0.0, 0.0], [3.0, -1.0]]).tangent(4, false),
+            None
+        );
         // Closed by one line, the curve leaves along it at a narrow angle.
         let lens = Loop::new(vec![
             Segment::bezier([4.0, 0.0], Bezier::new(vec![[0.0, 0.0], [3.0, -1.0]], None)),

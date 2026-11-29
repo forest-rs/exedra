@@ -405,6 +405,16 @@ impl Loop {
         self.pieces().map(|piece| piece_length(&piece)).sum()
     }
 
+    /// The unit direction of travel at the end of segment `index`, or at
+    /// its start: along the line, tangent to the arc, or along a Bezier
+    /// segment's first control apart from that end, which positive
+    /// weights make its tangent there however its handle is retracted.
+    /// `None` past the last segment.
+    #[must_use]
+    pub fn tangent(&self, index: usize, at_end: bool) -> Option<[f64; 2]> {
+        self.pieces().nth(index).map(|piece| piece.tangent(at_end))
+    }
+
     /// Length of segment `index`, estimated for a Bezier segment as
     /// [`Self::length`] says, or `None` past the last segment.
     #[must_use]
