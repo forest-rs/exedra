@@ -701,7 +701,7 @@ impl Request {
             counts.push(count);
             depths.push(depth);
         }
-        let mut body_counts: Vec<usize> = Vec::with_capacity(self.nodes.len());
+        let mut own: Vec<usize> = Vec::with_capacity(self.nodes.len());
         // The work of every native build, each node built once whatever
         // asks for it.
         let mut native_work = 0_usize;
@@ -833,6 +833,7 @@ impl Request {
                 )
                 .node(i));
             }
+            // Every node built does some work, if only to combine or cut.
             let count = profile_ids
                 .iter()
                 .fold(0_usize, |sum, id| sum.saturating_add(counts[*id as usize]))
@@ -842,28 +843,7 @@ impl Request {
                 } else {
                     0
                 })
-                .saturating_add(
-                    if matches!(
-                        node,
-                        Node::Pocket { .. }
-                            | Node::Union { .. }
-                            | Node::Intersect { .. }
-                            | Node::Subtract { .. }
-                            | Node::IntersectHalfSpace { .. }
-                            | Node::AxialFinish { .. }
-                            | Node::ThroughBore { .. }
-                            | Node::SubtractThroughCylinder { .. }
-                            | Node::SubtractBore { .. }
-                            | Node::SubtractParallelPassages { .. }
-                            | Node::OnFace { .. }
-                    ) {
-                        // Building the node builds its base, or the host
-                        // it stands on, again.
-                        body_counts[parent.expect("feature parent") as usize]
-                    } else {
-                        0
-                    },
-                );
+                .max(1);
             let count = count.saturating_add(if let Node::SubtractBore { steps, .. } = node {
                 if steps.len() > 256 {
                     return Err(Error::new(
@@ -891,31 +871,18 @@ impl Request {
                 } else {
                     0
                 });
-            let count = count.saturating_add(
-                if let Node::Union { other, .. }
-                | Node::Intersect { other, .. }
-                | Node::Subtract { other, .. } = node
-                {
-                    body_counts[*other as usize]
-                } else {
-                    0
-                },
-            );
-            // A node's count is the work of building it once, its operands
-            // and the host it stands on included.
+            // A node's own work, without its operands' or its host's.
             if count > NATIVE_WORK {
                 return Err(native_work_error().node(i));
             }
             // A face's host is built to find its plane.
             if let Node::OnFace { host, .. } = node
                 && built.insert(*host)
+                && !self.charge(*host, &own, &mut native_work)
             {
-                native_work = native_work.saturating_add(body_counts[*host as usize]);
-                if native_work > NATIVE_WORK {
-                    return Err(native_work_error().node(i));
-                }
+                return Err(native_work_error().node(i));
             }
-            body_counts.push(count);
+            own.push(count);
             depths.push(depth);
         }
         let mut roots = BTreeSet::new();
@@ -930,11 +897,8 @@ impl Request {
                     "Root names must be unique and reference existing operations",
                 ));
             }
-            if built.insert(root.node) {
-                native_work = native_work.saturating_add(body_counts[root.node as usize]);
-                if native_work > NATIVE_WORK {
-                    return Err(native_work_error().node(root.node as usize));
-                }
+            if built.insert(root.node) && !self.charge(root.node, &own, &mut native_work) {
+                return Err(native_work_error().node(root.node as usize));
             }
         }
         Ok(labels
@@ -943,6 +907,87 @@ impl Request {
             .map(|(i, name)| (name, SegTag(u32::try_from(i + 1).expect("bounded labels"))))
             .collect())
     }
+
+    /// Adds to `work` the work of building node `root` natively, given
+    /// each node's `own`, and whether it is within the budget.
+    ///
+    /// Lowering builds a subtree several nodes share once at each depth it
+    /// is reached at, so each such subtree counts once for each such depth,
+    /// however many paths reach it there: operands and the bases of cuts,
+    /// bores and passages one level deeper, as is the host a face stands
+    /// on. A pocket or finish is not such a subtree: it is built with the
+    /// extrusion it is cut from, which is built again for each, and each
+    /// pocket or finish rebuilds the extrusion's whole boundary, those
+    /// before it included, so a chain of them counts every rebuild each
+    /// time it is reached. A pocket adds its outline to the boundary; a
+    /// finish may add a side at every corner of the profile it finishes,
+    /// so it counts the profile again, and the profile twice over after.
+    /// The budget counts boundary segments built: a Boolean counts one, and
+    /// its arrangement is bounded instead by its own caps on cells and face
+    /// tests, which no segment count bounds. Every node costs some work, so this stops after
+    /// as many steps as the budget allows.
+    fn charge(&self, root: u32, own: &[usize], work: &mut usize) -> bool {
+        let mut reached = BTreeSet::new();
+        let mut pending = alloc::vec![(root, 0_u16)];
+        while let Some((subtree, depth)) = pending.pop() {
+            if !reached.insert((subtree, depth)) {
+                continue;
+            }
+            // The pockets and finishes down to what they are cut from,
+            // outermost first, and what that is.
+            let mut chain = Vec::new();
+            let mut node = subtree;
+            while let Node::Pocket { base, .. } | Node::AxialFinish { base, .. } =
+                &self.nodes[node as usize]
+            {
+                chain.push(node);
+                node = *base;
+            }
+            match &self.nodes[node as usize] {
+                Node::Union { base, other }
+                | Node::Intersect { base, other }
+                | Node::Subtract { base, other } => {
+                    pending.extend([(*base, depth + 1), (*other, depth + 1)]);
+                }
+                Node::IntersectHalfSpace { base, .. }
+                | Node::ThroughBore { base, .. }
+                | Node::SubtractThroughCylinder { base, .. }
+                | Node::SubtractBore { base, .. }
+                | Node::SubtractParallelPassages { base, .. }
+                | Node::OnFace { host: base, .. } => pending.push((*base, depth + 1)),
+                Node::Pocket { .. }
+                | Node::AxialFinish { .. }
+                | Node::Extrude { .. }
+                | Node::Revolve { .. }
+                | Node::SphericalCap { .. }
+                | Node::Sweep { .. }
+                | Node::Loft { .. } => {}
+            }
+            // The solid built once, then rebuilt for each, innermost first:
+            // a pocket adds its outline; a finish may add a side at every
+            // corner of the profile it finishes.
+            let mut profile = own[node as usize];
+            let mut boundary = profile;
+            *work = work.saturating_add(boundary);
+            for &rebuilt in chain.iter().rev() {
+                if let Node::AxialFinish { .. } = &self.nodes[rebuilt as usize] {
+                    boundary = boundary.saturating_add(profile);
+                    profile = profile.saturating_mul(2);
+                } else {
+                    boundary = boundary.saturating_add(own[rebuilt as usize]);
+                }
+                *work = work.saturating_add(boundary);
+                if *work > NATIVE_WORK {
+                    return false;
+                }
+            }
+            if *work > NATIVE_WORK {
+                return false;
+            }
+        }
+        true
+    }
+
     pub(crate) fn build(self) -> Result<Built, Error> {
         let labels = self.validate()?;
         let policy = ProfilePolicy::new(self.separation);
@@ -2076,6 +2121,116 @@ mod tests {
         // Each boss builds the block again as its support, and the block is
         // built once more to find its cap: 63 of them are past the budget,
         // though no one node is.
+        // A union of a node with itself, again and again, builds its block
+        // once, and each union once.
+        let mut nodes = alloc::vec![serde_json::json!({"kind":"extrude","profile":0,"height":1})];
+        for k in 0..12 {
+            nodes.push(serde_json::json!({"kind":"union","base":k,"other":k}));
+        }
+        let shared: Request = serde_json::from_value(serde_json::json!({
+            "units":"mm","separation":1e-6,
+            "profiles":[{"kind":"rectangle","width":1,"height":1}],
+            "nodes":nodes,"roots":[{"name":"shared","node":12}]
+        }))
+        .unwrap();
+        let built = shared.build().unwrap();
+        assert!((built.parts[0].source.volume().unwrap() - 1.0).abs() < 1e-12);
+        // Each of `pockets` distinct pockets cut into one 128-sided block,
+        // united in a balanced tree: lowering builds the block again for
+        // each pocket, as part of building it.
+        let fan = |pockets: usize| -> Request {
+            let mut points: Vec<_> = (0..64).map(|k| [f64::from(2 * k - 63), -10.0]).collect();
+            points.extend((0..64).map(|k| [f64::from(63 - 2 * k), 10.0]));
+            let mut nodes =
+                alloc::vec![serde_json::json!({"kind":"extrude","profile":0,"height":10})];
+            let mut level: Vec<usize> = (0..pockets)
+                .map(|_| {
+                    nodes.push(serde_json::json!({"kind":"pocket","base":0,"profile":1,"end":"end","depth":1,"at":[0,0]}));
+                    nodes.len() - 1
+                })
+                .collect();
+            while level.len() > 1 {
+                level = level
+                    .chunks(2)
+                    .map(|pair| match pair {
+                        [base, other] => {
+                            nodes.push(
+                                serde_json::json!({"kind":"union","base":base,"other":other}),
+                            );
+                            nodes.len() - 1
+                        }
+                        [alone] => *alone,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+            }
+            serde_json::from_value(serde_json::json!({
+                "units":"mm","separation":1e-6,
+                "profiles":[{"kind":"polygon","points":points},{"kind":"rectangle","width":2,"height":2}],
+                "nodes":nodes,"roots":[{"name":"fan","node":level[0]}]
+            }))
+            .unwrap()
+        };
+        assert!(fan(16).validate().is_ok());
+        assert_eq!(
+            fan(128).validate().unwrap_err().code,
+            "budget.nativeSegments"
+        );
+        // A chain of `pockets` distinct pockets in that block: each rebuilds
+        // the block's whole boundary, its pockets so far included.
+        let chain = |pockets: u32| -> Request {
+            let mut points: Vec<_> = (0..64).map(|k| [f64::from(2 * k - 63), -10.0]).collect();
+            points.extend((0..64).map(|k| [f64::from(63 - 2 * k), 10.0]));
+            let mut nodes =
+                alloc::vec![serde_json::json!({"kind":"extrude","profile":0,"height":10})];
+            for k in 0..pockets {
+                nodes.push(
+                    serde_json::json!({"kind":"pocket","base":k,"profile":1,"end":"end",
+                    "depth":1,"at":[-62.0 + 2.0 * f64::from(k), 0]}),
+                );
+            }
+            serde_json::from_value(serde_json::json!({
+                "units":"mm","separation":1e-6,
+                "profiles":[{"kind":"polygon","points":points},{"kind":"rectangle","width":1,"height":1}],
+                "nodes":nodes,"roots":[{"name":"chain","node":pockets}]
+            }))
+            .unwrap()
+        };
+        // Two finishes of every corner of a 1500-gon, each a root: each
+        // builds the 1500 sides, then rebuilds them with a side more at
+        // each corner.
+        let finished = |roots: usize| -> Request {
+            let points: Vec<_> = (0..1500)
+                .map(|k| {
+                    let angle = core::f64::consts::TAU * f64::from(k) / 1500.0;
+                    [1e4 * angle.cos(), 1e4 * angle.sin()]
+                })
+                .collect();
+            let roots: Vec<_> = (0..roots)
+                .map(|k| serde_json::json!({"name":format!("finish {k}"),"node":k + 1}))
+                .collect();
+            serde_json::from_value(serde_json::json!({
+                "units":"mm","separation":1e-6,
+                "profiles":[{"kind":"polygon","points":points},{"kind":"tagged","profile":0,"name":"rim"}],
+                "nodes":[
+                    {"kind":"extrude","profile":1,"height":1},
+                    {"kind":"axialFinish","base":0,"feature":"rim","treatment":"chamfer","size":0.1,"transition":"first"},
+                    {"kind":"axialFinish","base":0,"feature":"rim","treatment":"chamfer","size":0.2,"transition":"second"}
+                ],
+                "roots":roots
+            }))
+            .unwrap()
+        };
+        assert!(finished(1).validate().is_ok());
+        assert_eq!(
+            finished(2).validate().unwrap_err().code,
+            "budget.nativeSegments"
+        );
+        assert!(chain(16).validate().is_ok());
+        assert_eq!(
+            chain(63).validate().unwrap_err().code,
+            "budget.nativeSegments"
+        );
         assert!(request(30).validate().is_ok());
         assert_eq!(
             request(63).validate().unwrap_err().code,

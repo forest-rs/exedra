@@ -17,15 +17,20 @@ profile and path expressions once, writes the construction nodes as one
 constructive recipe and builds each named root from it with `exedra_compile`'s
 native recipe lowering, then atomically registers the root sources after
 metadata is validated. Each root, and each host a face workplane is found on,
-is built once and reused; the work budget counts each of those builds. A part's
-evidence is the operations that built it, and its faces keep the caps and
-floors lowering followed to them. A solid is written in its own construction
-coordinates beneath the placement or attachment that moves it, so an
-operation's local coordinates, such as a bore's axis or a half-space's plane,
-reach lowering as authored. A Boolean's result has no such form: an operation
-on it is turned by its construction frame's turn, and moved by a translation
-lowering takes back out exactly, so its coordinates round only as that turn
-does, never by where the result lies. Reports stay in that frame.
+is built once and reused; the work budget counts each of those builds, and
+within one, each subtree once at each depth it is reached at, as lowering
+shares it, and a pocket or finish with the extrusion it is cut from each time,
+every rebuild of its boundary counted, a finish's side at every corner
+included, as lowering builds them together. The budget counts boundary
+segments built; a Boolean counts one, and its arrangement is bounded instead by
+its own caps of 32,768 cells and 4,000,000 face tests. A part's evidence is the operations that built it, and its faces keep the
+caps and floors lowering followed to them. A solid is written in its own
+construction coordinates beneath the placement or attachment that moves it, so
+an operation's local coordinates, such as a bore's axis or a half-space's
+plane, reach lowering as authored. A Boolean's result has no such form: an
+operation on it is turned by its construction frame's turn, and moved by a
+translation lowering takes back out exactly, so its coordinates round only as
+that turn does, never by where the result lies. Reports stay in that frame.
 Refusals leave older documents intact.
 Releasing the final document clears the compiler cache. Metadata preserves
 fingerprints as strings and native IDs as bounded u32 numbers.
