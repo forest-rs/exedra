@@ -119,8 +119,9 @@ resolves it by that label either way. Lowering is the caller's explicit choice.
 A caller that requires exact geometry propagates `NativeLoweringError`, which
 names the first node that has no native construction, asks for something native
 construction would not keep (a material, chart, issue, open caps, a varying
-sweep section, smooth loft interpolation or a region attachment), or whose
-construction refuses its parameters; a caller that prefers exact geometry falls
+sweep section, smooth loft interpolation or a region attachment), is a transform
+that, composed with those above it, scales or reflects, or whose construction
+refuses its parameters; a caller that prefers exact geometry falls
 back to `PartSource::Recipe`, whose mesh evaluation covers every node. Booleans
 and attachments nest at most `NativeLoweringPolicy::max_depth` deep.
 

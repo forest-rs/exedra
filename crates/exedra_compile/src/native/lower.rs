@@ -30,7 +30,7 @@ use exedra_constructive::{
     workplane::{SurfaceSelector, WorkplaneAttachment, WorkplaneError, WorkplanePolicy},
 };
 use exedra_curves::profile::{Profile, ProfilePolicy, SegTag};
-use exedra_math::{add, dot, norm, normalize, sub};
+use exedra_math::{FrameError, add, dot, norm, normalize, sub};
 
 /// What lowering holds a recipe's native constructions to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -133,6 +133,16 @@ pub enum NativeLoweringError {
         /// Why.
         error: NativeBooleanError,
     },
+    /// The transform, composed with those above it, is not rigid: it
+    /// scales, shears or reflects, and native constructions are placed
+    /// only rigidly.
+    Transform {
+        /// The transform node.
+        node: NodeId,
+        /// Why the composed placement is no rigid frame, under the
+        /// analytic frame tolerance.
+        error: FrameError,
+    },
     /// Boolean operands or attachment supports nest more deeply than the
     /// policy allows.
     Depth {
@@ -168,6 +178,9 @@ impl core::fmt::Display for NativeLoweringError {
             Self::Sweep { node, error } => write!(f, "node {}: {error}", node.0),
             Self::Loft { node, error } => write!(f, "node {}: {error}", node.0),
             Self::Attachment { node, error } => write!(f, "node {}: {error}", node.0),
+            Self::Transform { node, error } => {
+                write!(f, "node {}: the transform is not rigid: {error}", node.0)
+            }
             Self::Depth { node, maximum } => {
                 write!(f, "node {}: nested more than {maximum} deep", node.0)
             }
@@ -190,6 +203,7 @@ impl core::error::Error for NativeLoweringError {
             Self::Sweep { error, .. } => Some(error),
             Self::Loft { error, .. } => Some(error),
             Self::Attachment { error, .. } => Some(error),
+            Self::Transform { error, .. } => Some(error),
             Self::Boolean { error, .. } => Some(error),
         }
     }
@@ -271,8 +285,8 @@ impl NativeSource {
     /// # Errors
     ///
     /// Returns the first node, from the root down, that has no native
-    /// construction, asks for something it would not keep, or whose
-    /// construction refuses its parameters.
+    /// construction, asks for something it would not keep, is a transform
+    /// that is not rigid, or whose construction refuses its parameters.
     pub fn from_recipe(
         recipe: &Recipe,
         policy: &NativeLoweringPolicy,
@@ -382,6 +396,18 @@ fn lower<'r>(
         match &node.kind {
             NodeKind::Transform { child, xf } => {
                 outer = outer * *xf;
+                // Every construction below is placed by `outer`, and a
+                // body is moved only rigidly, so a scale or reflection is
+                // refused here, by the node that asks for it.
+                let column = |k: usize| outer.rows.map(|row| row[k]);
+                Placement3::try_from_orthonormal_axes(
+                    column(0),
+                    column(1),
+                    column(2),
+                    column(3),
+                    FRAME_TOLERANCE,
+                )
+                .map_err(|error| NativeLoweringError::Transform { node: id, error })?;
                 if let Some(placed) = &mut placed {
                     placed.local = placed.local * *xf;
                 }
@@ -2027,10 +2053,100 @@ mod tests {
             .unwrap();
         assert!(matches!(
             lower(builder, root),
+            Some(NativeLoweringError::Transform {
+                node,
+                error: FrameError::NonUnitAxis { axis: 0, .. },
+            }) if node == root
+        ));
+        // A placement of its own that is not rigid is its construction's.
+        let mut builder = RecipeBuilder::new();
+        let profile = builder.add_profile(plate());
+        let root = builder
+            .add_node(NodeKind::Extrude {
+                profile,
+                placement: Placement3::from_axes(
+                    [-1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [0.0; 3],
+                ),
+                height: 1.0,
+                caps: CapMode::Both,
+            })
+            .unwrap();
+        assert!(matches!(
+            lower(builder, root),
             Some(NativeLoweringError::Extrusion {
                 node,
                 error: ExtrusionError::SingularFrame(_),
-            }) if node == leaf
+            }) if node == root
+        ));
+    }
+
+    #[test]
+    fn transforms_that_are_not_rigid_are_refused_by_node() {
+        let scale =
+            Placement3::from_axes([2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0], [0.0; 3]);
+        let mirror = Placement3::from_axes(
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        );
+        for xf in [scale, mirror] {
+            // Over a Boolean, whose body only the transform would move, and
+            // under one, over a leaf.
+            let mut builder = RecipeBuilder::new();
+            let slab = cuboid(&mut builder, [4.0, 4.0, 2.0], [1.0, 1.0, 0.0], 3);
+            let post = cuboid(&mut builder, [2.0, 2.0, 4.0], [2.0, 2.0, 1.0], 4);
+            let cut = csg(&mut builder, CsgOp::Difference, alloc::vec![slab, post]);
+            let over = builder
+                .add_node(NodeKind::Transform { child: cut, xf })
+                .unwrap();
+            let recipe = builder.finish(over).unwrap();
+            assert!(
+                matches!(
+                    NativeSource::from_recipe(&recipe, &lowering()),
+                    Err(NativeLoweringError::Transform { node, .. }) if node == over
+                ),
+                "{xf:?}"
+            );
+            let mut builder = RecipeBuilder::new();
+            let slab = cuboid(&mut builder, [4.0, 4.0, 2.0], [1.0, 1.0, 0.0], 3);
+            let under = builder
+                .add_node(NodeKind::Transform { child: slab, xf })
+                .unwrap();
+            let post = cuboid(&mut builder, [2.0, 2.0, 4.0], [2.0, 2.0, 1.0], 4);
+            let root = csg(&mut builder, CsgOp::Union, alloc::vec![post, under]);
+            assert!(
+                matches!(
+                    NativeSource::from_recipe(&builder.finish(root).unwrap(), &lowering()),
+                    Err(NativeLoweringError::Transform { node, .. }) if node == under
+                ),
+                "{xf:?}"
+            );
+        }
+        // Transforms that undo each other's scale compose to a rigid one,
+        // but the first is already refused.
+        let mut builder = RecipeBuilder::new();
+        let slab = cuboid(&mut builder, [4.0, 4.0, 2.0], [1.0, 1.0, 0.0], 3);
+        let half =
+            Placement3::from_axes([0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5], [0.0; 3]);
+        let inner = builder
+            .add_node(NodeKind::Transform {
+                child: slab,
+                xf: half,
+            })
+            .unwrap();
+        let root = builder
+            .add_node(NodeKind::Transform {
+                child: inner,
+                xf: scale,
+            })
+            .unwrap();
+        assert!(matches!(
+            NativeSource::from_recipe(&builder.finish(root).unwrap(), &lowering()),
+            Err(NativeLoweringError::Transform { node, .. }) if node == root
         ));
     }
 }
