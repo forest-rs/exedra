@@ -101,9 +101,15 @@ STEP export are exact: an extrusion of a profile with any pockets cut into it, a
 revolution, a constant-section sweep or a ruled loft, under rigid transforms,
 with segment tags carried to face tags. A solid on an `OnWorkplane` attachment
 is placed on its native support's cap or pocket floor, named as mesh evaluation
-names it, and resolves to the same frame; the support is not emitted. A `Csg`
-node lowers where it is exact: unions, intersections and differences of equally
-oriented axis-aligned bodies, by their exact arrangement, and differences whose
+names it, and resolves to the same frame, resolved in the face's own frame so
+that a solid authored on the face's origin and X keeps its support's axes; the
+support is not emitted. A `Csg` node lowers where it is exact: unions,
+intersections and differences of axis-aligned bodies whose axes agree exactly,
+each possibly reversed, by their exact arrangement, an operand attached to
+another moved onto it by the attachment's own placement in the support's body,
+so a boss on its support's cap stands exactly on it however far from the
+origin, and other operands by their frames, whose translation rounds; nothing is
+snapped, and planes left apart are refused as too close. And differences whose
 cutter is a circular extrusion reaching past the base's conservative bounds at
 both ends, by a through cut. Faces keep their operands' tags, and the result
 reports the exact volume and area its operations carry; anything else is a

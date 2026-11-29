@@ -69,6 +69,19 @@ impl NativeGeometryRef<'_> {
     /// # Errors
     /// Returns typed unknown-face, curved-support or numeric-limit diagnoses.
     pub fn planar_frame(self, face: FaceId) -> Result<Placement3, NativeSelectionError> {
+        let frame = self.frame() * self.body_planar_frame(face)?;
+        if frame.rows.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(NativeSelectionError::PlaneNumericLimit { face });
+        }
+        Ok(frame)
+    }
+
+    /// [`Self::planar_frame`] in the body's own coordinates, before its
+    /// occurrence frame places it.
+    pub(crate) fn body_planar_frame(
+        self,
+        face: FaceId,
+    ) -> Result<Placement3, NativeSelectionError> {
         fn local<F, E>(
             body: &Body<F, E>,
             face: FaceId,
@@ -84,18 +97,13 @@ impl NativeGeometryRef<'_> {
             body.planar_frame(face, [0.0; 2])
                 .ok_or(NativeSelectionError::PlaneNumericLimit { face })
         }
-        let plane = match self {
+        match self {
             NativeGeometryRef::Extrusion(v) => local(v.body(), face),
             NativeGeometryRef::Revolution(v) => local(v.body(), face),
             NativeGeometryRef::Sweep(v) => local(v.body(), face),
             NativeGeometryRef::Loft(v) => local(v.body(), face),
             NativeGeometryRef::BoredPlate(v) => local(v.body(), face),
             NativeGeometryRef::Body { body, .. } => local(body, face),
-        }?;
-        let frame = self.frame() * plane;
-        if frame.rows.iter().flatten().any(|v| !v.is_finite()) {
-            return Err(NativeSelectionError::PlaneNumericLimit { face });
         }
-        Ok(frame)
     }
 }

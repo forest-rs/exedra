@@ -4,11 +4,11 @@
 //! Native construction of constructive recipes.
 
 use super::NativeSource;
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
 use exedra_analytic::{
     End,
-    body::{Body, EdgeGeometry, FaceId, ValidationPolicy},
-    extrusion::{Extrusion, ExtrusionError, FaceRole, Pocket},
+    body::{Body, BodyError, EdgeGeometry, FaceId, ValidationPolicy},
+    extrusion::{Extrusion, ExtrusionError, FRAME_TOLERANCE, FaceRole, Pocket},
     geometry::{Curve, GeometryError, Surface},
     loft::{Loft, LoftError, LoftPolicy},
     machining::{
@@ -30,7 +30,7 @@ use exedra_constructive::{
     workplane::{SurfaceSelector, WorkplaneAttachment, WorkplaneError, WorkplanePolicy},
 };
 use exedra_curves::profile::{Profile, ProfilePolicy, SegTag};
-use exedra_math::{add, cross, dot, norm, normalize, scale, sub};
+use exedra_math::{add, dot, norm, normalize, sub};
 
 /// What lowering holds a recipe's native constructions to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -202,8 +202,9 @@ impl core::error::Error for NativeLoweringError {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum NativeBooleanError {
-    /// The operand is oriented differently from those before it, which an
-    /// exact axis-aligned arrangement cannot combine.
+    /// The operand's axes are not exactly those of the operands before
+    /// it, each possibly reversed, so an exact axis-aligned arrangement
+    /// cannot combine them.
     Orientation,
     /// The axis-aligned arrangement refused the operands.
     Rectilinear(RectilinearError),
@@ -211,6 +212,9 @@ pub enum NativeBooleanError {
     Machining(MachiningError),
     /// Moving the operand into the others' frame refused its geometry.
     Geometry(GeometryError),
+    /// The operand, moved into the others' frame, is no valid body: its
+    /// translation rounded it apart by more than the arrangement's gap.
+    Moved(BodyError),
     /// The exact result has no material.
     Empty,
 }
@@ -222,6 +226,7 @@ impl core::fmt::Display for NativeBooleanError {
             Self::Rectilinear(error) => error.fmt(f),
             Self::Machining(error) => error.fmt(f),
             Self::Geometry(error) => error.fmt(f),
+            Self::Moved(error) => write!(f, "the operand, moved, is no valid body: {error}"),
             Self::Empty => write!(f, "the exact result is empty"),
         }
     }
@@ -295,6 +300,23 @@ struct Lowered<'r> {
     source: NativeSource,
     producer: NodeId,
     named: Vec<(&'r str, Named, FaceId)>,
+    /// Where an attached body lies on its support, exactly; boxed, as
+    /// lowering keeps one on its stack for each level it nests.
+    placed: Option<Box<Placed>>,
+}
+
+/// Where a body attached to a support lies in the support's own
+/// coordinates: its frame is the support's, `support`, times `local`,
+/// which composes the face's frame in the support's body, the attachment
+/// on it and the placements below, each exact where they are. Composing
+/// them with the support's frame first, and taking the support's frame
+/// back out, would round: a Boolean of the two moves the body into the
+/// support's coordinates by `local` itself, so a boss authored on its
+/// support's cap stands exactly on it, however far from the origin.
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    support: Placement3,
+    local: Placement3,
 }
 
 fn lower<'r>(
@@ -310,6 +332,8 @@ fn lower<'r>(
         });
     }
     let mut outer = Placement3::IDENTITY;
+    // Where the node lies on the support it was last attached to, exactly.
+    let mut placed: Option<Placed> = None;
     // Pockets met on the way down, outermost first.
     let mut pockets = Vec::new();
     loop {
@@ -331,8 +355,10 @@ fn lower<'r>(
                 .to_profile(&policy.profile)
                 .map_err(|error| NativeLoweringError::Profile { node: id, error })
         };
-        // A leaf's caps, under its label.
-        let leaf = |source: NativeSource| {
+        // A leaf's caps, under its label, and, for an extrusion or
+        // revolution, which `own` places, where it lies on its support.
+        let here = placed;
+        let leaf = |source: NativeSource, own: Option<Placement3>| {
             let mut named = Vec::new();
             if let Some(label) = recipe.source_of(id) {
                 for (end, which) in [(End::Start, Named::StartCap), (End::End, Named::EndCap)] {
@@ -345,11 +371,20 @@ fn lower<'r>(
                 source,
                 producer: id,
                 named,
+                placed: here.zip(own).map(|(placed, own)| {
+                    Box::new(Placed {
+                        local: placed.local * own,
+                        ..placed
+                    })
+                }),
             }
         };
         match &node.kind {
             NodeKind::Transform { child, xf } => {
                 outer = outer * *xf;
+                if let Some(placed) = &mut placed {
+                    placed.local = placed.local * *xf;
+                }
                 id = *child;
             }
             NodeKind::OnWorkplane {
@@ -366,9 +401,13 @@ fn lower<'r>(
                 }
                 // The support stands in this node's coordinates, unemitted.
                 let support = lower(recipe, *support, policy, depth + 1)?;
-                outer = outer
-                    * attach(recipe, &support, attachment, &policy.workplane)
-                        .map_err(|error| NativeLoweringError::Attachment { node: id, error })?;
+                let (frame, local) = attach(recipe, &support, attachment, &policy.workplane)
+                    .map_err(|error| NativeLoweringError::Attachment { node: id, error })?;
+                placed = Some(Placed {
+                    support: outer * support.source.frame(),
+                    local,
+                });
+                outer = outer * frame;
                 id = *child;
             }
             NodeKind::Pocket {
@@ -425,7 +464,7 @@ fn lower<'r>(
                     .into_iter()
                     .map(|(label, pocket)| (label, Named::Floor, floor(pocket)))
                     .collect();
-                let mut lowered = leaf(NativeSource::from(solid));
+                let mut lowered = leaf(NativeSource::from(solid), Some(*placement));
                 lowered.named.extend(floors);
                 // The outermost pocket produced the body.
                 lowered.producer = outermost.unwrap_or(id);
@@ -441,7 +480,7 @@ fn lower<'r>(
                     return unkept("open_caps");
                 }
                 return Revolution::new(profile(*p)?, outer * *placement, *sweep)
-                    .map(|solid| leaf(NativeSource::from(solid)))
+                    .map(|solid| leaf(NativeSource::from(solid), Some(*placement)))
                     .map_err(|error| NativeLoweringError::Revolution { node: id, error });
             }
             NodeKind::Sweep {
@@ -457,7 +496,7 @@ fn lower<'r>(
                     return unkept("section_law");
                 }
                 return Sweep::new(profile(*p)?, path, outer)
-                    .map(|solid| leaf(NativeSource::from(solid)))
+                    .map(|solid| leaf(NativeSource::from(solid), None))
                     .map_err(|error| NativeLoweringError::Sweep { node: id, error });
             }
             NodeKind::Loft {
@@ -478,7 +517,7 @@ fn lower<'r>(
                     (section.placement, profile)
                 });
                 return Loft::from_profiles(sections, outer, &LoftPolicy::new(policy.profile))
-                    .map(|solid| leaf(NativeSource::from(solid)))
+                    .map(|solid| leaf(NativeSource::from(solid), None))
                     .map_err(|error| NativeLoweringError::Loft { node: id, error });
             }
             NodeKind::Csg { op, operands } => {
@@ -487,10 +526,9 @@ fn lower<'r>(
                     operand,
                     error,
                 };
-                let mut combined =
-                    Combined::from(&lower(recipe, operands[0], policy, depth + 1)?.source);
+                let mut combined = Combined::from(&lower(recipe, operands[0], policy, depth + 1)?);
                 for (index, &operand) in operands.iter().enumerate().skip(1) {
-                    let other = lower(recipe, operand, policy, depth + 1)?.source;
+                    let other = lower(recipe, operand, policy, depth + 1)?;
                     combined = combined
                         .with(*op, &other, policy)
                         .map_err(|error| refused(index, error))?;
@@ -501,10 +539,29 @@ fn lower<'r>(
                     combined.integrals,
                 )
                 .map_err(|_| refused(0, NativeBooleanError::Geometry(GeometryError::NonFinite)))?;
+                // A union keeps its first operand's frame. Attached, it lies
+                // on its support as a leaf does, by the attachment's own
+                // placement composed with that frame; otherwise where its
+                // first operand lies on its own support, moved with it by
+                // the transforms above.
+                let placed = match placed {
+                    Some(placed) => Some(Box::new(Placed {
+                        local: placed.local * combined.frame,
+                        ..placed
+                    })),
+                    None if outer == Placement3::IDENTITY => combined.placed,
+                    None => combined.placed.map(|placed| {
+                        Box::new(Placed {
+                            support: outer * placed.support,
+                            ..*placed
+                        })
+                    }),
+                };
                 return Ok(Lowered {
                     source,
                     producer: id,
                     named: Vec::new(),
+                    placed,
                 });
             }
             kind => {
@@ -520,13 +577,14 @@ fn lower<'r>(
 /// The frame `attachment` resolves to on its native support: on the
 /// selected face's plane, where the authored line meets it, with +Z the
 /// face's outward normal and X the authored direction projected into the
-/// plane, as mesh evaluation resolves it.
+/// plane, as mesh evaluation resolves it; with it, the same frame in the
+/// support's body's coordinates, composed there exactly.
 fn attach(
     recipe: &Recipe,
     support: &Lowered<'_>,
     attachment: &WorkplaneAttachment,
     policy: &WorkplanePolicy,
-) -> Result<Placement3, WorkplaneError> {
+) -> Result<(Placement3, Placement3), WorkplaneError> {
     if !policy.is_valid() {
         return Err(WorkplaneError::InvalidInput);
     }
@@ -553,27 +611,68 @@ fn attach(
         .source
         .planar_frame(face)
         .map_err(|_| WorkplaneError::NonPlanar)?;
-    let column = |k: usize| core::array::from_fn(|i| frame.rows[i][k]);
-    let (normal, point) = (column(2), column(3));
-    let projection = normalize(attachment.projection).ok_or(WorkplaneError::InvalidInput)?;
-    let x = normalize(attachment.x_direction).ok_or(WorkplaneError::InvalidInput)?;
-    let across = dot(normal, projection);
+    let turn = on_plane(frame, attachment, policy)?;
+    let local = support
+        .source
+        .geometry()
+        .body_planar_frame(face)
+        .map_err(|_| WorkplaneError::NonPlanar)?;
+    Ok((frame * turn, local * turn))
+}
+
+/// The frame `attachment` resolves to on the plane `face` frames, whose +Z
+/// is its outward normal, in the face's own coordinates: moved within its
+/// plane to where the authored line meets it and turned about its normal
+/// to the authored X.
+///
+/// It is resolved in the face's own coordinates rather than rebuilt from
+/// the normal, so that an attachment at the face's origin along its X is
+/// the identity, and a solid on it keeps its support's orientation and
+/// cap plane exactly, as an exact Boolean of the two requires. An authored X within the analytic frame tolerance of one of
+/// the face's axes is that axis.
+fn on_plane(
+    face: Placement3,
+    attachment: &WorkplaneAttachment,
+    policy: &WorkplanePolicy,
+) -> Result<Placement3, WorkplaneError> {
+    let projection =
+        normalize(local(face, attachment.projection, 0.0)).ok_or(WorkplaneError::InvalidInput)?;
+    let x =
+        normalize(local(face, attachment.x_direction, 0.0)).ok_or(WorkplaneError::InvalidInput)?;
+    let anchor = local(face, attachment.anchor, 1.0);
+    let across = projection[2];
     if across.abs() < policy.min_projection_cos {
         return Err(WorkplaneError::ParallelProjection);
     }
-    let origin = add(
-        attachment.anchor,
-        scale(
-            projection,
-            dot(normal, sub(point, attachment.anchor)) / across,
-        ),
-    );
-    let x = sub(x, scale(normal, dot(x, normal)));
-    if norm(x) < policy.min_axis_sine {
+    let reach = anchor[2] / across;
+    let origin = [
+        anchor[0] - projection[0] * reach,
+        anchor[1] - projection[1] * reach,
+        0.0,
+    ];
+    let sine = norm([x[0], x[1], 0.0]);
+    if sine < policy.min_axis_sine {
         return Err(WorkplaneError::ParallelAxis);
     }
-    let x = normalize(x).ok_or(WorkplaneError::ParallelAxis)?;
-    Ok(Placement3::from_axes(x, cross(normal, x), normal, origin))
+    let off_axis = |v: f64| v.abs() <= FRAME_TOLERANCE * sine;
+    let [cos, sin] = match (off_axis(x[0]), off_axis(x[1])) {
+        (_, true) => [x[0].signum(), 0.0],
+        (true, false) => [0.0, x[1].signum()],
+        (false, false) => [x[0] / sine, x[1] / sine],
+    };
+    Ok(Placement3::from_axes(
+        [cos, sin, 0.0],
+        [-sin, cos, 0.0],
+        [0.0, 0.0, 1.0],
+        origin,
+    ))
+}
+
+/// `p` in the coordinates of the frame `frame`, as a point where `w` is 1
+/// and a direction where it is 0.
+fn local(frame: Placement3, p: [f64; 3], w: f64) -> [f64; 3] {
+    let d: [f64; 3] = core::array::from_fn(|i| p[i] - w * frame.rows[i][3]);
+    core::array::from_fn(|i| (0..3).map(|j| frame.rows[j][i] * d[j]).sum())
 }
 
 /// Operands combined so far: a body in its own frame, and its exact
@@ -582,10 +681,14 @@ struct Combined {
     body: Body<Vec<SegTag>>,
     frame: Placement3,
     integrals: Option<[f64; 2]>,
+    /// Where the first operand, whose frame these keep, lies on its
+    /// support.
+    placed: Option<Box<Placed>>,
 }
 
 impl Combined {
-    fn from(source: &NativeSource) -> Self {
+    fn from(lowered: &Lowered<'_>) -> Self {
+        let source = &lowered.source;
         Self {
             body: source.to_body(),
             frame: source.frame(),
@@ -594,6 +697,7 @@ impl Combined {
                 .ok()
                 .zip(source.surface_area().ok())
                 .map(Into::into),
+            placed: lowered.placed.clone(),
         }
     }
 
@@ -603,11 +707,11 @@ impl Combined {
     fn with(
         self,
         op: CsgOp,
-        other: &NativeSource,
+        other: &Lowered<'_>,
         policy: &NativeLoweringPolicy,
     ) -> Result<Self, NativeBooleanError> {
         if op == CsgOp::Difference
-            && let Some((tool, tags)) = self.through_cylinder(other)?
+            && let Some((tool, tags)) = self.through_cylinder(&other.source)?
         {
             let result = subtract_through_cylinder_with_roles(
                 &self.body,
@@ -627,12 +731,12 @@ impl Combined {
                 body: result.body,
                 frame: self.frame,
                 integrals,
+                placed: self.placed,
             });
         }
         let right = into_frame(
-            other.to_body(),
-            other.frame(),
-            self.frame,
+            other.source.to_body(),
+            self.relative(other)?,
             policy.boolean.geometry_gap,
         )?;
         let operation = match op {
@@ -663,8 +767,40 @@ impl Combined {
         Ok(Self {
             body,
             frame: self.frame,
+            placed: self.placed,
             integrals: Some([result.report.volume, result.report.surface_area]),
         })
+    }
+
+    /// The placement taking `other`'s body into these operands'
+    /// coordinates. Where one is attached to the other, it is the
+    /// attachment's own placement on its support, or that turned back,
+    /// both exact; otherwise it is composed from the two frames, which
+    /// must share their axes, each possibly reversed, and whose
+    /// translation rounds.
+    fn relative(&self, other: &Lowered<'_>) -> Result<Placement3, NativeBooleanError> {
+        let other_frame = other.source.frame();
+        if let Some(placed) = other.placed.as_deref()
+            && placed.support == self.frame
+        {
+            return Ok(placed.local);
+        }
+        if let Some(placed) = self.placed.as_deref()
+            && placed.support == other_frame
+            && let Some(back) = inverse(placed.local)
+        {
+            return Ok(back);
+        }
+        // Two solids on one support: the other's placement there, seen
+        // from these operands', which turns exactly and, where the two
+        // stand on one face, leaves the face's coordinate exactly as it is.
+        if let (Some(placed), Some(other)) = (self.placed.as_deref(), other.placed.as_deref())
+            && placed.support == other.support
+            && let Some(back) = inverse(placed.local)
+        {
+            return Ok(back * other.local);
+        }
+        between(other_frame, self.frame)
     }
 
     /// The cylinder `cutter` sweeps, in these operands' coordinates, and its
@@ -740,29 +876,100 @@ impl Combined {
     }
 }
 
-/// `body`, placed by `from`, in the coordinates of `to`, which must be
-/// equally oriented: its planes and lines translated, which is exact for
-/// the axis-aligned bodies an exact arrangement takes, and revalidated to
-/// `gap`.
+/// Where `axes` take each axis: the axis it becomes and its sign, where
+/// every column is an axis exactly, or one reversed.
+fn signed_permutation(axes: Placement3) -> Option<[(usize, f64); 3]> {
+    let column = |k: usize| axes.rows.map(|row| row[k]);
+    let mut turned = [(0, 1.0); 3];
+    for (k, axis) in turned.iter_mut().enumerate() {
+        let c = column(k);
+        let j = (0..3).find(|&j| c[j] != 0.0)?;
+        if c[j].abs() != 1.0 || (0..3).any(|i| i != j && c[i] != 0.0) {
+            return None;
+        }
+        *axis = (j, c[j]);
+    }
+    let distinct =
+        turned[0].0 != turned[1].0 && turned[0].0 != turned[2].0 && turned[1].0 != turned[2].0;
+    distinct.then_some(turned)
+}
+
+/// The inverse of a placement whose axes are a signed permutation,
+/// exactly: its axes transposed, its translation turned back and negated.
+fn inverse(placement: Placement3) -> Option<Placement3> {
+    signed_permutation(placement)?;
+    let p = &placement.rows;
+    let rows = core::array::from_fn(|i| {
+        let translation = -(0..3).map(|j| p[j][i] * p[j][3]).sum::<f64>();
+        [p[0][i], p[1][i], p[2][i], translation]
+    });
+    Some(Placement3 { rows })
+}
+
+/// The placement taking a body placed by `from` into the coordinates of
+/// `to`, whose axes must be `from`'s, each exactly, or exactly reversed,
+/// as a solid turned over onto another's start cap has them: their axes
+/// related exactly, and their origins by `R_to^T (t_from - t_to)`, which
+/// rounds.
+fn between(from: Placement3, to: Placement3) -> Result<Placement3, NativeBooleanError> {
+    let column = |frame: Placement3, k: usize| frame.rows.map(|row| row[k]);
+    // Where each of `from`'s axes lies along `to`'s, and which way.
+    let mut axes = [(0, 1.0); 3];
+    for (k, axis) in axes.iter_mut().enumerate() {
+        let along = column(from, k);
+        *axis = (0..3)
+            .flat_map(|j| [(j, 1.0), (j, -1.0)])
+            .find(|&(j, sign)| column(to, j).map(|v| v * sign) == along)
+            .ok_or(NativeBooleanError::Orientation)?;
+    }
+    let delta: [f64; 3] = core::array::from_fn(|i| from.rows[i][3] - to.rows[i][3]);
+    let rows = core::array::from_fn(|i| {
+        let mut row = [0.0; 4];
+        for (k, &(j, sign)) in axes.iter().enumerate() {
+            if j == i {
+                row[k] = sign;
+            }
+        }
+        row[3] = (0..3).map(|j| to.rows[j][i] * delta[j]).sum();
+        row
+    });
+    let placement = Placement3 { rows };
+    signed_permutation(placement)
+        .map(|_| placement)
+        .ok_or(NativeBooleanError::Orientation)
+}
+
+/// `body` moved into other coordinates by `relative`, whose axes must be
+/// a signed permutation: its points, lines and planes turned exactly and
+/// translated, which is exact for the axis-aligned bodies an exact
+/// arrangement takes but for the translation's own rounding, and
+/// revalidated to `gap`. Nothing is snapped: planes the translation
+/// leaves apart stay apart, for the arrangement to refuse if they are too
+/// close.
 fn into_frame(
     body: Body<Vec<SegTag>>,
-    from: Placement3,
-    to: Placement3,
+    relative: Placement3,
     gap: f64,
 ) -> Result<Body<Vec<SegTag>>, NativeBooleanError> {
-    if from == to {
+    if relative == Placement3::IDENTITY {
         return Ok(body);
     }
-    if (0..3).any(|row| (0..3).any(|column| from.rows[row][column] != to.rows[row][column])) {
-        return Err(NativeBooleanError::Orientation);
-    }
-    // Rigid frames of one orientation differ by R^T (t_from - t_to).
-    let delta: [f64; 3] = core::array::from_fn(|i| from.rows[i][3] - to.rows[i][3]);
-    let offset: [f64; 3] = core::array::from_fn(|i| (0..3).map(|j| to.rows[j][i] * delta[j]).sum());
-    let translate = |p: [f64; 3]| add(p, offset);
+    let axes = signed_permutation(relative).ok_or(NativeBooleanError::Orientation)?;
+    // A vector in the body's coordinates in the others': its components
+    // moved and signed, exactly.
+    let turn = |v: [f64; 3]| {
+        let mut turned = [0.0; 3];
+        for (k, &(j, sign)) in axes.iter().enumerate() {
+            turned[j] = v[k] * sign;
+        }
+        turned
+    };
+    let offset = relative.rows.map(|row| row[3]);
+    let place = |p: [f64; 3]| add(turn(p), offset);
+    let column = |frame: Placement3, k: usize| frame.rows.map(|row| row[k]);
     let mut parts = body.into_parts();
     for point in &mut parts.vertices {
-        *point = translate(*point);
+        *point = place(*point);
     }
     for edge in &mut parts.edges {
         if let EdgeGeometry::Curve {
@@ -772,7 +979,7 @@ fn into_frame(
         {
             let range = *range;
             edge.geometry = EdgeGeometry::Curve {
-                curve: Curve::line(translate(line.origin()), line.direction())
+                curve: Curve::line(place(line.origin()), turn(line.direction()))
                     .map_err(NativeBooleanError::Geometry)?,
                 range,
             };
@@ -795,15 +1002,13 @@ fn into_frame(
                 },
             ));
         }
-        let mut frame = face.surface.frame();
-        let origin = translate(frame.rows.map(|row| row[3]));
-        for (row, value) in frame.rows.iter_mut().zip(origin) {
-            row[3] = value;
-        }
-        face.surface = Surface::plane(frame).map_err(NativeBooleanError::Geometry)?;
+        let frame = face.surface.frame();
+        let [u, v, normal] = [0, 1, 2].map(|k| turn(column(frame, k)));
+        face.surface = Surface::plane(Placement3::from_axes(u, v, normal, place(column(frame, 3))))
+            .map_err(NativeBooleanError::Geometry)?;
     }
     Body::try_from_parts(parts, &ValidationPolicy { max_gap: gap })
-        .map_err(|_| NativeBooleanError::Geometry(GeometryError::NonFinite))
+        .map_err(NativeBooleanError::Moved)
 }
 
 /// The node kind's name, as recipe interchange spells it.
@@ -845,6 +1050,7 @@ mod tests {
         profile::{Loop2, Profile2, Seg2, SegKind},
     };
     use exedra_curves::profile::SegTag;
+    use exedra_math::{add, scale};
 
     const POLICY: ProfilePolicy = ProfilePolicy::new(1e-9);
 
@@ -1215,6 +1421,304 @@ mod tests {
             NativeSource::from_recipe(&recipe, &lowering()),
             Err(NativeLoweringError::Depth { maximum: 64, .. })
         ));
+    }
+
+    /// The turns a support is placed by, about X alone, near the origin
+    /// and far from it, where composing frames rounds the stood-on cap
+    /// plane by more, and about all three axes.
+    fn turns() -> Vec<Placement3> {
+        let mut turns: Vec<_> = [1.0, 1e3, 1e4]
+            .into_iter()
+            .flat_map(|t| {
+                [0.0, 0.3, 0.4, 0.7, 1.1, 2.5]
+                    .map(|angle| Placement3::rotate_x_then_translate(angle, t, 2.0 * t, 3.0 * t))
+            })
+            .collect();
+        for [x, y, z] in [[0.2, 0.3, 0.4], [-1.3, 0.9, 2.2], [0.0, 0.0, 0.3]] {
+            turns.push(
+                Placement3::translate(1.0, 2.0, 3.0)
+                    * Placement3::rotate_x_then_translate(x, 0.0, 0.0, 0.0)
+                    * Placement3::rotate_y_then_translate(y, 0.0, 0.0, 0.0)
+                    * Placement3::rotate_z_then_translate(z, 0.0, 0.0, 0.0),
+            );
+        }
+        turns
+    }
+
+    /// A 4 x 4 x 2 block placed by `turn`, combined by `op` with a 1 x 1
+    /// square extruded `height` from `from` along the normal of the cap
+    /// at `end`, attached as `attachment` makes it of the cap's frame.
+    fn on_turned_cap(
+        turn: Placement3,
+        end: End,
+        op: CsgOp,
+        [from, height]: [f64; 2],
+        attachment: impl Fn(Placement3) -> WorkplaneAttachment,
+    ) -> Result<NativeSource, NativeLoweringError> {
+        let block = |builder: &mut RecipeBuilder| {
+            let block = builder.add_profile(builders::rect_centered(4.0, 4.0).unwrap());
+            builder
+                .add_node(NodeKind::Extrude {
+                    profile: block,
+                    placement: turn,
+                    height: 2.0,
+                    caps: CapMode::Both,
+                })
+                .unwrap()
+        };
+        let mut builder = RecipeBuilder::new();
+        let host = block(&mut builder);
+        let alone = NativeSource::from_recipe(&builder.finish(host).unwrap(), &lowering())?;
+        let cap = alone.planar_frame(alone.cap(end).unwrap()).unwrap();
+        let mut builder = RecipeBuilder::new();
+        let host = block(&mut builder);
+        let square = builder.add_profile(builders::rect_centered(1.0, 1.0).unwrap());
+        let child = builder
+            .add_node(NodeKind::Extrude {
+                profile: square,
+                placement: Placement3::translate(0.0, 0.0, from),
+                height,
+                caps: CapMode::Both,
+            })
+            .unwrap();
+        let attached = builder
+            .add_node(NodeKind::OnWorkplane {
+                support: host,
+                child,
+                attachment: attachment(cap),
+            })
+            .unwrap();
+        // An intersection takes the attached solid first, the support
+        // second, so it is moved onto its support the other way.
+        let operands = if op == CsgOp::Intersection {
+            alloc::vec![attached, host]
+        } else {
+            alloc::vec![host, attached]
+        };
+        let root = csg(&mut builder, op, operands);
+        NativeSource::from_recipe(&builder.finish(root).unwrap(), &lowering())
+    }
+
+    #[test]
+    fn solids_on_a_turned_support_combine_with_it_exactly() {
+        let column = |frame: Placement3, k: usize| frame.rows.map(|row| row[k]);
+        // As an author would place them: on the cap's own frame, or by a
+        // point off the cap along a normal and an X worked out apart from
+        // it, which round differently.
+        let own = |cap: Placement3| WorkplaneAttachment {
+            surface: SurfaceSelector::EndCap,
+            anchor: column(cap, 3),
+            projection: column(cap, 2),
+            x_direction: column(cap, 0),
+        };
+        for turn in turns() {
+            let apart = |_| WorkplaneAttachment {
+                surface: SurfaceSelector::EndCap,
+                anchor: turn.transform_point([0.0; 3]),
+                projection: turn.transform_vector([0.0, 0.0, 1.0]),
+                x_direction: turn.transform_vector([1.0, 0.0, 0.0]),
+            };
+            for (attachment, name) in [(&own as &dyn Fn(_) -> _, "own"), (&apart, "apart")] {
+                for (op, extent, volume) in [
+                    (CsgOp::Union, [0.0, 1.0], 33.0),
+                    (CsgOp::Difference, [-0.5, 0.5], 31.5),
+                    (CsgOp::Difference, [0.0, 1.0], 32.0),
+                    (CsgOp::Intersection, [-0.5, 1.0], 0.5),
+                ] {
+                    let lowered = on_turned_cap(turn, End::End, op, extent, attachment)
+                        .unwrap_or_else(|error| panic!("{turn:?} {name} {op:?}: {error}"));
+                    assert!(
+                        (lowered.volume().unwrap() - volume).abs() < 1e-9,
+                        "{turn:?} {name} {op:?}"
+                    );
+                }
+            }
+            // The start cap's frame is turned over.
+            let start = |cap| WorkplaneAttachment {
+                surface: SurfaceSelector::StartCap,
+                ..own(cap)
+            };
+            let lowered = on_turned_cap(turn, End::Start, CsgOp::Union, [0.0, 1.0], start).unwrap();
+            assert!((lowered.volume().unwrap() - 33.0).abs() < 1e-9, "{turn:?}");
+        }
+    }
+
+    #[test]
+    fn solids_off_their_support_are_not_snapped_onto_it() {
+        let column = |frame: Placement3, k: usize| frame.rows.map(|row| row[k]);
+        let own = |cap: Placement3| WorkplaneAttachment {
+            surface: SurfaceSelector::EndCap,
+            anchor: column(cap, 3),
+            projection: column(cap, 2),
+            x_direction: column(cap, 0),
+        };
+        for turn in turns() {
+            // Lifted off the cap by less than the arrangement's spacing,
+            // or even its gap: two planes, too close to arrange, and never
+            // taken for one.
+            for lift in [1e-7, 5e-10] {
+                assert!(matches!(
+                    on_turned_cap(turn, End::End, CsgOp::Union, [lift, 1.0], own),
+                    Err(NativeLoweringError::Boolean {
+                        operand: 1,
+                        error: NativeBooleanError::Rectilinear(
+                            RectilinearError::PlaneSpacing { .. }
+                        ),
+                        ..
+                    })
+                ));
+            }
+            // Turned about the cap's normal, it is oriented differently.
+            let turned = |cap: Placement3| WorkplaneAttachment {
+                x_direction: add(column(cap, 0), scale(column(cap, 1), 1e-6)),
+                ..own(cap)
+            };
+            assert!(matches!(
+                on_turned_cap(turn, End::End, CsgOp::Union, [0.0, 1.0], turned),
+                Err(NativeLoweringError::Boolean {
+                    error: NativeBooleanError::Orientation,
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn solids_on_one_support_combine_in_any_order() {
+        let column = |frame: Placement3, k: usize| frame.rows.map(|row| row[k]);
+        for turn in turns() {
+            let block = |builder: &mut RecipeBuilder| {
+                let block = builder.add_profile(builders::rect_centered(4.0, 4.0).unwrap());
+                builder
+                    .add_node(NodeKind::Extrude {
+                        profile: block,
+                        placement: turn,
+                        height: 2.0,
+                        caps: CapMode::Both,
+                    })
+                    .unwrap()
+            };
+            let mut builder = RecipeBuilder::new();
+            let host = block(&mut builder);
+            let alone =
+                NativeSource::from_recipe(&builder.finish(host).unwrap(), &lowering()).unwrap();
+            let cap = alone.planar_frame(alone.cap(End::End).unwrap()).unwrap();
+            // Two squares on the cap, each on the cap's own frame, apart.
+            let recipe = |order: usize| {
+                let mut builder = RecipeBuilder::new();
+                let host = block(&mut builder);
+                let square = builder.add_profile(builders::rect_centered(1.0, 1.0).unwrap());
+                let [a, b] = [-1.0, 1.0].map(|x| {
+                    let child = builder
+                        .add_node(NodeKind::Extrude {
+                            profile: square,
+                            placement: Placement3::translate(x, 0.0, 0.0),
+                            height: 1.0,
+                            caps: CapMode::Both,
+                        })
+                        .unwrap();
+                    builder
+                        .add_node(NodeKind::OnWorkplane {
+                            support: host,
+                            child,
+                            attachment: WorkplaneAttachment {
+                                surface: SurfaceSelector::EndCap,
+                                anchor: column(cap, 3),
+                                projection: column(cap, 2),
+                                x_direction: column(cap, 0),
+                            },
+                        })
+                        .unwrap()
+                });
+                let union =
+                    |builder: &mut RecipeBuilder, operands| csg(builder, CsgOp::Union, operands);
+                let root = match order {
+                    0 => union(&mut builder, alloc::vec![host, a, b]),
+                    1 => union(&mut builder, alloc::vec![a, host, b]),
+                    2 => union(&mut builder, alloc::vec![a, b, host]),
+                    3 => {
+                        let pair = union(&mut builder, alloc::vec![a, b]);
+                        union(&mut builder, alloc::vec![host, pair])
+                    }
+                    4 => {
+                        let pair = union(&mut builder, alloc::vec![a, b]);
+                        union(&mut builder, alloc::vec![pair, host])
+                    }
+                    _ => {
+                        let pair = union(&mut builder, alloc::vec![host, b]);
+                        union(&mut builder, alloc::vec![a, pair])
+                    }
+                };
+                builder.finish(root).unwrap()
+            };
+            for order in 0..6 {
+                let lowered = NativeSource::from_recipe(&recipe(order), &lowering())
+                    .unwrap_or_else(|error| panic!("{turn:?} order {order}: {error}"));
+                assert!(
+                    (lowered.volume().unwrap() - 34.0).abs() < 1e-9,
+                    "{turn:?} order {order}"
+                );
+            }
+        }
+    }
+
+    /// A unit block at `2^53`, where its end cap's plane, composed into
+    /// world coordinates, rounds onto its start cap's, and what `stand`
+    /// makes of a unit block at the origin, attached on that cap's own
+    /// frame: the host and the attached node.
+    fn on_far_cap(
+        stand: impl FnOnce(&mut RecipeBuilder, NodeId) -> NodeId,
+    ) -> (RecipeBuilder, NodeId, NodeId) {
+        let far = 2.0_f64.powi(53);
+        let mut builder = RecipeBuilder::new();
+        let host = cuboid(&mut builder, [1.0; 3], [0.0, 0.0, far], 3);
+        let unit = cuboid(&mut builder, [1.0; 3], [0.0; 3], 4);
+        let child = stand(&mut builder, unit);
+        let attached = builder
+            .add_node(NodeKind::OnWorkplane {
+                support: host,
+                child,
+                attachment: WorkplaneAttachment {
+                    surface: SurfaceSelector::EndCap,
+                    anchor: [0.0, 0.0, far],
+                    projection: [0.0, 0.0, 1.0],
+                    x_direction: [1.0, 0.0, 0.0],
+                },
+            })
+            .unwrap();
+        (builder, host, attached)
+    }
+
+    /// What a test stands on a support, made of the block it is given.
+    type Stand<'a> = &'a dyn Fn(&mut RecipeBuilder, NodeId) -> NodeId;
+
+    #[test]
+    fn composites_on_a_support_stay_exactly_on_it() {
+        let doubled =
+            |builder: &mut RecipeBuilder, unit| csg(builder, CsgOp::Union, alloc::vec![unit, unit]);
+        // What stands on the cap, and its volume united with the host: one
+        // unit block over the host, never overlaying it.
+        let stands: [(&str, Stand<'_>, f64); 2] =
+            [("block", &|_, unit| unit, 2.0), ("union", &doubled, 2.0)];
+        for (name, stand, volume) in stands {
+            for first in [false, true] {
+                let (mut builder, host, attached) = on_far_cap(stand);
+                let operands = if first {
+                    alloc::vec![attached, host]
+                } else {
+                    alloc::vec![host, attached]
+                };
+                let root = csg(&mut builder, CsgOp::Union, operands);
+                let lowered =
+                    NativeSource::from_recipe(&builder.finish(root).unwrap(), &lowering())
+                        .unwrap_or_else(|error| panic!("{name}: {error}"));
+                assert!(
+                    (lowered.volume().unwrap() - volume).abs() < 1e-12,
+                    "{name}: {}",
+                    lowered.volume().unwrap()
+                );
+            }
+        }
     }
 
     #[test]
