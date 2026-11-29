@@ -5,7 +5,8 @@ use alloc::vec::Vec;
 
 use super::*;
 use crate::boolean::{
-    BooleanDiagnostics, BooleanOp, BooleanScratch, SeamCleanupPolicy, boolean_mesh, cleanup_seams,
+    BooleanDiagnostics, BooleanOp, BooleanParams, BooleanScratch, SeamCleanupPolicy, boolean_mesh,
+    cleanup_seams,
 };
 use exedra_mesh::{
     ChangeSetBuilder, ExtractParams, FaceTriangulation, MeshBuilder, NormalParams, NormalsSource,
@@ -1111,7 +1112,7 @@ fn boolean_cut_through_housing_rounds_both_internal_shoulders() {
         &beam,
         &cutter,
         BooleanOp::Difference,
-        FaceTriangulation::Robust,
+        BooleanParams::new(FaceTriangulation::Robust),
         &mut scratch,
         &mut diagnostics,
     )
@@ -1588,7 +1589,7 @@ fn boolean_recess_rim_finishes_and_oversized_offsets_refuse_atomically() {
         &panel,
         &cutter,
         BooleanOp::Difference,
-        FaceTriangulation::Robust,
+        BooleanParams::new(FaceTriangulation::Robust),
         &mut scratch,
         &mut diagnostics,
     )
@@ -1833,7 +1834,7 @@ fn drilled_slab_rotated(angle: f32) -> Mesh {
         &slab(),
         &drill_prism(),
         BooleanOp::Difference,
-        FaceTriangulation::Fan,
+        BooleanParams::new(FaceTriangulation::Fan),
         &mut scratch,
         &mut diagnostics,
     )

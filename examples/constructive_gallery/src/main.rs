@@ -423,7 +423,7 @@ fn drilled_slab_mesh() -> exedra_mesh::Mesh {
         &slab,
         &prism,
         exedra_mesh_ops::boolean::BooleanOp::Difference,
-        exedra_mesh::FaceTriangulation::Fan,
+        exedra_mesh_ops::boolean::BooleanParams::new(exedra_mesh::FaceTriangulation::Fan),
         &mut scratch,
         &mut diagnostics,
     )

@@ -42,7 +42,7 @@ use exedra_constructive::ir::{
 use exedra_constructive::tessellate::{EvalPolicy, tessellate_path_sweep, tessellate_primitive};
 use exedra_mesh::{ExtractParams, FaceTriangulation, Mesh, MeshBuilder, NormalsSource};
 use exedra_mesh_ops::boolean::{
-    BooleanDiagnostics, BooleanOp, BooleanScratch, BooleanStats, boolean_mesh,
+    BooleanDiagnostics, BooleanOp, BooleanParams, BooleanScratch, BooleanStats, boolean_mesh,
 };
 use exedra_mesh_ops::round::{RoundPolicy, RoundStats, round_sharp_edges};
 use exedra_testkit::trimesh_signature;
@@ -566,7 +566,7 @@ fn gallery_boolean(slab: &Mesh, drill: &Mesh) -> (Mesh, BooleanStats) {
         slab,
         drill,
         BooleanOp::Difference,
-        FaceTriangulation::Fan,
+        BooleanParams::new(FaceTriangulation::Fan),
         &mut scratch,
         &mut diagnostics,
     )

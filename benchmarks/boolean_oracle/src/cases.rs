@@ -32,8 +32,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use exedra_implicit::{Difference, Intersection, Opaque, ScalarField, Union};
 use exedra_mesh::{FaceTriangulation, Mesh, VertexId};
 use exedra_mesh_ops::boolean::{
-    BooleanDiagnostics, BooleanError, BooleanFailureKind, BooleanOp, BooleanOutput, BooleanScratch,
-    boolean_mesh,
+    BooleanDiagnostics, BooleanError, BooleanFailureKind, BooleanOp, BooleanOutput, BooleanParams,
+    BooleanScratch, boolean_mesh,
 };
 
 use crate::membership::{Parity, point_in_triangles};
@@ -191,7 +191,7 @@ fn eval_mesh_tree(
                 &left,
                 &right,
                 *op,
-                FaceTriangulation::Robust,
+                BooleanParams::new(FaceTriangulation::Robust),
                 scratch,
                 diagnostics,
             )
@@ -616,7 +616,7 @@ mod triage {
                         &left,
                         &right,
                         *op,
-                        FaceTriangulation::Robust,
+                        BooleanParams::new(FaceTriangulation::Robust),
                         scratch,
                         diagnostics,
                     );

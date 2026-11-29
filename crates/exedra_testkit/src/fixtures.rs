@@ -244,6 +244,21 @@ pub fn sphere_stud_pair(stud: u32) -> Option<(Mesh, Mesh)> {
     Some((mesh_from_obj(sphere), mesh_from_obj(stud)))
 }
 
+/// A Boolean reproduction whose difference crosses itself once constructed
+/// points are rounded to `f32`: `(minuend, subtrahend)`.
+///
+/// Both are caps of radius 0.01 cut from level-8 unit icospheres, one rotated
+/// by `(0.3, 0.7, 0.11)` and moved by `(0.53, 0.31, 0.17)`, each closed by a
+/// cone to its sphere's centre. Every intersection point is exact before it is
+/// stored; rounding two of them tilts a created face through its neighbour.
+#[must_use]
+pub fn rounding_crossing_pair() -> (Mesh, Mesh) {
+    (
+        mesh_from_obj(include_str!("../fixtures/booleans/rounding-crossing-a.obj")),
+        mesh_from_obj(include_str!("../fixtures/booleans/rounding-crossing-b.obj")),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::vec::Vec;
@@ -266,6 +281,11 @@ mod tests {
             }
         }
         assert!(super::sphere_stud_pair(0).is_none());
+        let (a, b) = super::rounding_crossing_pair();
+        for mesh in [&a, &b] {
+            assert!(mesh.validate_deep().is_empty());
+            assert!(mesh.boundary_loops().expect("loops").is_empty());
+        }
     }
 
     #[test]

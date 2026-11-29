@@ -10,6 +10,20 @@
 //! are documented on [`boolean_mesh`] and [`BooleanError`]; a curve preview
 //! does not certify a valid solid.
 //!
+//! # Rounding
+//!
+//! Every decision is exact, but constructed intersection points are stored
+//! as `f32`. Rounding moves each by up to half an ulp, and on fine or nearly
+//! tangent tessellations that can tilt a created face through its neighbour.
+//! Such a result is not a valid operand for the next Boolean, so by default
+//! [`boolean_mesh`] refuses it ([`RoundingCrossingPolicy::Refuse`]) rather
+//! than let a chain fail one step later on a surface it did not make.
+//! [`RoundingCrossingPolicy::Accept`] returns it anyway, with the crossings
+//! counted and witnessed, for consumers that only render or export; a later
+//! Boolean rechecks it only where its own cut reaches. Snap
+//! rounding or wider position storage, which keep the crossing from
+//! arising, are the planned fix.
+//!
 //! # Cost
 //!
 //! On well-shaped operands, time and memory grow near-linearly with the
@@ -78,7 +92,7 @@ pub use split::MeshSide;
 
 pub use stitch::{
     BooleanError, BooleanOp, BooleanOutput, BooleanOutputFaceIssue, BooleanOutputFaceWitness,
-    BooleanStats, boolean_mesh,
+    BooleanParams, BooleanRoundingCrossing, BooleanStats, RoundingCrossingPolicy, boolean_mesh,
 };
 pub use validate::BooleanOperandIssue;
 

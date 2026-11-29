@@ -72,7 +72,7 @@ use super::narrow::narrow_phase;
 use super::regularize::{close_seam_t_junctions, separate_edge_contacts};
 use super::slot_table::SlotTable;
 use super::split::{MeshSide, MeshSplitOutcome, split_mesh_along_graph};
-use super::validate::{ResultDefect, UnchangedFaces, check_result, validate_operand};
+use super::validate::{CrossedFace, Crossings, UnchangedFaces, check_result, validate_operand};
 use super::{BooleanBvh, BooleanScratch, FaceDefect};
 use exedra_mesh::{
     BuildError, FaceBuildAttrs, FaceId, FaceTriangulation, HalfEdgeId, Mesh, MeshBuilder, VertexId,
@@ -89,6 +89,65 @@ pub enum BooleanOp {
     Intersection,
     /// Everything in A but not in B.
     Difference,
+}
+
+/// What to do with a result whose only defect is that it crosses itself
+/// once constructed points are rounded to stored `f32` positions.
+///
+/// Every intersection point is exact until it is stored. Rounding moves it by
+/// up to half an ulp, which can tilt nearly coplanar neighbours through each
+/// other on finely tessellated or nearly tangent inputs. Such a surface is
+/// not a valid operand for the next Boolean, so it is refused by default; the
+/// planned fix is snap rounding or wider position storage, which keep the
+/// crossing from arising.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub enum RoundingCrossingPolicy {
+    /// Refuse the result with [`BooleanError::OutputSurface`] and
+    /// [`BooleanOutputFaceIssue::SelfIntersection`].
+    #[default]
+    Refuse,
+    /// Return the result anyway, with the crossings counted in
+    /// [`BooleanStats::rounding_crossings`], witnesses in
+    /// [`BooleanOutput::rounding_crossings`] and a diagnostic. For consumers
+    /// that render or export the result.
+    ///
+    /// Such a result is not a valid operand. Operand validation looks for
+    /// self-intersection only where the other operand meets the surface, so
+    /// a later Boolean refuses it only if its cut reaches a crossing; one that
+    /// works elsewhere carries the crossing into its own result unreported.
+    Accept,
+}
+
+/// Parameters of [`boolean_mesh`].
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct BooleanParams {
+    /// How faces are enumerated as triangles for every geometric decision.
+    pub triangulation: FaceTriangulation,
+    /// What to do with a result that crosses itself only after rounding.
+    pub rounding_crossings: RoundingCrossingPolicy,
+}
+
+impl BooleanParams {
+    /// Parameters with `triangulation` and the default
+    /// [`RoundingCrossingPolicy::Refuse`].
+    #[must_use]
+    pub const fn new(triangulation: FaceTriangulation) -> Self {
+        Self {
+            triangulation,
+            rounding_crossings: RoundingCrossingPolicy::Refuse,
+        }
+    }
+}
+
+/// Two result triangles that cross each other at stored precision, kept under
+/// [`RoundingCrossingPolicy::Accept`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct BooleanRoundingCrossing {
+    /// The result faces the triangles belong to; the first was created by
+    /// the operation.
+    pub faces: [FaceId; 2],
+    /// Both triangles' corners as stored, wound as in the result.
+    pub triangles: [[[f32; 3]; 3]; 2],
 }
 
 /// Deterministic stitch counters.
@@ -111,14 +170,20 @@ pub struct BooleanStats {
     /// [`Propagation`](exedra_mesh::attributes::Propagation) rule, so the
     /// result could not carry them.
     pub unpropagated_attribute_values: u64,
+    /// Crossing triangle pairs kept under [`RoundingCrossingPolicy::Accept`];
+    /// always zero under [`RoundingCrossingPolicy::Refuse`].
+    pub rounding_crossings: u64,
 }
 
 /// The stitched boolean result.
 #[derive(Clone, Debug)]
 pub struct BooleanOutput {
-    /// The result mesh, checked for closed boundaries and nondegenerate
-    /// robust face triangulations. This does not certify freedom from
-    /// self-intersections.
+    /// The result mesh, checked for closed boundaries and, on the faces this
+    /// operation created, for nondegenerate robust face triangulations and,
+    /// unless [`Self::rounding_crossings`] lists some, for not crossing the
+    /// rest of the surface at stored precision. Faces carried over unchanged
+    /// are as the operands had them: free of crossings when the operands met
+    /// the input contract of [`boolean_mesh`].
     pub mesh: Mesh,
     /// `(output face, operand side, original pre-split face)` for every
     /// output face, in face-creation order — composed through the split
@@ -137,6 +202,10 @@ pub struct BooleanOutput {
     pub classification: PatchClassification,
     /// Stitch counters.
     pub stats: BooleanStats,
+    /// Up to 16 crossing triangle pairs kept under
+    /// [`RoundingCrossingPolicy::Accept`]; [`BooleanStats::rounding_crossings`]
+    /// counts them all.
+    pub rounding_crossings: Vec<BooleanRoundingCrossing>,
 }
 
 /// Typed boolean failure.
@@ -256,8 +325,13 @@ impl core::error::Error for BooleanError {}
 /// fail the operation without returning a mesh.
 ///
 /// Both operands must be closed, manifold, positively oriented solids whose
-/// face enumeration under `strategy` tiles every face without self-contact;
-/// see [`super::BooleanOperandIssue`]. [`FaceTriangulation::Robust`] accepts
+/// face enumeration under `params.triangulation` tiles every face without self-contact,
+/// and whose surfaces do not pass through themselves; see
+/// [`super::BooleanOperandIssue`]. Finite positions, closedness, face area and
+/// volume are checked everywhere. Pinched vertices and self-intersection are
+/// checked only on the faces the other operand meets; elsewhere the operand is
+/// trusted, and a violation there passes into the result unreported.
+/// [`FaceTriangulation::Robust`] accepts
 /// every planar face and is the strategy for chained modeling, whose outputs
 /// carry concave faces and collinear seam vertices.
 /// [`FaceTriangulation::Fan`] is cheaper but accepts only faces whose fan from
@@ -277,17 +351,19 @@ impl core::error::Error for BooleanError {}
 /// internal invariant violation (always a pipeline bug, never an input
 /// problem — the result is withheld rather than returned wrong);
 /// [`BooleanError::OutputSurface`] when stored output geometry cannot form a
-/// closed, nondegenerate solid. Selected faces that cannot be assembled into
+/// closed, nondegenerate solid, or crosses itself after rounding under
+/// [`RoundingCrossingPolicy::Refuse`]. Selected faces that cannot be assembled into
 /// a half-edge mesh for any other reason are a pipeline bug, reported as
 /// [`BooleanError::InvariantViolation`] with a diagnostic.
 pub fn boolean_mesh(
     mesh_a: &Mesh,
     mesh_b: &Mesh,
     op: BooleanOp,
-    strategy: FaceTriangulation,
+    params: BooleanParams,
     scratch: &mut BooleanScratch,
     diagnostics: &mut BooleanDiagnostics,
 ) -> Result<BooleanOutput, BooleanError> {
+    let strategy = params.triangulation;
     // Splitting mutates: the pipeline works on private clones.
     let invariant_baseline = diagnostics.count_of(BooleanFailureKind::InternalInvariantViolation);
     let mut split_a = mesh_a.clone();
@@ -408,18 +484,48 @@ pub fn boolean_mesh(
                     flipped: op == BooleanOp::Difference,
                 },
             ];
-            check_output_surface(&mesh, &fresh, unchanged, scratch, diagnostics).map_err(
-                |error| match error {
-                    BooleanError::OutputSurface(mut witness) => {
-                        witness.source = face_provenance
-                            .iter()
-                            .find(|(face, _, _)| *face == witness.face)
-                            .map(|(_, side, source)| (*side, *source));
-                        BooleanError::OutputSurface(witness)
-                    }
-                    other => other,
-                },
-            )?;
+            let crossings = check_output_surface(
+                &mesh,
+                &fresh,
+                unchanged,
+                params.rounding_crossings,
+                scratch,
+                diagnostics,
+            )
+            .map_err(|error| match error {
+                BooleanError::OutputSurface(mut witness) => {
+                    witness.source = face_provenance
+                        .iter()
+                        .find(|(face, _, _)| *face == witness.face)
+                        .map(|(_, side, source)| (*side, *source));
+                    BooleanError::OutputSurface(witness)
+                }
+                other => other,
+            })?;
+            stats.rounding_crossings = crossings.count;
+            let rounding_crossings = crossings
+                .witnesses
+                .into_iter()
+                .map(|crossing| BooleanRoundingCrossing {
+                    faces: [
+                        crossing.face,
+                        match crossing.other {
+                            CrossedFace::Created(face) => face,
+                            // An unchanged face is its own origin.
+                            CrossedFace::Unchanged(side, face) => {
+                                let side = [MeshSide::A, MeshSide::B][side];
+                                let output = face_provenance
+                                    .iter()
+                                    .find(|&&(_, s, source)| s == side && source == face)
+                                    .map(|&(output, _, _)| output);
+                                debug_assert!(output.is_some(), "unchanged faces keep provenance");
+                                output.unwrap_or(FaceId::OUTSIDE)
+                            }
+                        },
+                    ],
+                    triangles: crossing.triangles,
+                })
+                .collect();
             let carried = super::attributes::carry(
                 &mut mesh,
                 mesh_a,
@@ -436,6 +542,7 @@ pub fn boolean_mesh(
                 vertex_provenance,
                 classification,
                 stats,
+                rounding_crossings,
             })
         }
         Err(StitchError::NonManifoldContact) => {
@@ -478,9 +585,10 @@ fn check_output_surface(
     mesh: &Mesh,
     fresh: &[FaceId],
     unchanged: [UnchangedFaces<'_>; 2],
+    policy: RoundingCrossingPolicy,
     scratch: &mut BooleanScratch,
     diagnostics: &mut BooleanDiagnostics,
-) -> Result<(), BooleanError> {
+) -> Result<Crossings, BooleanError> {
     let mut fail = |face, issue, detail| {
         diagnostics.push(BooleanDiagnostic {
             kind: BooleanFailureKind::NumericalInstability,
@@ -504,25 +612,42 @@ fn check_output_surface(
             );
         }
     }
-    match check_result(mesh, fresh, unchanged, scratch) {
-        Ok(()) => Ok(()),
-        Err(ResultDefect::Triangulation(face, defect)) => fail(
-            face,
-            match defect {
-                FaceDefect::NoTiling => BooleanOutputFaceIssue::Triangulation,
-                FaceDefect::ZeroArea => BooleanOutputFaceIssue::ZeroAreaTriangle,
-            },
-            "assembled Boolean face has no nondegenerate robust triangulation",
-        ),
-        // Rounding constructed seam points to stored precision can tilt
-        // nearly coplanar neighbours through each other. The result is
-        // refused here, as the next Boolean's operand validation would refuse
-        // it, so the failure is attributed to the operation that produced it.
-        Err(ResultDefect::Crossing(face)) => fail(
-            face,
+    let stop_at_first = policy == RoundingCrossingPolicy::Refuse;
+    let crossings = match check_result(mesh, fresh, unchanged, stop_at_first, scratch) {
+        Ok(crossings) => crossings,
+        Err((face, defect)) => {
+            return fail(
+                face,
+                match defect {
+                    FaceDefect::NoTiling => BooleanOutputFaceIssue::Triangulation,
+                    FaceDefect::ZeroArea => BooleanOutputFaceIssue::ZeroAreaTriangle,
+                },
+                "assembled Boolean face has no nondegenerate robust triangulation",
+            );
+        }
+    };
+    let Some(first) = crossings.witnesses.first() else {
+        return Ok(crossings);
+    };
+    // Rounding constructed seam points to stored precision can tilt nearly
+    // coplanar neighbours through each other. By default the result is
+    // refused here, as the next Boolean's operand validation would refuse it,
+    // so the failure is attributed to the operation that produced it.
+    match policy {
+        RoundingCrossingPolicy::Refuse => fail(
+            first.face,
             BooleanOutputFaceIssue::SelfIntersection,
             "assembled Boolean surface crosses itself after rounding",
         ),
+        RoundingCrossingPolicy::Accept => {
+            diagnostics.push(BooleanDiagnostic {
+                kind: BooleanFailureKind::NumericalInstability,
+                a: None,
+                b: None,
+                detail: "assembled Boolean surface crosses itself after rounding; kept by policy",
+            });
+            Ok(crossings)
+        }
     }
 }
 
@@ -1518,6 +1643,14 @@ mod tests {
         mesh: &Mesh,
         diagnostics: &mut BooleanDiagnostics,
     ) -> Result<(), BooleanError> {
+        check_whole_surface_under(mesh, RoundingCrossingPolicy::Refuse, diagnostics)
+    }
+
+    fn check_whole_surface_under(
+        mesh: &Mesh,
+        policy: RoundingCrossingPolicy,
+        diagnostics: &mut BooleanDiagnostics,
+    ) -> Result<(), BooleanError> {
         let bvh = BooleanBvh::new();
         let none = SlotTable::default();
         let unchanged = || UnchangedFaces {
@@ -1530,9 +1663,11 @@ mod tests {
             mesh,
             &fresh,
             [unchanged(), unchanged()],
+            policy,
             &mut BooleanScratch::default(),
             diagnostics,
         )
+        .map(|_| ())
     }
 
     fn graph_vertex(position: [f64; 3]) -> GraphVertex {
@@ -1692,6 +1827,149 @@ mod tests {
             diagnostics.entries().last().unwrap().detail,
             "assembled Boolean face has no nondegenerate robust triangulation"
         );
+
+        // Accepting rounding crossings accepts nothing else.
+        for mesh in [open.build().unwrap().mesh, flat] {
+            assert!(matches!(
+                check_whole_surface_under(&mesh, RoundingCrossingPolicy::Accept, &mut diagnostics),
+                Err(BooleanError::OutputSurface(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn rounding_crossings_are_refused_unless_accepted() {
+        let (a, b) = exedra_testkit::rounding_crossing_pair();
+        let run = |rounding_crossings| {
+            let mut diagnostics = BooleanDiagnostics::default();
+            let result = boolean_mesh(
+                &a,
+                &b,
+                BooleanOp::Difference,
+                BooleanParams {
+                    triangulation: FaceTriangulation::Robust,
+                    rounding_crossings,
+                },
+                &mut BooleanScratch::default(),
+                &mut diagnostics,
+            );
+            (result, diagnostics)
+        };
+
+        let (refused, _) = run(RoundingCrossingPolicy::Refuse);
+        let Err(BooleanError::OutputSurface(witness)) = refused else {
+            panic!("the rounded difference crosses itself: {refused:?}");
+        };
+        assert_eq!(witness.issue, BooleanOutputFaceIssue::SelfIntersection);
+
+        let (accepted, diagnostics) = run(RoundingCrossingPolicy::Accept);
+        let output = accepted.expect("crossings are kept on request");
+        let count = output.stats.rounding_crossings;
+        assert!(count > 0);
+        assert_eq!(
+            output.rounding_crossings.len() as u64,
+            count.min(super::super::validate::MAX_CROSSING_WITNESSES as u64)
+        );
+        let faces: Vec<FaceId> = output.mesh.faces().collect();
+        for crossing in &output.rounding_crossings {
+            assert!(crossing.faces.iter().all(|face| faces.contains(face)));
+            assert_ne!(crossing.triangles[0], crossing.triangles[1]);
+        }
+        assert!(
+            output
+                .rounding_crossings
+                .iter()
+                .any(|crossing| crossing.faces[0] == witness.face)
+        );
+        assert!(output.mesh.validate_deep().is_empty());
+        assert!(output.mesh.boundary_loops().unwrap().is_empty());
+        assert_eq!(
+            diagnostics.entries().last().unwrap().detail,
+            "assembled Boolean surface crosses itself after rounding; kept by policy"
+        );
+
+        // A result without crossings is unaffected by the policy.
+        let mut diagnostics = BooleanDiagnostics::default();
+        let clean = boolean_mesh(
+            &a,
+            &b,
+            BooleanOp::Intersection,
+            BooleanParams {
+                triangulation: FaceTriangulation::Robust,
+                rounding_crossings: RoundingCrossingPolicy::Accept,
+            },
+            &mut BooleanScratch::default(),
+            &mut diagnostics,
+        )
+        .expect("the intersection does not cross itself");
+        assert_eq!(clean.stats.rounding_crossings, 0);
+        assert!(clean.rounding_crossings.is_empty());
+    }
+
+    #[test]
+    fn accepted_crossings_are_rechecked_only_where_a_later_cut_reaches() {
+        let (a, b) = exedra_testkit::rounding_crossing_pair();
+        let accept = BooleanParams {
+            triangulation: FaceTriangulation::Robust,
+            rounding_crossings: RoundingCrossingPolicy::Accept,
+        };
+        let accepted = boolean_mesh(
+            &a,
+            &b,
+            BooleanOp::Difference,
+            accept,
+            &mut BooleanScratch::default(),
+            &mut BooleanDiagnostics::default(),
+        )
+        .expect("crossings are kept on request");
+        let run = |tool: &Mesh, params| {
+            boolean_mesh(
+                &accepted.mesh,
+                tool,
+                BooleanOp::Union,
+                params,
+                &mut BooleanScratch::default(),
+                &mut BooleanDiagnostics::default(),
+            )
+        };
+
+        // A tool whose face plane passes through a witnessed crossing reaches
+        // it, and the crossing is refused as an operand defect under either
+        // policy.
+        let [corners, _] = accepted.rounding_crossings[0].triangles;
+        let centroid: [f32; 3] = core::array::from_fn(|axis| {
+            corners.iter().map(|corner| corner[axis]).sum::<f32>() / 3.0
+        });
+        let half = 0.01;
+        let reaching = exedra_testkit::box_at(
+            [2.0 * half; 3],
+            [centroid[0] + half, centroid[1], centroid[2]],
+        );
+        for params in [BooleanParams::new(FaceTriangulation::Robust), accept] {
+            let result = run(&reaching, params);
+            assert!(
+                matches!(
+                    result,
+                    Err(BooleanError::InvalidOperand {
+                        side: MeshSide::A,
+                        issue: super::super::BooleanOperandIssue::SelfIntersection { .. },
+                    })
+                ),
+                "{params:?}: {:?}",
+                result.map(|output| output.stats)
+            );
+        }
+
+        // Validation covers the region the operation works in, not the
+        // whole operand: a tool far from the crossing carries it through, and
+        // the certificate covers only the faces that operation created. This
+        // pins the documented scope of `RoundingCrossingPolicy::Accept`.
+        let far = exedra_testkit::box_at([1.0; 3], [100.0; 3]);
+        for tool in [Mesh::new(), far] {
+            let output = run(&tool, BooleanParams::new(FaceTriangulation::Robust))
+                .expect("the crossing is outside this operation's region");
+            assert_eq!(output.stats.rounding_crossings, 0);
+        }
     }
 
     fn translated_sphere(x: f32, lat_segments: usize, lon_segments: usize) -> Mesh {
@@ -1775,7 +2053,14 @@ mod tests {
         };
         let mut scratch = BooleanScratch::new();
         let mut diagnostics = BooleanDiagnostics::default();
-        let result = boolean_mesh(left, right, op, strategy, &mut scratch, &mut diagnostics);
+        let result = boolean_mesh(
+            left,
+            right,
+            op,
+            BooleanParams::new(strategy),
+            &mut scratch,
+            &mut diagnostics,
+        );
         assert!(
             result.is_ok(),
             "offset={offset} lat={lat_segments} lon={lon_segments} op={op:?} strategy={strategy:?} reverse={reverse}: {result:?}; diagnostics: {:#?}",
@@ -2038,7 +2323,7 @@ mod tests {
             &mesh_a,
             &mesh_b,
             op,
-            FaceTriangulation::Fan,
+            BooleanParams::new(FaceTriangulation::Fan),
             &mut scratch,
             &mut diagnostics,
         )
@@ -2232,7 +2517,7 @@ mod tests {
             mesh_a,
             mesh_b,
             op,
-            FaceTriangulation::Fan,
+            BooleanParams::new(FaceTriangulation::Fan),
             &mut scratch,
             &mut diagnostics,
         ) {
@@ -2459,7 +2744,7 @@ mod tests {
                 a,
                 b,
                 op,
-                FaceTriangulation::Robust,
+                BooleanParams::new(FaceTriangulation::Robust),
                 &mut BooleanScratch::new(),
                 &mut diagnostics,
             )
@@ -2717,7 +3002,7 @@ mod tests {
             &mesh_a,
             &mesh_b,
             BooleanOp::Intersection,
-            FaceTriangulation::Fan,
+            BooleanParams::new(FaceTriangulation::Fan),
             &mut scratch,
             &mut diagnostics,
         )
@@ -2728,7 +3013,7 @@ mod tests {
             &mesh_a,
             &mesh_b,
             BooleanOp::Union,
-            FaceTriangulation::Fan,
+            BooleanParams::new(FaceTriangulation::Fan),
             &mut scratch,
             &mut diagnostics,
         )
@@ -2805,7 +3090,7 @@ mod tests {
             &slab(),
             &drill_prism(),
             op,
-            FaceTriangulation::Fan,
+            BooleanParams::new(FaceTriangulation::Fan),
             &mut scratch,
             &mut diagnostics,
         )
@@ -3198,7 +3483,7 @@ mod tests {
             &a,
             &b,
             BooleanOp::Intersection,
-            FaceTriangulation::Robust,
+            BooleanParams::new(FaceTriangulation::Robust),
             &mut scratch,
             &mut diagnostics,
         )
@@ -3223,7 +3508,7 @@ mod tests {
             &a,
             &b,
             BooleanOp::Intersection,
-            FaceTriangulation::Robust,
+            BooleanParams::new(FaceTriangulation::Robust),
             &mut scratch,
             &mut diagnostics,
         )
@@ -3304,7 +3589,7 @@ mod tests {
             &block,
             &drill,
             BooleanOp::Difference,
-            FaceTriangulation::Robust,
+            BooleanParams::new(FaceTriangulation::Robust),
             &mut scratch,
             &mut diagnostics,
         )

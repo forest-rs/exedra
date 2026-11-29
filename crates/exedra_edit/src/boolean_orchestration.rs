@@ -189,7 +189,7 @@ pub fn commit_boolean(
             mesh_a,
             mesh_b,
             op,
-            policy.strategy,
+            exedra_mesh_ops::boolean::BooleanParams::new(policy.strategy),
             scratch,
             &mut diagnostics,
         )

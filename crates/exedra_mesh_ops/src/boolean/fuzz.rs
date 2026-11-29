@@ -26,7 +26,8 @@
 use alloc::vec::Vec;
 
 use super::{
-    BooleanDiagnostics, BooleanError, BooleanOp, BooleanOutput, BooleanScratch, boolean_mesh,
+    BooleanDiagnostics, BooleanError, BooleanOp, BooleanOutput, BooleanParams, BooleanScratch,
+    boolean_mesh,
 };
 use exedra_math::narrow;
 use exedra_mesh::{FaceTriangulation, Mesh, MeshBuilder};
@@ -196,7 +197,7 @@ fn run_once(
         mesh_a,
         mesh_b,
         op,
-        FaceTriangulation::Fan,
+        BooleanParams::new(FaceTriangulation::Fan),
         &mut scratch,
         &mut diagnostics,
     );
@@ -422,7 +423,14 @@ fn edge_in_face_contact_regularizes_for_every_operation() {
         ] {
             let mut scratch = BooleanScratch::new();
             let mut diagnostics = BooleanDiagnostics::default();
-            let result = boolean_mesh(&a, &b, op, triangulation, &mut scratch, &mut diagnostics);
+            let result = boolean_mesh(
+                &a,
+                &b,
+                op,
+                BooleanParams::new(triangulation),
+                &mut scratch,
+                &mut diagnostics,
+            );
             let output =
                 result.unwrap_or_else(|error| panic!("{triangulation:?} {op:?}: {error:?}"));
             let errors = output.mesh.validate_deep();
@@ -468,7 +476,7 @@ fn grid_snapped_prism_pairs_never_fail_internally() {
                     &mesh_a,
                     &mesh_b,
                     op,
-                    triangulation,
+                    BooleanParams::new(triangulation),
                     &mut scratch,
                     &mut diagnostics,
                 ) {

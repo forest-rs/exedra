@@ -14,8 +14,8 @@ use exedra_mesh::{FaceTriangulation, Mesh};
 use exedra_testkit::{box_at, cylinder_at, map_positions};
 
 use super::{
-    BooleanDiagnostics, BooleanError, BooleanOp, BooleanOperandIssue, BooleanScratch, MeshSide,
-    boolean_mesh,
+    BooleanDiagnostics, BooleanError, BooleanOp, BooleanOperandIssue, BooleanParams,
+    BooleanScratch, MeshSide, boolean_mesh,
 };
 
 fn signed_volume(mesh: &Mesh) -> f64 {
@@ -44,7 +44,7 @@ fn chain(start: Mesh, tools: &[Mesh], op: BooleanOp, strategy: FaceTriangulation
             &accumulated,
             tool,
             op,
-            strategy,
+            BooleanParams::new(strategy),
             &mut scratch,
             &mut diagnostics,
         )
@@ -144,7 +144,7 @@ fn fan_triangulation_refuses_concave_chained_faces() {
         &drilled,
         &tools[2],
         BooleanOp::Difference,
-        FaceTriangulation::Fan,
+        BooleanParams::new(FaceTriangulation::Fan),
         &mut BooleanScratch::new(),
         &mut diagnostics,
     )
@@ -186,7 +186,7 @@ fn collinear_seam_paths_bound_patches_on_both_operands() {
             &sphere,
             &stud,
             BooleanOp::Difference,
-            strategy,
+            BooleanParams::new(strategy),
             &mut BooleanScratch::new(),
             &mut diagnostics,
         );
@@ -210,7 +210,7 @@ fn nearly_tangent_stud_is_refused_with_a_face_witness() {
         &sphere,
         &stud,
         BooleanOp::Difference,
-        FaceTriangulation::Robust,
+        BooleanParams::new(FaceTriangulation::Robust),
         &mut BooleanScratch::new(),
         &mut diagnostics,
     );

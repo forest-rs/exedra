@@ -69,6 +69,20 @@ are checked at stored `f32` precision for degenerate triangulations and for
 crossing the rest of the surface (`BooleanError::OutputSurface`), so a chain
 of Booleans starting from valid solids only ever sees valid operands.
 
+Every decision is exact, but intersection points are rounded when stored,
+and on fine or nearly tangent tessellations that can tilt a created face
+through its neighbour. `BooleanParams::rounding_crossings` chooses what
+happens then: `RoundingCrossingPolicy::Refuse`, the default, refuses the
+result as `OutputSurface` with `SelfIntersection`, because the next Boolean
+could not use it; `RoundingCrossingPolicy::Accept` returns it with the
+crossings counted in `BooleanStats::rounding_crossings`, up to 16 witnessed
+in `BooleanOutput::rounding_crossings`, and a diagnostic. Open or untriangulable
+results are refused either way. An accepted result is not a valid operand: a
+later Boolean refuses it only if its cut reaches a crossing, and otherwise
+carries the crossing on unreported, so accepted results suit rendering and
+export, not further modeling. Snap rounding or wider position storage is the
+planned fix.
+
 ## Texture coordinates
 
 `uv::map_uvs` authors either built-in corner UV channel on loaded or generated

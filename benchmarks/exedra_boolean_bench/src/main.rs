@@ -29,7 +29,8 @@ use std::time::{Duration, Instant};
 use exedra_mesh::op::set_vertex_position;
 use exedra_mesh::{BuildParams, FaceTriangulation, Mesh};
 use exedra_mesh_ops::boolean::{
-    BooleanDiagnostics, BooleanError, BooleanOp, BooleanOutput, BooleanScratch, boolean_mesh,
+    BooleanDiagnostics, BooleanError, BooleanOp, BooleanOutput, BooleanParams, BooleanScratch,
+    boolean_mesh,
 };
 use exedra_primitives::{IcosphereParams, icosphere};
 
@@ -274,7 +275,7 @@ fn run(pair: &Scenario, op: BooleanOp, reps: usize) {
             &pair.a,
             &pair.b,
             op,
-            FaceTriangulation::Fan,
+            BooleanParams::new(FaceTriangulation::Fan),
             &mut scratch,
             &mut diagnostics,
         )
@@ -415,7 +416,7 @@ mod tests {
                     &pair.a,
                     &pair.b,
                     op,
-                    FaceTriangulation::Fan,
+                    BooleanParams::new(FaceTriangulation::Fan),
                     &mut BooleanScratch::default(),
                     &mut BooleanDiagnostics::default(),
                 )

@@ -335,7 +335,7 @@ fn boolean(
         a,
         b,
         crate::boolean::BooleanOp::Difference,
-        FaceTriangulation::Fan,
+        crate::boolean::BooleanParams::new(FaceTriangulation::Fan),
         &mut crate::boolean::BooleanScratch::new(),
         &mut crate::boolean::BooleanDiagnostics::default(),
     )
@@ -521,7 +521,7 @@ fn copy_layers_keep_exact_values_at_original_vertices_through_booleans() {
             &a,
             &b,
             op_kind,
-            FaceTriangulation::Fan,
+            crate::boolean::BooleanParams::new(FaceTriangulation::Fan),
             &mut crate::boolean::BooleanScratch::new(),
             &mut crate::boolean::BooleanDiagnostics::default(),
         )
@@ -546,7 +546,7 @@ fn a_touching_vertex_keeps_its_own_operand_values() {
         &a,
         &b,
         crate::boolean::BooleanOp::Union,
-        FaceTriangulation::Fan,
+        crate::boolean::BooleanParams::new(FaceTriangulation::Fan),
         &mut crate::boolean::BooleanScratch::new(),
         &mut crate::boolean::BooleanDiagnostics::default(),
     )
@@ -722,7 +722,7 @@ fn operand_vertices_on_the_other_operands_faces_keep_their_own_values() {
         &a,
         &b,
         crate::boolean::BooleanOp::Union,
-        FaceTriangulation::Fan,
+        crate::boolean::BooleanParams::new(FaceTriangulation::Fan),
         &mut crate::boolean::BooleanScratch::new(),
         &mut crate::boolean::BooleanDiagnostics::default(),
     )
@@ -785,7 +785,7 @@ fn vertex_provenance_names_only_live_output_vertices() {
                 a,
                 b,
                 op,
-                FaceTriangulation::Fan,
+                crate::boolean::BooleanParams::new(FaceTriangulation::Fan),
                 &mut crate::boolean::BooleanScratch::new(),
                 &mut crate::boolean::BooleanDiagnostics::default(),
             ) else {
@@ -825,7 +825,7 @@ fn layers_only_one_operand_carries_keep_its_values_at_shared_vertices() {
         &a,
         &b,
         crate::boolean::BooleanOp::Union,
-        FaceTriangulation::Fan,
+        crate::boolean::BooleanParams::new(FaceTriangulation::Fan),
         &mut crate::boolean::BooleanScratch::new(),
         &mut crate::boolean::BooleanDiagnostics::default(),
     )

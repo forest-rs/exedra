@@ -19,7 +19,8 @@ use alloc::vec::Vec;
 use exedra_mesh::{FaceId, FaceTriangulation, Mesh};
 use exedra_mesh_ops::RoundPolicy;
 use exedra_mesh_ops::boolean::{
-    BooleanDiagnostics, BooleanError, BooleanOp, BooleanScratch, MeshSide, boolean_mesh,
+    BooleanDiagnostics, BooleanError, BooleanOp, BooleanParams, BooleanScratch, MeshSide,
+    boolean_mesh,
 };
 use exedra_triangulate::RefineStats;
 use hashbrown::HashMap;
@@ -498,7 +499,7 @@ impl CsgMesh {
             &self.mesh,
             &other.mesh,
             op,
-            CSG_TRIANGULATION,
+            BooleanParams::new(CSG_TRIANGULATION),
             scratch,
             diagnostics,
         )

@@ -22,7 +22,8 @@
 //! would roughly double the cost of a Boolean on a large operand. Every result
 //! is certified on the faces the operation created, so chains of Booleans
 //! starting from valid solids stay valid, but a surface that already crosses
-//! itself away from the cut carries that crossing on.
+//! itself away from the cut, such as a result kept under
+//! [`super::RoundingCrossingPolicy::Accept`], carries that crossing on.
 //!
 //! Exact `orient3d`/`orient2d` signs decide whether a triangle pair's
 //! interiors meet. Only crossing and same-facing coplanar overlap are
@@ -325,17 +326,52 @@ pub(super) struct UnchangedFaces<'a> {
     pub(super) flipped: bool,
 }
 
-/// Why a Boolean result is not a valid operand for the next Boolean.
-pub(super) enum ResultDefect {
-    /// The face has no robust triangulation without degenerate triangles.
-    Triangulation(FaceId, FaceDefect),
-    /// A triangle of the face crosses another part of the result.
-    Crossing(FaceId),
+/// Most crossing witnesses a check records; the count covers every crossing.
+pub(super) const MAX_CROSSING_WITNESSES: usize = 16;
+
+/// Triangle pairs of a Boolean result that cross each other.
+#[derive(Default)]
+pub(super) struct Crossings {
+    /// Crossing pairs found; with `stop_at_first`, at most one.
+    pub(super) count: u64,
+    /// The first [`MAX_CROSSING_WITNESSES`] pairs, in traversal order.
+    pub(super) witnesses: Vec<Crossing>,
+}
+
+/// One crossing pair: a triangle of a created face and the triangle it
+/// crosses, with both at stored precision.
+pub(super) struct Crossing {
+    /// The created result face.
+    pub(super) face: FaceId,
+    /// The face it crosses.
+    pub(super) other: CrossedFace,
+    /// The created face's triangle, then the other triangle, as oriented in
+    /// the result.
+    pub(super) triangles: [[[f32; 3]; 3]; 2],
+}
+
+/// The face a created face's triangle crosses.
+pub(super) enum CrossedFace {
+    /// Another created result face.
+    Created(FaceId),
+    /// An unchanged face of operand `0` (A) or `1` (B), by its operand id.
+    Unchanged(usize, FaceId),
+}
+
+impl Crossings {
+    fn record(&mut self, crossing: impl FnOnce() -> Crossing) {
+        self.count += 1;
+        if self.witnesses.len() < MAX_CROSSING_WITNESSES {
+            self.witnesses.push(crossing());
+        }
+    }
 }
 
 /// Checks the faces of a Boolean result that the operation created or
 /// re-cornered (`fresh`): each must triangulate robustly without degenerate
-/// triangles and must not cross the rest of the result.
+/// triangles, or the first that does not is returned. Triangles of fresh faces
+/// that cross the rest of the result are then collected, stopping at the first
+/// when `stop_at_first` is set.
 ///
 /// Only fresh faces are triangulated. Pairs of unchanged operand faces are
 /// not re-tested: each operand was validated, and two operand faces that
@@ -346,32 +382,34 @@ pub(super) fn check_result(
     mesh: &Mesh,
     fresh: &[FaceId],
     unchanged: [UnchangedFaces<'_>; 2],
+    stop_at_first: bool,
     scratch: &mut BooleanScratch,
-) -> Result<(), ResultDefect> {
-    let bvh = BooleanBvh::build_checked_faces(mesh, fresh.iter().copied(), scratch)
-        .map_err(|(face, defect)| ResultDefect::Triangulation(face, defect))?;
+) -> Result<Crossings, (FaceId, FaceDefect)> {
+    let bvh = BooleanBvh::build_checked_faces(mesh, fresh.iter().copied(), scratch)?;
     let points: Vec<Plane> = bvh
         .entries()
         .iter()
         .map(|entry| Plane::new(triangle_points(entry).expect("checked faces have area")))
         .collect();
     let entries = bvh.entries();
-    let mut found = None;
+    let mut crossings = Crossings::default();
     bvh.for_each_self_overlap(&mut scratch.node_pair_stack, |first, second| {
         let (left, right) = (&entries[first], &entries[second]);
         if left.reference.face == right.reference.face && left.tiles_face
             || shares_oriented_edge(left.vertices, right.vertices)
+            || !triangles_cross(&points[first], &points[second])
         {
             return false;
         }
-        if triangles_cross(&points[first], &points[second]) {
-            found = Some(left.reference.face);
-            return true;
-        }
-        false
+        crossings.record(|| Crossing {
+            face: left.reference.face,
+            other: CrossedFace::Created(right.reference.face),
+            triangles: [left.points, right.points],
+        });
+        stop_at_first
     });
-    for operand in unchanged {
-        if found.is_some() {
+    for (side, operand) in unchanged.into_iter().enumerate() {
+        if stop_at_first && crossings.count > 0 {
             break;
         }
         let others = operand.bvh.entries();
@@ -384,21 +422,30 @@ pub(super) fn check_result(
             &kept,
             &mut scratch.node_pair_stack,
             |fresh_index, index| {
-                let Some(mut other_points) = triangle_points(&others[index]) else {
+                let other = &others[index];
+                let Some(mut other_points) = triangle_points(other) else {
                     return false;
                 };
                 if operand.flipped {
                     other_points.swap(1, 2);
                 }
-                if triangles_cross(&points[fresh_index], &Plane::new(other_points)) {
-                    found = Some(entries[fresh_index].reference.face);
-                    return true;
+                if !triangles_cross(&points[fresh_index], &Plane::new(other_points)) {
+                    return false;
                 }
-                false
+                let mut other_corners = other.points;
+                if operand.flipped {
+                    other_corners.swap(1, 2);
+                }
+                crossings.record(|| Crossing {
+                    face: entries[fresh_index].reference.face,
+                    other: CrossedFace::Unchanged(side, other.reference.face),
+                    triangles: [entries[fresh_index].points, other_corners],
+                });
+                stop_at_first
             },
         );
     }
-    found.map_or(Ok(()), |face| Err(ResultDefect::Crossing(face)))
+    Ok(crossings)
 }
 
 /// Whether the triangles traverse one edge in opposite directions.
@@ -675,8 +722,8 @@ mod tests {
     use exedra_testkit::{box_at, map_positions};
 
     use super::super::{
-        BooleanDiagnostics, BooleanError, BooleanFailureKind, BooleanOp, BooleanScratch, MeshSide,
-        boolean_mesh,
+        BooleanDiagnostics, BooleanError, BooleanFailureKind, BooleanOp, BooleanParams,
+        BooleanScratch, MeshSide, boolean_mesh,
     };
     use super::{BooleanOperandIssue, Orientation3d, Plane, triangles_cross};
 
@@ -716,7 +763,7 @@ mod tests {
             a,
             &box_at([0.5; 3], [0.5; 3]),
             BooleanOp::Union,
-            strategy,
+            BooleanParams::new(strategy),
             &mut BooleanScratch::new(),
             &mut diagnostics,
         )
@@ -839,7 +886,7 @@ mod tests {
                 operand,
                 &box_at([0.5; 3], [0.25; 3]),
                 BooleanOp::Difference,
-                FaceTriangulation::Robust,
+                BooleanParams::new(FaceTriangulation::Robust),
                 &mut BooleanScratch::new(),
                 &mut diagnostics,
             );
@@ -990,7 +1037,7 @@ mod tests {
             &prism,
             &box_at([0.5; 3], [0.5; 3]),
             BooleanOp::Union,
-            FaceTriangulation::Robust,
+            BooleanParams::new(FaceTriangulation::Robust),
             &mut BooleanScratch::new(),
             &mut diagnostics,
         )
