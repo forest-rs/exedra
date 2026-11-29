@@ -1770,6 +1770,28 @@ mod tests {
     }
 
     #[test]
+    fn measured_bodies_are_not_the_unmeasured_source() {
+        let mut builder = RecipeBuilder::new();
+        let slab = cuboid(&mut builder, [4.0, 4.0, 2.0], [1.0, 1.0, 0.0], 3);
+        let post = cuboid(&mut builder, [2.0, 2.0, 4.0], [2.0, 2.0, 1.0], 4);
+        let root = csg(&mut builder, CsgOp::Union, alloc::vec![slab, post]);
+        let measured =
+            NativeSource::from_recipe(&builder.finish(root).unwrap(), &lowering()).unwrap();
+        let unmeasured = NativeSource::from_body(measured.to_body(), measured.frame()).unwrap();
+        assert!(measured.volume().is_ok() && unmeasured.volume().is_err());
+        // A cache keyed by fingerprint must not answer one with the other's
+        // measures.
+        assert_ne!(measured.fingerprint(), unmeasured.fingerprint());
+        let remeasured = NativeSource::from_measured_body(
+            measured.to_body(),
+            measured.frame(),
+            Some([measured.volume().unwrap(), measured.surface_area().unwrap()]),
+        )
+        .unwrap();
+        assert_eq!(measured.fingerprint(), remeasured.fingerprint());
+    }
+
+    #[test]
     fn circular_cutters_through_a_body_lower_to_bores() {
         let mut builder = RecipeBuilder::new();
         let slab = cuboid(&mut builder, [6.0, 4.0, 2.0], [0.0, 0.0, 0.0], 3);

@@ -1009,10 +1009,24 @@ fn source_fingerprint(geometry: &Geometry) -> PartFingerprint {
     let mut id = Identity(0x6c62272e07bb014262b821756295c58d);
     id.bytes(b"exedra-native-source-v1");
     match geometry {
-        Geometry::Body { body, frame, .. } => {
+        Geometry::Body {
+            body,
+            frame,
+            integrals,
+        } => {
             id.word(5);
             id.frame(*frame);
             id.body(body);
+            // Measures are part of what the source reports, so a body
+            // with them is not the same source as one without, or with
+            // others.
+            match integrals {
+                None => id.word(0),
+                Some(integrals) => {
+                    id.word(1);
+                    id.values(*integrals);
+                }
+            }
         }
         Geometry::Extrusion(v) => {
             id.word(0);
