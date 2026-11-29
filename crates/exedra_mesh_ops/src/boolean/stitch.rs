@@ -730,8 +730,9 @@ struct Stitched {
     vertex_provenance: VertexProvenance,
     /// Output faces the operation created or re-cornered.
     fresh: Vec<FaceId>,
-    /// Per operand, split-mesh face slots emitted with their original corners.
-    unchanged: [SlotTable<()>; 2],
+    /// Per operand, split-mesh face slots emitted with their original
+    /// corners, each with the output face it became.
+    unchanged: [SlotTable<FaceId>; 2],
 }
 type VertexProvenance = Vec<(VertexId, MeshSide, VertexId)>;
 
@@ -876,7 +877,9 @@ fn stitch(
     // Whether each emitted face differs from its operand face: created by
     // the split, or carrying a vertex the operand did not have.
     let mut fresh_flags: Vec<bool> = Vec::new();
-    let mut unchanged: [SlotTable<()>; 2] = [SlotTable::default(), SlotTable::default()];
+    // `(operand, split-mesh face slot, emitted face index)` of faces emitted
+    // with their original corners, resolved to output faces after the build.
+    let mut unchanged_rows: Vec<(usize, u32, usize)> = Vec::new();
     let mut created: [SlotTable<()>; 2] = [SlotTable::default(), SlotTable::default()];
     // Split vertices are the materialized graph vertices an operand lacks.
     let mut constructed: [SlotTable<()>; 2] = [SlotTable::default(), SlotTable::default()];
@@ -919,9 +922,6 @@ fn stitch(
                 });
                 loop_indices.push(index);
             }
-            if !fresh {
-                unchanged[side_slot].insert(face.index(), ());
-            }
             // Capture boundary sharpness/seams for re-application (loop
             // edge k runs corner k -> corner k+1).
             let count = loop_indices.len();
@@ -945,12 +945,16 @@ fn stitch(
             // the cycles partition the source boundary edges. A walk that is
             // already simple is emitted from the reused buffer.
             let mut pinched_loops;
+            let corner_count = loop_indices.len();
             let face_loops: &mut [Vec<u32>] = if normalize_walk(&mut loop_indices) {
                 core::slice::from_mut(&mut loop_indices)
             } else {
                 pinched_loops = simple_cycles(loop_indices.clone());
                 &mut pinched_loops
             };
+            // A walk that lost or split corners no longer has the source
+            // face's corners.
+            fresh |= face_loops.len() != 1 || face_loops[0].len() != corner_count;
             if face_loops.is_empty() {
                 // The source face narrowed entirely onto a seam point or
                 // segment. Its captured attributes have no surviving edge.
@@ -964,6 +968,9 @@ fn stitch(
             for loop_indices in face_loops {
                 if flip {
                     loop_indices.reverse();
+                }
+                if !fresh {
+                    unchanged_rows.push((side_slot, face.index(), faces.len()));
                 }
                 faces.push((loop_indices.clone(), region));
                 fresh_flags.push(fresh);
@@ -1050,7 +1057,11 @@ fn stitch(
             .map(|(face_loop, _)| face_loop.clone())
             .collect();
         if close_seam_t_junctions(&mut loops, &positions) {
-            for ((face_loop, _), healed) in faces.iter_mut().zip(loops) {
+            for (((face_loop, _), healed), fresh) in
+                faces.iter_mut().zip(loops).zip(&mut fresh_flags)
+            {
+                // A face that gained a seam vertex is re-cornered.
+                *fresh |= *face_loop != healed;
                 *face_loop = healed;
             }
             build(&positions, &faces).map_err(|_| StitchError::Build)?
@@ -1237,6 +1248,12 @@ fn stitch(
         .zip(&result.face_ids)
         .filter_map(|(&fresh, &face)| fresh.then_some(face))
         .collect();
+    let mut unchanged: [SlotTable<FaceId>; 2] = [SlotTable::default(), SlotTable::default()];
+    for (side, slot, index) in unchanged_rows {
+        if !fresh_flags[index] {
+            unchanged[side].insert(slot, result.face_ids[index]);
+        }
+    }
     Ok(Stitched {
         mesh,
         face_provenance,
@@ -1835,6 +1852,18 @@ mod tests {
                 Err(BooleanError::OutputSurface(_))
             ));
         }
+    }
+
+    #[test]
+    fn certification_finds_crossings_along_edges() {
+        let crossing = super::super::validate::tests::boxes_crossing_along_edges();
+        let mut diagnostics = BooleanDiagnostics::default();
+        let Err(BooleanError::OutputSurface(witness)) =
+            check_whole_surface(&crossing, &mut diagnostics)
+        else {
+            panic!("the shells cross along the walls' edges");
+        };
+        assert_eq!(witness.issue, BooleanOutputFaceIssue::SelfIntersection);
     }
 
     #[test]

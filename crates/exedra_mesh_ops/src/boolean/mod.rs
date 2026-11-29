@@ -483,6 +483,32 @@ impl BooleanBvh {
         &self.triangles
     }
 
+    /// Visits the entries whose bounds overlap `bounds`, as indices into
+    /// [`Self::entries`], until `visit` returns `true`.
+    fn for_each_within(&self, bounds: Aabb, mut visit: impl FnMut(usize) -> bool) {
+        let mut stack = Vec::new();
+        if !self.nodes.is_empty() {
+            stack.push(0);
+        }
+        while let Some(index) = stack.pop() {
+            let node = self.nodes[index];
+            if !node.bounds.overlaps(bounds) {
+                continue;
+            }
+            if !node.is_leaf() {
+                stack.push(node.right());
+                stack.push(node.left());
+                continue;
+            }
+            for (entry, triangle) in (node.start()..).zip(&self.triangles[node.start()..node.end()])
+            {
+                if triangle.bounds.overlaps(bounds) && visit(entry) {
+                    return;
+                }
+            }
+        }
+    }
+
     /// Visits every unordered pair of distinct triangles whose bounds overlap,
     /// as indices into [`Self::entries`], until `visit` returns `true`.
     ///

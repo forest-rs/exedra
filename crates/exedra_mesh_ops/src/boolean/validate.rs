@@ -28,17 +28,21 @@
 //! Exact `orient3d`/`orient2d` signs decide whether a triangle pair's
 //! interiors meet. Only crossing and same-facing coplanar overlap are
 //! refused: a solid may touch itself at a point, along an edge, or face to
-//! face, as regularized Boolean results do.
+//! face, as regularized Boolean results do. A pair cannot always tell those
+//! apart alone: a surface subdivided exactly where it passes through another
+//! meets it only along its own edges, each triangle touching from one side.
+//! Where an edge lies on another triangle, the triangles across both edges
+//! decide whether the surface continues through or turns back.
 
 use alloc::vec::Vec;
 
 use exedra_math::predicates::{Orientation, Orientation3d, orient2d, orient3d};
-use exedra_math::{cross, promote, sub};
+use exedra_math::{cross, narrow, promote, sub};
 use exedra_mesh::{FaceId, Mesh, VertexId};
 
 use super::diag::{BooleanDiagnostic, BooleanDiagnostics, BooleanFailureKind};
 use super::slot_table::SlotTable;
-use super::{BooleanBvh, BooleanScratch, BooleanTriangleRef, FaceDefect, TriangleEntry};
+use super::{Aabb, BooleanBvh, BooleanScratch, BooleanTriangleRef, FaceDefect, TriangleEntry};
 
 /// Why an operand cannot enter the Boolean pipeline.
 ///
@@ -79,8 +83,10 @@ pub enum BooleanOperandIssue {
     /// The closed surface encloses zero or negative signed volume: it is
     /// inside out or flat.
     NonPositiveVolume,
-    /// Two triangles of the operand pass through each other, or overlap in
-    /// one plane facing the same way. Contact without crossing is accepted.
+    /// The surface passes through itself at two triangles of the operand:
+    /// they cross, overlap in one plane facing the same way, or one's edge
+    /// lies on the other while the surface continues through it there.
+    /// Contact without crossing is accepted.
     SelfIntersection {
         /// One of the meeting triangles.
         first: BooleanTriangleRef,
@@ -136,7 +142,7 @@ pub(super) fn validate_operand(
     let result = check_topology(mesh, reached)
         .and_then(|_steps| check_faces(bvh))
         .and_then(|()| check_volume(bvh))
-        .and_then(|()| check_self_intersection(bvh, reached, scratch));
+        .and_then(|()| check_self_intersection(mesh, bvh, reached, scratch));
     if let Err(issue) = result {
         let (kind, detail) = match issue {
             BooleanOperandIssue::NonFinitePosition { .. } => (
@@ -275,10 +281,15 @@ fn check_volume(bvh: &BooleanBvh) -> Result<(), BooleanOperandIssue> {
 }
 
 fn check_self_intersection(
+    mesh: &Mesh,
     bvh: &BooleanBvh,
     reached: &SlotTable<()>,
     scratch: &mut BooleanScratch,
 ) -> Result<(), BooleanOperandIssue> {
+    let surface = Surface {
+        mesh,
+        parts: [Some(SurfacePart::same(bvh)), None, None],
+    };
     let entries = bvh.entries();
     let marked: Vec<bool> = entries
         .iter()
@@ -302,7 +313,7 @@ fn check_self_intersection(
         if shares_oriented_edge(left.vertices, right.vertices) {
             return false;
         }
-        if !triangles_cross(&plane(left), &plane(right)) {
+        if !surface.crosses(&plane(left), &plane(right), (0, first), (0, second)) {
             return false;
         }
         let (first, second) = if left.reference <= right.reference {
@@ -320,8 +331,9 @@ fn check_self_intersection(
 pub(super) struct UnchangedFaces<'a> {
     /// That operand's broad-phase hierarchy, built before splitting.
     pub(super) bvh: &'a BooleanBvh,
-    /// Face slots emitted with their original corners.
-    pub(super) faces: &'a SlotTable<()>,
+    /// Face slots emitted with their original corners, each with the result
+    /// face it became.
+    pub(super) faces: &'a SlotTable<FaceId>,
     /// Whether the result reverses them (B's faces in a difference).
     pub(super) flipped: bool,
 }
@@ -378,10 +390,10 @@ impl Crossings {
 /// cross each other produce a cut, so neither would be unchanged. Unchanged
 /// faces are taken from the operands' broad-phase hierarchies instead of being
 /// enumerated again.
-pub(super) fn check_result(
-    mesh: &Mesh,
+pub(super) fn check_result<'a>(
+    mesh: &'a Mesh,
     fresh: &[FaceId],
-    unchanged: [UnchangedFaces<'_>; 2],
+    unchanged: [UnchangedFaces<'a>; 2],
     stop_at_first: bool,
     scratch: &mut BooleanScratch,
 ) -> Result<Crossings, (FaceId, FaceDefect)> {
@@ -392,12 +404,25 @@ pub(super) fn check_result(
         .map(|entry| Plane::new(triangle_points(entry).expect("checked faces have area")))
         .collect();
     let entries = bvh.entries();
+    let part = |operand: &UnchangedFaces<'a>| SurfacePart {
+        bvh: operand.bvh,
+        faces: Some(operand.faces),
+        flipped: operand.flipped,
+    };
+    let surface = Surface {
+        mesh,
+        parts: [
+            Some(SurfacePart::same(&bvh)),
+            Some(part(&unchanged[0])),
+            Some(part(&unchanged[1])),
+        ],
+    };
     let mut crossings = Crossings::default();
     bvh.for_each_self_overlap(&mut scratch.node_pair_stack, |first, second| {
         let (left, right) = (&entries[first], &entries[second]);
         if left.reference.face == right.reference.face && left.tiles_face
             || shares_oriented_edge(left.vertices, right.vertices)
-            || !triangles_cross(&points[first], &points[second])
+            || !surface.crosses(&points[first], &points[second], (0, first), (0, second))
         {
             return false;
         }
@@ -408,7 +433,7 @@ pub(super) fn check_result(
         });
         stop_at_first
     });
-    for (side, operand) in unchanged.into_iter().enumerate() {
+    for (side, operand) in unchanged.iter().enumerate() {
         if stop_at_first && crossings.count > 0 {
             break;
         }
@@ -429,7 +454,12 @@ pub(super) fn check_result(
                 if operand.flipped {
                     other_points.swap(1, 2);
                 }
-                if !triangles_cross(&points[fresh_index], &Plane::new(other_points)) {
+                if !surface.crosses(
+                    &points[fresh_index],
+                    &Plane::new(other_points),
+                    (0, fresh_index),
+                    (side + 1, index),
+                ) {
                     return false;
                 }
                 let mut other_corners = other.points;
@@ -462,36 +492,77 @@ fn triangle_points(entry: &TriangleEntry) -> Option<[[f64; 3]; 3]> {
     (cross(sub(points[1], points[0]), sub(points[2], points[0])) != [0.0; 3]).then_some(points)
 }
 
-/// Whether the interiors of two nondegenerate triangles meet: the surfaces
-/// pass through each other, or lie in one plane overlapping with the same
-/// facing.
+/// How two nondegenerate triangles meet, as far as the pair alone decides.
+enum Meeting {
+    /// Their interiors are disjoint.
+    Apart,
+    /// The surfaces pass through each other, or lie in one plane overlapping
+    /// with the same facing.
+    Cross,
+    /// An edge of one lies in the other's plane and overlaps the other along
+    /// a segment. Neither crosses the other, but the surface may still pass
+    /// through there: that depends on the triangles across the edges.
+    Edge(EdgeContact),
+}
+
+/// An edge of one triangle lying on the other along a segment.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+struct EdgeContact {
+    /// The triangle whose edge it is: `0` for the first of the pair, `1` for
+    /// the second.
+    owner: usize,
+    /// That edge, from corner `edge` to the next.
+    edge: usize,
+    /// The other triangle's edge the segment runs along, or `None` when it
+    /// runs through the other's interior.
+    along: Option<usize>,
+}
+
+/// How the interiors of two nondegenerate triangles meet.
 ///
 /// Contact is not crossing. Triangles that meet only at points of their
 /// boundaries (a corner on a face, an edge along a face, two edges crossing)
 /// and coplanar triangles facing opposite ways (two shells pressed together)
-/// touch without sharing interior points, so solids that touch themselves
-/// pass. Crossing needs each triangle to have corners strictly on both sides
-/// of the other's plane; each then meets the planes' common line in a segment
-/// whose interior lies inside the triangle, and the triangles cross exactly
-/// when those segments overlap in more than a point.
-fn triangles_cross(left_plane: &Plane, right_plane: &Plane) -> bool {
+/// touch without sharing interior points. Crossing needs each triangle to
+/// have corners strictly on both sides of the other's plane; each then meets
+/// the planes' common line in a segment whose interior lies inside the
+/// triangle, and the triangles cross exactly when those segments overlap in
+/// more than a point.
+///
+/// An edge lying on the other triangle along a segment is reported as
+/// [`Meeting::Edge`]: the surface continues across that edge, and a surface
+/// subdivided along the line where it passes through another meets it only in
+/// such contacts. [`Surface::crosses`] settles them.
+fn meet(left_plane: &Plane, right_plane: &Plane) -> Meeting {
     let (left, right) = (left_plane.corners, right_plane.corners);
     // Neighbours across a consistently oriented edge cannot cross: bent, they
     // meet only along it; folded flat, they face opposite ways. This is most
     // candidate pairs, decided without a predicate.
     if shares_oriented_edge(left, right) {
-        return false;
+        return Meeting::Apart;
     }
     let right_sides = right.map(|point| side_sign(left_plane.side(point)));
     if right_sides == [0; 3] {
-        return coplanar_overlap(left_plane, right_plane);
+        return if coplanar_overlap(left_plane, right_plane) {
+            Meeting::Cross
+        } else {
+            Meeting::Apart
+        };
+    }
+    if let Some(edge) = edge_on_plane(right_sides) {
+        return edge_contact(left_plane, right, edge, 1);
     }
     let Some((right_apex, right_rest)) = lone_corner(right_sides) else {
-        return false;
+        return Meeting::Apart;
     };
+    // Right straddles left's plane, so a left edge lying in right's plane
+    // can overlap right; that is the only other edge contact.
     let left_sides = left.map(|point| side_sign(right_plane.side(point)));
+    if let Some(edge) = edge_on_plane(left_sides) {
+        return edge_contact(right_plane, left, edge, 0);
+    }
     let Some((left_apex, left_rest)) = lone_corner(left_sides) else {
-        return false;
+        return Meeting::Apart;
     };
     // Each segment end is where an edge from the lone corner meets the other
     // plane. Along d = n_left x n_right, the end on right's edge (apex, r)
@@ -513,7 +584,301 @@ fn triangles_cross(left_plane: &Plane, right_plane: &Plane) -> bool {
             right_behind |= order < 0;
         }
     }
-    right_ahead && right_behind
+    if right_ahead && right_behind {
+        Meeting::Cross
+    } else {
+        Meeting::Apart
+    }
+}
+
+/// The edge, by its first corner, whose ends are both on the plane while the
+/// third corner is off it.
+fn edge_on_plane(sides: [i8; 3]) -> Option<usize> {
+    match sides {
+        [0, 0, s] if s != 0 => Some(0),
+        [s, 0, 0] if s != 0 => Some(1),
+        [0, s, 0] if s != 0 => Some(2),
+        _ => None,
+    }
+}
+
+/// [`Meeting::Edge`] when edge `edge` of `owner_corners`, lying in `face`'s
+/// plane, overlaps `face` along a segment; otherwise [`Meeting::Apart`].
+fn edge_contact(face: &Plane, owner_corners: [[f64; 3]; 3], edge: usize, owner: usize) -> Meeting {
+    let (from, to) = (owner_corners[edge], owner_corners[(edge + 1) % 3]);
+    match segment_contact(face, from, to) {
+        Some(along) => Meeting::Edge(EdgeContact { owner, edge, along }),
+        None => Meeting::Apart,
+    }
+}
+
+/// Where segment `from`-`to`, lying in `face`'s plane, overlaps the
+/// triangle in more than a point: `Some(None)` through its interior,
+/// `Some(Some(k))` along its edge `k`, or `None`.
+///
+/// Exact 2D signs in a projection that keeps the triangle nondegenerate
+/// decide, since all five points lie exactly in one plane. A segment meets
+/// the open triangle unless the line of a triangle edge or the segment's own
+/// line separates them.
+fn segment_contact(face: &Plane, from: [f64; 3], to: [f64; 3]) -> Option<Option<usize>> {
+    let ((u, v), winding) = face.projection();
+    let flat = |point: [f64; 3]| [point[u], point[v]];
+    let corners = face.corners.map(flat);
+    let (from, to) = (flat(from), flat(to));
+    for k in 0..3 {
+        let (a, b) = (corners[k], corners[(k + 1) % 3]);
+        let (from_side, to_side) = (orient2d(a, b, from), orient2d(a, b, to));
+        if from_side == Orientation::Collinear && to_side == Orientation::Collinear {
+            return spans_overlap([a, b], [from, to]).then_some(Some(k));
+        }
+        if from_side != winding && to_side != winding {
+            return None;
+        }
+    }
+    let sides = corners.map(|corner| orient2d(from, to, corner));
+    (sides.contains(&Orientation::Ccw) && sides.contains(&Orientation::Cw)).then_some(None)
+}
+
+/// Whether two collinear segments share more than a point.
+fn spans_overlap(first: [[f64; 2]; 2], second: [[f64; 2]; 2]) -> bool {
+    // A nondegenerate triangle edge varies in at least one coordinate.
+    let axis = usize::from(first[0][0] == first[1][0]);
+    let span = |segment: [[f64; 2]; 2]| {
+        let (a, b) = (segment[0][axis], segment[1][axis]);
+        (a.min(b), a.max(b))
+    };
+    let ((first_low, first_high), (second_low, second_high)) = (span(first), span(second));
+    first_low.max(second_low) < first_high.min(second_high)
+}
+
+/// The triangles of one surface, for following it across a triangle's edge.
+///
+/// A surface may be assembled from several broad-phase hierarchies, such as a
+/// Boolean result's created faces plus each operand's unchanged ones. A
+/// triangle is named by its part and its entry index there.
+struct Surface<'a> {
+    /// The mesh whose faces the parts' triangles tile.
+    mesh: &'a Mesh,
+    parts: [Option<SurfacePart<'a>>; 3],
+}
+
+struct SurfacePart<'a> {
+    bvh: &'a BooleanBvh,
+    /// The face of [`Surface::mesh`] each entry's face became, or `None`
+    /// when the hierarchy was built over that mesh itself.
+    faces: Option<&'a SlotTable<FaceId>>,
+    /// Whether the surface reverses these triangles.
+    flipped: bool,
+}
+
+impl<'a> SurfacePart<'a> {
+    fn same(bvh: &'a BooleanBvh) -> Self {
+        Self {
+            bvh,
+            faces: None,
+            flipped: false,
+        }
+    }
+
+    fn face(&self, entry: usize) -> Option<FaceId> {
+        let face = self.bvh.entries()[entry].reference.face;
+        match self.faces {
+            Some(faces) => faces.get(face.index()),
+            None => Some(face),
+        }
+    }
+
+    /// The entry's corners, wound as in the surface.
+    fn corners(&self, entry: usize) -> [[f64; 3]; 3] {
+        let mut corners = self.bvh.entries()[entry].points.map(promote);
+        if self.flipped {
+            corners.swap(1, 2);
+        }
+        corners
+    }
+}
+
+impl Surface<'_> {
+    fn part(&self, part: usize) -> &SurfacePart<'_> {
+        self.parts[part]
+            .as_ref()
+            .expect("triangles name parts of the surface")
+    }
+
+    /// Whether two triangles of the surface cross, deciding edge contacts by
+    /// the triangles around them; see [`sheets_cross`].
+    fn crosses(
+        &self,
+        left_plane: &Plane,
+        right_plane: &Plane,
+        left: (usize, usize),
+        right: (usize, usize),
+    ) -> bool {
+        match meet(left_plane, right_plane) {
+            Meeting::Apart => false,
+            Meeting::Cross => true,
+            Meeting::Edge(contact) => {
+                self.edge_contact_crosses([(left_plane, left), (right_plane, right)], contact)
+            }
+        }
+    }
+
+    fn edge_contact_crosses(
+        &self,
+        pair: [(&Plane, (usize, usize)); 2],
+        contact: EdgeContact,
+    ) -> bool {
+        let (owner_plane, owner) = pair[contact.owner];
+        let (face_plane, face) = pair[1 - contact.owner];
+        let (from, to) = (
+            owner_plane.corners[contact.edge],
+            owner_plane.corners[(contact.edge + 1) % 3],
+        );
+        // A neighbour that cannot be found means the tiling is not what
+        // validation assumed; refuse rather than certify.
+        let Some(owner_across) = self.across(owner, from, to) else {
+            return true;
+        };
+        let face_across = match contact.along {
+            None => None,
+            Some(k) => {
+                let (a, b) = (face_plane.corners[k], face_plane.corners[(k + 1) % 3]);
+                let Some(corners) = self.across(face, a, b) else {
+                    return true;
+                };
+                let Some(apex) = apex(corners, a, b) else {
+                    return true;
+                };
+                Some((Plane::new(corners), apex))
+            }
+        };
+        let Some(across_apex) = apex(owner_across, to, from) else {
+            return true;
+        };
+        sheets_cross(
+            face_plane,
+            face_across.as_ref().map(|(plane, apex)| (plane, *apex)),
+            [
+                (
+                    owner_plane.corners,
+                    owner_plane.corners[(contact.edge + 2) % 3],
+                ),
+                (owner_across, across_apex),
+            ],
+        )
+    }
+
+    /// The triangle across edge `from`-`to` of the named triangle, wound as in
+    /// the surface: in the same face across a triangulation diagonal, else in
+    /// the face across that mesh edge.
+    fn across(
+        &self,
+        (part, entry): (usize, usize),
+        from: [f64; 3],
+        to: [f64; 3],
+    ) -> Option<[[f64; 3]; 3]> {
+        let mesh = self.mesh;
+        let face = self.part(part).face(entry)?;
+        let position = |vertex: Option<VertexId>| {
+            vertex
+                .and_then(|vertex| mesh.vertex_position(vertex))
+                .map(|position| promote(*position))
+        };
+        let beyond = match mesh.face_loop(face).find(|&half_edge| {
+            position(mesh.from_vertex(half_edge)) == Some(from)
+                && position(mesh.to_vertex(half_edge)) == Some(to)
+        }) {
+            Some(half_edge) => mesh.twin(half_edge).and_then(|twin| mesh.face(twin))?,
+            None => face,
+        };
+        let mut bounds = Aabb::EMPTY;
+        bounds.include_point(narrow(from));
+        bounds.include_point(narrow(to));
+        let mut found = None;
+        for part in self.parts.iter().flatten() {
+            part.bvh.for_each_within(bounds, |index| {
+                if part.face(index) != Some(beyond) {
+                    return false;
+                }
+                let corners = part.corners(index);
+                let has_edge = (0..3).any(|k| corners[k] == to && corners[(k + 1) % 3] == from);
+                if has_edge {
+                    found = Some(corners);
+                }
+                has_edge
+            });
+            if found.is_some() {
+                break;
+            }
+        }
+        found
+    }
+}
+
+/// The corner of `corners` that is neither `a` nor `b`, when there is one.
+fn apex(corners: [[f64; 3]; 3], a: [f64; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+    let mut rest = corners
+        .into_iter()
+        .filter(|&corner| corner != a && corner != b);
+    match (rest.next(), rest.next()) {
+        (Some(corner), None) => Some(corner),
+        _ => None,
+    }
+}
+
+/// Whether two sheets of a closed oriented surface, meeting along a segment,
+/// pass through each other there.
+///
+/// The first sheet is `face`, through whose interior the segment runs, or
+/// `face` and the triangle `across` its edge along the segment, given with
+/// that triangle's corner off the segment. The second sheet is the two
+/// `wings` on either side of an edge lying on the first sheet, each with its
+/// corner off the segment.
+///
+/// Around the segment's line the first sheet bounds a wedge of solid. The
+/// sheets cross exactly when one wing leaves into that solid and the other
+/// into the space outside it. A wing lying in a first-sheet plane beside that
+/// sheet is pressed against it: facing the same way, the two overlap, which
+/// counts as crossing; facing opposite ways, the solids behind them are on
+/// opposite sides, so the wing counts as outside, as if each solid were
+/// shrunk a little.
+fn sheets_cross(
+    face: &Plane,
+    across: Option<(&Plane, [f64; 3])>,
+    wings: [([[f64; 3]; 3], [f64; 3]); 2],
+) -> bool {
+    // Whether the edge between the first sheet's halves is convex (-1),
+    // reflex (+1) or flat (0), read from where each half lies against the
+    // other's plane; the two readings agree.
+    let (other, bend) = match across {
+        Some((plane, apex)) => (plane, side_sign(face.side(apex))),
+        None => (face, 0),
+    };
+    let mut outside = [false; 2];
+    for ((corners, apex), outside) in wings.into_iter().zip(&mut outside) {
+        let (front, other_front) = (side_sign(face.side(apex)), side_sign(other.side(apex)));
+        *outside = if (front == 0 && other_front == bend) || (other_front == 0 && front == bend) {
+            let beside = if front == 0 { face } else { other };
+            if same_facing(beside, &corners) {
+                return true;
+            }
+            true
+        } else {
+            match bend {
+                -1 => front > 0 || other_front > 0,
+                1 => front > 0 && other_front > 0,
+                _ => front > 0,
+            }
+        };
+    }
+    outside[0] != outside[1]
+}
+
+/// Whether a triangle lying in `plane`'s plane faces the same way.
+fn same_facing(plane: &Plane, corners: &[[f64; 3]; 3]) -> bool {
+    let ((u, v), winding) = plane.projection();
+    let [a, b, c] = corners.map(|point| [point[u], point[v]]);
+    orient2d(a, b, c) == winding
 }
 
 /// `orient3d`, answering repeated points without its exact path.
@@ -558,14 +923,9 @@ fn lone_corner(sides: [i8; 3]) -> Option<(usize, [usize; 2])> {
 /// matters because coplanar neighbours share corners and those exact zeros
 /// are the predicate's slowest case.
 fn coplanar_overlap(left: &Plane, right: &Plane) -> bool {
-    let ((u, v), winding) = match left.axis {
-        Some((axis, winding)) => (((axis + 1) % 3, (axis + 2) % 3), Some(winding)),
-        None => (triangle_projection(&left.corners), None),
-    };
+    let ((u, v), winding) = left.projection();
     let project = |triangle: &[[f64; 3]; 3]| triangle.map(|p| [p[u], p[v]]);
     let (left_corners, right_corners) = (project(&left.corners), project(&right.corners));
-    let winding =
-        winding.unwrap_or_else(|| orient2d(left_corners[0], left_corners[1], left_corners[2]));
     // Same plane, same projection: the cached winding answers directly.
     let right_winding = match (left.axis, right.axis) {
         (Some((axis, _)), Some((right_axis, right_winding))) if axis == right_axis => right_winding,
@@ -651,6 +1011,19 @@ impl Plane {
         }
     }
 
+    /// Axes of an exact projection that keeps the triangle nondegenerate,
+    /// and the triangle's winding there.
+    fn projection(&self) -> ((usize, usize), Orientation) {
+        match self.axis {
+            Some((axis, winding)) => (((axis + 1) % 3, (axis + 2) % 3), winding),
+            None => {
+                let (u, v) = triangle_projection(&self.corners);
+                let [a, b, c] = self.corners.map(|point| [point[u], point[v]]);
+                ((u, v), orient2d(a, b, c))
+            }
+        }
+    }
+
     /// Exact side of `point`; a corner of the triangle is on its own plane.
     fn side(&self, point: [f64; 3]) -> Orientation3d {
         let [a, b, c] = self.corners;
@@ -715,7 +1088,7 @@ fn projection_axes(normal: [f64; 3]) -> (usize, usize) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use alloc::vec::Vec;
 
     use exedra_mesh::{FaceTriangulation, Mesh, MeshBuilder};
@@ -725,7 +1098,15 @@ mod tests {
         BooleanDiagnostics, BooleanError, BooleanFailureKind, BooleanOp, BooleanParams,
         BooleanScratch, MeshSide, boolean_mesh,
     };
-    use super::{BooleanOperandIssue, Orientation3d, Plane, triangles_cross};
+    use super::{
+        BooleanOperandIssue, Meeting, Orientation, Orientation3d, Plane, meet, orient2d,
+        segment_contact, sheets_cross,
+    };
+
+    /// Whether the pair alone decides that the triangles cross.
+    fn triangles_cross(left: &Plane, right: &Plane) -> bool {
+        matches!(meet(left, right), Meeting::Cross)
+    }
 
     fn polygons(points: &[[f32; 3]], faces: &[&[u32]]) -> Mesh {
         let mut builder = MeshBuilder::new();
@@ -897,6 +1278,151 @@ mod tests {
             );
             let output = result.unwrap_or_else(|error| panic!("contact {index}: {error}"));
             assert!(output.mesh.validate_deep().is_empty(), "contact {index}");
+        }
+    }
+
+    fn square(half: f32, z: f32) -> [[f32; 3]; 4] {
+        [[-half, -half], [half, -half], [half, half], [-half, half]].map(|[x, y]| [x, y, z])
+    }
+
+    /// Appends the box over `[-1, 1]^2` between the first and last of
+    /// `levels`, its side walls split at the levels between, with its own
+    /// vertices.
+    fn add_tower(points: &mut Vec<[f32; 3]>, faces: &mut Vec<Vec<u32>>, levels: &[f32]) {
+        let base = u32::try_from(points.len()).expect("small");
+        for &z in levels {
+            points.extend(square(1.0, z));
+        }
+        let top = base + 4 * (u32::try_from(levels.len()).expect("small") - 1);
+        faces.push(alloc::vec![base, base + 3, base + 2, base + 1]);
+        faces.push(alloc::vec![top, top + 1, top + 2, top + 3]);
+        for level in (base..top).step_by(4) {
+            for i in 0..4 {
+                let j = (i + 1) % 4;
+                faces.push(alloc::vec![
+                    level + i,
+                    level + j,
+                    level + 4 + j,
+                    level + 4 + i
+                ]);
+            }
+        }
+    }
+
+    /// The box `[-2, 2]^2 x [-1, 1]` and an independently indexed box
+    /// `[-1, 1]^2 x [0, 2]` in one mesh. The second's side walls are split at
+    /// `z = 1`, so they pass through the first's top face exactly along their
+    /// own edges: no triangle of either crosses the other's plane on its own.
+    pub(in crate::boolean) fn boxes_crossing_along_edges() -> Mesh {
+        let mut points: Vec<[f32; 3]> = Vec::new();
+        points.extend(square(2.0, -1.0));
+        points.extend(square(2.0, 1.0));
+        let mut faces: Vec<Vec<u32>> = CUBE_FACES.iter().map(|face| face.to_vec()).collect();
+        add_tower(&mut points, &mut faces, &[0.0, 1.0, 2.0]);
+        let faces: Vec<&[u32]> = faces.iter().map(Vec::as_slice).collect();
+        polygons(&points, &faces)
+    }
+
+    /// The box `[-2, 2]^2 x [-1, 1]` with its top split into a 3 x 3 grid at
+    /// `x, y = -1, 1`, plus a tower over the middle cell between `levels`.
+    fn gridded_box_with_tower(levels: &[f32]) -> Mesh {
+        const STOPS: [f32; 4] = [-2.0, -1.0, 1.0, 2.0];
+        let mut points: Vec<[f32; 3]> = square(2.0, -1.0).to_vec();
+        for y in STOPS {
+            points.extend(STOPS.map(|x| [x, y, 1.0]));
+        }
+        let grid = |i: u32, j: u32| 4 + 4 * j + i;
+        let mut faces: Vec<Vec<u32>> = alloc::vec![alloc::vec![0, 3, 2, 1]];
+        for j in 0..3 {
+            for i in 0..3 {
+                faces.push(alloc::vec![
+                    grid(i, j),
+                    grid(i + 1, j),
+                    grid(i + 1, j + 1),
+                    grid(i, j + 1)
+                ]);
+            }
+        }
+        // Side walls: two bottom corners, then the top rim back along the side.
+        for (bottom, rim) in [
+            ([0, 1], [grid(3, 0), grid(2, 0), grid(1, 0), grid(0, 0)]),
+            ([1, 2], [grid(3, 3), grid(3, 2), grid(3, 1), grid(3, 0)]),
+            ([2, 3], [grid(0, 3), grid(1, 3), grid(2, 3), grid(3, 3)]),
+            ([3, 0], [grid(0, 0), grid(0, 1), grid(0, 2), grid(0, 3)]),
+        ] {
+            faces.push(bottom.into_iter().chain(rim).collect());
+        }
+        add_tower(&mut points, &mut faces, levels);
+        let faces: Vec<&[u32]> = faces.iter().map(Vec::as_slice).collect();
+        polygons(&points, &faces)
+    }
+
+    #[test]
+    fn crossing_along_edges_is_refused() {
+        // Walls passing through a face along their own edges, and walls
+        // passing through a gridded face along edges of both.
+        for crossing in [
+            boxes_crossing_along_edges(),
+            gridded_box_with_tower(&[0.0, 1.0, 2.0]),
+        ] {
+            // A tool cutting through the line where the walls pass the top.
+            let tool = box_at([0.5; 3], [1.0, 0.0, 1.0]);
+            let mut diagnostics = BooleanDiagnostics::default();
+            let result = boolean_mesh(
+                &crossing,
+                &tool,
+                BooleanOp::Union,
+                BooleanParams::new(FaceTriangulation::Robust),
+                &mut BooleanScratch::new(),
+                &mut diagnostics,
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(BooleanError::InvalidOperand {
+                        side: MeshSide::A,
+                        issue: BooleanOperandIssue::SelfIntersection { .. },
+                    })
+                ),
+                "{:?}",
+                result.map(|output| output.stats)
+            );
+        }
+    }
+
+    #[test]
+    fn towers_standing_on_a_face_touch_it() {
+        // The same towers standing on the top instead: bottoms pressed
+        // against it, walls rising from edges that lie in it or along its
+        // grid. Each wall's other side is the pressed bottom, outside the
+        // lower solid as the wall is.
+        let mut points: Vec<[f32; 3]> = Vec::new();
+        points.extend(square(2.0, -1.0));
+        points.extend(square(2.0, 1.0));
+        let mut faces: Vec<Vec<u32>> = CUBE_FACES.iter().map(|face| face.to_vec()).collect();
+        add_tower(&mut points, &mut faces, &[1.0, 2.0]);
+        let faces: Vec<&[u32]> = faces.iter().map(Vec::as_slice).collect();
+        for (index, standing) in [
+            polygons(&points, &faces),
+            gridded_box_with_tower(&[1.0, 2.0]),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let tool = box_at([0.5; 3], [1.0, 0.0, 1.0]);
+            let result = boolean_mesh(
+                standing,
+                &tool,
+                BooleanOp::Difference,
+                BooleanParams::new(FaceTriangulation::Robust),
+                &mut BooleanScratch::new(),
+                &mut BooleanDiagnostics::default(),
+            );
+            assert!(
+                !matches!(result, Err(BooleanError::InvalidOperand { .. })),
+                "tower {index}: {:?}",
+                result.err()
+            );
         }
     }
 
@@ -1095,6 +1621,104 @@ mod tests {
             &Plane::new(base),
             &Plane::new([[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]])
         ));
+    }
+
+    #[test]
+    fn sheets_cross_when_wings_leave_on_both_sides_of_the_solid() {
+        let wing = |apex: [f64; 3]| ([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], apex], apex);
+        let flipped = |apex: [f64; 3]| ([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], apex], apex);
+        // A face through whose interior the x axis runs, facing +z.
+        let face = Plane::new([[-1.0, -1.0, 0.0], [2.0, -1.0, 0.0], [0.5, 2.0, 0.0]]);
+        let flat = |wings| sheets_cross(&face, None, wings);
+        assert!(flat([wing([0.5, 1.0, 1.0]), wing([0.5, -1.0, -1.0])]));
+        assert!(!flat([wing([0.5, 1.0, 1.0]), wing([0.5, -1.0, 1.0])]));
+        assert!(!flat([wing([0.5, 1.0, -1.0]), wing([0.5, -1.0, -1.0])]));
+        // A wing pressed against the face: facing away, outside the solid
+        // below; facing the same way, overlapping it.
+        assert!(!flat([wing([0.5, 1.0, 1.0]), flipped([0.5, 1.0, 0.0])]));
+        assert!(flat([wing([0.5, 1.0, -1.0]), flipped([0.5, 1.0, 0.0])]));
+        assert!(flat([wing([0.5, 1.0, 1.0]), wing([0.5, 1.0, 0.0])]));
+
+        // The face's edge along the x axis, bent down to a convex edge of the
+        // solid occupying y > 0, z < 0.
+        let top = Plane::new([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 1.0, 0.0]]);
+        let side = Plane::new([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.5, 0.0, -1.0]]);
+        let convex = |wings| sheets_cross(&top, Some((&side, [0.5, 0.0, -1.0])), wings);
+        assert!(convex([wing([0.5, 1.0, -1.0]), wing([0.5, -1.0, 1.0])]));
+        assert!(!convex([wing([0.5, -1.0, 1.0]), wing([0.5, 1.0, 1.0])]));
+        assert!(!convex([wing([0.5, -1.0, -1.0]), wing([0.5, 1.0, 1.0])]));
+        // Pressed against the side from outside, and folded into the solid.
+        assert!(!convex([wing([0.5, 1.0, 1.0]), wing([0.5, 0.0, -1.0])]));
+        assert!(convex([wing([0.5, 1.0, -0.5]), wing([0.5, 0.0, -1.0])]));
+
+        // Bent up instead: a reflex edge, solid everywhere but y > 0, z > 0.
+        let wall = Plane::new([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.5, 0.0, 1.0]]);
+        let reflex = |wings| sheets_cross(&top, Some((&wall, [0.5, 0.0, 1.0])), wings);
+        assert!(reflex([wing([0.5, 1.0, 1.0]), wing([0.5, -1.0, 1.0])]));
+        assert!(!reflex([wing([0.5, -1.0, 1.0]), wing([0.5, -1.0, -1.0])]));
+        assert!(!reflex([wing([0.5, 1.0, 2.0]), wing([0.5, 2.0, 1.0])]));
+    }
+
+    #[test]
+    fn segment_contact_agrees_with_sampling() {
+        // Small integer coordinates make collinear and touching cases common.
+        // Crossings of the segment with an edge line fall on multiples of
+        // 1/4096 of its length or coarser, so midpoints of 8192 steps find
+        // every interior overlap.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) % 5
+        };
+        #[expect(clippy::cast_precision_loss, reason = "small integers")]
+        let mut point = || [next() as f64, next() as f64];
+        let (mut through, mut along) = (0, 0);
+        for case in 0..300 {
+            let triangle: [[f64; 2]; 3] = core::array::from_fn(|_| point());
+            let winding = orient2d(triangle[0], triangle[1], triangle[2]);
+            let (from, to) = (point(), point());
+            if winding == Orientation::Collinear || from == to {
+                continue;
+            }
+            // Alternate an axis plane and a tilted one.
+            let lift = |[x, y]: [f64; 2]| {
+                if case % 2 == 0 {
+                    [x, y, 0.0]
+                } else {
+                    [x, y, x - 2.0 * y]
+                }
+            };
+            let face = Plane::new(triangle.map(lift));
+            let found = segment_contact(&face, lift(from), lift(to));
+            let inside = (0..8192).any(|step| {
+                let t = (f64::from(step) + 0.5) / 8192.0;
+                let p = [
+                    from[0] + t * (to[0] - from[0]),
+                    from[1] + t * (to[1] - from[1]),
+                ];
+                (0..3).all(|k| orient2d(triangle[k], triangle[(k + 1) % 3], p) == winding)
+            });
+            let on_edge = (0..3).find(|&k| {
+                let (a, b) = (triangle[k], triangle[(k + 1) % 3]);
+                orient2d(a, b, from) == Orientation::Collinear
+                    && orient2d(a, b, to) == Orientation::Collinear
+                    && super::spans_overlap([a, b], [from, to])
+            });
+            let expected = if inside {
+                Some(None)
+            } else {
+                on_edge.map(Some)
+            };
+            assert_eq!(found, expected, "{triangle:?} {from:?} {to:?}");
+            through += usize::from(inside);
+            along += usize::from(on_edge.is_some());
+        }
+        assert!(
+            through > 20 && along > 2,
+            "{through} through, {along} along"
+        );
     }
 
     #[test]
