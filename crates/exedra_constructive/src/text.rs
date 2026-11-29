@@ -2627,7 +2627,7 @@ pub(crate) mod tests_support {
         mb.build().expect("valid tetrahedron").mesh
     }
 
-    /// A recipe exercising every node kind and segment kind.
+    /// A recipe exercising node kinds and segment kinds, with their fields.
     pub(crate) fn full_coverage_recipe() -> Recipe {
         let mut b = RecipeBuilder::new();
         let rect = b.add_profile(builders::rect_from_corner(2.0, 1.0).expect("rect"));
@@ -2838,11 +2838,61 @@ pub(crate) mod tests_support {
                 transition: Some(SegTag(11)),
             })
             .expect("valid");
+        // A plane cut whose cap is tagged, and a peg on the pocket's floor,
+        // named by its label.
+        let cut = b
+            .add_node(NodeKind::PlaneCut {
+                child: extrude,
+                plane: Plane3 {
+                    normal: [1.0, 0.0, 0.0],
+                    distance: 1.0,
+                },
+                side: crate::ir::PlaneSide::Negative,
+                cap: crate::section::CutCap {
+                    region: 7,
+                    material: None,
+                    tag: Some(SegTag(12)),
+                },
+            })
+            .expect("valid");
+        let recess_label = b.source_ref("recess");
+        let floored = b
+            .add_node(
+                Node::new(NodeKind::Pocket {
+                    base: extrude,
+                    profile: recess,
+                    end: crate::ir::ExtrusionEnd::Start,
+                    depth: 0.5,
+                    tag: None,
+                })
+                .with_source(recess_label),
+            )
+            .expect("valid");
+        let peg = b
+            .add_node(NodeKind::Extrude {
+                profile: rect,
+                placement: Placement3::IDENTITY,
+                height: 0.25,
+                caps: CapMode::Both,
+            })
+            .expect("valid");
+        let pegged = b
+            .add_node(NodeKind::OnWorkplane {
+                support: floored,
+                child: peg,
+                attachment: crate::workplane::WorkplaneAttachment {
+                    surface: crate::workplane::SurfaceSelector::SourceFloor("recess".into()),
+                    anchor: [0.5, 0.375, 0.5],
+                    projection: [0.0, 0.0, -1.0],
+                    x_direction: [1.0, 0.0, 0.0],
+                },
+            })
+            .expect("valid");
         let group = b
             .add_node(NodeKind::Group {
                 children: vec![
                     transform, mirror, instance, stretch, face, imported, grid, implicit, pocket,
-                    passages, domed, finished,
+                    passages, domed, finished, cut, pegged,
                 ],
             })
             .expect("valid");

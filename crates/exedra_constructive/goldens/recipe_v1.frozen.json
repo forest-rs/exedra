@@ -2,7 +2,8 @@
   "format": "exedra-recipe",
   "version": 1,
   "sources": [
-    "text:demo"
+    "text:demo",
+    "recess"
   ],
   "slots": [
     "front"
@@ -958,6 +959,80 @@
       "transition": 11
     },
     {
+      "op": "plane_cut",
+      "child": 0,
+      "plane": [
+        1.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "side": "negative",
+      "cap_region": 7,
+      "cap_material": null,
+      "cap_tag": 12
+    },
+    {
+      "op": "pocket",
+      "base": 0,
+      "profile": 3,
+      "end": "start",
+      "depth": 0.5,
+      "source": 1
+    },
+    {
+      "op": "extrude",
+      "profile": 0,
+      "placement": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "height": 0.25,
+      "caps": "both"
+    },
+    {
+      "op": "on_workplane",
+      "support": 20,
+      "child": 21,
+      "attachment": {
+        "surface": {
+          "kind": "source_floor",
+          "source": "recess"
+        },
+        "anchor": [
+          0.5,
+          0.375,
+          0.5
+        ],
+        "projection": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "x_direction": [
+          1.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
       "op": "group",
       "children": [
         7,
@@ -971,9 +1046,11 @@
         14,
         16,
         17,
-        18
+        18,
+        19,
+        22
       ]
     }
   ],
-  "root": 19
+  "root": 23
 }
