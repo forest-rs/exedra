@@ -73,21 +73,18 @@ impl NativeLoweringPolicy {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum NativeLoweringError {
-    /// The node's operation has no native construction.
+    /// The node's operation, as its kind in the recipe names it, has no
+    /// native construction.
     Unsupported {
         /// The node.
         node: NodeId,
-        /// The operation, as its node kind is named.
-        operation: &'static str,
     },
     /// The node asks for something its native construction would not keep.
     Unkept {
         /// The node.
         node: NodeId,
-        /// What would be lost: `"material"`, `"surface_chart"`, `"issue"`,
-        /// `"open_caps"`, a sweep's varying `"section_law"`, a loft's
-        /// `"smooth_interpolation"` or an attachment's `"region_selection"`.
-        request: &'static str,
+        /// What would be lost.
+        request: UnkeptRequest,
     },
     /// The node's profile has no shared form under the policy.
     Profile {
@@ -161,11 +158,50 @@ pub enum NativeLoweringError {
     },
 }
 
+/// What a node asks for that its native construction would not keep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnkeptRequest {
+    /// A material binding, which native bodies do not carry.
+    Material,
+    /// A surface chart, which native bodies do not carry.
+    SurfaceChart,
+    /// An authored issue, which native bodies do not carry.
+    Issue,
+    /// Open caps, where native solids are closed.
+    OpenCaps,
+    /// A sweep's varying section, where native sweeps keep it constant.
+    SectionLaw,
+    /// A loft's smooth interpolation, where native lofts are ruled.
+    SmoothInterpolation,
+    /// An attachment's region selection, which names mesh regions that
+    /// native faces lack.
+    RegionSelection,
+}
+
+impl core::fmt::Display for UnkeptRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Material => "material",
+            Self::SurfaceChart => "surface chart",
+            Self::Issue => "issue",
+            Self::OpenCaps => "open caps",
+            Self::SectionLaw => "varying section",
+            Self::SmoothInterpolation => "smooth interpolation",
+            Self::RegionSelection => "region selection",
+        })
+    }
+}
+
 impl core::fmt::Display for NativeLoweringError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Unsupported { node, operation } => {
-                write!(f, "node {}: {operation} has no native construction", node.0)
+            Self::Unsupported { node } => {
+                write!(
+                    f,
+                    "node {}: its operation has no native construction",
+                    node.0
+                )
             }
             Self::Unkept { node, request } => write!(
                 f,
@@ -354,13 +390,13 @@ fn lower<'r>(
         let node = recipe.node(id).expect("a recipe's nodes resolve");
         let unkept = |request| Err(NativeLoweringError::Unkept { node: id, request });
         if node.material.is_some() {
-            return unkept("material");
+            return unkept(UnkeptRequest::Material);
         }
         if node.surface_chart.is_some() {
-            return unkept("surface_chart");
+            return unkept(UnkeptRequest::SurfaceChart);
         }
         if node.issue.is_some() {
-            return unkept("issue");
+            return unkept(UnkeptRequest::Issue);
         }
         let profile = |profile: ProfileId| -> Result<Profile, NativeLoweringError> {
             recipe
@@ -423,7 +459,7 @@ fn lower<'r>(
                     SurfaceSelector::Region(_) | SurfaceSelector::OperandRegion(_)
                 ) {
                     // Regions are mesh attributes, which native faces lack.
-                    return unkept("region_selection");
+                    return unkept(UnkeptRequest::RegionSelection);
                 }
                 // The support stands in this node's coordinates, unemitted.
                 let support = lower(recipe, *support, policy, depth + 1)?;
@@ -456,7 +492,7 @@ fn lower<'r>(
                 caps,
             } => {
                 if *caps != CapMode::Both {
-                    return unkept("open_caps");
+                    return unkept(UnkeptRequest::OpenCaps);
                 }
                 let mut solid = Extrusion::new(profile(*p)?, outer * *placement, *height)
                     .map_err(|error| NativeLoweringError::Extrusion { node: id, error })?;
@@ -503,7 +539,7 @@ fn lower<'r>(
                 caps,
             } => {
                 if *caps != CapMode::Both {
-                    return unkept("open_caps");
+                    return unkept(UnkeptRequest::OpenCaps);
                 }
                 return Revolution::new(profile(*p)?, outer * *placement, *sweep)
                     .map(|solid| leaf(NativeSource::from(solid), Some(*placement)))
@@ -516,10 +552,10 @@ fn lower<'r>(
                 caps,
             } => {
                 if *caps != CapMode::Both {
-                    return unkept("open_caps");
+                    return unkept(UnkeptRequest::OpenCaps);
                 }
                 if *section != SectionLaw::IDENTITY {
-                    return unkept("section_law");
+                    return unkept(UnkeptRequest::SectionLaw);
                 }
                 return Sweep::new(profile(*p)?, path, outer)
                     .map(|solid| leaf(NativeSource::from(solid), None))
@@ -531,10 +567,10 @@ fn lower<'r>(
                 caps,
             } => {
                 if *caps != CapMode::Both {
-                    return unkept("open_caps");
+                    return unkept(UnkeptRequest::OpenCaps);
                 }
                 if *interpolation != Interpolation::Ruled {
-                    return unkept("smooth_interpolation");
+                    return unkept(UnkeptRequest::SmoothInterpolation);
                 }
                 let sections = sections.iter().map(|section| {
                     let profile = recipe
@@ -590,12 +626,7 @@ fn lower<'r>(
                     placed,
                 });
             }
-            kind => {
-                return Err(NativeLoweringError::Unsupported {
-                    node: id,
-                    operation: operation(kind),
-                });
-            }
+            _ => return Err(NativeLoweringError::Unsupported { node: id }),
         }
     }
 }
@@ -1037,35 +1068,6 @@ fn into_frame(
         .map_err(NativeBooleanError::Moved)
 }
 
-/// The node kind's name, as recipe interchange spells it.
-fn operation(kind: &NodeKind) -> &'static str {
-    match kind {
-        NodeKind::UvMap { .. } => "uv_map",
-        NodeKind::OnWorkplane { .. } => "on_workplane",
-        NodeKind::PlaneCut { .. } => "plane_cut",
-        NodeKind::ExtrudeToPlane { .. } => "extrude_to_plane",
-        NodeKind::EdgeFinish { .. } => "edge_finish",
-        NodeKind::Extrude { .. } => "extrude",
-        NodeKind::Pocket { .. } => "pocket",
-        NodeKind::Revolve { .. } => "revolve",
-        NodeKind::Loft { .. } => "loft",
-        NodeKind::Sweep { .. } => "sweep",
-        NodeKind::PlanarFace { .. } => "planar_face",
-        NodeKind::Primitive { .. } => "primitive",
-        NodeKind::Csg { .. } => "csg",
-        NodeKind::Transform { .. } => "transform",
-        NodeKind::Mirror { .. } => "mirror",
-        NodeKind::Instance { .. } => "instance",
-        NodeKind::Group { .. } => "group",
-        NodeKind::MeshImport { .. } => "mesh_import",
-        NodeKind::Stretch { .. } => "stretch",
-        NodeKind::StretchVertices { .. } => "stretch_vertices",
-        NodeKind::GridSurface { .. } => "grid_surface",
-        NodeKind::Implicit { .. } => "implicit",
-        _ => "operation",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1384,7 +1386,7 @@ mod tests {
         assert!(matches!(
             refusal(SurfaceSelector::Region(1), "recess"),
             Some(NativeLoweringError::Unkept {
-                request: "region_selection",
+                request: UnkeptRequest::RegionSelection,
                 ..
             })
         ));
@@ -1974,10 +1976,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             lower(builder, root),
-            Some(NativeLoweringError::Unsupported {
-                node: root,
-                operation: "mirror"
-            })
+            Some(NativeLoweringError::Unsupported { node: root })
         );
         // A material binding, and open caps.
         let mut builder = RecipeBuilder::new();
@@ -1994,7 +1993,7 @@ mod tests {
             lower(builder, root),
             Some(NativeLoweringError::Unkept {
                 node: root,
-                request: "material"
+                request: UnkeptRequest::Material
             })
         );
         let mut builder = RecipeBuilder::new();
@@ -2011,7 +2010,7 @@ mod tests {
             lower(builder, root),
             Some(NativeLoweringError::Unkept {
                 node: root,
-                request: "open_caps"
+                request: UnkeptRequest::OpenCaps
             })
         );
         // A policy-defined segment, and a placement that is not rigid.
