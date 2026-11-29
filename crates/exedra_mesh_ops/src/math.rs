@@ -1,7 +1,14 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Internal float math helpers with `std`/`libm` backends.
+//! Internal float math helpers: libm whenever that feature is enabled,
+//! otherwise the standard library.
+//!
+//! `sqrt`, `ceil` and `rem_euclid` are exact under both backends, but the
+//! trigonometric functions are not correctly rounded, so the two backends may
+//! differ in the last bits. Preferring libm whenever it is enabled, even
+//! alongside `std`, keeps results independent of the platform's math library
+//! for callers such as constructive evaluation that enable it for that reason.
 
 pub(crate) trait FloatExt {
     fn atan2_ext(self, x: Self) -> Self;
@@ -13,7 +20,7 @@ pub(crate) trait FloatExt {
     fn sqrt_ext(self) -> Self;
 }
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", not(feature = "libm")))]
 impl FloatExt for f32 {
     #[inline]
     fn atan2_ext(self, x: Self) -> Self {
@@ -51,7 +58,7 @@ impl FloatExt for f32 {
     }
 }
 
-#[cfg(all(not(feature = "std"), feature = "libm"))]
+#[cfg(feature = "libm")]
 impl FloatExt for f32 {
     #[inline]
     fn atan2_ext(self, x: Self) -> Self {
@@ -94,7 +101,7 @@ impl FloatExt for f32 {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", not(feature = "libm")))]
 impl FloatExt for f64 {
     #[inline]
     fn atan2_ext(self, x: Self) -> Self {
@@ -132,7 +139,7 @@ impl FloatExt for f64 {
     }
 }
 
-#[cfg(all(not(feature = "std"), feature = "libm"))]
+#[cfg(feature = "libm")]
 impl FloatExt for f64 {
     #[inline]
     fn atan2_ext(self, x: Self) -> Self {

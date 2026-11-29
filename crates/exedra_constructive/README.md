@@ -491,8 +491,9 @@ Design commitments (see the [constructive-domain scope](https://github.com/fores
   in f64 (kurbo-native); the single narrowing to `[f32; 3]` happens at mesh
   emission and is documented.
 - **Determinism as a contract.** Evaluation trig always routes through
-  `libm` — even in std builds — and arc discretization is owned here rather
-  than delegated to kurbo's trig, so identical recipes produce bit-identical
+  `libm` — even in std builds, and in the mesh operations evaluation calls,
+  whose `libm` features this crate enables — and arc discretization is owned
+  here rather than delegated to kurbo's trig, so identical recipes produce bit-identical
   meshes on every platform. Content hashes incorporate an evaluation schema
   version so discretization-rule changes invalidate caches explicitly, never
   silently. kurbo never supplies mesh coordinates or hash input; during

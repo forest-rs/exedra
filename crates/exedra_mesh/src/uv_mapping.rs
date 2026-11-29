@@ -7,7 +7,6 @@
 //! Built-in primary and secondary corner channels share this math. Texture-specific
 //! transforms and image sampling remain the responsibility of the consumer.
 
-#[cfg(not(feature = "libm"))]
 use crate::math::FloatExt;
 use crate::{BoxPlane, DEFAULT_BOX_NORMAL_EPSILON, box_plane_from_normal};
 use alloc::vec::Vec;
@@ -965,24 +964,10 @@ fn turn(y: f64, x: f64) -> f64 {
     if t < 0.0 { t + 1.0 } else { t }
 }
 fn atan2(y: f64, x: f64) -> f64 {
-    #[cfg(feature = "libm")]
-    {
-        libm::atan2(y, x)
-    }
-    #[cfg(not(feature = "libm"))]
-    {
-        y.atan2_ext(x)
-    }
+    y.atan2_ext(x)
 }
 fn sin_cos(x: f64) -> (f64, f64) {
-    #[cfg(feature = "libm")]
-    {
-        (libm::sin(x), libm::cos(x))
-    }
-    #[cfg(not(feature = "libm"))]
-    {
-        (x.sin_ext(), x.cos_ext())
-    }
+    (x.sin_ext(), x.cos_ext())
 }
 
 /// The UV axis associated with an undefined angular coordinate.

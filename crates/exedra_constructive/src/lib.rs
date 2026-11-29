@@ -27,9 +27,11 @@
 //!
 //! Evaluation is a pure function of the recipe and its policy: identical
 //! input bits produce bit-identical meshes on every platform and build mode.
-//! Trig always routes through `libm` (never `std`), discretization counts
-//! derive from parameters rather than accumulated floats, and iteration
-//! never depends on hash order. [`EVAL_SCHEMA_VERSION`] stamps every content
+//! Trig always routes through `libm` (never `std`), including in the mesh,
+//! mesh-operation and primitive crates evaluation calls, whose `libm`
+//! features this crate enables; discretization counts derive from
+//! parameters rather than accumulated floats, and iteration never depends on
+//! hash order. [`EVAL_SCHEMA_VERSION`] stamps every content
 //! hash so a change to any discretization rule invalidates caches and goldens
 //! explicitly. kurbo never supplies mesh coordinates or hash input: curve
 //! sampling and tessellation go through `exedra_curves`. It backs profile

@@ -1,17 +1,22 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Internal float math helpers with `std`/`libm` backends.
+//! Internal float math helpers: libm whenever that feature is enabled,
+//! otherwise the standard library.
+//!
+//! None of these functions is correctly rounded, so the two backends may
+//! differ in the last bits. Preferring libm whenever it is enabled, even
+//! alongside `std`, keeps results independent of the platform's math library
+//! for callers such as constructive evaluation that enable it for that reason.
 
 pub(crate) trait FloatExt {
     fn acos_ext(self) -> Self;
     fn atan2_ext(self, other: Self) -> Self;
     fn cos_ext(self) -> Self;
-    #[cfg(any(test, not(feature = "libm")))]
     fn sin_ext(self) -> Self;
 }
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", not(feature = "libm")))]
 impl FloatExt for f32 {
     #[inline]
     fn acos_ext(self) -> Self {
@@ -29,13 +34,12 @@ impl FloatExt for f32 {
     }
 
     #[inline]
-    #[cfg(any(test, not(feature = "libm")))]
     fn sin_ext(self) -> Self {
         self.sin()
     }
 }
 
-#[cfg(all(not(feature = "std"), feature = "libm"))]
+#[cfg(feature = "libm")]
 impl FloatExt for f32 {
     #[inline]
     fn acos_ext(self) -> Self {
@@ -53,13 +57,12 @@ impl FloatExt for f32 {
     }
 
     #[inline]
-    #[cfg(any(test, not(feature = "libm")))]
     fn sin_ext(self) -> Self {
         libm::sinf(self)
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", not(feature = "libm")))]
 impl FloatExt for f64 {
     #[inline]
     fn acos_ext(self) -> Self {
@@ -77,13 +80,12 @@ impl FloatExt for f64 {
     }
 
     #[inline]
-    #[cfg(any(test, not(feature = "libm")))]
     fn sin_ext(self) -> Self {
         self.sin()
     }
 }
 
-#[cfg(all(not(feature = "std"), feature = "libm"))]
+#[cfg(feature = "libm")]
 impl FloatExt for f64 {
     #[inline]
     fn acos_ext(self) -> Self {
@@ -101,7 +103,6 @@ impl FloatExt for f64 {
     }
 
     #[inline]
-    #[cfg(any(test, not(feature = "libm")))]
     fn sin_ext(self) -> Self {
         libm::sin(self)
     }

@@ -2135,17 +2135,11 @@ mod tests {
     }
 
     fn fixture_sin_cos(angle: f32) -> (f32, f32) {
-        // `--all-features` enables both math backends. Match the primitive
-        // generators' explicit `libm` precedence so this input mesh has the
-        // same coordinates on every CI host instead of inheriting libc drift.
-        #[cfg(feature = "libm")]
-        {
-            (libm::sinf(angle), libm::cosf(angle))
-        }
-        #[cfg(not(feature = "libm"))]
-        {
-            angle.sin_cos()
-        }
+        // `--all-features` enables both math backends; the crate's math
+        // helpers prefer libm then, so this input mesh has the same
+        // coordinates on every CI host instead of inheriting libc drift.
+        use crate::math::FloatExt as _;
+        (angle.sin_ext(), angle.cos_ext())
     }
 
     fn sphere_boolean(
