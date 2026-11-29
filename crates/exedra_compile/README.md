@@ -132,7 +132,11 @@ the origin of each cap, pocket floor, bore shoulder and floor and cut cap,
 followed through every later operation under the label of the node that
 generated it, and each `NativeOperation` that combined or cut the bodies it is
 built from, with its analytic report; an attachment's support is not emitted, so
-the operations that built it are not reported. Attachments select by those origins, so a cap trimmed by a
+the operations that built it are not reported. A subtree several nodes share at
+one depth, as both operands of a union of a node with itself, or a solid that is
+both an operand and the support of a boss attached to it, is built once, so
+lowering does work polynomial in the recipe, not exponential in its depth.
+Attachments select by those origins, so a cap trimmed by a
 Boolean is still its node's cap; the selected faces must form one connected
 patch on one plane, as mesh evaluation requires. Where a Boolean merged surfaces
 of different origins into one native face, which keeps no boundary between them,

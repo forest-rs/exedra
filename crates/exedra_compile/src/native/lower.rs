@@ -4,7 +4,12 @@
 //! Native construction of constructive recipes.
 
 use super::NativeSource;
-use alloc::{boxed::Box, collections::BTreeSet, sync::Arc, vec::Vec};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    vec::Vec,
+};
 use exedra_analytic::{
     End,
     body::{Body, BodyError, EdgeGeometry, FaceId, ValidationPolicy},
@@ -385,7 +390,9 @@ pub struct LoweredRecipe {
     pub merged: Vec<FaceId>,
     /// Each native operation that built the solid, in order. An
     /// attachment's support is not emitted, so the operations that built
-    /// it are not among them.
+    /// it are not among them; a subtree several nodes share at one depth,
+    /// whether as operands or as supports, is built once, so its
+    /// operations appear once.
     pub operations: Vec<NativeOperation>,
 }
 
@@ -516,8 +523,9 @@ impl NativeSource {
         recipe: &Recipe,
         policy: &NativeLoweringPolicy,
     ) -> Result<LoweredRecipe, NativeLoweringError> {
-        let mut operations = Vec::new();
-        let lowered = lower(recipe, recipe.root(), policy, 0, &mut operations)?;
+        let mut work = Work::default();
+        let lowered = lower(recipe, recipe.root(), policy, 0, &mut work)?;
+        let operations = work.operations((recipe.root(), 0));
         let mut surfaces = lowered.surfaces;
         surfaces.sort_by_key(|(face, _)| face.0);
         let mut merged = lowered.merged;
@@ -562,12 +570,124 @@ struct Placed {
     local: Placement3,
 }
 
+/// What building one recipe has done: each subtree built so far, by node
+/// and the depth it was reached at, with the steps that built it, and the
+/// steps of the subtrees being built now, innermost last.
+///
+/// A recipe is a graph, and a node several others share at one depth, as
+/// both operands of a union of a node with itself, or a solid that is both
+/// a union's operand and the support of a solid attached to it, is built
+/// once: building it again for each path would take time exponential in
+/// the graph's depth. Its steps are kept with it, so that a solid built
+/// from it reports its operations, once, wherever it was first built.
+#[derive(Default)]
+struct Work {
+    built: BTreeMap<Key, Built>,
+    building: Vec<Vec<Record>>,
+}
+
+/// A subtree's node and the depth it was reached at.
+type Key = (NodeId, u32);
+
+/// A built subtree, and the steps that built it, in order.
+struct Built {
+    lowered: Lowered,
+    steps: Vec<Record>,
+}
+
+/// One step of building a subtree: an operation, or a subtree it is built
+/// from, whose own steps come in its place.
+enum Record {
+    Operation(Box<NativeOperation>),
+    Subtree(Key),
+}
+
+impl Work {
+    /// Records an operation of the subtree being built.
+    fn push(&mut self, operation: NativeOperation) {
+        if let Some(steps) = self.building.last_mut() {
+            steps.push(Record::Operation(Box::new(operation)));
+        }
+    }
+
+    /// The operations that built the subtree `key`, in order, each subtree
+    /// it shares with others reported once.
+    fn operations(&self, key: Key) -> Vec<NativeOperation> {
+        let mut operations = Vec::new();
+        let mut reported = BTreeSet::new();
+        // Steps still to report, as a stack of each subtree's remaining
+        // steps, so that a deep recipe takes no deep recursion here.
+        let mut pending = alloc::vec![self.built[&key].steps.iter()];
+        reported.insert(key);
+        while let Some(steps) = pending.last_mut() {
+            match steps.next() {
+                None => {
+                    pending.pop();
+                }
+                Some(Record::Operation(operation)) => operations.push((**operation).clone()),
+                Some(Record::Subtree(key)) => {
+                    if reported.insert(*key) {
+                        pending.push(self.built[key].steps.iter());
+                    }
+                }
+            }
+        }
+        operations
+    }
+}
+
+/// Node `id` built natively at `depth`, or as it was already built there,
+/// recorded as a step of the subtree being built. Keyed by depth too, so
+/// that how deeply a path nests is checked along every path, as without
+/// sharing.
 fn lower(
+    recipe: &Recipe,
+    id: NodeId,
+    policy: &NativeLoweringPolicy,
+    depth: u32,
+    work: &mut Work,
+) -> Result<Lowered, NativeLoweringError> {
+    let key = (id, depth);
+    if !work.built.contains_key(&key) {
+        work.building.push(Vec::new());
+        let lowered = lower_node(recipe, id, policy, depth, work);
+        let steps = work.building.pop().expect("pushed above");
+        work.built.insert(
+            key,
+            Built {
+                lowered: lowered?,
+                steps,
+            },
+        );
+    }
+    if let Some(steps) = work.building.last_mut() {
+        steps.push(Record::Subtree(key));
+    }
+    Ok(work.built[&key].lowered.clone())
+}
+
+/// [`lower`] for a support, which is not emitted: what built it is not a
+/// step of what is attached to it.
+fn lower_support(
+    recipe: &Recipe,
+    id: NodeId,
+    policy: &NativeLoweringPolicy,
+    depth: u32,
+    work: &mut Work,
+) -> Result<Lowered, NativeLoweringError> {
+    let lowered = lower(recipe, id, policy, depth, work)?;
+    if let Some(steps) = work.building.last_mut() {
+        steps.pop();
+    }
+    Ok(lowered)
+}
+
+fn lower_node(
     recipe: &Recipe,
     mut id: NodeId,
     policy: &NativeLoweringPolicy,
     depth: u32,
-    operations: &mut Vec<NativeOperation>,
+    operations: &mut Work,
 ) -> Result<Lowered, NativeLoweringError> {
     if depth > policy.max_depth {
         return Err(NativeLoweringError::Depth {
@@ -595,9 +715,8 @@ fn lower(
         if node.issue.is_some() {
             return unkept(UnkeptRequest::Issue);
         }
-        let lowered = |child, operations: &mut Vec<NativeOperation>| {
-            lower(recipe, child, policy, depth + 1, operations)
-        };
+        let lowered =
+            |child, operations: &mut Work| lower(recipe, child, policy, depth + 1, operations);
         let here = Located {
             recipe,
             id,
@@ -638,7 +757,7 @@ fn lower(
                 }
                 // The support stands in this node's coordinates, unemitted,
                 // so what built it did not build this node's solid.
-                let support = lowered(*support, &mut Vec::new())?;
+                let support = lower_support(recipe, *support, policy, depth + 1, operations)?;
                 let (frame, local) = attach(recipe, id, &support, attachment, &policy.workplane)?;
                 placed = Some(Placed {
                     support: outer * support.source.frame(),
@@ -972,7 +1091,7 @@ impl Located<'_> {
         side: PlaneSide,
         tag: Option<SegTag>,
         policy: &NativeLoweringPolicy,
-        operations: &mut Vec<NativeOperation>,
+        operations: &mut Work,
     ) -> Result<Lowered, NativeLoweringError> {
         let refused = |error| NativeLoweringError::PlaneCut {
             node: self.id,
@@ -1031,7 +1150,7 @@ impl Located<'_> {
         steps: &[exedra_constructive::ir::BoreStep],
         tag: Option<SegTag>,
         machining: &MachiningPolicy,
-        operations: &mut Vec<NativeOperation>,
+        operations: &mut Work,
     ) -> Result<Lowered, NativeLoweringError> {
         let refused = |error| NativeLoweringError::Bore {
             node: self.id,
@@ -1109,7 +1228,7 @@ impl Located<'_> {
         passages: &[exedra_constructive::ir::Passage],
         tag: Option<SegTag>,
         machining: &MachiningPolicy,
-        operations: &mut Vec<NativeOperation>,
+        operations: &mut Work,
     ) -> Result<Lowered, NativeLoweringError> {
         let refused = |error| NativeLoweringError::Passages {
             node: self.id,
@@ -1183,14 +1302,14 @@ impl Located<'_> {
         operands: &[NodeId],
         policy: &NativeLoweringPolicy,
         depth: u32,
-        operations: &mut Vec<NativeOperation>,
+        operations: &mut Work,
     ) -> Result<Lowered, NativeLoweringError> {
         let refused = |operand, error| NativeLoweringError::Boolean {
             node: self.id,
             operand,
             error,
         };
-        let lowered = |operand, operations: &mut Vec<NativeOperation>| {
+        let lowered = |operand, operations: &mut Work| {
             lower(self.recipe, operand, policy, depth + 1, operations)
         };
         let mut combined = Combined::from(lowered(operands[0], operations)?);
@@ -1409,7 +1528,7 @@ fn connected(body: &Body<Vec<SegTag>>, faces: &[FaceId]) -> bool {
             .iter()
             .flat_map(|id| body.loops()[id.index()].coedges.iter().map(|c| c.edge))
     };
-    let mut by_edge = alloc::collections::BTreeMap::<_, Vec<usize>>::new();
+    let mut by_edge = BTreeMap::<_, Vec<usize>>::new();
     for (index, &face) in faces.iter().enumerate() {
         for edge in edges(face) {
             by_edge.entry(edge.0).or_default().push(index);
@@ -1620,11 +1739,16 @@ impl Combined {
             .map(|(face, _)| FaceId(u32::try_from(face).expect("native face ids fit u32")))
             .collect();
         let images = |faces: &[Vec<FaceId>], face: FaceId| faces[face.index()].clone();
-        let surfaces = carried(self.surfaces, |face| images(&report.left_faces, face))
+        let mut surfaces: Vec<_> = carried(self.surfaces, |face| images(&report.left_faces, face))
             .chain(carried(other.surfaces, |face| {
                 images(&report.right_faces, face)
             }))
             .collect();
+        // An operand shared with those before it brings origins they
+        // already carry: each is kept once, or they would double with
+        // every union of a node with itself.
+        surfaces.sort_unstable();
+        surfaces.dedup();
         let combined = Self {
             body,
             frame: self.frame,
@@ -2627,7 +2751,7 @@ mod tests {
         let placed = |stand: Stand<'_>| {
             let (builder, _, attached) = on_far_cap(stand);
             let recipe = builder.finish(attached).unwrap();
-            let lowered = lower(&recipe, attached, &lowering(), 0, &mut Vec::new()).unwrap();
+            let lowered = lower(&recipe, attached, &lowering(), 0, &mut Work::default()).unwrap();
             lowered.placed.map(|placed| (placed.support, placed.local))
         };
         let passages = |builder: &mut RecipeBuilder, base, at: &[f64], radius| {
@@ -3577,6 +3701,86 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn operands_shared_by_several_nodes_are_built_once() {
+        // Each union joins the one before with itself: 2^40 paths down
+        // to the block, but 40 nodes.
+        let mut builder = RecipeBuilder::new();
+        let mut root = cuboid(&mut builder, [1.0, 1.0, 1.0], [0.0; 3], 3);
+        for _ in 0..40 {
+            root = csg(&mut builder, CsgOp::Union, alloc::vec![root, root]);
+        }
+        let lowered =
+            NativeSource::lower_recipe(&builder.finish(root).unwrap(), &lowering()).unwrap();
+        assert!((lowered.source.volume().unwrap() - 1.0).abs() < 1e-12);
+        assert_eq!(lowered.operations.len(), 40, "one arrangement a union");
+        // Shared or not, a path nesting past the policy is refused.
+        let mut builder = RecipeBuilder::new();
+        let unit = cuboid(&mut builder, [1.0, 1.0, 1.0], [0.0; 3], 3);
+        let mut root = unit;
+        for _ in 0..100 {
+            root = csg(&mut builder, CsgOp::Union, alloc::vec![root, root]);
+        }
+        assert!(matches!(
+            NativeSource::from_recipe(&builder.finish(root).unwrap(), &lowering()),
+            Err(NativeLoweringError::Depth { maximum: 64, .. })
+        ));
+    }
+
+    #[test]
+    fn supports_shared_with_the_solid_are_built_once() {
+        let attach = |builder: &mut RecipeBuilder, support, child, surface| {
+            builder
+                .add_node(NodeKind::OnWorkplane {
+                    support,
+                    child,
+                    attachment: WorkplaneAttachment {
+                        surface,
+                        anchor: [0.0; 3],
+                        projection: [0.0, 0.0, 1.0],
+                        x_direction: [1.0, 0.0, 0.0],
+                    },
+                })
+                .unwrap()
+        };
+        // Stacked bosses, as the authoring bridge writes them: each solid
+        // the one before united with a boss on its start cap, so the one
+        // before is both an operand and the boss's support.
+        let mut builder = RecipeBuilder::new();
+        let mut stack = cuboid(&mut builder, [4.0, 4.0, 2.0], [0.0; 3], 3);
+        let square = builder.add_profile(builders::rect_centered(1.0, 1.0).unwrap());
+        for _ in 0..30 {
+            let boss = builder
+                .add_node(NodeKind::Extrude {
+                    profile: square,
+                    placement: Placement3::IDENTITY,
+                    height: 1.0,
+                    caps: CapMode::Both,
+                })
+                .unwrap();
+            let boss = attach(&mut builder, stack, boss, SurfaceSelector::StartCap);
+            stack = csg(&mut builder, CsgOp::Union, alloc::vec![stack, boss]);
+        }
+        let recipe = builder.finish(stack).unwrap();
+        let mut work = Work::default();
+        let lowered = lower(&recipe, stack, &lowering(), 0, &mut work).unwrap();
+        assert!((lowered.source.volume().unwrap() - 33.0).abs() < 1e-12);
+        // Each solid is reached at no more depths than the stack is deep,
+        // and its operations are one arrangement a union.
+        assert!(work.built.len() <= 31 * 64, "{}", work.built.len());
+        assert_eq!(work.operations((stack, 0)).len(), 30);
+        // A node standing on itself, again and again.
+        let mut builder = RecipeBuilder::new();
+        let mut node = cuboid(&mut builder, [1.0, 1.0, 1.0], [0.0; 3], 3);
+        for _ in 0..30 {
+            node = attach(&mut builder, node, node, SurfaceSelector::EndCap);
+        }
+        let recipe = builder.finish(node).unwrap();
+        let mut work = Work::default();
+        lower(&recipe, node, &lowering(), 0, &mut work).unwrap();
+        assert!(work.built.len() <= 31 * 64, "{}", work.built.len());
     }
 
     #[test]
