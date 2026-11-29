@@ -7,6 +7,9 @@ use crate::PartFingerprint;
 mod chart;
 mod inspect;
 mod lower;
+mod placement;
+#[cfg(test)]
+mod translated;
 use alloc::{boxed::Box, collections::BTreeSet, sync::Arc, vec::Vec};
 pub use chart::NativeChartError;
 use core::mem::{size_of, size_of_val};
@@ -29,6 +32,7 @@ pub use lower::{
     LoweredRecipe, NativeBooleanError, NativeLoweringError, NativeLoweringPolicy, NativeOperation,
     UnkeptRequest,
 };
+pub use placement::rigid_inverse;
 
 /// Supported retained construction family, independent of display tolerance.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

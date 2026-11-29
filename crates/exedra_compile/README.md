@@ -105,15 +105,13 @@ STEP export are exact. Lowering builds:
   tag to the faces it makes and a pocket's own tag to its floor and walls;
 - `OnWorkplane` attachments, placing the child on its native support's cap or
   pocket floor, named as mesh evaluation names it, in the same frame, resolved
-  in the face's own frame so that a child authored on the face's origin and X
-  keeps its support's axes; the support is not emitted;
+  against the face's frame as `NativeSource::planar_frame` reports it, so that
+  a child authored on that frame's origin and X stands exactly on the face and
+  keeps its support's axes, wherever the support lies; selected faces are judged
+  one plane in the support's own coordinates; the support is not emitted;
 - `Csg` nodes where they are exact: unions, intersections and differences of
-  axis-aligned bodies whose axes agree exactly, each possibly reversed, by their
-  exact arrangement, an operand attached to another moved onto it by the
-  attachment's own placement in the support's body, so a boss on its support's
-  cap stands exactly on it however far from the origin, and other operands by
-  their frames, whose translation rounds; nothing is snapped, and planes left
-  apart are refused as too close. And differences whose cutter is a circular
+  bodies whose axes agree exactly, each possibly reversed, by their exact
+  arrangement, and differences whose cutter is a circular
   extrusion reaching past the base's
   conservative bounds at both ends, by a through cut, with faces keeping their
   operands' tags and the result measured exactly;
@@ -124,6 +122,36 @@ STEP export are exact. Lowering builds:
 - `PlaneCut`s of convex polyhedra, by the exact half-space cut, keeping the half
   asked for, with the cap tagged with the cap's tag; the cut reports no
   integrals, so the cut body's measures are unavailable.
+
+Every relation lowering needs, an operand into another's coordinates, a
+cutter's axis into the body it cuts, or a plane, bore or passage authored in a
+node's coordinates into its child's body, comes from the structure that placed
+them: the chain of placements from the node's coordinates down to each body,
+through every transform and every support's face. Placements two chains share
+are taken off both; the rest are applied exactly, in expansion arithmetic, and
+taken back by their exact inverses, a turn's adjugate over its determinant,
+never by its transpose. The result rounds once: correctly where every turn
+taken back is a signed permutation, and otherwise within a few units in the
+last place of the result itself. A plane is moved into the body as authored and
+only then made unit, so a non-unit normal far from the origin cuts where it
+says. Whatever two chains share cancels exactly, so a relation depends only on
+what differs between them, however far from the origin the bodies lie, and no
+relation is read off frames composed out to the world. Past what two chains
+share, a placement next to its `rigid_inverse`, the turn transposed and the
+translation turned back, either way round, is taken for the identity the pair
+stands for and cancels exactly, as it does in a body's reported frame: so an
+operation can be written in a placed solid's own coordinates, beneath its
+placements, over a node they place, with their inverses between, and siblings
+under one placement stay related through it. A relative
+turn whose axes match exactly, each possibly reversed, is that signed
+permutation exactly, and an arrangement takes nothing else; turns are compared
+as authored, so an exact quarter turn and the `f64` one, whose cosine is not
+quite zero, are different turns and are refused, unless both are composed into
+one placement beforehand, where they round together. Nothing is snapped. A
+chain longer than the policy's depth, as a node turned or stood on itself again
+and again makes, is refused as `Depth`. A recipe built far from the origin
+builds, in each body's own coordinates, exactly what it builds at it. The exact
+arithmetic holds for values between about `1e-307` and `1e300`.
 
 The lowered source takes the label of the node that produced its body, as mesh
 evaluation attributes it, so a snapshot resolves it by that label either way.

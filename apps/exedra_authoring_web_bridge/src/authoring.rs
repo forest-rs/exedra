@@ -1879,18 +1879,41 @@ mod tests {
         // A boss on a block's cap united with the block stands in the
         // boss's coordinates, which the block's face places, and is cut
         // through in them.
-        let boss_first = |height: f64| {
+        let boss_first = |translation: [f64; 3], rotation: [f64; 3]| {
             let part = build(serde_json::json!([
-                {"kind":"extrude","profile":0,"height":4,"placement":{"translation":[0,0,height]}},
+                {"kind":"extrude","profile":0,"height":4,"placement":{"translation":translation,"rotationXYZ":rotation}},
                 {"kind":"onFace","host":0,"face":{"kind":"cap","end":"end"},"profile":0,"height":5,"offset":0,"at":[0,0]},
                 {"kind":"union","base":1,"other":0},
                 {"kind":"subtractThroughCylinder","base":2,"point":[0,0,2.5],"direction":[1,0,0],"radius":1,"separation":1e-3}
             ]));
             part.source.to_body().vertices().to_vec()
         };
-        let near = boss_first(0.0);
+        let near = boss_first([0.0; 3], [0.0; 3]);
         assert!(near.contains(&[5.0, 1.0, 2.5]), "{near:?}");
-        assert_eq!(boss_first(far), near);
+        assert_eq!(boss_first([0.0, 0.0, far], [0.0; 3]), near);
+        // On a block turned by no signed permutation, whose cap's frame
+        // composed out to the world rounds.
+        let near = boss_first([0.0; 3], [0.2, 0.3, 0.4]);
+        assert_eq!(boss_first([far, -far, far], [0.2, 0.3, 0.4]), near);
+        // A boss a long way across its host's face, at 2^53, united with
+        // itself and cut a unit past its own origin.
+        let part = build(serde_json::json!([
+            {"kind":"extrude","profile":0,"height":1},
+            {"kind":"onFace","host":0,"face":{"kind":"cap","end":"end"},"profile":0,"height":10,"offset":0,"at":[far,0]},
+            {"kind":"union","base":1,"other":1},
+            {"kind":"intersectHalfSpace","base":2,"point":[1,0,0],"normal":[1,0,0]}
+        ]));
+        let body = part.source.to_body();
+        let kept = |p: &[f64; 3]| p[0];
+        let reach = body
+            .faces()
+            .iter()
+            .flat_map(|face| face.loops.iter())
+            .flat_map(|id| body.loops()[id.index()].coedges.iter())
+            .map(|coedge| body.edges()[coedge.edge.index()].start)
+            .map(|vertex| kept(&body.vertices()[vertex.index()]))
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert_eq!(reach, 1.0);
         // So is a boss on a far block's cap, cut at half its height, and
         // it stands on the cap exactly, to be united with the block.
         let part = build(serde_json::json!([
@@ -1900,6 +1923,69 @@ mod tests {
             {"kind":"union","base":0,"other":2}
         ]));
         assert_eq!(part.source.volume().unwrap(), 400.0 + 250.0);
+    }
+    #[test]
+    fn operations_on_booleans_of_turned_solids_stay_exact() {
+        let build = |nodes: serde_json::Value| {
+            let root = nodes.as_array().unwrap().len() - 1;
+            let request: Request = serde_json::from_value(serde_json::json!({
+                "units":"mm","separation":1e-6,
+                "profiles":[{"kind":"rectangle","width":10,"height":10}],
+                "nodes":nodes,"roots":[{"name":"part","node":root}]
+            }))
+            .unwrap();
+            request.build()
+        };
+        let cut = |base: u32| serde_json::json!({"kind":"intersectHalfSpace","base":base,"point":[0,0,2],"normal":[0,0,1]});
+        let passages = |base: u32| {
+            serde_json::json!({"kind":"subtractParallelPassages","base":base,"separation":0.001,"tools":[
+                {"point":[-1.0,0.125,0.0],"direction":[0.0,0.0,1.0],"radius":0.25},
+                {"point":[1.0,0.75,0.0],"direction":[0.0,0.0,1.0],"radius":0.25}]})
+        };
+        // Turned about X alone, about all three axes, and by Euler angles
+        // with a quarter turn among them.
+        let half = core::f64::consts::FRAC_PI_2;
+        let cases = [
+            ([0.0; 3], [0.2, 0.3, 0.4]),
+            ([3.0, -2.0, 1.0], [0.3, 0.0, 0.0]),
+            ([3.0, -2.0, 1.0], [0.2, 0.3, 0.4]),
+            ([3.0, -2.0, 1.0], [half, 0.7, -1.1]),
+        ];
+        for (translation, turn) in cases {
+            let block = serde_json::json!({"kind":"extrude","profile":0,"height":4,
+                "placement":{"translation":translation,"rotationXYZ":turn}});
+            let doubled = serde_json::json!({"kind":"union","base":0,"other":0});
+            // A cut at the body's z = 2 makes a cap there exactly, and the
+            // part stays exactly where the block was placed.
+            let part = build(serde_json::json!([block, doubled, cut(1)])).unwrap();
+            let [x, y, z] = turn;
+            assert_eq!(
+                part.parts[0].source.frame(),
+                Placement3::euler_extrinsic_xyz_then_translate(x, y, z, translation),
+                "{turn:?}"
+            );
+            let body = part.parts[0].source.to_body();
+            assert!(
+                body.vertices()
+                    .iter()
+                    .all(|p| [0.0, 2.0, 4.0].contains(&p[2])),
+                "{turn:?}: {:?}",
+                body.vertices()
+            );
+            // That cap takes passages, and the block again, as one cut
+            // without the union does.
+            let united = |base: u32| serde_json::json!({"kind":"union","base":base,"other":0});
+            for then in [&passages as &dyn Fn(u32) -> serde_json::Value, &united] {
+                let alone = build(serde_json::json!([block, cut(0), then(1)]));
+                assert!(alone.is_ok(), "{turn:?}: {:?}", alone.err().map(|e| e.code));
+                let result = build(serde_json::json!([block, doubled, cut(1), then(2)]));
+                assert!(
+                    result.is_ok(),
+                    "{turn:?}: {:?}",
+                    result.err().map(|e| e.code)
+                );
+            }
+        }
     }
     #[test]
     fn passages_report_their_authoring_whatever_cuts_them() {
@@ -1950,6 +2036,123 @@ mod tests {
             assert!((area - 4.0 * core::f64::consts::PI * walls as f64).abs() < 1e-9);
             assert!((volume - 4.0 * area).abs() < 1e-9);
         }
+    }
+    /// A small deterministic generator, xorshift64*.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+        fn pick<T: Clone>(&mut self, items: &[T]) -> T {
+            let index = self.next() % u64::try_from(items.len()).unwrap();
+            items[usize::try_from(index).unwrap()].clone()
+        }
+        fn chance(&mut self, percent: u64) -> bool {
+            self.next() % 100 < percent
+        }
+    }
+
+    /// The authoring graph of one generated document, with each placed
+    /// solid's translation moved by `offset`, which every one can hold.
+    fn generated(seed: u64, offset: [f64; 3]) -> serde_json::Value {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ seed);
+        let far = 2.0_f64.powi(40);
+        let turns = [
+            serde_json::json!([0.0, 0.0, 0.0]),
+            serde_json::json!([0.0, 0.0, core::f64::consts::FRAC_PI_2]),
+            serde_json::json!([core::f64::consts::FRAC_PI_2, 0.0, 0.0]),
+            serde_json::json!([0.0, 0.0, 0.643_501_108_793_284_4]),
+            serde_json::json!([0.2, 0.3, 0.4]),
+        ];
+        let shared = rng.pick(&turns);
+        let mut nodes: Vec<serde_json::Value> = Vec::new();
+        let extrude = |rng: &mut Rng| {
+            let at: Vec<f64> = (0..3)
+                .map(|axis| rng.pick(&[-4.0, -2.0, 0.0, 2.0, 4.0]) + offset[axis])
+                .collect();
+            let turn = if rng.chance(70) {
+                shared.clone()
+            } else {
+                rng.pick(&turns)
+            };
+            serde_json::json!({"kind":"extrude","profile":rng.pick(&[0, 1]),"height":rng.pick(&[2.0, 4.0]),
+                "placement":{"translation":at,"rotationXYZ":turn}})
+        };
+        nodes.push(extrude(&mut rng));
+        let count = 2 + rng.next() % 6;
+        for _ in 0..count {
+            let k = rng.next() % u64::try_from(nodes.len()).unwrap();
+            let other = rng.next() % u64::try_from(nodes.len()).unwrap();
+            let node = match rng.next() % 9 {
+                0 => extrude(&mut rng),
+                1 | 2 => serde_json::json!({"kind":"onFace","host":k,
+                    "face":{"kind":"cap","end":rng.pick(&["end", "start"])},
+                    "profile":rng.pick(&[1, 3]),"height":rng.pick(&[1.0, 2.0]),"offset":0,
+                    "at":if rng.chance(15) { [far, 0.0] } else { [rng.pick(&[-1.0, 0.0, 0.5]), 0.0] }}),
+                3 | 4 => {
+                    serde_json::json!({"kind":rng.pick(&["union", "intersect", "subtract"]),"base":k,"other":other})
+                }
+                5 => serde_json::json!({"kind":"intersectHalfSpace","base":k,
+                    "point":[0.0, 0.0, rng.pick(&[0.5, 1.0, 1.5])],"normal":[0.0, 0.0, 1.0]}),
+                6 => {
+                    serde_json::json!({"kind":"subtractThroughCylinder","base":k,"point":[0.0, 0.0, 0.0],
+                    "direction":[0.0, 0.0, 1.0],"radius":0.5,"separation":1e-3})
+                }
+                7 => serde_json::json!({"kind":"subtractBore","base":k,"entry":[0.0, 0.0, 0.0],
+                    "direction":[0.0, 0.0, 1.0],"steps":[{"radius":0.5,"depth":"through"}],"separation":1e-3}),
+                _ => {
+                    serde_json::json!({"kind":"pocket","base":k,"profile":3,"end":"end","depth":0.5,"at":[0.0, 0.0]})
+                }
+            };
+            nodes.push(node);
+        }
+        let root = nodes.len() - 1;
+        serde_json::json!({
+            "units":"mm","separation":1e-6,
+            "profiles":[{"kind":"rectangle","width":4,"height":4},{"kind":"rectangle","width":2,"height":2},
+                {"kind":"circle","radius":0.5},{"kind":"rectangle","width":1,"height":1}],
+            "nodes":nodes,"roots":[{"name":"part","node":root}]
+        })
+    }
+
+    /// What building a generated document gave, in its part's own
+    /// coordinates: the whole boundary and its volume, bit for bit.
+    fn outcome(
+        value: serde_json::Value,
+    ) -> Result<(exedra_analytic::body::Body<Vec<SegTag>>, Option<u64>), String> {
+        let request: Request = serde_json::from_value(value).unwrap();
+        match request.build() {
+            Ok(built) => {
+                let source = &built.parts[0].source;
+                Ok((source.to_body(), source.volume().ok().map(f64::to_bits)))
+            }
+            Err(error) => Err(format!("{error:?}")),
+        }
+    }
+
+    #[test]
+    fn documents_build_alike_wherever_they_lie() {
+        let far = 2.0_f64.powi(53);
+        let near = 2.0_f64.powi(30);
+        let offsets = [[near, -near, near], [far, -far, far], [-far, near, 0.0]];
+        let cases = 150;
+        let mut built = 0;
+        for case in 0..cases {
+            let origin = outcome(generated(case, [0.0; 3]));
+            built += usize::from(origin.is_ok());
+            for offset in offsets {
+                assert_eq!(
+                    outcome(generated(case, offset)),
+                    origin,
+                    "case {case} at {offset:?}: {}",
+                    generated(case, [0.0; 3])
+                );
+            }
+        }
+        assert!(built * 4 >= 150, "{built} of {cases} built");
     }
     #[test]
     fn a_part_reports_only_the_operations_that_built_it() {

@@ -27,10 +27,15 @@ its own caps of 32,768 cells and 4,000,000 face tests. A part's evidence is the 
 caps and floors lowering followed to them. A solid is written in its own
 construction coordinates beneath the placement or attachment that moves it, so
 an operation's local coordinates, such as a bore's axis or a half-space's
-plane, reach lowering as authored. A Boolean's result has no such form: an
-operation on it is turned by its construction frame's turn, and moved by a
-translation lowering takes back out exactly, so its coordinates round only as
-that turn does, never by where the result lies. Reports stay in that frame.
+plane, reach lowering as authored. A Boolean's result has no such form: its
+first solid's frame is kept as the placements that place it, as lowering chains
+them: its placement, and for a solid on a face, its host's, the face's frame in
+the host and its offset across the face. An operation on the
+result is written beneath those placements, over the result with their
+`exedra_compile::rigid_inverse`s between, which lowering cancels against the
+placements exactly, so the operation stands in the result's own coordinates as
+authored, and nothing about it rounds, however the first solid is turned, where
+it lies, or how far across a face it stands. Reports stay in that frame.
 Refusals leave older documents intact.
 Releasing the final document clears the compiler cache. Metadata preserves
 fingerprints as strings and native IDs as bounded u32 numbers.

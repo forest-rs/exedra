@@ -31,6 +31,7 @@ use exedra_analytic::{
 };
 use exedra_compile::{
     LoweredRecipe, NativeBooleanError, NativeLoweringError, NativeLoweringPolicy, NativeOperation,
+    rigid_inverse,
 };
 use exedra_constructive::{
     ir::{
@@ -45,6 +46,27 @@ use exedra_constructive::{
     workplane::{SurfaceSelector, WorkplaneAttachment, WorkplaneError},
 };
 use exedra_math::dot;
+
+/// Where a solid's construction coordinates lie: the placements that
+/// place them, outermost first, exactly as lowering chains them. A placed
+/// solid's is its placement; a solid on a face takes its host's, then the
+/// face's frame in the host's own coordinates, and its offset across the
+/// face. Nothing is composed into one `f64` frame, whose turn and
+/// translation would round.
+#[derive(Clone, Debug)]
+struct Frame(Vec<Placement3>);
+
+/// Where an authoring node's local coordinates lie in those of its recipe
+/// node beneath the placements and attachments [`Translation::within`]
+/// descends.
+#[derive(Clone, Copy, Debug)]
+enum Inner {
+    /// They are the same: the solid is built in its own coordinates, as all
+    /// but a Boolean's result are.
+    Local,
+    /// They are the recipe's: a Boolean's result, which its frame places.
+    World,
+}
 
 /// One natively built root.
 #[derive(Debug)]
@@ -78,14 +100,10 @@ struct Translation<'a> {
     /// Each authoring node's recipe node, and the frame its local
     /// coordinates are measured in.
     at: Vec<NodeId>,
-    frames: Vec<Placement3>,
-    /// The placement taking each authoring node's local coordinates into
-    /// those of its recipe node beneath the placements and attachments
-    /// [`Translation::within`] descends: the identity for a solid built in
-    /// its own coordinates, as all but a Boolean's result are; for a
-    /// Boolean's result its construction frame, and after an operation on
-    /// it, that frame's turn alone.
-    inner: Vec<Placement3>,
+    frames: Vec<Frame>,
+    /// Where each authoring node's local coordinates lie in its recipe
+    /// node's.
+    inner: Vec<Inner>,
     /// Each recipe node already built natively, as a root or a face's
     /// support, so that no subtree is built twice.
     lowered: BTreeMap<NodeId, LoweredRecipe>,
@@ -161,18 +179,18 @@ impl Translation<'_> {
             Error::new(code, operation, message).node(index)
         };
         let inner = match node {
-            Node::Union { base, .. }
-            | Node::Intersect { base, .. }
-            | Node::Subtract { base, .. } => self.frames[*base as usize],
-            Node::IntersectHalfSpace { base, .. }
-            | Node::ThroughBore { base, .. }
-            | Node::SubtractThroughCylinder { base, .. }
-            | Node::SubtractParallelPassages { base, .. }
-            | Node::SubtractBore { base, .. } => turn(self.inner[*base as usize]),
+            Node::Union { .. } | Node::Intersect { .. } | Node::Subtract { .. } => Inner::World,
+            // An operation is written in its base's own coordinates, even a
+            // Boolean's result's, so its result has a local form.
+            Node::IntersectHalfSpace { .. }
+            | Node::ThroughBore { .. }
+            | Node::SubtractThroughCylinder { .. }
+            | Node::SubtractParallelPassages { .. }
+            | Node::SubtractBore { .. } => Inner::Local,
             Node::AxialFinish { base, .. } | Node::Pocket { base, .. } => {
                 self.inner[*base as usize]
             }
-            _ => Placement3::IDENTITY,
+            _ => Inner::Local,
         };
         let (at, frame) = match node {
             Node::Extrude {
@@ -271,7 +289,10 @@ impl Translation<'_> {
                 };
                 let operands = alloc::vec![self.at[*base as usize], self.at[*other as usize]];
                 let kind = NodeKind::Csg { op, operands };
-                (self.push(index, kind, None), self.frames[*base as usize])
+                (
+                    self.push(index, kind, None),
+                    self.frames[*base as usize].clone(),
+                )
             }
             Node::IntersectHalfSpace {
                 base,
@@ -284,12 +305,14 @@ impl Translation<'_> {
                     halfspace_error(ClipError::Geometry(error), feature.clone()).node(index)
                 })?;
                 let tag = self.tag(feature.as_deref());
-                let at = self.machined(index, *base, |child, frame| {
-                    let normal = frame.transform_vector(*normal);
-                    let distance = dot(normal, frame.transform_point(*point));
+                let at = self.machined(index, *base, |child| {
+                    let distance = dot(*normal, *point);
                     NodeKind::PlaneCut {
                         child,
-                        plane: Plane3 { normal, distance },
+                        plane: Plane3 {
+                            normal: *normal,
+                            distance,
+                        },
                         side: PlaneSide::Negative,
                         cap: CutCap {
                             region: u32::MAX,
@@ -298,7 +321,7 @@ impl Translation<'_> {
                         },
                     }
                 });
-                (at, self.frames[*base as usize])
+                (at, self.frames[*base as usize].clone())
             }
             Node::ThroughBore {
                 base,
@@ -324,17 +347,17 @@ impl Translation<'_> {
                     return Err(refused(MachiningError::InvalidPolicy).node(index));
                 }
                 let tag = self.tag(feature.as_deref());
-                let at = self.machined(index, *base, |base, frame| NodeKind::Passages {
+                let at = self.machined(index, *base, |base| NodeKind::Passages {
                     base,
                     passages: alloc::vec![Passage {
-                        point: frame.transform_point(*point),
-                        direction: frame.transform_vector(*direction),
+                        point: *point,
+                        direction: *direction,
                         radius: *radius,
                     }],
                     tag,
                     clearance: Some(*separation),
                 });
-                (at, self.frames[*base as usize])
+                (at, self.frames[*base as usize].clone())
             }
             Node::SubtractParallelPassages {
                 base,
@@ -359,20 +382,20 @@ impl Translation<'_> {
                     return Err(passages_error(error, node).node(index));
                 }
                 let tag = self.tag(feature.as_deref());
-                let at = self.machined(index, *base, |base, frame| NodeKind::Passages {
+                let at = self.machined(index, *base, |base| NodeKind::Passages {
                     base,
                     passages: tools
                         .iter()
                         .map(|tool| Passage {
-                            point: frame.transform_point(tool.point),
-                            direction: frame.transform_vector(tool.direction),
+                            point: tool.point,
+                            direction: tool.direction,
                             radius: tool.radius,
                         })
                         .collect(),
                     tag,
                     clearance: Some(*separation),
                 });
-                (at, self.frames[*base as usize])
+                (at, self.frames[*base as usize].clone())
             }
             Node::SubtractBore {
                 base,
@@ -410,15 +433,15 @@ impl Translation<'_> {
                     })
                     .collect();
                 let tag = self.tag(feature.as_deref());
-                let at = self.machined(index, *base, |base, frame| NodeKind::Bore {
+                let at = self.machined(index, *base, |base| NodeKind::Bore {
                     base,
-                    entry: frame.transform_point(*entry),
-                    direction: frame.transform_vector(*direction),
+                    entry: *entry,
+                    direction: *direction,
                     steps,
                     tag,
                     clearance: Some(*separation),
                 });
-                (at, self.frames[*base as usize])
+                (at, self.frames[*base as usize].clone())
             }
             Node::AxialFinish {
                 base,
@@ -465,7 +488,7 @@ impl Translation<'_> {
                     }
                     at
                 });
-                (at, self.frames[*base as usize])
+                (at, self.frames[*base as usize].clone())
             }
             Node::Pocket {
                 base,
@@ -497,7 +520,7 @@ impl Translation<'_> {
                     };
                     this.push(index, kind, label)
                 });
-                (at, self.frames[*base as usize])
+                (at, self.frames[*base as usize].clone())
             }
             Node::OnFace {
                 host,
@@ -517,7 +540,7 @@ impl Translation<'_> {
                         SurfaceSelector::SourceFloor(feature.clone())
                     }
                 };
-                let plane = self.face_frame(index, support, face, &surface)?;
+                let (plane, local) = self.face_frame(index, support, face, &surface)?;
                 let column = |k: usize| plane.rows.map(|row| row[k]);
                 let profile = self.profile(*profile, [0.0; 2])?;
                 let child = NodeKind::Extrude {
@@ -538,7 +561,11 @@ impl Translation<'_> {
                         x_direction: column(0),
                     },
                 };
-                (self.push(index, kind, None), plane * at)
+                // The boss's coordinates: on the face, in the host's own,
+                // which its frame places.
+                let mut frame = self.frames[*host as usize].clone();
+                frame.0.extend([local, at]);
+                (self.push(index, kind, None), frame)
             }
         };
         self.at.push(at);
@@ -549,46 +576,53 @@ impl Translation<'_> {
 
     /// A solid built in its local coordinates, `kind`, moved by `frame`,
     /// for authoring node `index`: its node, and `frame`.
-    fn placed(&mut self, index: usize, kind: NodeKind, frame: Placement3) -> (NodeId, Placement3) {
+    fn placed(&mut self, index: usize, kind: NodeKind, frame: Placement3) -> (NodeId, Frame) {
         let child = self.push(index, kind, None);
         let kind = NodeKind::Transform { child, xf: frame };
-        (self.push(index, kind, None), frame)
+        (self.push(index, kind, None), Frame(alloc::vec![frame]))
     }
 
-    /// The node `build` makes of authoring node `base`'s solid, for
-    /// authoring node `index`, given the solid's recipe node and the
-    /// placement taking `base`'s local coordinates into that node's.
+    /// The node `build` makes of authoring node `base`'s solid, given the
+    /// recipe node it operates on, written for authoring node `index` in
+    /// `base`'s own coordinates, exactly as authored.
     ///
-    /// `build` is applied beneath the wrappers that place the solid, which
-    /// are rewritten around the result. A solid with a local form is
-    /// operated on in it, and the placement is the identity, which leaves
-    /// authored coordinates exactly as they are. A Boolean's result stands
-    /// in the recipe's coordinates, where its construction frame places
-    /// it: it is moved back by the frame's translation beneath the
-    /// operation, and forward again above it, which lowering composes
-    /// exactly, so the placement is the frame's turn alone, and the
-    /// authored coordinates round as the turn does, never by where the
-    /// result lies.
+    /// A solid with a local form is operated on in it, beneath the wrappers
+    /// that place it, which are rewritten around the result. A Boolean's
+    /// result stands in the recipe's coordinates, where its first solid's
+    /// placements place it: the operation is written beneath those
+    /// placements, over the result with their rigid inverses between, which
+    /// lowering cancels against the placements exactly, so the operation is
+    /// in the result's own coordinates, and nothing about it rounds.
     fn machined(
         &mut self,
         index: usize,
         base: u32,
-        build: impl FnOnce(NodeId, Placement3) -> NodeKind,
+        build: impl FnOnce(NodeId) -> NodeKind,
     ) -> NodeId {
         let node = self.at[base as usize];
-        let inner = self.inner[base as usize];
-        let [x, y, z] = inner.rows.map(|row| row[3]);
-        if [x, y, z] == [0.0; 3] {
-            return self.within(index, node, |this, target| {
-                let kind = build(target, inner);
+        match self.inner[base as usize] {
+            Inner::Local => self.within(index, node, |this, target| {
+                let kind = build(target);
                 this.push(index, kind, None)
-            });
+            }),
+            Inner::World => {
+                let Frame(placements) = self.frames[base as usize].clone();
+                let placements: Vec<_> = placements
+                    .into_iter()
+                    .filter(|&placement| placement != Placement3::IDENTITY)
+                    .collect();
+                let mut child = node;
+                for &placement in &placements {
+                    let xf = rigid_inverse(placement);
+                    child = self.push(index, NodeKind::Transform { child, xf }, None);
+                }
+                let mut node = self.push(index, build(child), None);
+                for &xf in placements.iter().rev() {
+                    node = self.push(index, NodeKind::Transform { child: node, xf }, None);
+                }
+                node
+            }
         }
-        let xf = Placement3::translate(-x, -y, -z);
-        let back = self.push(index, NodeKind::Transform { child: node, xf }, None);
-        let child = self.push(index, build(back, turn(inner)), None);
-        let xf = Placement3::translate(x, y, z);
-        self.push(index, NodeKind::Transform { child, xf }, None)
     }
 
     /// `build` applied to the solid `node` places, beneath any placements
@@ -732,14 +766,15 @@ impl Translation<'_> {
     }
 
     /// The planar frame of the face `face` names on the native `support`,
-    /// for authoring node `index`.
+    /// for authoring node `index`, as the support reports it, and in the
+    /// support's own coordinates, exactly.
     fn face_frame(
         &mut self,
         index: usize,
         support: NodeId,
         face: &FaceSelector,
         surface: &SurfaceSelector,
-    ) -> Result<Placement3, Error> {
+    ) -> Result<(Placement3, Placement3), Error> {
         if let FaceSelector::Floor { feature } = face
             && !self.labels.contains_key(feature)
         {
@@ -789,9 +824,18 @@ impl Translation<'_> {
             )
             .node(index));
         }
-        lowered.source.planar_frame(found).map_err(|error| {
-            Error::new("workplane.invalid", "workplane", error.to_string()).node(index)
-        })
+        let invalid =
+            |error: String| Error::new("workplane.invalid", "workplane", error).node(index);
+        let reported = lowered
+            .source
+            .planar_frame(found)
+            .map_err(|error| invalid(error.to_string()))?;
+        let local = lowered
+            .source
+            .geometry()
+            .body_planar_frame(found)
+            .map_err(|error| invalid(error.to_string()))?;
+        Ok((reported, local))
     }
 
     /// What the native operations building `lowered` did, as authored.
@@ -1042,13 +1086,6 @@ fn clear(separation: f64) -> bool {
 
 fn len_u32(value: usize) -> u32 {
     u32::try_from(value).expect("authoring tables are bounded")
-}
-
-/// The turn of `frame` alone, without its translation.
-fn turn(frame: Placement3) -> Placement3 {
-    Placement3 {
-        rows: frame.rows.map(|[x, y, z, _]| [x, y, z, 0.0]),
-    }
 }
 
 fn column(frame: Placement3, k: usize) -> [f64; 3] {

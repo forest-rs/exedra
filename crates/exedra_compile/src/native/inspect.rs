@@ -77,11 +77,13 @@ impl NativeGeometryRef<'_> {
     }
 
     /// [`Self::planar_frame`] in the body's own coordinates, before its
-    /// occurrence frame places it.
-    pub(crate) fn body_planar_frame(
-        self,
-        face: FaceId,
-    ) -> Result<Placement3, NativeSelectionError> {
+    /// occurrence frame places it: exact where the body's geometry is,
+    /// however far the occurrence lies, so that a solid placed on the face
+    /// can be related to the body without composing out to the world.
+    ///
+    /// # Errors
+    /// As [`Self::planar_frame`].
+    pub fn body_planar_frame(self, face: FaceId) -> Result<Placement3, NativeSelectionError> {
         fn local<F, E>(
             body: &Body<F, E>,
             face: FaceId,

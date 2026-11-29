@@ -45,7 +45,7 @@ pub use native::{
     LoweredRecipe, NativeBooleanError, NativeBoundaryStorage, NativeChartError,
     NativeFaceSelection, NativeFamily, NativeGeometryRef, NativeLoweringError,
     NativeLoweringPolicy, NativeMeasure, NativeMeasureError, NativeOperation, NativeRealization,
-    NativeSelectionError, NativeSource, UnkeptRequest,
+    NativeSelectionError, NativeSource, UnkeptRequest, rigid_inverse,
 };
 
 /// Index in one explicit compilation input list.
