@@ -1114,16 +1114,167 @@ mod tests {
                 &POLICY,
             )
             .unwrap();
-            // Touching the right side.
-            assert!(matches!(
+            // Touching the right side, a line, which is judged exactly
+            // against the circle as without the Bezier segment.
+            assert_eq!(
                 Profile::new(
                     bowed_square(),
                     vec![circle([0.5, 0.5], 0.5, centered)],
                     &POLICY
                 ),
-                Err(ProfileError::Unresolved { .. })
-            ));
+                Err(ProfileError::Contact {
+                    first: SegmentRef {
+                        loop_ref: LoopRef::Outer,
+                        segment: 0
+                    },
+                    second: SegmentRef {
+                        loop_ref: LoopRef::Hole(0),
+                        segment: 0
+                    }
+                })
+            );
         }
+    }
+
+    /// A 4 x 3 rectangle whose bottom is a cubic through `interior`.
+    fn cupped(interior: Vec<[f64; 2]>) -> Loop {
+        Loop::new(vec![
+            Segment::bezier([4.0, 0.0], Bezier::new(interior, None)),
+            Segment::line([4.0, 3.0]),
+            Segment::line([0.0, 3.0]),
+            Segment::line([0.0, 0.0]),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn cubics_with_a_retracted_handle_are_proved() {
+        // A handle on its end, as fonts and SVG paths draw them: the curve
+        // leaves its vertex at zero speed, along its next control.
+        for interior in [
+            vec![[0.0, 0.0], [3.0, -1.0]],
+            vec![[1.0, -1.0], [4.0, 0.0]],
+            vec![[0.0, 0.0], [4.0, 0.0]],
+        ] {
+            for separation in [1e-3, 1e-6, 1e-9, 1e-12] {
+                let policy = ProfilePolicy::new(separation);
+                Profile::new(cupped(interior.clone()), vec![], &policy)
+                    .unwrap_or_else(|e| panic!("{interior:?} at {separation}: {e}"));
+                // Within a handful of pieces beyond its corners'.
+                let lean = ProfilePolicy {
+                    max_proof_pieces: 32,
+                    ..policy
+                };
+                Profile::new(cupped(interior.clone()), vec![], &lean).unwrap();
+            }
+        }
+        // Closed by one line, the curve leaves along it at a narrow angle.
+        let lens = Loop::new(vec![
+            Segment::bezier([4.0, 0.0], Bezier::new(vec![[0.0, 0.0], [3.0, -1.0]], None)),
+            Segment::line([0.0, 0.0]),
+        ])
+        .unwrap();
+        Profile::new(lens, vec![], &POLICY).unwrap();
+    }
+
+    #[test]
+    fn proof_work_is_spent_only_beside_curves() {
+        // A Bezier side beside a polygonal hole: the hole's corners and
+        // sides are judged exactly, as without the curve.
+        let polygon = |n: u32| {
+            Loop::new(
+                (0..n)
+                    .map(|i| {
+                        let a = -f64::from(i + 1) / f64::from(n) * TAU;
+                        Segment::line([5.0 + 3.0 * libm::cos(a), 5.0 + 3.0 * libm::sin(a)])
+                    })
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let outer = Loop::new(vec![
+            Segment::bezier(
+                [10.0, 0.0],
+                Bezier::new(vec![[3.0, -1.0], [7.0, -1.0]], None),
+            ),
+            Segment::line([10.0, 10.0]),
+            Segment::line([0.0, 10.0]),
+            Segment::line([0.0, 0.0]),
+        ])
+        .unwrap();
+        for n in [96, 128, 512] {
+            Profile::new(outer.clone(), vec![polygon(n)], &POLICY).unwrap();
+        }
+        // A circle of cubics: every corner is between curves, and its
+        // approach is not charged to the proof's budget.
+        for n in [96_u32, 256] {
+            let r = 10.0;
+            let k = 4.0 / 3.0 * libm::tan(PI / (2.0 * f64::from(n)));
+            let at = |i: u32| {
+                let a = f64::from(i % n) / f64::from(n) * TAU;
+                (
+                    [r * libm::cos(a), r * libm::sin(a)],
+                    [-libm::sin(a), libm::cos(a)],
+                )
+            };
+            let segments = (0..n)
+                .map(|i| {
+                    let ((p0, t0), (p3, t3)) = (at(i), at(i + 1));
+                    let c1 = [p0[0] + k * r * t0[0], p0[1] + k * r * t0[1]];
+                    let c2 = [p3[0] - k * r * t3[0], p3[1] - k * r * t3[1]];
+                    Segment::bezier(p3, Bezier::new(vec![c1, c2], None))
+                })
+                .collect();
+            let circle = Loop::new(segments).unwrap();
+            Profile::new(circle, vec![], &POLICY).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_unresolved_proof_names_the_pair_it_could_not_settle() {
+        // A hole just under the bow, apart from it, but only by halving
+        // the bow more than a budget of one piece allows.
+        let top = 1.36 - 1e-6;
+        let hole = vec![square([0.4, 0.8], [0.6, top]).reversed()];
+        let tight = ProfilePolicy {
+            max_proof_pieces: 1,
+            ..POLICY
+        };
+        // The bow, and a side of the hole that reaches up to it.
+        let Err(ProfileError::Unresolved {
+            first,
+            second: Some(second),
+        }) = Profile::new(bowed_square(), hole.clone(), &tight)
+        else {
+            panic!("refused for its budget");
+        };
+        assert_eq!(
+            first,
+            SegmentRef {
+                loop_ref: LoopRef::Outer,
+                segment: 2
+            }
+        );
+        assert_eq!(second.loop_ref, LoopRef::Hole(0));
+        let (from, side) = hole[0].iter_with_starts().nth(second.segment).unwrap();
+        assert!(from[1] == top || side.to[1] == top);
+        Profile::new(bowed_square(), hole, &POLICY).unwrap();
+        // Lines beside a Bezier segment that touch are in contact, as
+        // they are without it.
+        let touching = vec![square([0.4, 0.0], [0.6, 0.5]).reversed()];
+        assert_eq!(
+            Profile::new(bowed_square(), touching, &POLICY),
+            Err(ProfileError::Contact {
+                first: SegmentRef {
+                    loop_ref: LoopRef::Outer,
+                    segment: 0
+                },
+                second: SegmentRef {
+                    loop_ref: LoopRef::Hole(0),
+                    segment: 0
+                }
+            })
+        );
     }
 
     #[test]

@@ -474,18 +474,24 @@ pub struct ProfilePolicy {
     /// contact there.
     pub min_separation: f64,
     /// Largest total segment count; pairwise checks are quadratic in it.
-    /// For a profile with Bezier segments, also the most pieces its proof
-    /// may subdivide them into ([`Profile::validate`]).
     pub max_segments: u32,
+    /// For a profile with Bezier segments, the most pieces its proof may
+    /// add by halving segments to tell them apart ([`Profile::validate`]).
+    /// Halving the pieces that meet at a vertex until they lie within its
+    /// corner, which every corner beside a Bezier segment needs whatever
+    /// the budget, is not counted.
+    pub max_proof_pieces: u32,
 }
 
 impl ProfilePolicy {
-    /// A policy with the given separation and a budget of 4096 segments.
+    /// A policy with the given separation and budgets of 4096 segments and
+    /// 4096 proof pieces.
     #[must_use]
     pub const fn new(min_separation: f64) -> Self {
         Self {
             min_separation,
             max_segments: 4096,
+            max_proof_pieces: 4096,
         }
     }
 }
@@ -528,9 +534,10 @@ pub enum ProfileError {
     },
     /// The proof for a profile with Bezier segments could not settle a
     /// segment, or a pair of them, within
-    /// [`ProfilePolicy::max_segments`] pieces: they may cross, touch, come
-    /// nearer than the separation, or simply need more subdivision than the
-    /// budget allows.
+    /// [`ProfilePolicy::max_proof_pieces`] pieces: they may cross, touch,
+    /// come nearer than the separation, or simply need more subdivision
+    /// than the budget allows. The pair named is one the proof was still
+    /// failing to tell apart when it stopped.
     Unresolved {
         /// The segment, in outer-then-hole order.
         first: SegmentRef,
@@ -667,9 +674,13 @@ impl Profile {
     /// outer loop and outside every other hole. Nothing is moved, merged or
     /// healed.
     ///
-    /// Where any loop holds a Bezier segment, these checks are a proof by
-    /// outward-rounded enclosures, and what it cannot settle is refused as
-    /// [`ProfileError::Unresolved`]. There, a center-defined arc, whose
+    /// Where any loop holds a Bezier segment, the checks of pairs with a
+    /// Bezier segment are a proof by outward-rounded enclosures, and what
+    /// it cannot settle is refused as [`ProfileError::Unresolved`]; lines
+    /// and arcs are judged against each other exactly, as without it. The
+    /// proof halves pieces within [`ProfilePolicy::max_proof_pieces`],
+    /// besides bringing the pieces at each corner beside a Bezier segment
+    /// within it. There, a center-defined arc, whose
     /// stored ends lie at distances from its center that agree only to
     /// rounding, is checked as every circle about the center between those
     /// distances; where it meets the next segment, the two are proved to
@@ -715,66 +726,13 @@ impl Profile {
                 maximum: policy.max_segments,
             });
         }
+        // Lines and arcs are judged exactly against each other, whether
+        // or not a Bezier segment is beside them; only pairs with a Bezier
+        // segment need a proof.
+        exact_contacts(outer, holes, separation)?;
         if outer.has_bezier() || holes.iter().any(Loop::has_bezier) {
             let chords = proved_chords(outer, holes, policy)?;
             return arrangement(&chords[0], &chords[1..]);
-        }
-        let loops: Vec<_> = core::iter::once((LoopRef::Outer, outer))
-            .chain(
-                holes
-                    .iter()
-                    .enumerate()
-                    .map(|(i, hole)| (LoopRef::Hole(i), hole)),
-            )
-            .map(|(loop_ref, loop_)| {
-                (
-                    loop_ref,
-                    loop_
-                        .pieces()
-                        .map(|p| (p.bounds(), p))
-                        .map(|(b, p)| (p, b))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        for (first_loop, (first_ref, first)) in loops.iter().enumerate() {
-            for (second_loop, (second_ref, second)) in loops.iter().enumerate().skip(first_loop) {
-                for (i, (p, p_bounds)) in first.iter().enumerate() {
-                    let start = if first_loop == second_loop { i + 1 } else { 0 };
-                    for (j, (q, q_bounds)) in second.iter().enumerate().skip(start) {
-                        if !bounds_may_contact(*p_bounds, *q_bounds, separation) {
-                            continue;
-                        }
-                        // No finer than the rounding of distances at these
-                        // two segments' coordinates.
-                        let scale = [*p_bounds, *q_bounds]
-                            .into_iter()
-                            .flatten()
-                            .flatten()
-                            .fold(0.0_f64, |m, c| m.max(c.abs()));
-                        let separation = separation.max(16.0 * f64::EPSILON * scale);
-                        let adjacent = first_loop == second_loop
-                            && (j == i + 1 || (i == 0 && j == first.len() - 1));
-                        let contact = if adjacent {
-                            adjacent_contact(p, q, separation)
-                        } else {
-                            p.distance(q) < separation
-                        };
-                        if contact {
-                            return Err(ProfileError::Contact {
-                                first: SegmentRef {
-                                    loop_ref: *first_ref,
-                                    segment: i,
-                                },
-                                second: SegmentRef {
-                                    loop_ref: *second_ref,
-                                    segment: j,
-                                },
-                            });
-                        }
-                    }
-                }
-            }
         }
         arrangement(outer, holes)
     }
@@ -912,6 +870,72 @@ impl Profile {
     }
 }
 
+/// The first two segments of the loops, neither a Bezier segment, that
+/// cross, touch, overlap or come within `separation`, judged exactly.
+fn exact_contacts(outer: &Loop, holes: &[Loop], separation: f64) -> Result<(), ProfileError> {
+    let loops: Vec<_> = core::iter::once((LoopRef::Outer, outer))
+        .chain(
+            holes
+                .iter()
+                .enumerate()
+                .map(|(i, hole)| (LoopRef::Hole(i), hole)),
+        )
+        .map(|(loop_ref, loop_)| {
+            (
+                loop_ref,
+                loop_
+                    .pieces()
+                    .map(|p| (p.bounds(), p))
+                    .map(|(b, p)| (p, b))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    for (first_loop, (first_ref, first)) in loops.iter().enumerate() {
+        for (second_loop, (second_ref, second)) in loops.iter().enumerate().skip(first_loop) {
+            for (i, (p, p_bounds)) in first.iter().enumerate() {
+                let start = if first_loop == second_loop { i + 1 } else { 0 };
+                for (j, (q, q_bounds)) in second.iter().enumerate().skip(start) {
+                    if matches!(p, Piece::Bezier(_)) || matches!(q, Piece::Bezier(_)) {
+                        continue;
+                    }
+                    if !bounds_may_contact(*p_bounds, *q_bounds, separation) {
+                        continue;
+                    }
+                    // No finer than the rounding of distances at these
+                    // two segments' coordinates.
+                    let scale = [*p_bounds, *q_bounds]
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .fold(0.0_f64, |m, c| m.max(c.abs()));
+                    let separation = separation.max(16.0 * f64::EPSILON * scale);
+                    let adjacent = first_loop == second_loop
+                        && (j == i + 1 || (i == 0 && j == first.len() - 1));
+                    let contact = if adjacent {
+                        adjacent_contact(p, q, separation)
+                    } else {
+                        p.distance(q) < separation
+                    };
+                    if contact {
+                        return Err(ProfileError::Contact {
+                            first: SegmentRef {
+                                loop_ref: *first_ref,
+                                segment: i,
+                            },
+                            second: SegmentRef {
+                                loop_ref: *second_ref,
+                                segment: j,
+                            },
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The winding of simple, mutually apart loops, then where each hole lies.
 fn arrangement(outer: &Loop, holes: &[Loop]) -> Result<(), ProfileError> {
     // Each loop is simple, so its winding is that of its turn at an
@@ -956,9 +980,18 @@ struct Proved {
     slack: f64,
 }
 
-/// Proves loops holding Bezier segments simple and apart, and returns
-/// polygons through the proof's pieces' ends that wind as the loops do
-/// and leave every vertex of the other loops on the same side.
+/// Proves loops holding Bezier segments simple and apart, and returns the
+/// loops with each Bezier segment replaced by the polygon through its
+/// proof's pieces' ends, which wind as the loops do and leave every vertex
+/// of the other loops on the same side.
+///
+/// Only pairs with a Bezier segment are proved here: lines and arcs are
+/// judged exactly against each other beforehand, and are enclosed only to
+/// tell them from a Bezier segment. A pair that fails is halved where it
+/// is large, not where its other piece is already far smaller. Pieces
+/// that are apart, meet at a corner and need only be brought within it
+/// are halved towards it outside the policy's budget: each corner takes
+/// at most two pieces a round.
 ///
 /// Every segment is enclosed as rational Bezier pieces: a line as itself,
 /// an arc as rational quadratics, a Bezier segment as itself. Pieces are
@@ -981,8 +1014,9 @@ struct Proved {
 /// meet. That ball is part of the vertex.
 ///
 /// The hulls hold the curves and meet only at shared ends and within
-/// those balls, so the chords between pieces' ends, each within its
-/// piece's hull, wind about every point outside the hulls as the loops do.
+/// those balls, so the chords between a Bezier segment's pieces' ends,
+/// each within its piece's hull, with the lines and arcs, each within
+/// theirs, wind about every point outside the hulls as the loops do.
 fn proved_chords(
     outer: &Loop,
     holes: &[Loop],
@@ -1014,18 +1048,32 @@ fn proved_chords(
         }
     }
     let corners: Vec<Vec<Corner>> = loops.iter().map(|l| Corner::of(l, policy)).collect();
-    let budget = policy.max_segments as usize;
+    // Only a Bezier segment's pieces need proving: lines and arcs are
+    // judged exactly against each other ([`exact_contacts`]), and are
+    // halved only to tell them from a Bezier segment's pieces.
+    let curved = |piece: &Proved| {
+        matches!(
+            loops[piece.loop_index].segments[piece.segment].curve,
+            Curve::Bezier(_)
+        )
+    };
+    let budget = policy.max_proof_pieces as usize;
+    let mut added = 0_usize;
     // Pairs not yet proved, and pieces not yet proved monotone. A proof
     // concerns the curves, so it holds for every part of them: only pairs
     // that failed, and pieces that become neighbours by halving, are
     // tested again.
     let mut pending: Vec<(usize, usize)> = (0..pieces.len())
         .flat_map(|i| (i + 1..pieces.len()).map(move |j| (i, j)))
+        .filter(|&(i, j)| curved(&pieces[i]) || curved(&pieces[j]))
         .collect();
-    let mut unproved: Vec<usize> = (0..pieces.len()).collect();
+    let mut unproved: Vec<usize> = (0..pieces.len()).filter(|&i| curved(&pieces[i])).collect();
+    let mut culprit = Culprit::default();
     for _ in 0..64 {
-        let mut halve = alloc::vec![false; pieces.len()];
-        let mut failed = None;
+        // Each piece to halve, and whether only to bring it within a
+        // corner, which the budget does not count.
+        let mut halve = alloc::vec![None::<bool>; pieces.len()];
+        culprit = Culprit::default();
         for &i in &unproved {
             if !pieces[i].enclosure.is_monotone() {
                 // Pieces halving cannot sharpen.
@@ -1035,8 +1083,8 @@ fn proved_chords(
                         second: None,
                     });
                 }
-                halve[i] = true;
-                failed.get_or_insert((i, None));
+                halve[i] = Some(false);
+                culprit.note(Culprit::SEGMENT, i, None);
             }
         }
         let (first, last) = loop_ends(&pieces, loops.len());
@@ -1061,12 +1109,17 @@ fn proved_chords(
             // makes them within its radius: those need only not touch.
             // The separation holds everywhere else.
             let same = a.loop_index == b.loop_index && a.segment == b.segment;
-            let cornered = a.loop_index == b.loop_index
-                && !same
-                && corners[a.loop_index]
+            // The corners the two segments share: two where they are a
+            // loop's only segments.
+            let shared: Vec<&Corner> = if a.loop_index == b.loop_index && !same {
+                corners[a.loop_index]
                     .iter()
                     .filter(|c| c.joins(a.segment, b.segment))
-                    .any(|c| c.holds(p) && c.holds(q));
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let cornered = shared.iter().any(|c| c.holds(p) && c.holds(q));
             let crosses_corner = adjacent && !same;
             // Where a center-defined arc meets another segment, the
             // pieces meeting there share no exact vertex, only a box about
@@ -1088,60 +1141,84 @@ fn proved_chords(
                         };
                         ball.holds(p) && ball.holds(q)
                     });
-            let proved = if adjacent {
-                // Pieces meeting at a corner meet only there, and lie
-                // within its radius, past which the separation holds.
-                balled
-                    || (a.enclosure.separation(&b.enclosure).is_some()
-                        && (!crosses_corner || cornered))
+            let separated = if adjacent {
+                balled || a.enclosure.separation(&b.enclosure).is_some()
             } else {
                 let margin = if same || cornered { 0.0 } else { margin };
                 a.enclosure.separation_by(&b.enclosure, margin) == Some(HullSeparation::Disjoint)
             };
-            if !proved {
-                let pair = || ProfileError::Unresolved {
-                    first: reference(a.loop_index, a.segment),
-                    second: Some(reference(b.loop_index, b.segment)),
-                };
-                // Points of the two curves already nearer than the
-                // separation, outside any corner the two segments share:
-                // no subdivision can prove them apart.
-                let ends = [a.enclosure.endpoints(), b.enclosure.endpoints()];
-                let shared: Vec<&Corner> = if a.loop_index == b.loop_index {
-                    corners[a.loop_index]
-                        .iter()
-                        .filter(|c| c.joins(a.segment, b.segment))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let clear =
-                    |p: [f64; 2]| shared.iter().all(|c| length(sub(p, c.vertex)) > c.radius);
-                let violated = ends[0].iter().any(|&p| {
-                    ends[1]
-                        .iter()
-                        .any(|&q| length(sub(p, q)) < margin && clear(p) && clear(q))
-                });
-                if !same && violated {
-                    return Err(pair());
+            // Pieces meeting at a corner meet only there, and lie within
+            // its radius, past which the separation holds.
+            if separated && (balled || !crosses_corner || cornered) {
+                continue;
+            }
+            if separated {
+                // Only not yet within the corner they meet at: bring
+                // whichever piece reaches past it nearer the vertex.
+                let corner = shared
+                    .iter()
+                    .find(|c| within(c.vertex, p) && within(c.vertex, q))
+                    .or(shared.first())
+                    .expect("adjacent pieces of two segments meet at a corner");
+                for (k, bounds) in [(i, p), (j, q)] {
+                    if !corner.holds(bounds) && halve[k].is_none() {
+                        halve[k] = Some(true);
+                    }
                 }
-                if a.enclosure.is_unresolvable() || b.enclosure.is_unresolvable() {
-                    return Err(pair());
-                }
-                halve[i] = true;
-                halve[j] = true;
                 failing.push((i, j));
-                // Name a pair of distinct segments where there is one.
-                if failed.is_none_or(|(f, g): (usize, Option<usize>)| {
-                    g.is_none_or(|g| pieces[f].segment == pieces[g].segment)
-                        && a.segment != b.segment
-                }) {
-                    failed = Some((i, Some(j)));
+                culprit.note(Culprit::CORNER, i, Some(j));
+                continue;
+            }
+            let pair = || ProfileError::Unresolved {
+                first: reference(a.loop_index, a.segment),
+                second: Some(reference(b.loop_index, b.segment)),
+            };
+            // Points of the two curves already nearer than the
+            // separation, outside any corner the two segments share: no
+            // subdivision can prove them apart.
+            let ends = [a.enclosure.endpoints(), b.enclosure.endpoints()];
+            let clear = |p: [f64; 2]| shared.iter().all(|c| length(sub(p, c.vertex)) > c.radius);
+            let violated = ends[0].iter().any(|&p| {
+                ends[1]
+                    .iter()
+                    .any(|&q| length(sub(p, q)) < margin && clear(p) && clear(q))
+            });
+            if !same && violated {
+                return Err(pair());
+            }
+            // Halve the larger piece, and the other too where it is not
+            // much smaller: halving a piece far smaller than its partner
+            // cannot separate them sooner.
+            let size = |bounds: [[f64; 2]; 2]| {
+                (bounds[1][0] - bounds[0][0]).max(bounds[1][1] - bounds[0][1])
+            };
+            let sizes = [(i, size(p), a), (j, size(q), b)];
+            let largest = sizes
+                .iter()
+                .filter(|(.., piece)| !piece.enclosure.is_unresolvable())
+                .map(|&(_, size, _)| size)
+                .fold(0.0_f64, f64::max);
+            if largest == 0.0 {
+                return Err(pair());
+            }
+            for &(k, size, piece) in &sizes {
+                if !piece.enclosure.is_unresolvable() && 2.0 * size >= largest {
+                    halve[k] = Some(false);
                 }
             }
+            failing.push((i, j));
+            culprit.note(
+                if same {
+                    Culprit::SEGMENT
+                } else {
+                    Culprit::PAIR
+                },
+                i,
+                Some(j),
+            );
         }
-        let Some((first_failed, second_failed)) = failed else {
-            return chords(&pieces, loops.len());
+        let Some((first_failed, second_failed)) = culprit.pieces else {
+            return chords(&pieces, &loops);
         };
         let unresolved = ProfileError::Unresolved {
             first: reference(
@@ -1150,16 +1227,17 @@ fn proved_chords(
             ),
             second: second_failed.map(|j| reference(pieces[j].loop_index, pieces[j].segment)),
         };
-        let more = halve.iter().filter(|h| **h).count();
-        if pieces.len() + more > budget {
+        added += halve.iter().filter(|h| **h == Some(false)).count();
+        if added > budget {
             return Err(unresolved);
         }
         // Halve, remembering where each old piece's parts went.
+        let more = halve.iter().filter(|h| h.is_some()).count();
         let mut parts = Vec::with_capacity(pieces.len());
         let mut refined = Vec::with_capacity(pieces.len() + more);
         for (piece, halve) in pieces.into_iter().zip(&halve) {
             let at = refined.len();
-            if !halve {
+            if halve.is_none() {
                 refined.push(piece);
                 parts.push(at..at + 1);
                 continue;
@@ -1173,7 +1251,7 @@ fn proved_chords(
         pieces = refined;
         // Again: the parts of failed pairs, each halved piece's two parts
         // and its parts beside its old neighbours, which may no longer be
-        // their neighbours.
+        // their neighbours; but never two pieces of lines and arcs.
         let (first, last) = loop_ends(&pieces, loops.len());
         let mut next = Vec::new();
         for (i, j) in failing {
@@ -1188,8 +1266,10 @@ fn proved_chords(
             if part.len() < 2 {
                 continue;
             }
-            unproved.extend(part.clone());
-            next.push((part.start, part.start + 1));
+            if curved(&pieces[part.start]) {
+                unproved.extend(part.clone());
+                next.push((part.start, part.start + 1));
+            }
             let loop_index = pieces[part.start].loop_index;
             let before = if part.start == first[loop_index] {
                 last[loop_index]
@@ -1209,14 +1289,47 @@ fn proved_chords(
                 }
             }
         }
+        next.retain(|&(i, j)| curved(&pieces[i]) || curved(&pieces[j]));
         next.sort_unstable();
         next.dedup();
         pending = next;
     }
-    Err(ProfileError::Unresolved {
-        first: reference(0, 0),
-        second: None,
-    })
+    Err(culprit.error(&pieces, reference))
+}
+
+/// The pair a failed proof names: of the pairs still failing, one of two
+/// segments the proof could not tell apart, else one of a segment's own
+/// pieces, else one not yet brought within its corner.
+#[derive(Default)]
+struct Culprit {
+    rank: u8,
+    pieces: Option<(usize, Option<usize>)>,
+}
+
+impl Culprit {
+    const CORNER: u8 = 1;
+    const SEGMENT: u8 = 2;
+    const PAIR: u8 = 3;
+
+    fn note(&mut self, rank: u8, first: usize, second: Option<usize>) {
+        if rank > self.rank {
+            self.rank = rank;
+            self.pieces = Some((first, second));
+        }
+    }
+
+    fn error(
+        &self,
+        pieces: &[Proved],
+        reference: impl Fn(usize, usize) -> SegmentRef,
+    ) -> ProfileError {
+        let (first, second) = self.pieces.unwrap_or((0, None));
+        let name = |k: usize| reference(pieces[k].loop_index, pieces[k].segment);
+        ProfileError::Unresolved {
+            first: name(first),
+            second: second.map(name),
+        }
+    }
 }
 
 /// Where two consecutive segments meet, and how far from there their
@@ -1345,15 +1458,27 @@ fn segment_enclosures(from: [f64; 2], segment: &Segment) -> Option<(Vec<BezierEn
     }
 }
 
-/// Polygons through the ends of each loop's proved pieces, in order.
-fn chords(pieces: &[Proved], loops: usize) -> Result<Vec<Loop>, ProfileError> {
-    (0..loops)
-        .map(|loop_index| {
-            let segments = pieces
-                .iter()
-                .filter(|p| p.loop_index == loop_index)
-                .map(|p| Segment::line(p.enclosure.endpoints()[1]))
-                .collect();
+/// Each loop with its Bezier segments replaced by the polygons through
+/// the ends of their proved pieces, in order; its lines and arcs as they
+/// are.
+fn chords(pieces: &[Proved], loops: &[&Loop]) -> Result<Vec<Loop>, ProfileError> {
+    loops
+        .iter()
+        .enumerate()
+        .map(|(loop_index, loop_)| {
+            let mut segments = Vec::new();
+            for (segment, s) in loop_.segments.iter().enumerate() {
+                if !matches!(s.curve, Curve::Bezier(_)) {
+                    segments.push(s.clone());
+                    continue;
+                }
+                segments.extend(
+                    pieces
+                        .iter()
+                        .filter(|p| p.loop_index == loop_index && p.segment == segment)
+                        .map(|p| Segment::line(p.enclosure.endpoints()[1])),
+                );
+            }
             Loop::new(segments).map_err(|_| ProfileError::Unresolved {
                 first: SegmentRef {
                     loop_ref: if loop_index == 0 {

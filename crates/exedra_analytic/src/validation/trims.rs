@@ -106,8 +106,8 @@ fn polygon_loop(
 }
 fn profile_policy(policy: &BoundaryValidationPolicy) -> ProfilePolicy {
     ProfilePolicy {
-        min_separation: policy.chart_separation,
         max_segments: u32::MAX,
+        ..ProfilePolicy::new(policy.chart_separation)
     }
 }
 fn geometry_chart<F, E>(
