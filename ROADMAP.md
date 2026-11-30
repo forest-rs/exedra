@@ -177,10 +177,9 @@ chain:
 - recipe-level profile fillets beyond line-line corners;
 - broad edit-lineage, feature-diff, and derived-normal patching facilities;
 - protecting creases of features thinner than the minimum crease step;
-- Bezier profile segments in analytic revolution, sweep and loft, cubics with
-  a retracted handle (a control point on its endpoint), and proof budgets
-  that do not make every corner of a profile with one Bezier side spend from
-  one shared budget;
+- Bezier profile segments in analytic revolution, sweep and loft, and
+  unevenly weighted cubics with a retracted handle (a control point on its
+  endpoint);
 - exact native lowering of Booleans beyond axis-aligned bodies and circular
   through-cuts.
 

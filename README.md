@@ -296,10 +296,11 @@ What is claimed:
 - The analytic head retains exact boundaries for a bounded set of surface
   and curve families and exports them to STEP; every operation outside its
   stated domain is a typed refusal. Recipes lower to it only on request and
-  only where the result is exact: leaves, pockets, attached solids, Booleans
-  of axis-aligned bodies and circular through-cuts. Revolution, sweep and
-  loft refuse Bezier segments, and cubics with a retracted handle (a control
-  point on its endpoint) are refused.
+  only where the result is exact: leaves, pockets, attached solids, plane
+  cuts, bores, passages, axial finishes, Booleans of axis-aligned bodies and
+  circular through-cuts. Revolution, sweep and loft refuse Bezier segments,
+  and so do extrusions of unevenly weighted cubics with a retracted handle (a
+  control point on its endpoint).
 
 What is not claimed: a general B-rep or CAD kernel (no freeform surfaces,
 general surface-surface intersection, 3D blends or STEP import), universal
