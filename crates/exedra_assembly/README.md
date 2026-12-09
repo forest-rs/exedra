@@ -343,6 +343,12 @@ alternatives, explicit resolution, and clearance verification without private me
 access. [Constructive ADR 0016](../exedra_constructive/docs/adr-0016-surface-inspection.md)
 owns the query and diagnostic contract.
 
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_assembly/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.
+
 ## License
 
 Apache-2.0 OR MIT

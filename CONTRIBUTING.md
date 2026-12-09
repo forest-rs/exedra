@@ -27,6 +27,12 @@ outlive the implementation. Completed sequencing documents should be marked
 historical or consolidated into [`ROADMAP.md`](ROADMAP.md), rather than left
 looking like active plans.
 
+## Changelogs
+
+Record user-visible changes under `Unreleased` in the affected crate's
+`CHANGELOG.md`. When publishing that crate, move its entries to a heading
+with the version and release date. The root changelog links to crate histories.
+
 ## Commit messages
 
 Every implementation commit should stand on its own for a reader without the

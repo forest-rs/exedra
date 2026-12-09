@@ -36,6 +36,12 @@ The adapter accepts shapes that depend only on the `x`, `y`, and `z` axes;
 additional variables are rejected at construction. Field semantics live in
 `exedra_implicit` and surface extraction in `exedra_isosurface`.
 
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_fidget/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.92 or later.
+
 ## License
 
 Apache-2.0 OR MIT

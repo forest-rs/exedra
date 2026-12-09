@@ -72,6 +72,12 @@ report incomplete.
 The default `std` feature uses native math. For `no_std`, disable defaults and
 enable `libm`.
 
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_isosurface/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.
+
 ## License
 
 Apache-2.0 OR MIT

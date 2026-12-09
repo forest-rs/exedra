@@ -30,6 +30,12 @@ Use `Length` and `Angle` for magnitudes. Use `Offset` and `AngularOffset`
 whenever zero or a negative value is meaningful. Constructors return `None`
 when a value cannot be represented exactly or violates that distinction.
 
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_measurements/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.
+
 ## License
 
 Apache-2.0 OR MIT

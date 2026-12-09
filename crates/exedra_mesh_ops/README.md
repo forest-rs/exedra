@@ -11,6 +11,48 @@ and semantic provenance. Applications own execution and history.
 
 See the [boundary decision](docs/adr-0001-mesh-operation-boundary.md).
 
+## Texture and triangulate a face
+
+Add the kernel and operations crates to a Cargo application.
+
+```sh
+cargo add exedra_mesh@0.1 exedra_mesh_ops@0.1
+```
+
+This example projects UVs onto an L-shaped face and extracts a triangle mesh
+with tangents for rendering.
+
+```rust
+use exedra_mesh::{ExtractParams, FaceTriangulation, Mesh, TangentUv};
+use exedra_mesh_ops::uv::{UvPlanarParams, project_planar};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let outline = [
+        [0., 0., 0.], [2., 0., 0.], [2., 1., 0.],
+        [1., 1., 0.], [1., 2., 0.], [0., 2., 0.],
+    ];
+    let mut mesh = Mesh::from_polygons(&outline, &[&[0, 1, 2, 3, 4, 5]])?;
+    let mut edit = mesh.edit();
+    project_planar(&mut edit, &UvPlanarParams::default())?;
+    let _: () = edit.finish();
+
+    let (triangles, stats) = mesh.to_trimesh(&ExtractParams {
+        face_triangulation: FaceTriangulation::Robust,
+        tangents: Some(TangentUv::Primary),
+        ..ExtractParams::default()
+    });
+    assert_eq!(stats.robust_fallback_count, 0);
+    assert_eq!(triangles.indices.len() / 3, 4);
+    assert_eq!(triangles.tangents.len(), triangles.positions.len());
+    triangles.validate_geometry()?;
+    Ok(())
+}
+```
+
+Use robust triangulation for concave faces. The default fan can produce
+overlapping triangles, and `robust_fallback_count` tells you how many faces
+fell back to a fan during robust extraction.
+
 ## Choosing an operation
 
 | Need | Module |
@@ -204,6 +246,12 @@ material domain, including concavities and holes. Inspect containment separately
 from nearest boundary distance: a plate can enclose a hole while its edges remain
 clear. Results include footprint/source-boundary witnesses and bounded query work.
 See [polygon clearance semantics](docs/adr-0002-polygon-footprint-clearance.md).
+
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_mesh_ops/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.
 
 ## License
 
