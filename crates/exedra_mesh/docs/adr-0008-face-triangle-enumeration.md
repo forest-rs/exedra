@@ -33,7 +33,9 @@ strategy alongside them.
   1. Face-loop positions promote exactly from f32 to f64.
   2. The Newell normal is computed; the projection drops the dominant axis
      (largest absolute component, ties to the lowest axis index — a
-     deterministic, trig-free rule).
+     deterministic, trig-free rule). Each component sums edge products in f64.
+     When roundoff could erase its sign, the sum retains the rounding
+     remainders. Shading and box projection use the same area vector.
   3. Projection axes are taken in cyclic order `(k+1, k+2) mod 3`; a
      negative dominant component swaps them, so the triangulator always
      receives a counter-clockwise polygon while output triangles wind
