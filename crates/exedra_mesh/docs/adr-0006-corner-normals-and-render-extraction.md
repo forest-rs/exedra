@@ -115,7 +115,7 @@ authored `attr::CORNER_UV` emits:
   by `scale`. Authored UVs are never overwritten under either variant.
 
 **Per-face dominant axis.** The plane is chosen once per face, not per
-corner, from the signed fan-sum face normal, normalized, with
+corner, from the normalized face area vector (see ADR-0008), with
 `DEFAULT_BOX_NORMAL_EPSILON` (`1e-6`) as a tie-break between unit-normal
 components in the order X, then Y, then Z. Normalizing first makes the
 selection depend on orientation only: previously the epsilon was compared

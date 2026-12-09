@@ -102,22 +102,6 @@ fn stalled() -> TriError {
     }
 }
 
-/// Computes twice the signed area of `ring` over `points`, in ring order.
-///
-/// Positive means counter-clockwise. Plain f64 accumulation in a fixed
-/// order: deterministic, but cancellation at extreme dynamic ranges can lose
-/// the area or its sign even for nondegenerate input.
-pub(crate) fn twice_signed_area(points: &[[f64; 2]], ring: &[u32]) -> f64 {
-    let mut sum = 0.0;
-    for (i, &a) in ring.iter().enumerate() {
-        let b = ring[(i + 1) % ring.len()];
-        let pa = points[a as usize];
-        let pb = points[b as usize];
-        sum += (pa[0] - pb[0]) * (pa[1] + pb[1]);
-    }
-    sum
-}
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum VertexClass {
     Convex,

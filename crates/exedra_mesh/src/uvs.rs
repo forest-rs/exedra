@@ -15,7 +15,7 @@
 //! them, while the operator overwrites them unless `write_missing_only` is
 //! set.
 
-use exedra_math::{add, cross, normalize, sub};
+use exedra_math::normalize;
 
 use crate::{CornerId, FaceId, Mesh};
 
@@ -110,7 +110,7 @@ pub fn project_corner_box(
 
 /// Selects the box projection plane for `face` from its dominant normal axis.
 ///
-/// The face normal is the signed fan sum over the face loop, so concave
+/// The face normal comes from the oriented area of the face loop, so concave
 /// polygons resolve correctly. It is normalized before comparison, so the
 /// selection depends only on orientation, never on face size: `epsilon` is a
 /// tie-break tolerance between unit-normal components, and ties prefer X,
@@ -180,22 +180,15 @@ fn select_box_plane([nx, ny, nz]: [f64; 3], epsilon: f32) -> (BoxPlane, bool) {
     )
 }
 
-/// Twice the oriented polygon area, accumulated relative to a face vertex.
+/// Twice the oriented polygon area in each coordinate plane.
 pub(crate) fn face_normal_sum(mesh: &Mesh, face: FaceId) -> Option<[f64; 3]> {
-    let mut corners = mesh.face_loop(face);
-    let promote = |corner: CornerId| corner_position(mesh, corner).map(|p| p.map(f64::from));
-    let origin = promote(corners.next()?)?;
-    let mut previous = sub(promote(corners.next()?)?, origin);
-    let mut vector = [0.0_f64; 3];
-    for corner in corners {
-        let next = sub(promote(corner)?, origin);
-        vector = add(vector, cross(previous, next));
-        previous = next;
-    }
-    Some(vector)
+    crate::polygon_area::area_vector(|| {
+        mesh.face_loop(face)
+            .map(|corner| corner_position(mesh, corner))
+    })
 }
 
-/// Unit geometric face normal from a signed fan sum in `f64`, without allocating.
+/// Unit geometric face normal from the oriented polygon area.
 /// Returns `None` for missing positions, nonfinite geometry or zero area.
 #[must_use]
 pub fn geometric_face_normal(mesh: &Mesh, face: FaceId) -> Option<[f64; 3]> {

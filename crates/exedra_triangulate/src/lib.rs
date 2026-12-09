@@ -70,9 +70,10 @@ use alloc::vec::Vec;
 
 use crate::bridge::{bridge_holes, prune_collinear_between};
 use crate::delaunay::legalize_edges;
-use crate::earclip::{earclip_ring, len_u32, twice_signed_area};
+use crate::earclip::{earclip_ring, len_u32};
 use crate::refine::refine_cover;
 pub use exedra_math::predicates::MAX_COORDINATE;
+use exedra_math::predicates::{Orientation, orient2d};
 
 /// One planar polygon: an outer loop with zero or more hole loops.
 ///
@@ -411,6 +412,25 @@ fn build_cover(input: &PolygonInput<'_>, strategy: TriStrategy) -> Result<Cover,
     Ok(cover)
 }
 
+// At the lowest of the leftmost vertices, a simple ring must turn toward
+// its interior. The exact turn there gives the winding of the entire ring.
+fn ring_winding(points: &[[f64; 2]]) -> Orientation {
+    let mut corner = 0;
+    for i in 1..points.len() {
+        if points[i] < points[corner] {
+            corner = i;
+        }
+    }
+    let at = points[corner];
+    let mut neighbors = points[corner..].iter().chain(&points[..corner]);
+    let next = neighbors.clone().find(|&&p| p != at);
+    let previous = neighbors.rfind(|&&p| p != at);
+    match (previous, next) {
+        (Some(&a), Some(&b)) => orient2d(a, at, b),
+        _ => Orientation::Collinear,
+    }
+}
+
 fn build_ear_cover(input: &PolygonInput<'_>, order: BridgeOrder) -> Result<Cover, TriError> {
     input.validate()?;
 
@@ -423,19 +443,17 @@ fn build_ear_cover(input: &PolygonInput<'_>, order: BridgeOrder) -> Result<Cover
         points.extend_from_slice(hole);
     }
 
-    // The u32 budget is validated above; enumerate ring positions directly.
-    let ring: Vec<u32> = (0..).take(input.outer.len()).collect();
-    if twice_signed_area(&points, &ring) <= 0.0 {
+    if ring_winding(input.outer) != Orientation::Ccw {
         return Err(TriError::WrongWinding { hole: None });
     }
-    for (index, &(base, len)) in hole_ranges.iter().enumerate() {
-        let hole_ring: Vec<u32> = (base..base + len).collect();
-        if twice_signed_area(&points, &hole_ring) >= 0.0 {
+    for (index, hole) in input.holes.iter().enumerate() {
+        if ring_winding(hole) != Orientation::Cw {
             return Err(TriError::WrongWinding { hole: Some(index) });
         }
     }
 
     boundary::validate(input)?;
+    let ring: Vec<u32> = (0..).take(input.outer.len()).collect();
 
     // EarClip keeps its historical label-first cover. Delaunay's canonical
     // result does not depend on its accepted starting cover, so it can prefer
@@ -1094,6 +1112,54 @@ mod tests {
     }
 
     #[test]
+    fn a_distant_corner_does_not_reverse_ring_winding() {
+        let h = (1_u64 << 56) as f64;
+        let mut ring = [[h, h], [0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [3.0, 1.0]];
+        let outer = [[-h, -h], [2.0 * h, -h], [2.0 * h, 2.0 * h], [-h, 2.0 * h]];
+        for _ in 0..ring.len() {
+            let input = PolygonInput {
+                outer: &ring,
+                holes: &[],
+            };
+            let cover = triangulate(&input, &TriParams::ear_clip()).unwrap();
+            assert_eq!(cover.len(), 3);
+            for triangle in cover.triangles {
+                let [a, b, c] = triangle.map(|index| ring[index as usize]);
+                assert_eq!(orient2d(a, b, c), Orientation::Ccw);
+            }
+            let hole_input = PolygonInput {
+                outer: &outer,
+                holes: &[&ring],
+            };
+            assert_eq!(
+                triangulate(&hole_input, &TriParams::ear_clip()),
+                Err(TriError::WrongWinding { hole: Some(0) })
+            );
+            ring.reverse();
+            let input = PolygonInput {
+                outer: &ring,
+                holes: &[],
+            };
+            assert_eq!(
+                triangulate(&input, &TriParams::ear_clip()),
+                Err(TriError::WrongWinding { hole: None })
+            );
+            let hole_input = PolygonInput {
+                outer: &outer,
+                holes: &[&ring],
+            };
+            assert_eq!(
+                triangulate(&hole_input, &TriParams::ear_clip())
+                    .unwrap()
+                    .len(),
+                9
+            );
+            ring.reverse();
+            ring.rotate_left(1);
+        }
+    }
+
+    #[test]
     fn concave_l_profile_clips_correctly() {
         // L-shape: 1x1 square with the top-right 0.5 x 0.5 quadrant removed.
         let l: [[f64; 2]; 6] = [
@@ -1121,9 +1187,7 @@ mod tests {
             [1.0, 3.0],
             [0.0, 3.0],
         ];
-        let area2 = twice_signed_area(&comb, &[0, 1, 2, 3, 4, 5, 6, 7]);
-        assert!(area2 > 0.0, "fixture must be counter-clockwise");
-        let result = assert_triangulation(&comb, area2);
+        let result = assert_triangulation(&comb, 26.0);
         assert_eq!(result.len(), comb.len() - 2);
     }
 
@@ -1253,7 +1317,10 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(TriError::NonSimple | TriError::WrongWinding { .. })
+                Err(TriError::BoundaryContact {
+                    kind: BoundaryContactKind::Crossing,
+                    ..
+                })
             ),
             "bowtie must be rejected, got {result:?}"
         );

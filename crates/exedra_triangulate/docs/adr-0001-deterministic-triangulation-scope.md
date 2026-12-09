@@ -242,3 +242,10 @@ does not attach mesh identities or claim an analytic curve intersection.
   dependencies, matching the `exedra_qef`/`exedra_spatial` leaf pattern.
 - Uniformly tiny or wide-exponent noncollinear inputs may now change from the
   incorrect `Collinear` result to their mathematical orientation.
+
+
+Ring winding uses the exact turn at the lowest of the leftmost vertices.
+Consecutive coincident points at that corner count as a single vertex.
+This accepts simple rings whose signed area would round to zero when
+computed from edge products. A crossing can now be diagnosed as a
+boundary contact even when the two lobes cancel in the area sum.

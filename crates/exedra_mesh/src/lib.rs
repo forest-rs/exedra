@@ -115,6 +115,7 @@ pub mod mesh;
 mod normals;
 mod numeric;
 pub mod op;
+mod polygon_area;
 pub mod prepare;
 mod render;
 mod session;

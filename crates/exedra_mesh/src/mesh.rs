@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::num::NonZeroU32;
 
+use exedra_math::predicates::{Orientation, orient2d};
 use exedra_triangulate::{PolygonInput, TriParams, triangulate_preserving_boundary};
 use hashbrown::HashMap;
 
@@ -1871,28 +1872,17 @@ impl Mesh {
     fn triangulate_triangle_robust(&self, corners: [CornerId; 3]) -> Option<[CornerId; 3]> {
         let mut points = [[0.0; 3]; 3];
         for (point, corner) in points.iter_mut().zip(corners) {
-            *point = self
-                .vertex_position(self.to_vertex(corner)?)?
-                .map(f64::from);
+            *point = *self.vertex_position(self.to_vertex(corner)?)?;
         }
         let (u, v) = dominant_projection(&points)?;
-        let projected = points.map(|p| [p[u], p[v]]);
+        let projected = points.map(|p| [f64::from(p[u]), f64::from(p[v])]);
         PolygonInput {
             outer: &projected,
             holes: &[],
         }
         .validate()
         .ok()?;
-        let mut twice_area = 0.0;
-        for i in 0..3 {
-            let a = projected[i];
-            let b = projected[(i + 1) % 3];
-            twice_area += (a[0] - b[0]) * (a[1] + b[1]);
-        }
-        if twice_area <= 0.0
-            || exedra_math::predicates::orient2d(projected[2], projected[0], projected[1])
-                != exedra_math::predicates::Orientation::Ccw
-        {
+        if orient2d(projected[2], projected[0], projected[1]) != Orientation::Ccw {
             return None;
         }
         Some([corners[2], corners[0], corners[1]])
@@ -1909,13 +1899,14 @@ impl Mesh {
         for &corner in &corners {
             let vertex = self.to_vertex(corner)?;
             let p = self.vertex_position(vertex)?;
-            // f32 -> f64 promotion is exact; robustness downstream comes
-            // from the triangulator's exact-sign predicates.
-            points.push([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+            points.push(*p);
         }
 
         let (u, v) = dominant_projection(&points)?;
-        let projected: Vec<[f64; 2]> = points.iter().map(|p| [p[u], p[v]]).collect();
+        let projected: Vec<[f64; 2]> = points
+            .iter()
+            .map(|p| [f64::from(p[u]), f64::from(p[v])])
+            .collect();
         if let Some(fan) = strictly_convex_ear_order(&projected) {
             return Some(fan.map(|t| t.map(|index| corners[index])).collect());
         }
@@ -2868,18 +2859,8 @@ impl Iterator for FaceLoopIter<'_> {
     }
 }
 
-// Fixed-order Newell projection shared by triangles and general polygons.
-fn dominant_projection(points: &[[f64; 3]]) -> Option<(usize, usize)> {
-    // Newell normal: component k is twice the signed area of the
-    // polygon projected along axis k.
-    let mut normal = [0.0_f64; 3];
-    for i in 0..points.len() {
-        let a = points[i];
-        let b = points[(i + 1) % points.len()];
-        normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
-        normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
-        normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
-    }
+fn dominant_projection(points: &[[f32; 3]]) -> Option<(usize, usize)> {
+    let normal = crate::polygon_area::area_vector(|| points.iter().copied().map(Some))?;
     oriented_projection_axes(normal)
 }
 
@@ -2919,20 +2900,8 @@ pub(crate) fn oriented_projection_axes(normal: [f64; 3]) -> Option<(usize, usize
 /// `[n - 1, i, i + 1]`. A face whose fan has a near-collinear triangle takes
 /// the general path, which legalizes it.
 fn strictly_convex_ear_order(projected: &[[f64; 2]]) -> Option<impl Iterator<Item = [usize; 3]>> {
-    use exedra_math::predicates::{Orientation, orient2d};
-
     let n = projected.len();
     if n < 4 {
-        return None;
-    }
-    // The triangulator refuses a polygon whose rounded area is not positive;
-    // evaluate it the same way.
-    let mut twice_area = 0.0;
-    for i in 0..n {
-        let (a, b) = (projected[i], projected[(i + 1) % n]);
-        twice_area += (a[0] - b[0]) * (a[1] + b[1]);
-    }
-    if twice_area <= 0.0 {
         return None;
     }
     // Strict left turns everywhere make the edge direction rotate
@@ -4618,6 +4587,38 @@ mod tests {
             mesh.triangulate_face_fan(face),
             "Fan strategy must stay byte-identical to the historical fan"
         );
+    }
+
+    #[test]
+    fn a_distant_corner_preserves_area_and_triangle_winding() {
+        use exedra_math::predicates::{Orientation, orient2d};
+
+        let h = (1_u64 << 56) as f32;
+        let mut points = [[h, h], [0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [3.0, 1.0]];
+        for (turn, sign) in [(Orientation::Ccw, 1.0), (Orientation::Cw, -1.0)] {
+            for _ in 0..points.len() {
+                let (mesh, face) = single_ngon(&points);
+                let (triangles, fallback) =
+                    mesh.face_triangles_counted(face, FaceTriangulation::Robust);
+                assert!(!fallback);
+                assert_eq!(triangles.len(), 3);
+                for triangle in triangles {
+                    let [a, b, c] = triangle.map(|corner| {
+                        let p = mesh
+                            .vertex_position(mesh.to_vertex(corner).unwrap())
+                            .unwrap();
+                        [f64::from(p[0]), f64::from(p[1])]
+                    });
+                    assert_eq!(orient2d(a, b, c), turn);
+                }
+                assert_eq!(
+                    crate::geometric_face_normal(&mesh, face),
+                    Some([0.0, 0.0, sign])
+                );
+                points.rotate_left(1);
+            }
+            points.reverse();
+        }
     }
 
     #[test]
