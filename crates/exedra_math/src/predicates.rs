@@ -200,6 +200,50 @@ fn sign_of_product_sum(terms: &[(f64, f64)]) -> Orientation {
     Orientation::Collinear
 }
 
+/// Twice the signed area of a triangle with stored `f32` coordinates.
+///
+/// The sign is exact for finite input, even when two large products nearly
+/// cancel. The magnitude is returned in `f64`. Nonfinite coordinates give NaN.
+#[must_use]
+#[inline]
+pub fn signed_triangle_area2_f32(points: [[f32; 2]; 3]) -> f64 {
+    let [a, b, c] = points.map(|p| p.map(f64::from));
+    let left = (b[0] - a[0]) * (c[1] - a[1]);
+    let right = (b[1] - a[1]) * (c[0] - a[0]);
+    let det = left - right;
+    if !det.is_finite() {
+        return f64::NAN;
+    }
+    if det.abs() >= 0.5 * (left.abs() + right.abs()) {
+        return det;
+    }
+    if b == c {
+        return 0.0;
+    }
+    triangle_area_expansion(a, b, c)
+}
+
+#[inline(never)]
+fn triangle_area_expansion(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    // Each original product has at most 48 significant bits. Accumulate
+    // those exact products before rounding the determinant to one value.
+    let terms = [
+        a[0] * b[1],
+        -a[1] * b[0],
+        b[0] * c[1],
+        -b[1] * c[0],
+        c[0] * a[1],
+        -c[1] * a[0],
+    ];
+    let mut area = [0.0; 6];
+    let mut scratch = [0.0; 6];
+    for (i, term) in terms.into_iter().enumerate() {
+        let n = grow_expansion(&area[..i], term, &mut scratch);
+        area[..n].copy_from_slice(&scratch[..n]);
+    }
+    area.iter().sum()
+}
+
 /// Exact orientation of the ordered triple `(a, b, c)`.
 ///
 /// Returns [`Orientation::Ccw`] when `c` lies to the left of the directed
@@ -616,6 +660,20 @@ fn orient3d_exact(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Orienta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_triangle_area_retains_a_small_offset_between_distant_points() {
+        let h = (1_u64 << 56) as f32;
+        let mut ring = [[h, h], [-h, -h], [1.0, 0.0]];
+        for sign in [1.0, -1.0] {
+            for _ in 0..3 {
+                assert_eq!(signed_triangle_area2_f32(ring), sign * 2.0 * f64::from(h));
+                ring.rotate_left(1);
+            }
+            ring.reverse();
+        }
+        assert!(signed_triangle_area2_f32([[f32::INFINITY, 0.0]; 3]).is_nan());
+    }
 
     #[test]
     fn clear_turns() {

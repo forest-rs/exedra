@@ -158,3 +158,13 @@ state independently of any application runner.
   conversely, and has no native-domain adapter features. The facade exposes it
   as opt-in `edit`; direct geometry is the default `mesh_ops`. No heterogeneous
   runtime or application framework is introduced.
+
+## Measuring UV stretch on stored triangles
+
+UV quality computes triangle area from the stored position and UV coordinates.
+It measures the two surface gradients from signed projected areas, so changing
+the first corner preserves the measured stretch and density. The signed area
+helper in `exedra_math::predicates` accepts f32 coordinates and returns an f64
+magnitude with the exact sign for finite input. Callers can keep using the UV
+inspection API as before. Previously refused thin triangles can now contribute
+to its area and density totals.

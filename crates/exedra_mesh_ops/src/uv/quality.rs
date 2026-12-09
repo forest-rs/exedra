@@ -11,7 +11,7 @@
 //! consumer whose output is being inspected.
 
 use alloc::vec::Vec;
-use exedra_math::{cross, dot, sub};
+use exedra_math::{dot, predicates::signed_triangle_area2_f32};
 use exedra_mesh::{CornerId, FaceId, FaceTriangulation, Mesh, MeshRevision, attr};
 
 use super::{UvError, UvScope, UvSet, validate_set};
@@ -552,32 +552,32 @@ fn measure(
     if !uvs.iter().flatten().all(|v| v.is_finite()) {
         return Err(UvQualityIssue::NonfiniteUv);
     }
-    let p = positions.map(|p| p.map(f64::from));
-    let a = sub(p[1], p[0]);
-    let b = sub(p[2], p[0]);
-    let length = libm::sqrt(dot(a, a));
-    let normal = cross(a, b);
+    let normal: [f64; 3] = core::array::from_fn(|k| {
+        signed_triangle_area2_f32(positions.map(|p| [p[(k + 1) % 3], p[(k + 2) % 3]]))
+    });
     let area2 = libm::sqrt(dot(normal, normal));
-    if length == 0.0 || area2 == 0.0 {
+    if area2 == 0.0 {
         return Err(UvQualityIssue::DegenerateGeometry);
     }
-    let uv = uvs.map(|uv| uv.map(f64::from));
-    let d = core::array::from_fn::<_, 2, _>(|i| (uv[1][i] - uv[0][i]) * f64::from(texture_size[i]));
-    let e = core::array::from_fn::<_, 2, _>(|i| (uv[2][i] - uv[0][i]) * f64::from(texture_size[i]));
-    let det_uv = d[0] * e[1] - d[1] * e[0];
+    let [width, height] = texture_size.map(f64::from);
+    let det_uv = signed_triangle_area2_f32(uvs) * width * height;
     if det_uv == 0.0 {
         return Err(UvQualityIssue::DegenerateUv);
     }
-    // Orthonormal tangent coordinates avoid subtracting near-equal Gram products
-    // for thin triangles. The determinant ratio gives the small singular value
-    // without cancellation in the eigenvalue subtraction.
-    let x = dot(a, b) / length;
-    let y = area2 / length;
-    let j00 = d[0] / length;
-    let j10 = d[1] / length;
-    let j01 = (e[0] - j00 * x) / y;
-    let j11 = (e[1] - j10 * x) / y;
-    let max = (libm::hypot(j00 + j11, j10 - j01) + libm::hypot(j00 - j11, j10 + j01)) * 0.5;
+    // The signed areas in each (position, UV) plane give the surface
+    // gradients rotated by a quarter turn and scaled by twice the face area.
+    // This common rotation preserves the stretches of the UV map.
+    let gradient = |axis: usize, resolution: f64| -> [f64; 3] {
+        core::array::from_fn(|k| {
+            let projected = core::array::from_fn(|i| [positions[i][k], uvs[i][axis]]);
+            signed_triangle_area2_f32(projected) * resolution
+        })
+    };
+    let u = gradient(0, width);
+    let v = gradient(1, height);
+    let (uu, vv) = (dot(u, u), dot(v, v));
+    let difference = libm::hypot(uu - vv, 2.0 * dot(u, v));
+    let max = libm::sqrt(0.5 * (uu + vv + difference)) / area2;
     let determinant = det_uv.abs() / area2;
     let min = (determinant / max).min(max);
     let density = libm::sqrt(determinant);

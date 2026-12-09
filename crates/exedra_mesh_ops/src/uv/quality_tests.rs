@@ -64,6 +64,32 @@ fn thin_triangles_do_not_lose_the_small_principal_density() {
     close(m.principal_density[1], 1.0);
 }
 #[test]
+fn a_distant_vertex_preserves_the_identity_uv_map_in_every_corner_order() {
+    let h = (1_u64 << 56) as f32;
+    for mut points in [
+        [[h, h, 0.0], [0.0; 3], [1.0, 0.0, 0.0]],
+        [[h, h, 0.0], [-h, -h, 0.0], [1.0, 0.0, 0.0]],
+    ] {
+        let area = if points[1][0] == 0.0 {
+            f64::from(h) / 2.0
+        } else {
+            f64::from(h)
+        };
+        for mirrored in [false, true] {
+            for _ in 0..3 {
+                let uv = points.map(|[x, y, _]| [if mirrored { -x } else { x }, y]);
+                let metrics = measure(points, uv, [2, 1]).unwrap();
+                close(metrics.surface_area, area);
+                close(metrics.texture_area, area * 2.0);
+                close(metrics.principal_density[0], 1.0);
+                close(metrics.principal_density[1], 2.0);
+                assert_eq!(metrics.mirrored, mirrored);
+                points.rotate_left(1);
+            }
+        }
+    }
+}
+#[test]
 fn degenerate_and_nonfinite_inputs_are_refusals_not_infinite_metrics() {
     assert_eq!(
         measure([[0.0; 3]; 3], UV, [1; 2]),
