@@ -682,6 +682,12 @@ including exact full-turn closure. Smooth joins remain the default; sharp
 corners require an explicit miter policy. This improves authoring without
 changing the sweep's geometric capabilities or hiding its foldover refusals.
 
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_constructive/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.
+
 ## License
 
 Apache-2.0 OR MIT

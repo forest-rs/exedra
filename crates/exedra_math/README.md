@@ -105,6 +105,12 @@ The filter error bounds and expansion arithmetic follow Jonathan Richard
 Shewchuk's *Adaptive Precision Floating-Point Arithmetic and Fast Robust
 Geometric Predicates* and its public-domain `predicates.c`.
 
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_math/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.
+
 ## License
 
 Apache-2.0 OR MIT

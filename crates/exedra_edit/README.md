@@ -57,6 +57,12 @@ faces project on their true dominant plane.
 See the [boundary decision](../exedra_mesh_ops/docs/adr-0001-mesh-operation-boundary.md)
 and the rustdoc manual for command authoring, selections and reporting.
 
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_edit/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.
+
 ## License
 
 Licensed under either of Apache License 2.0 or MIT license at your

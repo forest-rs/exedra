@@ -36,7 +36,9 @@ and primitive crates, so only `assembly`, `edit`, `gltf`, `step`, `scene` and
 What each release contains is recorded in [`CHANGELOG.md`](CHANGELOG.md).
 
 Depend directly on a focused crate when you are implementing a lower-level
-algorithm or only need that domain. The public family includes the facade and
+algorithm or only need that domain. The [mesh operations guide](crates/exedra_mesh_ops/README.md#texture-and-triangulate-a-face)
+shows how to texture a concave face and extract render triangles.
+The public family includes the facade and
 the `exedra_*` geometry, support, adapter, and export crates listed below.
 Workspace testkits, examples, benchmarks, apps and the construction
 experiments are not published.

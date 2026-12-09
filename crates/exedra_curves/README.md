@@ -221,6 +221,12 @@ refused. Dimensions, references, neighbouring trim overlap and the final profile
 arrangement are checked under the caller's policy. An error identifies the
 offending corner or limiting edge and its requested/available lengths.
 
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_curves/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.
+
 ## License
 
 Licensed under either of Apache License, Version 2.0 or MIT license at your

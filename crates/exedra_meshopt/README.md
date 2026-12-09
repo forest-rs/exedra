@@ -29,5 +29,11 @@ that must stay on one side of a face boundary should be supplied as a
 triangle region. New triangles can cover parts of several source faces.
 
 This crate uses meshoptimizer through the Rust `meshopt` bindings. Building it
-requires a native C++ compiler and Rust 1.89 or newer. Applications opt in by
+requires a native C++ compiler. Applications opt in by
 depending on this crate directly.
+
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_meshopt/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.

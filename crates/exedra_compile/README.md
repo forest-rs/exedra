@@ -250,6 +250,12 @@ IDs and sparse face-local trims; constructor roles become feature tags and edge
 metadata becomes unit metadata. Content identity includes the full ordered trim
 correspondence, including periodic chart copies, coefficients and ranges.
 
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_compile/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.
+
 ## License
 
 Apache-2.0 OR MIT

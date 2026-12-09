@@ -297,6 +297,12 @@ impl MaterialResolver for Finish<'_> {
 
 `GltfStats` also counts `images`, `textures`, and `image_bytes`.
 
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_gltf/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.
+
 ## License
 
 Apache-2.0 OR MIT

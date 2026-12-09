@@ -158,6 +158,12 @@ fn main() -> Result<(), exedra_mesh::BuildError> {
   (boundary model, determinism, attribute storage, etc.).
 - [ADRs](https://github.com/forest-rs/exedra/tree/main/crates/exedra_mesh/docs) — architectural decision records.
 
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_mesh/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.
+
 ## License
 
 Licensed under either of Apache License 2.0 or MIT license at your

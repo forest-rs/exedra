@@ -219,6 +219,12 @@ The reopened body accepts another native bore, realizes locally and exports STEP
 with its retained f64 occurrence frame. This verifies this Exedra-specific
 archive path; it is not a USD-BRep schema conformance claim.
 
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_scene/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.
+
 ## License
 
 Apache-2.0 OR MIT

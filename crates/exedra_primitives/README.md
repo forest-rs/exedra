@@ -56,6 +56,12 @@ for the default sharp-edge contract and
 [`docs/adr-0002-trig-backend-policy.md`](https://github.com/forest-rs/exedra/blob/main/crates/exedra_primitives/docs/adr-0002-trig-backend-policy.md)
 for the trigonometric backend policy.
 
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_primitives/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.
+
 ## License
 
 Licensed under either of Apache License 2.0 or MIT license at your

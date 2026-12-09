@@ -143,6 +143,12 @@ legalization improves diagonal-choice failures but cannot remove poor angles
 forced by sparse or uneven boundary samples; `refine` is the opt-in remedy
 for those, at the cost of generated vertices that consumers must carry.
 
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_triangulate/CHANGELOG.md)
+
+## Minimum supported Rust version (MSRV)
+
+This crate requires Rust 1.89 or later.
+
 ## License
 
 Apache-2.0 OR MIT
