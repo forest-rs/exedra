@@ -54,6 +54,8 @@ Facade and mesh crates:
   geometric queries: face edits, junctions, Booleans, edge finishing,
   sections, frames, clearance, transforms, UVs and normals, with source
   correspondence.
+- **[exedra_meshopt](crates/exedra_meshopt/)** - Native display LODs for extracted
+  triangle meshes, with feature locks and material or picking regions.
 - **[exedra_edit](crates/exedra_edit/)** - Optional mesh command execution:
   compile/preview/apply, stale plans, timings, diagnostics and change reports.
   Command adapters call the same direct algorithms.

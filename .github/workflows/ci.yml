@@ -65,8 +65,9 @@ env:
   RUST_NO_WASIP1_PKGS:
     --exclude exedra_edit_web_bridge
     --exclude exedra_authoring_web_bridge
-  # List of packages that don't support wasm32
-  RUST_NO_WASM_PKGS:
+    --exclude exedra_meshopt
+  # The meshoptimizer bindings require a native C++ toolchain.
+  RUST_NO_WASM_PKGS: --exclude exedra_meshopt
   # List of features that depend on the standard library and will be excluded from no_std checks.
   FEATURES_DEPENDING_ON_STD: "std,default,serde,gltf"
 
@@ -442,6 +443,9 @@ jobs:
       - name: cargo check
         run: cargo hack check ${{ env.RUST_MIN_VER_PKGS }} --locked --optional-deps --each-feature --ignore-unknown-features --features std
 
+      - name: Check the native meshoptimizer adapter
+        run: cargo check -p exedra_meshopt --locked
+
   check-msrv-fidget:
     name: cargo check (msrv) (fidget)
     runs-on: ubuntu-latest
@@ -489,7 +493,7 @@ jobs:
           save-if: ${{ github.event_name != 'merge_group' }}
 
       - name: cargo check
-        run: cargo hack check ${{ env.RUST_MIN_VER_PKGS }} ${{ env.RUST_NO_WASM_PKGS }} --locked --target wasm32-unknown-unknown --optional-deps --each-feature --ignore-unknown-features --features std
+        run: cargo hack check ${{ env.RUST_MIN_VER_PKGS }} --locked --target wasm32-unknown-unknown --optional-deps --each-feature --ignore-unknown-features --features std
 
   doc:
     name: cargo doc
