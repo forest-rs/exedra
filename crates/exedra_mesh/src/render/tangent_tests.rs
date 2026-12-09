@@ -395,3 +395,49 @@ fn tangent_requests_key_the_extraction_cache() {
     assert_eq!(stats.incremental_fallbacks, 1);
     assert!(plain.tangents.is_empty());
 }
+
+#[test]
+fn coincident_positions_with_distinct_uvs_do_not_tilt_a_neighboring_tangent() {
+    let points = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 0.]];
+    let uvs = [[0., 0.], [0.125, 1.], [-1., 0.], [0.125, -0.3]];
+    let mut mesh = Mesh::from_polygons(&points, &[&[0, 1, 2], &[1, 0, 3]]).unwrap();
+    let corners: Vec<_> = mesh.faces().flat_map(|f| mesh.face_loop(f)).collect();
+    let mut edit = mesh.edit();
+    for corner in corners {
+        let vertex = edit.mesh().to_vertex(corner).unwrap();
+        op::set_corner_uv(&mut edit, corner, uvs[vertex.index() as usize]).unwrap();
+        op::set_corner_normal_override(&mut edit, corner, Some([0., 0., 1.])).unwrap();
+    }
+    let _: () = edit.finish();
+    let (tri, _) = mesh.to_trimesh(&ExtractParams {
+        normals: NormalsSource::CustomOnly,
+        ..with_tangents(TangentUv::Primary)
+    });
+    // The upstream C reference returns -Y throughout the valid triangle.
+    for &i in &tri.indices[..3] {
+        assert_eq!(tri.tangents[i as usize], [0., -1., 0., 1.]);
+    }
+}
+
+#[test]
+fn tangent_plane_uses_the_direction_of_an_authored_normal() {
+    for magnitude in [1e-30, 1., 1e30] {
+        let mut mesh = unit_quad(|_, p| [p[0], p[1]]);
+        let corners: Vec<_> = mesh.faces().flat_map(|f| mesh.face_loop(f)).collect();
+        let mut edit = mesh.edit();
+        for corner in corners {
+            op::set_corner_normal_override(&mut edit, corner, Some([magnitude, 0., magnitude]))
+                .unwrap();
+        }
+        let _: () = edit.finish();
+        let (tri, stats) = mesh.to_trimesh(&ExtractParams {
+            normals: NormalsSource::CustomOnly,
+            ..with_tangents(TangentUv::Primary)
+        });
+        assert_eq!(stats.tangent_fallback_count, 0);
+        for (t, n) in tri.tangents.iter().zip(&tri.normals) {
+            assert_eq!(*n, [magnitude, 0., magnitude]);
+            assert!(t[0] > 0.7 && (t[0] + t[2]).abs() < 1e-6 && t[1].abs() < 1e-6);
+        }
+    }
+}
