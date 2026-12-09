@@ -2,8 +2,7 @@
 
 `exedra_constructive::extrude` owns evaluated profile extrusion terminated by a
 plane. The direction is the placement's local +Z axis, including its scale and
-shear. The target plane is in body coordinates. This additive API does not alter
-recipe IR or existing extrusion calls; no caller migration is required.
+shear. The target plane is in body coordinates.
 
 A profile must lie strictly before the target along that direction. A bounded
 profile discretization supplies the extrema of the linear plane-distance
@@ -28,5 +27,5 @@ sharp rims. Assembly consumers bind materials by these regions. The result also
 returns the terminating section and its measurements. Mesh geometry follows the
 sampled profile; no analytic-surface or global self-intersection certificate is
 claimed. Recipe-level termination is provided by `NodeKind::ExtrudeToPlane`;
-arbitrary target bodies remain a separate extension. Semantic cap selection and
-the schema-33 migration are specified in [ADR 0014](adr-0014-semantic-attachments.md).
+arbitrary target bodies remain a separate extension. Semantic cap selection is
+specified in [ADR 0014](adr-0014-semantic-attachments.md).

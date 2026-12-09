@@ -1175,7 +1175,6 @@ fn attach_order(
 #[derive(Clone, Debug)]
 struct Arm {
     ring: usize,
-    len: usize,
     centroid: [f64; 3],
     /// Outward ring axis (away from the junction center).
     axis: [f64; 3],
@@ -1259,7 +1258,6 @@ impl Arm {
 
         Ok(Self {
             ring,
-            len: points.len(),
             centroid,
             axis,
             direction,
@@ -1343,9 +1341,9 @@ impl Arm {
             }
         }
         let mut members: Vec<Vec<(f64, usize)>> = vec![Vec::new(); count];
-        for index in 0..self.len {
+        for (index, &azimuth) in self.azimuths.iter().enumerate() {
             let offsets = (0..count)
-                .map(|k| wrap_positive(self.azimuths[index] - starts[k]))
+                .map(|k| wrap_positive(azimuth - starts[k]))
                 .collect::<Vec<_>>();
             let sector = (0..count)
                 .find(|&k| offsets[k] < widths[k])

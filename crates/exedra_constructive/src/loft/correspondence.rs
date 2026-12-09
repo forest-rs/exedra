@@ -3,9 +3,9 @@
 
 //! Exact profile subdivision with explicit seams and perimeter landmarks.
 
-use crate::profile::{LineArcError, Loop2, Profile2, ProfileError, Seg2};
+use crate::profile::{Loop2, Profile2, ProfileError, Seg2, ToProfileError};
 use alloc::{boxed::Box, vec, vec::Vec};
-use exedra_profile::{Loop, LoopRef, Profile, ProfilePolicy, SegmentRef};
+use exedra_curves::profile::{Loop, LoopRef, Profile, ProfilePolicy, SegmentRef};
 
 mod metric;
 use metric::Metric;
@@ -170,7 +170,14 @@ pub enum CorrespondenceError {
         /// Input section.
         section: usize,
         /// Original profile diagnosis.
-        error: LineArcError,
+        error: ToProfileError,
+    },
+    /// A Bezier segment, which correspondence does not split.
+    Curve {
+        /// Input section.
+        section: usize,
+        /// The first Bezier segment, outer loop first.
+        segment: SegmentRef,
     },
     /// Hole counts do not agree; holes correspond in authored order.
     LoopCount {
@@ -222,7 +229,7 @@ pub enum CorrespondenceError {
         /// Input section.
         section: usize,
         /// Prepared profile diagnosis; use the reported output policy.
-        error: LineArcError,
+        error: ToProfileError,
         /// Original source intervals for a prepared boundary contact.
         sources: Option<Box<[ProfileSegmentSpan; 2]>>,
     },
@@ -297,7 +304,7 @@ struct Event {
 /// use exedra_constructive::{builders, loft::{
 ///     correspond_profiles, CorrespondencePolicy, CorrespondenceProfile,
 /// }};
-/// use exedra_profile::ProfilePolicy;
+/// use exedra_curves::profile::ProfilePolicy;
 ///
 /// let circle = builders::circle(10.0)?;
 /// let rectangle = builders::rect_centered(20.0, 12.0)?;
@@ -312,7 +319,8 @@ struct Event {
 ///
 /// # Errors
 /// Returns source-indexed arrangement, landmark, numerical or budget refusals.
-/// Cubic and policy-defined pieces retain their typed line/arc conversion error.
+/// Policy-defined pieces retain their typed conversion error, and cubic pieces
+/// are refused as [`CorrespondenceError::Curve`].
 pub fn correspond_profiles(
     inputs: &[CorrespondenceProfile<'_>],
     policy: &CorrespondencePolicy,
@@ -383,9 +391,21 @@ pub fn correspond_profiles(
         .iter()
         .enumerate()
         .map(|(section, p)| {
-            p.profile
-                .to_line_arc(&policy.profile)
-                .map_err(|error| CorrespondenceError::Profile { section, error })
+            let refused = |error| CorrespondenceError::Profile { section, error };
+            let (outer, holes) = p.profile.to_loops().map_err(refused)?;
+            // A Bezier segment is refused before the profile is proved.
+            let first = core::iter::once((LoopRef::Outer, &outer))
+                .chain(holes.iter().enumerate().map(|(i, h)| (LoopRef::Hole(i), h)))
+                .find_map(|(loop_ref, loop_)| {
+                    loop_
+                        .bezier_segment()
+                        .map(|segment| SegmentRef { loop_ref, segment })
+                });
+            if let Some(segment) = first {
+                return Err(CorrespondenceError::Curve { section, segment });
+            }
+            Profile::new(outer, holes, &policy.profile)
+                .map_err(|error| refused(ToProfileError::Profile(error)))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let loops = native[0].holes().len() + 1;
@@ -559,20 +579,18 @@ pub fn correspond_profiles(
             let outer = loops.remove(0);
             let profile = Profile2::new(outer, loops)
                 .map_err(|error| CorrespondenceError::Output { section, error })?;
-            profile.to_line_arc(&policy.profile).map_err(|error| {
-                let sources =
-                    if let LineArcError::Profile(exedra_profile::ProfileError::Contact {
-                        first,
-                        second,
-                    }) = error
-                    {
-                        Some(Box::new([
-                            segments[loop_index(first.loop_ref)][first.segment],
-                            segments[loop_index(second.loop_ref)][second.segment],
-                        ]))
-                    } else {
-                        None
-                    };
+            profile.to_profile(&policy.profile).map_err(|error| {
+                let sources = if let ToProfileError::Profile(
+                    exedra_curves::profile::ProfileError::Contact { first, second },
+                ) = error
+                {
+                    Some(Box::new([
+                        segments[loop_index(first.loop_ref)][first.segment],
+                        segments[loop_index(second.loop_ref)][second.segment],
+                    ]))
+                } else {
+                    None
+                };
                 CorrespondenceError::OutputValidation {
                     section,
                     error,

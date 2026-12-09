@@ -37,8 +37,9 @@ cargo run --release -p boolean_oracle -- --class chained --case-seed 16616483859
 
 The fixed suite runs on every invocation. It covers `Union`, `Intersection`,
 and `Difference` of a `Tagged` box and cylinder at scales `1e-3`, `1`, and
-`1e4`, plus a bore along a diagonal and `Translate`- and `Scale`-wrapped
-through-cuts. Each mesh must be complete, deterministic and free of
+`1e4`, plus a bore along a diagonal, `Translate`- and `Scale`-wrapped
+through-cuts, and the unit through-cut at 28, 36, 40 and 44 cells across,
+which must find exactly its eight corners and fourteen creases. Each mesh must be complete, deterministic and free of
 deep-topology findings, with every face in one of the two primitive regions.
 The seam set is every vertex incident to both regions, chosen by topology
 alone, and every member must lie on both primitive surfaces: the maximum

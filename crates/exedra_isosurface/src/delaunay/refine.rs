@@ -20,9 +20,52 @@ use hashbrown::{HashMap, HashSet};
 use exedra_math::{cross, dot, sub};
 use exedra_tetrahedralize::{TetId, Tetrahedralization, VertexId};
 
+use super::center::orthocenter;
 use super::crease::{BallId, Creases, Protection};
-use super::sample::{Sampler, circumcenter, distance, orthocenter, unit};
+use super::sample::{Sampler, add, circumcenter, distance, norm, unit};
 use super::{Refinements, Settings};
+
+/// The cosine of the smallest angle between the normals of a knife edge's
+/// sides: sides meeting under forty degrees face more than 140 degrees
+/// apart.
+const KNIFE_COS: f64 = -0.766;
+
+/// Whether the two sides of the crease through `p` meet at a knife edge.
+///
+/// Each side's normal is the field's gradient just across the crease's tie
+/// on that side. The gradients the field reports on the crease itself, of
+/// the piece it takes there and of the tie, depend on how the field is
+/// written: which operand of a `max` wins a tie, and how steep each piece
+/// is.
+fn is_knife(sampler: &Sampler<'_>, settings: &Settings, p: [f64; 3]) -> bool {
+    let Some(tie) = sampler.crease(p).ties[0].map(|tie| tie.function) else {
+        return false;
+    };
+    let Some(across) = unit(tie.gradient) else {
+        return false;
+    };
+    // Where the tie's linear model is zero, then a tolerance either side.
+    let onto = -tie.value / norm(tie.gradient);
+    if onto.is_nan() || onto.abs() > settings.cell {
+        return false;
+    }
+    let side = |offset: f64| {
+        let q = add(p, exedra_math::scale(across, onto + offset));
+        unit(sampler.gradient(q).gradient)
+    };
+    match (side(-settings.tolerance), side(settings.tolerance)) {
+        (Some(below), Some(above)) => dot(below, above) < KNIFE_COS,
+        _ => false,
+    }
+}
+
+/// How many radii from a protecting ball a face folding across a crease
+/// refines below the minimum size.
+const KNIFE_REACH: f64 = 4.0;
+
+/// The smallest such face, as a fraction of the ball's radius: enough for
+/// sides meeting at five degrees.
+const KNIFE_FLOOR: f64 = 0.05;
 
 /// Which side of the surface a vertex lies on, or on it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -57,6 +100,8 @@ enum Reason {
     Distance,
     Folded,
     Disk,
+    /// A crease sample's faces leave out the crease.
+    Crease,
 }
 
 /// A face queued for refinement, valid while its inside tetrahedron's slot
@@ -97,6 +142,7 @@ pub(super) struct Pass {
     pub(super) refinements: Refinements,
     pub(super) disk_failures: usize,
     pub(super) hit_point_limit: bool,
+    pub(super) hit_round_limit: bool,
     pub(super) tetrahedra: usize,
 }
 
@@ -131,6 +177,21 @@ struct Scaffold<'a> {
     /// Seeds left out for crowding, held for surface they turn out to be
     /// needed for.
     spare: Vec<[f64; 3]>,
+    /// The vertex of each protecting ball inserted, by ball and in order.
+    ball_vertices: HashMap<BallId, VertexId>,
+    protected: Vec<(BallId, VertexId)>,
+    /// The balls each ball has its crease run to.
+    crease_neighbors: HashMap<BallId, Vec<BallId>>,
+    /// The balls on knife edges.
+    knives: HashSet<BallId>,
+    /// Scratch: the restricted faces around a vertex, the edges opposite it,
+    /// and the tetrahedra an insertion made.
+    faces: Vec<([VertexId; 3], Restricted)>,
+    edges: Vec<(VertexId, VertexId)>,
+    created: Vec<TetId>,
+    /// Per slot: the insertion that last made it, by `stamp`.
+    fresh: Vec<u32>,
+    stamp: u32,
 }
 
 /// Meshes the surface within `hull`, protecting `creases` and starting from
@@ -146,11 +207,16 @@ pub(super) fn refine(
     let tets =
         Tetrahedralization::grid(&hull[0], &hull[1], &hull[2]).expect("a finite, ordered hull");
     let count = tets.points().len();
+    // Cubes as wide as the largest ball keep each ball in a few.
+    let largest = creases
+        .balls(settings)
+        .map(|(_, radius, _)| radius)
+        .fold(settings.max_step, f64::max);
     let mut scaffold = Scaffold {
         sampler,
         settings,
         creases,
-        guard: Protection::new(settings.max_step),
+        guard: Protection::new(largest),
         tets,
         sides: alloc::vec![Side::Outside; count],
         balls: alloc::vec![None; count],
@@ -164,11 +230,35 @@ pub(super) fn refine(
         generations: Vec::new(),
         last,
         spare: Vec::new(),
+        ball_vertices: HashMap::new(),
+        protected: Vec::new(),
+        crease_neighbors: HashMap::new(),
+        knives: HashSet::new(),
+        faces: Vec::new(),
+        edges: Vec::new(),
+        created: Vec::new(),
+        fresh: Vec::new(),
+        stamp: 0,
     };
     for (center, radius, ball) in creases.balls(settings) {
         scaffold.guard.add(center, radius, ball);
         if let Ok(v) = scaffold.tets.insert_weighted(center, radius * radius) {
             scaffold.added(v, Some(ball));
+            scaffold.ball_vertices.insert(ball, v);
+            scaffold.protected.push((ball, v));
+        }
+    }
+    // Only along a knife edge does a crease left out of its samples' faces
+    // need refining for: elsewhere the balls' splitting holds the crease,
+    // and points crowded against it only make slivers.
+    scaffold.knives = creases
+        .balls(settings)
+        .filter(|&(center, _, _)| is_knife(sampler, settings, center))
+        .map(|(_, _, ball)| ball)
+        .collect();
+    for (a, b) in creases.segments() {
+        for (from, to) in [(a, b), (b, a)] {
+            scaffold.crease_neighbors.entry(from).or_default().push(to);
         }
     }
     for &seed in seeds {
@@ -455,9 +545,19 @@ impl Scaffold<'_> {
             .map(|e| distance(p[e], p[(e + 1) % 3]))
             .fold(f64::INFINITY, f64::min);
         let on_crease = self.on_crease(face);
-        let folded = !on_crease && {
-            let normals = face.map(|v| self.normal(v));
-            (0..3).any(|e| dot(normals[e], normals[(e + 1) % 3]) < settings.normal_limit)
+        // Corners off the creases lie on one piece of the surface, unless the
+        // face folds across to another: their normals disagree.
+        let folded = {
+            let mut normals = [[0.0; 3]; 3];
+            let mut free = 0;
+            for v in face {
+                if self.balls[v.index()].is_none() {
+                    normals[free] = self.normal(v);
+                    free += 1;
+                }
+            }
+            (0..free)
+                .any(|a| (a + 1..free).any(|b| dot(normals[a], normals[b]) < settings.normal_limit))
         };
         // A face on a crease spans a kink, so it is measured by the field at
         // its centroid; elsewhere by how far its surface center strays from
@@ -472,9 +572,20 @@ impl Scaffold<'_> {
         };
         let reason = if face.iter().any(|&v| self.sides[v.index()] != Side::On) {
             Some(Reason::OffSurface)
-        } else if size < settings.min_size {
-            // Below the resolution floor only the disk condition refines,
-            // so degenerate spots such as tangencies cannot run away.
+        } else if size < settings.min_size
+            && !(folded
+                && self
+                    .guard
+                    .smallest_near(c, KNIFE_REACH)
+                    .is_some_and(|radius| size > KNIFE_FLOOR * radius))
+        {
+            // Below the resolution floor only faces off the surface and
+            // repairs of disks and knife edges refine, so degenerate spots
+            // such as tangencies cannot run away. A face folding across
+            // from one side of a sharp crease to the other still refines
+            // near the crease's balls: the sides part in proportion to the
+            // distance from the crease, so refinement stops where they are
+            // as far apart as the faces are large.
             None
         } else if size > settings.max_size {
             Some(Reason::Size)
@@ -574,7 +685,10 @@ impl Scaffold<'_> {
             .fold(0.0, f64::max);
         // Repairing a disk accepts closer points than refining for quality,
         // so it can always make progress.
-        let spacing = if reason == Reason::Disk { 0.2 } else { 0.5 };
+        let spacing = match reason {
+            Reason::Disk | Reason::Crease => 0.2,
+            _ => 0.5,
+        };
         match self
             .tets
             .insert_spaced(center, 0.0, corners[0], spacing * reach)
@@ -594,18 +708,39 @@ impl Scaffold<'_> {
     /// Examines the tetrahedra the last insertion made.
     fn examine_new(&mut self, work: &mut Work) {
         work.dirty.push(false);
-        let created = self.tets.new_tetrahedra().to_vec();
+        let mut created = core::mem::take(&mut self.created);
+        created.clear();
+        created.extend_from_slice(self.tets.new_tetrahedra());
         self.prefetch_centers(&created);
         for &t in &created {
             for v in self.tets.vertices(t) {
                 work.mark(v);
             }
         }
-        for t in created {
-            for i in 0..4 {
+        // A face between two new tetrahedra is examined once, from the one
+        // in the lower slot.
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            self.fresh.fill(0);
+            self.stamp = 1;
+        }
+        let slots = self.tets.slot_count();
+        if self.fresh.len() < slots {
+            self.fresh.resize(slots, 0);
+        }
+        for &t in &created {
+            self.fresh[t.index()] = self.stamp;
+        }
+        for &t in &created {
+            let neighbors = self.tets.neighbors(t);
+            for (i, neighbor) in neighbors.into_iter().enumerate() {
+                if neighbor.is_some_and(|n| n < t && self.fresh[n.index()] == self.stamp) {
+                    continue;
+                }
                 self.examine(work, t, i);
             }
         }
+        self.created = created;
     }
 
     /// Inserts the spare seeds near surface vertices that lie on no face,
@@ -625,7 +760,16 @@ impl Scaffold<'_> {
             .collect();
         let mut count = 0;
         for p in near {
-            if let Ok(v) = self.tets.insert(p)
+            // Spare seeds lie a cell apart at most; two of them a sliver
+            // apart, as beside a grid vertex the surface nearly passes
+            // through, would leave a needle no refinement could remove.
+            let exedra_tetrahedralize::Location::Tetrahedron(t) = self.tets.locate(p) else {
+                continue;
+            };
+            let from = self.tets.vertices(t)[0];
+            if let Ok(v) = self
+                .tets
+                .insert_spaced(p, 0.0, from, self.settings.min_size)
                 && self.added(v, None)
             {
                 self.examine_new(work);
@@ -637,13 +781,29 @@ impl Scaffold<'_> {
         count
     }
 
-    /// Refines queued faces, largest first, until none is left, a ball
-    /// needs splitting, or the point limit is reached.
+    /// Refines queued faces, those on creases first and then largest first,
+    /// until none is left, the point limit is reached, or a ball needs
+    /// splitting and no face on a crease is left.
     fn drain(&mut self, work: &mut Work) -> bool {
-        while let Some((_, _, index)) = work.queue.pop() {
+        while let Some(&(on_crease, _, index)) = work.queue.peek() {
             if self.tets.points().len() >= self.settings.max_points {
                 return false;
             }
+            // Once a ball needs splitting the pass will start again; until
+            // then, faces on creases still refine, so one pass finds every
+            // ball along the creases that is too large. With them refined,
+            // a crease the surface still cuts across shows its balls too
+            // large before the rest of the surface refines.
+            if !self.last && !on_crease {
+                if !work.creases_checked {
+                    work.creases_checked = true;
+                    self.check_creases(work);
+                }
+                if !work.requests.is_empty() {
+                    break;
+                }
+            }
+            work.queue.pop();
             let candidate = work.store[index];
             if !self.tets.is_live(candidate.tet)
                 || self.generation(candidate.tet) != candidate.generation
@@ -653,10 +813,6 @@ impl Scaffold<'_> {
             {
                 work.refinements.stale += 1;
                 continue;
-            }
-            if !self.last && !work.requests.is_empty() {
-                // The pass will start again once the balls split.
-                break;
             }
             let (center, reason) = match candidate.judged {
                 Some(judged) => judged,
@@ -682,6 +838,45 @@ impl Scaffold<'_> {
         true
     }
 
+    /// Requests a split of each ball that can still split whose sample's
+    /// faces do not close into a disk or leave out its crease, knife edge
+    /// or not: at the end of the pass, such a crease would be cut.
+    fn check_creases(&mut self, work: &mut Work) {
+        for k in 0..self.protected.len() {
+            let (ball, v) = self.protected[k];
+            if self.tets.is_hidden(v) || !self.creases.splittable(ball, self.settings) {
+                continue;
+            }
+            let flawed =
+                self.flaw(v).is_some() || (!self.faces.is_empty() && self.leaves_out_crease(ball));
+            if flawed {
+                work.requests.push(ball);
+            }
+        }
+    }
+
+    /// Among the vertices whose faces changed since they were checked, how
+    /// many have faces that do not close into one disk, and whether any
+    /// has a flaw at all, without refining.
+    fn unmet(&mut self, work: &Work) -> (usize, bool) {
+        let mut disks = 0;
+        let mut any = false;
+        for &v in &work.dirty_list {
+            if self.tets.is_hidden(v) || self.sides[v.index()] != Side::On {
+                continue;
+            }
+            match self.flaw(v) {
+                Some(Reason::Disk) => {
+                    disks += 1;
+                    any = true;
+                }
+                Some(_) => any = true,
+                None => {}
+            }
+        }
+        (disks, any)
+    }
+
     /// Refines around vertices whose faces do not close into one disk.
     /// Returns how many there were and whether any was refined.
     fn close_disks(&mut self, work: &mut Work) -> (usize, bool) {
@@ -689,23 +884,31 @@ impl Scaffold<'_> {
         let mut checked = core::mem::take(&mut work.dirty_list);
         checked.sort_unstable();
         let mut violations = Vec::new();
+        let mut count = 0;
         for v in checked {
             work.dirty[v.index()] = false;
             if self.tets.is_hidden(v) || self.sides[v.index()] != Side::On {
                 continue;
             }
-            if !self.is_disk_at(v) {
-                violations.push(v);
+            // A crease left out of its samples' faces refines the same way
+            // as a disk left open; where it stays out, the pass counts it as
+            // cut.
+            match self.flaw(v) {
+                Some(Reason::Disk) => {
+                    count += 1;
+                    violations.push(v);
+                }
+                Some(_) => violations.push(v),
+                None => {}
             }
         }
-        let count = violations.len();
         let mut any = false;
         for v in violations {
             // Refining an earlier violation may have changed this one.
-            let umbrella = self.umbrella(v);
-            if umbrella.is_empty() || is_disk(v, umbrella.iter().map(|&(face, _)| face)) {
+            let Some(reason) = self.flaw(v) else {
                 continue;
-            }
+            };
+            let umbrella = core::mem::take(&mut self.faces);
             // Checked again once its surroundings change.
             work.mark(v);
             // A protected vertex whose faces do not close has a ball
@@ -714,16 +917,18 @@ impl Scaffold<'_> {
                 && self.creases.splittable(ball, settings)
             {
                 work.requests.push(ball);
+                self.faces = umbrella;
                 continue;
             }
             // Otherwise refine its largest face that takes a point.
             let mut options: Vec<(f64, [f64; 3], Restricted)> = umbrella
-                .into_iter()
-                .filter_map(|(face, r)| {
+                .iter()
+                .filter_map(|&(face, r)| {
                     let c = self.surface_center(r)?;
                     Some((self.weighted_size(face, c), c, r))
                 })
                 .collect();
+            self.faces = umbrella;
             options.sort_by(|a, b| b.0.total_cmp(&a.0));
             let mut blocked = None;
             let mut refined = false;
@@ -732,7 +937,7 @@ impl Scaffold<'_> {
                     blocked.get_or_insert(ball);
                     continue;
                 }
-                if self.insert(work, r.inside, r.face, center, Reason::Disk) {
+                if self.insert(work, r.inside, r.face, center, reason) {
                     refined = true;
                     break;
                 }
@@ -756,6 +961,7 @@ impl Scaffold<'_> {
             requests: Vec::new(),
             refinements: Refinements::default(),
             dirty: alloc::vec![false; self.sides.len()],
+            creases_checked: false,
             dirty_list: Vec::new(),
         };
         let all: Vec<TetId> = self.tets.tetrahedra().collect();
@@ -769,9 +975,12 @@ impl Scaffold<'_> {
             }
         }
         let mut hit_point_limit = false;
+        let mut hit_round_limit;
         let mut disk_failures = 0;
         let (positions, triangles, index) = loop {
-            for _ in 0..=settings.max_disk_rounds {
+            hit_round_limit = false;
+            let mut rounds = 0;
+            loop {
                 if !self.drain(&mut work) {
                     hit_point_limit = true;
                     break;
@@ -779,9 +988,18 @@ impl Scaffold<'_> {
                 if (!self.last && !work.requests.is_empty()) || work.dirty_list.is_empty() {
                     break;
                 }
+                if rounds > settings.max_disk_rounds {
+                    // Every round refined something; what the last one
+                    // changed is judged, but not refined.
+                    let (failures, unmet) = self.unmet(&work);
+                    disk_failures = failures;
+                    hit_round_limit = unmet;
+                    break;
+                }
+                rounds += 1;
                 let (failures, refined) = self.close_disks(&mut work);
                 disk_failures = failures;
-                if failures == 0 || !refined || (!self.last && !work.requests.is_empty()) {
+                if !refined || (!self.last && !work.requests.is_empty()) {
                     break;
                 }
             }
@@ -825,6 +1043,7 @@ impl Scaffold<'_> {
             refinements: work.refinements,
             disk_failures,
             hit_point_limit,
+            hit_round_limit,
             tetrahedra: self.tets.tetrahedron_count(),
         }
     }
@@ -833,15 +1052,40 @@ impl Scaffold<'_> {
         self.generations.get(t.index()).copied().unwrap_or(0)
     }
 
-    /// Whether `v`'s restricted faces, if any, close into one disk.
-    fn is_disk_at(&mut self, v: VertexId) -> bool {
-        let umbrella = self.umbrella(v);
-        umbrella.is_empty() || is_disk(v, umbrella.iter().map(|&(face, _)| face))
+    /// What `v`'s restricted faces leave unmet, if any, with the faces left
+    /// in `faces`: [`Reason::Disk`] where they do not close into one disk,
+    /// or [`Reason::Crease`] where a knife edge's sample's faces leave out
+    /// the crease running to a neighboring sample that is a vertex. A
+    /// vertex on no face has nothing to meet.
+    fn flaw(&mut self, v: VertexId) -> Option<Reason> {
+        self.umbrella(v);
+        if self.faces.is_empty() {
+            return None;
+        }
+        if !is_disk(v, self.faces.iter().map(|&(face, _)| face), &mut self.edges) {
+            return Some(Reason::Disk);
+        }
+        let ball = self.balls[v.index()]?;
+        (self.knives.contains(&ball) && self.leaves_out_crease(ball)).then_some(Reason::Crease)
     }
 
-    /// The restricted faces around `v`, from their inside tetrahedra.
-    fn umbrella(&mut self, v: VertexId) -> Vec<([VertexId; 3], Restricted)> {
-        let mut faces = Vec::new();
+    /// Whether the faces in `faces`, around `ball`'s sample, leave out the
+    /// crease running to a neighboring sample that is a vertex.
+    fn leaves_out_crease(&self, ball: BallId) -> bool {
+        self.crease_neighbors.get(&ball).is_some_and(|neighbors| {
+            neighbors
+                .iter()
+                .filter_map(|b| self.ball_vertices.get(b).copied())
+                .filter(|&w| !self.tets.is_hidden(w))
+                .any(|w| !self.faces.iter().any(|(face, _)| face.contains(&w)))
+        })
+    }
+
+    /// Gathers the restricted faces around `v`, from their inside
+    /// tetrahedra, into `faces`.
+    fn umbrella(&mut self, v: VertexId) {
+        let mut faces = core::mem::take(&mut self.faces);
+        faces.clear();
         let star = self.star(v);
         for &t in &star {
             for i in 0..4 {
@@ -856,7 +1100,7 @@ impl Scaffold<'_> {
             }
         }
         self.scratch = star;
-        faces
+        self.faces = faces;
     }
 
     /// The tetrahedra around `v`, found across the faces through it, each
@@ -972,6 +1216,9 @@ struct Work {
     refinements: Refinements,
     /// Per vertex: whether its faces changed since its disk was checked.
     dirty: Vec<bool>,
+    /// Whether the crease samples were checked once the faces on creases
+    /// were refined.
+    creases_checked: bool,
     dirty_list: Vec<VertexId>,
 }
 
@@ -988,8 +1235,12 @@ impl Work {
 
 /// Whether faces around `v` form one closed disk: their edges opposite `v`
 /// chain into a single cycle.
-fn is_disk(v: VertexId, faces: impl Iterator<Item = [VertexId; 3]>) -> bool {
-    let mut edges: Vec<(VertexId, VertexId)> = Vec::new();
+fn is_disk(
+    v: VertexId,
+    faces: impl Iterator<Item = [VertexId; 3]>,
+    edges: &mut Vec<(VertexId, VertexId)>,
+) -> bool {
+    edges.clear();
     for face in faces {
         let Some(at) = face.iter().position(|&w| w == v) else {
             return false;
@@ -1025,6 +1276,7 @@ impl Refinements {
             Reason::Distance => self.distance += 1,
             Reason::Folded => self.folded += 1,
             Reason::Disk => self.disk += 1,
+            Reason::Crease => self.crease += 1,
         }
     }
 }
@@ -1035,4 +1287,56 @@ impl Refinements {
 )]
 fn narrow(index: usize) -> u32 {
     index as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use exedra_implicit::{Formula, Number};
+
+    use super::super::{DelaunayParams, Settings};
+    use super::{Sampler, is_knife};
+
+    /// Two half spaces meeting along the z axis at `degrees`, the second's
+    /// field scaled by `scale`, joined in the order `swap` gives.
+    struct Crease {
+        degrees: f64,
+        scale: f64,
+        swap: bool,
+    }
+
+    impl Formula for Crease {
+        fn eval<N: Number>(&self, [x, y, _]: [N; 3]) -> N {
+            let (sin, cos) = exedra_math::Real::sin_cos(0.5 * self.degrees.to_radians());
+            let upper = x * -sin + y * cos;
+            let lower = (x * -sin - y * cos) * self.scale;
+            if self.swap {
+                lower.max(upper)
+            } else {
+                upper.max(lower)
+            }
+        }
+    }
+
+    #[test]
+    fn knife_edges_are_judged_by_the_angle_between_the_sides() {
+        let bounds = exedra_implicit::Aabb::new([-1.0; 3], [1.0; 3]).unwrap();
+        let settings = Settings::new(&DelaunayParams::new(bounds, 0.0625)).unwrap();
+        for scale in [1.0, 10.0, 0.01, 100.0] {
+            for swap in [false, true] {
+                for (degrees, knife) in [(90.0, false), (50.0, false), (30.0, true), (10.0, true)] {
+                    let field = Crease {
+                        degrees,
+                        scale,
+                        swap,
+                    };
+                    let sampler = Sampler::new(&field);
+                    assert_eq!(
+                        is_knife(&sampler, &settings, [0.0, 0.0, 0.3]),
+                        knife,
+                        "{degrees} degrees, scale {scale}, swapped {swap}"
+                    );
+                }
+            }
+        }
+    }
 }

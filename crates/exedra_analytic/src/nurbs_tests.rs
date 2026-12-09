@@ -213,8 +213,7 @@ fn spline_edges_are_realized_within_tolerance() {
     }
 }
 
-#[test]
-fn a_prism_over_a_spline_is_a_closed_solid() {
+pub(crate) fn prism() -> Body {
     let range = ParameterRange::new(0.0, 2.0).unwrap();
     let span = |z| CurveSpan::new(Curve::nurbs(bulge(z)).unwrap(), range, false).unwrap();
     let wall = Surface::ruled(span(0.0), span(1.0)).unwrap();
@@ -319,7 +318,12 @@ fn a_prism_over_a_spline_is_a_closed_solid() {
             },
         ],
     };
-    let body = Body::try_from_parts(parts, &POLICY).unwrap();
+    Body::try_from_parts(parts, &POLICY).unwrap()
+}
+
+#[test]
+fn a_prism_over_a_spline_is_a_closed_solid() {
+    let body = prism();
     let realized = body
         .realize(Placement3::IDENTITY, &RealizationPolicy::default())
         .unwrap();
@@ -438,4 +442,36 @@ fn b_spline_rows_trace_conic_patches_but_not_their_parameters() {
     // ... but not the patch's point at the same parameter.
     let same = surface.evaluate([s, v]).unwrap().point;
     assert!(norm(sub(row, same)) > 1e-2, "{}", norm(sub(row, same)));
+}
+
+/// Profile constructors that build only lines and arcs refuse a Bezier
+/// segment by name rather than read it as a chord.
+#[test]
+fn line_and_arc_constructors_refuse_bezier_profile_segments() {
+    use exedra_curves::profile::{
+        Bezier, Loop, LoopRef, Profile, ProfilePolicy, Segment, SegmentRef,
+    };
+    let policy = ProfilePolicy::new(1e-9);
+    // A unit square whose top bows up, away from the revolution axis.
+    let bowed = Profile::new(
+        Loop::new(vec![
+            Segment::line([2.0, 0.0]),
+            Segment::line([2.0, 1.0]),
+            Segment::bezier([1.0, 1.0], Bezier::new(vec![[1.5, 1.5]], None)),
+            Segment::line([1.0, 0.0]),
+        ])
+        .unwrap(),
+        vec![],
+        &policy,
+    )
+    .unwrap();
+    let segment = SegmentRef {
+        loop_ref: LoopRef::Outer,
+        segment: 2,
+    };
+    assert_eq!(bowed.bezier_segment(), Some(segment));
+    assert!(matches!(
+        crate::revolve::Revolution::new(bowed.clone(), Placement3::IDENTITY, 1.0),
+        Err(crate::revolve::RevolutionError::UnsupportedCurve { segment: s }) if s == segment
+    ));
 }

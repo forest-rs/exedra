@@ -1,0 +1,66 @@
+# ADR-0001: Analytic Head Scope
+
+- Status: Accepted
+- Date: 2026-03-16, revised 2026-11-29
+- Owners: Exedra analytic maintainers
+
+## Context
+
+The workspace uses a multi-domain geometry architecture: each head retains its
+own representation and converts to `exedra_mesh` only at an explicit seam. The
+analytic head began as a planar topology spike (planar faces, line coedges,
+rectangular openings, no curved edges, no Booleans) so that the second
+canonical domain could earn its existence without dragging in full CAD scope.
+
+It has since grown into the retained exact representation behind native
+compilation (`exedra_compile`), the native scene archive (`exedra_scene`) and
+STEP export (`exedra_step`). This record states the scope that growth is held
+to.
+
+## Decision
+
+`exedra_analytic` retains exact boundary bodies and offers specialized,
+certified operations on them. It is not a general B-rep kernel.
+
+- **Geometry.** Checked f64 curves (line, circle, ellipse, NURBS) and
+  surfaces (plane, cylinder, regular cone, sphere, ring torus, and ruled
+  patches between two bounded curve spans), with explicit apex and pole
+  handling.
+- **Topology.** `Body` owns vertices, bounded edges, oriented coedges, loops
+  and faces independently of construction history, with optional per-coedge
+  parameter trims. Validation checks incidence, support agreement, trims and
+  boundary topology; it does not certify global self-intersection.
+- **Constructors.** Specialized builders rather than general modeling:
+  extrusions of line, arc and rational Bezier profiles (Bezier walls are exact
+  ruled surfaces) with pockets, axial finishes and through bores; line/arc
+  revolutions, sweeps and ruled lofts; and the planar `AnalyticShell`.
+- **Bounded Booleans and edits.** Exact arrangement Booleans of axis-aligned
+  rectilinear solids, plane clips of strictly convex planar solids,
+  through-cylinder and stepped-bore machining, and ruled-face splits. Each
+  operation states its admissible inputs and refuses everything else with a
+  typed error; there is no healing and no general surface-surface
+  intersection.
+- **Realization.** Explicit, deterministic conversion into `exedra_mesh::Mesh`
+  with source correspondence and error reports. Meshes are never converted
+  back into analytic state.
+
+Not in scope: freeform NURBS surfaces, general surface-surface intersection,
+general solid Booleans, 3D blends and fillets, shelling or offset solids, and
+STEP import. These remain long-horizon direction, to be admitted only as
+certified, bounded capabilities in the same style.
+
+## Consequences
+
+Positive:
+- exact geometry survives to compilation, queries and STEP export instead of
+  being approximated by the first mesh;
+- every supported operation has a stated domain and a typed refusal outside it,
+  so callers can tell an unsupported case from a failed one;
+- `exedra_mesh` remains the polygon head.
+
+Tradeoffs:
+- coverage grows one certified family at a time, so many CAD workflows are
+  still impossible;
+- conservative certificates may refuse valid inputs;
+- realized faces map one-to-many onto mesh faces, so analytic-face provenance
+  is carried as correspondence rather than identity.

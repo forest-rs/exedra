@@ -30,14 +30,23 @@
 //!    restricted Delaunay surface. A face too large, too badly shaped, too
 //!    far from the surface or folded is refined by inserting where its dual
 //!    edge meets the surface, and each vertex's faces must close into one
-//!    disk around it. A face whose refinement point falls in a protecting
-//!    ball shows that ball is too large, as does a crease segment the
-//!    surface cuts across instead of following: that stretch of crease is
-//!    split and the pass starts again.
+//!    disk around it, which for a crease sample also holds the crease to
+//!    its neighbors. Near a protecting ball, a face folding from one side
+//!    of a crease to the other refines below the minimum size, so the sides
+//!    of a knife edge part instead of pinching together. A face whose
+//!    refinement point falls in a protecting ball shows that ball is too
+//!    large, as does a crease segment the surface cuts across instead of
+//!    following: those stretches of crease are split and the pass starts
+//!    again.
 //!
 //! Every decision about the tetrahedralization is exact, so identical
-//! inputs give identical meshes.
+//! inputs give identical meshes. Orthocenters are not: each is rounded to
+//! binary64, computed in extended precision where a tetrahedron is so
+//! nearly flat that binary64 would place it anywhere along an axis. The
+//! field's sign is taken at the rounded point, which can differ from the
+//! sign at the true one where the surface passes within rounding of it.
 
+mod center;
 mod crease;
 mod refine;
 mod sample;
@@ -72,8 +81,27 @@ pub struct DelaunayParams {
     /// The largest radius a face's surface Delaunay ball may have.
     pub max_size: f64,
     /// The smallest face radius refined for size, shape, distance or
-    /// folding; below it only the disk condition refines, so tangencies and
-    /// other degenerate spots cannot run away.
+    /// folding, so tangencies and other degenerate spots cannot run away.
+    ///
+    /// Three kinds of refinement go below it, each bounded otherwise:
+    ///
+    /// - A face with a corner off the surface, one of the corners of the
+    ///   box that holds the samples two cells beyond the bounds, refines at
+    ///   any size. Surface points about as close together as the surface
+    ///   comes to that corner shut it out.
+    /// - A face folded across a crease, whose surface point lies within
+    ///   four radii of a protecting ball, refines down to a twentieth of the
+    ///   radius of the smallest such ball, so the sides of a knife edge part.
+    ///   No ball's radius is below the smaller of
+    ///   [`CreaseParams::protect`] and one half, times
+    ///   [`CreaseParams::min_step`].
+    /// - A vertex whose faces do not close into one disk, or along a knife
+    ///   edge leave out the crease to a neighboring sample, takes a point at
+    ///   any size: one per such vertex per round, for a fixed number of
+    ///   rounds after each reseeding, which
+    ///   [`DelaunayReport::hit_round_limit`] reports running out.
+    ///
+    /// All refinement stops at [`max_points`](Self::max_points).
     pub min_size: f64,
     /// The largest ratio of a face's radius to its shortest edge. One
     /// bounds every angle below by 30 degrees.
@@ -235,7 +263,10 @@ pub struct DelaunayReport {
     /// Crease segments the surface cuts across where the protecting balls
     /// are already at [`CreaseParams::min_step`]: detail finer than the
     /// mesh resolves, as where a crease fades out or creases crowd a
-    /// corner. A smaller minimum step resolves more.
+    /// corner, where a smaller minimum step resolves more. Along a knife
+    /// edge, whose sides meet at less than about twenty degrees, the
+    /// surface can cut across between samples whatever the step; the mesh
+    /// still closes, but the edge is not sharp there.
     pub unresolved_creases: usize,
     /// Points found on the surface that lie on no face: a piece of surface
     /// small enough to fit inside one vertex's cell, which the mesh lost.
@@ -245,6 +276,10 @@ pub struct DelaunayReport {
     pub pending_balls: usize,
     /// Whether a pass stopped at [`DelaunayParams::max_points`].
     pub hit_point_limit: bool,
+    /// Whether refinement stopped at its budget of rounds with a vertex
+    /// whose faces do not close into one disk, or leave out a knife edge's
+    /// crease, which more rounds might have met.
+    pub hit_round_limit: bool,
     /// Whether tracing creases stopped at its budget of samples, so some
     /// creases may not be followed.
     pub hit_crease_limit: bool,
@@ -261,9 +296,14 @@ impl DelaunayReport {
     /// was left too large, every vertex's faces form a disk, every crease
     /// is followed by edges down to the minimum step, every point found on
     /// the surface lies on a face, and the surface lies inside the bounds.
+    ///
+    /// Crease segments counted in
+    /// [`unresolved_creases`](Self::unresolved_creases) do not make a mesh
+    /// incomplete.
     #[must_use]
     pub fn is_complete(&self) -> bool {
         !self.hit_point_limit
+            && !self.hit_round_limit
             && !self.hit_crease_limit
             && self.pending_balls == 0
             && self.disk_failures == 0
@@ -288,6 +328,9 @@ pub struct Refinements {
     pub folded: usize,
     /// Faces refined so a vertex's faces close into a disk.
     pub disk: usize,
+    /// Faces refined so a crease runs along the edges of its samples'
+    /// faces.
+    pub crease: usize,
     /// Queued faces gone by the time they were reached.
     pub stale: usize,
     /// Queued faces skipped because a vertex already lay near their point.
@@ -433,7 +476,16 @@ pub fn delaunay_mesh(
     field: &dyn ScalarField,
     params: &DelaunayParams,
 ) -> Result<DelaunayResult, DelaunayError> {
-    let settings = Settings::new(params)?;
+    mesh_with(field, params, &Settings::new(params)?)
+}
+
+/// [`delaunay_mesh`] with `settings` derived from `params`.
+fn mesh_with(
+    field: &dyn ScalarField,
+    params: &DelaunayParams,
+    settings: &Settings,
+) -> Result<DelaunayResult, DelaunayError> {
+    let settings = *settings;
     let sampler = Sampler::new(field);
     let grid = Grid::covering(&params.bounds, settings.cell);
 
@@ -482,6 +534,7 @@ pub fn delaunay_mesh(
             report.clipped |= pass.positions.iter().any(|&p| !params.bounds.contains(p));
             report.pending_balls = pass.requests.len();
             report.hit_point_limit = pass.hit_point_limit;
+            report.hit_round_limit = pass.hit_round_limit;
             let regions = if params.regions {
                 regions(&sampler, &pass.positions, &pass.triangles)
             } else {

@@ -13,11 +13,9 @@ use exedra_constructive::{
     builders,
     chart::{ChartError, ChartTransform, LoftStations, SurfaceChart},
 };
-use exedra_math::{
-    Placement3,
-    path::{CurvePathView, PathClosure, PathJoin, PathSegment3},
-};
-use exedra_profile::{Loop, Profile, ProfilePolicy, Segment};
+use exedra_curves::path::{CurvePathView, PathClosure, PathJoin, PathSegment3};
+use exedra_curves::profile::{Loop, Profile, ProfilePolicy, Segment};
+use exedra_math::Placement3;
 
 pub(crate) fn revolution() -> NativeSource {
     let outline = Loop::new(vec![
@@ -38,7 +36,7 @@ pub(crate) fn revolution() -> NativeSource {
 fn sweep() -> NativeSource {
     let profile = builders::rect_centered(4.0, 4.0)
         .unwrap()
-        .to_line_arc(&ProfilePolicy::new(1e-9))
+        .to_profile(&ProfilePolicy::new(1e-9))
         .unwrap();
     let spans = [PathSegment3::Line {
         to: [0.0, 0.0, 5.0],
@@ -59,7 +57,7 @@ fn loft() -> NativeSource {
     let policy = ProfilePolicy::new(1e-9);
     let profile = builders::rect_centered(4.0, 4.0)
         .unwrap()
-        .to_line_arc(&policy)
+        .to_profile(&policy)
         .unwrap();
     Loft::from_profiles(
         [
@@ -114,6 +112,13 @@ fn expected_triangles(
 }
 #[test]
 fn charted_compilation_retains_source_identity_geometry_and_triangle_correspondence() {
+    check_charted_compilation(None);
+}
+#[test]
+fn quality_charted_compilation_retains_geometry_correspondence_and_cache_identity() {
+    check_charted_compilation(Some(exedra_analytic::realize::TriangleQuality::new(0.5)));
+}
+fn check_charted_compilation(quality: Option<exedra_analytic::realize::TriangleQuality>) {
     let wall = ChartTransform {
         matrix: [[0.2, 0.0], [0.0, 0.2]],
         offset: [0.0; 2],
@@ -145,6 +150,7 @@ fn charted_compilation_retains_source_identity_geometry_and_triangle_corresponde
         let prepared = PreparedSource::new(PartSource::Native(source.clone()));
         let mut compiler = PartCompiler::new();
         let mut policy = CompilePolicy::default();
+        policy.native.quality = quality;
         let uncharted = compiler
             .compile_snapshot(&[PartInput::prepared("part", &prepared)], &policy)
             .unwrap();
@@ -325,7 +331,7 @@ fn native_chart_configuration_and_capability_refusals_precede_cache_work() {
     assert_eq!(compiler.counters(), counters);
     let shape = builders::rect_centered(40.0, 30.0)
         .unwrap()
-        .to_line_arc(&ProfilePolicy::new(1e-9))
+        .to_profile(&ProfilePolicy::new(1e-9))
         .unwrap();
     let plate =
         exedra_analytic::extrusion::Extrusion::new(shape, Placement3::IDENTITY, 10.0).unwrap();
@@ -539,7 +545,7 @@ fn borrowed_constructors_expose_caps_planes_and_structural_chart_kind() {
     }
     let shape = builders::rect_centered(40.0, 30.0)
         .unwrap()
-        .to_line_arc(&ProfilePolicy::new(1e-9))
+        .to_profile(&ProfilePolicy::new(1e-9))
         .unwrap();
     let plate = exedra_analytic::extrusion::Extrusion::new(
         shape,
@@ -581,7 +587,7 @@ fn charted_torus_delivered_vertex_budget_witness() {
         .unwrap()
         .translated((20.0, 0.0))
         .unwrap()
-        .to_line_arc(&validation)
+        .to_profile(&validation)
         .unwrap();
     let torus = Revolution::new(profile, Placement3::IDENTITY, core::f64::consts::TAU).unwrap();
     let native_policy = exedra_analytic::realize::RealizationPolicy {

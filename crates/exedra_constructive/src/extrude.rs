@@ -195,6 +195,7 @@ pub fn extrude_to_plane(
         CutCap {
             region: REGION_CAP_END,
             material: None,
+            tag: None,
         },
     )
     .map_err(Error::Section)?;

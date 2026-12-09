@@ -33,14 +33,5 @@ be conflated with invalid body geometry.
 Assembly depends directly on the existing `exedra_mesh_ops` workspace crate
 for this arithmetic; the adapter adds no third-party dependencies.
 
-## Migration
-
-Replace `builders::rect` with `builders::rect_from_corner` and
-`builders::rounded_rect` with `builders::rounded_rect_from_corner` for identical
-geometry. Use the `*_centered` variants to align concentric profiles with circles.
-No compatibility aliases are retained. Existing recipe geometry and serialization
-are unchanged by the source rename.
-
-Frame construction is additive. Handle the new detailed boundary-contact error
-variants when inspecting geometry failures. Do not interpret their edge indices
-as persistent selections or as analytic curve-intersection certificates.
+Boundary-contact error edge indices are not persistent selections or analytic
+curve-intersection certificates.

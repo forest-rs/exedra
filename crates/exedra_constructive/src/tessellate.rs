@@ -64,6 +64,8 @@ pub struct EvalPolicy {
     pub section: crate::section::SectionPolicy,
     /// Local-coordinate workplane validation and budgets for retained attachments.
     pub workplane: crate::workplane::WorkplanePolicy,
+    /// Validation of the shared profiles that axial finishes treat.
+    pub profile: exedra_curves::profile::ProfilePolicy,
     /// Threshold on `|sin(turn angle)|` above which a profile corner
     /// authors a sharp lateral edge. Tangent-continuous junctions (arcs
     /// meeting lines smoothly) fall below any sensible threshold and stay
@@ -121,6 +123,7 @@ impl Default for EvalPolicy {
             loft: crate::loft::LoftSamplingPolicy::default(),
             section: crate::section::SectionPolicy::default(),
             workplane: crate::workplane::WorkplanePolicy::default(),
+            profile: exedra_curves::profile::ProfilePolicy::new(1e-9),
             sharp_sin_threshold: 0.1,
             planar_face_refinement: None,
             implicit: crate::implicit::ImplicitPolicy::default(),
@@ -213,6 +216,16 @@ pub enum Feature {
     },
     /// A cap created by an evaluated-body plane cut.
     PlaneCutCap,
+    /// The floor of a [`crate::ir::NodeKind::Pocket`]: its region at the
+    /// pocket's depth.
+    PocketFloor,
+    /// The floor of a [`crate::ir::NodeKind::Bore`] whose last step stops.
+    BoreFloor,
+    /// The annular shoulder where a bore narrows after a step.
+    BoreShoulder {
+        /// The step the shoulder ends.
+        step: u16,
+    },
     /// A vertex created where an evaluated-body plane cut crosses an edge.
     PlaneCutSeam,
 }
@@ -350,6 +363,8 @@ pub enum TessellateError {
     },
     /// A retained plane cut failed its checked mesh operation.
     PlaneCut(crate::section::SectionError),
+    /// An axial finish could not treat its extrusion's profile.
+    AxialFinish(crate::axial_finish::AxialFinishError),
     /// The cut's child was only partially evaluated; no partial cut is emitted.
     IncompletePlaneCut,
     /// A retained extrusion could not reach its target plane.
@@ -512,6 +527,7 @@ impl core::fmt::Display for TessellateError {
                 "workplane attachment requires one support body, found {actual}"
             ),
             Self::PlaneCut(e) => write!(f, "plane cut failed: {e}"),
+            Self::AxialFinish(e) => write!(f, "axial finish failed: {e}"),
             Self::IncompletePlaneCut => {
                 write!(f, "plane cut requires a completely evaluated child")
             }
@@ -1735,6 +1751,19 @@ fn kind_tangents(
             let end_t = [chord[0] * c - chord[1] * s, chord[0] * s + chord[1] * c];
             (start_t, end_t)
         }
+        SegKind::ArcCenter { center, clockwise } => {
+            // Each end's radius turned a quarter turn in the direction of
+            // travel.
+            let along = |p: kurbo::Point| {
+                let r = [p.x - center.x, p.y - center.y];
+                if *clockwise {
+                    [r[1], -r[0]]
+                } else {
+                    [-r[1], r[0]]
+                }
+            };
+            (along(start), along(to))
+        }
         SegKind::Cubic { c1, c2 } => {
             let s = [c1.x - start.x, c1.y - start.y];
             let e = [to.x - c2.x, to.y - c2.y];
@@ -1801,7 +1830,7 @@ fn segment_lies_on_revolve_axis(start: kurbo::Point, seg: &crate::profile::Seg2)
 fn kind_lies_on_revolve_axis(kind: &crate::profile::SegKind) -> bool {
     match kind {
         crate::profile::SegKind::Line => true,
-        crate::profile::SegKind::Arc { .. } => false,
+        crate::profile::SegKind::Arc { .. } | crate::profile::SegKind::ArcCenter { .. } => false,
         crate::profile::SegKind::Cubic { c1, c2 } => c1.x == 0.0 && c2.x == 0.0,
         crate::profile::SegKind::PolicyTo {
             policy: _,
@@ -1842,14 +1871,8 @@ fn revolve_vertex_feature(ring: &DiscretizedLoop, loop_index: u16, point_index: 
 /// wall. Other segments along the axis are refused because revolving them
 /// would overlap topology.
 ///
-/// # Migration
-///
-/// Since evaluation schema 27, positive angles follow the same +Y convention
-/// as placement rotations. Earlier versions swept +X toward +Z. To preserve
-/// old geometry, negate the Z column of the old placement (compose a local
-/// Z reflection before placement). New callers should use the ordinary
-/// right-handed convention without a sign correction. Serialized recipe
-/// shapes are unchanged, but earlier hashes and cached results invalidate.
+/// Positive angles follow the same right-handed +Y convention as placement
+/// rotations.
 ///
 /// # Errors
 ///
@@ -3086,62 +3109,25 @@ pub fn sample_sweep_frames(
     frames.into_guide()
 }
 
-/// Per-ring frames along a polyline: miter tangents plus a
-/// rotation-minimizing normal transported by the double-reflection method
-/// (pure arithmetic and square roots — deterministic).
+/// Per-ring frames along a polyline: `exedra_curves`' rotation-minimizing
+/// frames, with bisector tangents and the double-reflection method (pure
+/// arithmetic and square roots — deterministic). A point where the path
+/// doubles back, so its chords' directions cancel to within their
+/// rounding, has no bisector and is refused as a typed cusp.
 ///
 /// Right-handedness means a straight +Z path reproduces the extrude
 /// orientation exactly.
 fn sweep_frames(points: &[[f64; 3]]) -> Result<Vec<SweepFrame>, TessellateError> {
-    let n = points.len();
-    let mut dirs: Vec<[f64; 3]> = Vec::with_capacity(n - 1);
-    for w in points.windows(2) {
-        let d = sub(w[1], w[0]);
-        dirs.push(scale(d, 1.0 / norm(d)));
+    let (frames, report) = exedra_curves::rotation_minimizing_frames(points, false, None);
+    if let Some(point) = report.first_cusp {
+        return Err(TessellateError::PathCusp {
+            point: point as usize,
+        });
     }
-    // Miter tangents: endpoints use their segment, interior points the
-    // bisector; anti-parallel segments have no bisector (typed cusp).
-    let mut tangents: Vec<[f64; 3]> = Vec::with_capacity(n);
-    tangents.push(dirs[0]);
-    for i in 1..n - 1 {
-        let sum = add(dirs[i - 1], dirs[i]);
-        let len = norm(sum);
-        if len <= 1e-12 {
-            return Err(TessellateError::PathCusp { point: i });
-        }
-        tangents.push(scale(sum, 1.0 / len));
-    }
-    tangents.push(dirs[n - 2]);
-
-    // Seed normal: Gram-Schmidt the world axis least aligned with t0
-    // (ties resolve x before y before z) — deterministic, trig-free.
-    let t0 = tangents[0];
-    let abs = [libm::fabs(t0[0]), libm::fabs(t0[1]), libm::fabs(t0[2])];
-    let axis_index = if abs[0] <= abs[1] && abs[0] <= abs[2] {
-        0
-    } else if abs[1] <= abs[2] {
-        1
-    } else {
-        2
-    };
-    let mut axis = [0.0; 3];
-    axis[axis_index] = 1.0;
-    let mut u = sub(axis, scale(t0, dot(axis, t0)));
-    u = scale(u, 1.0 / norm(u));
-
-    let mut frames = Vec::with_capacity(n);
-    let v0 = cross(tangents[0], u);
-    frames.push((points[0], u, v0, tangents[0]));
-    for i in 1..n {
-        // Double reflection (Wang et al.): transport (u, t) from point
-        // i-1 to point i without spin.
-        let (p_prev, u_prev, _, t_prev) = frames[i - 1];
-        let u_i =
-            exedra_math::path::double_reflection(p_prev, u_prev, t_prev, points[i], tangents[i]);
-        let v_i = cross(tangents[i], u_i);
-        frames.push((points[i], u_i, v_i, tangents[i]));
-    }
-    Ok(frames)
+    Ok(frames
+        .into_iter()
+        .map(|f| (f.point, f.normal, f.binormal, f.tangent))
+        .collect())
 }
 
 /// Validates authored parameters without constructing frames or geometry.
@@ -3502,14 +3488,9 @@ fn check_sweep_realization(
 /// roll. Both controlled sweep forms honor `sweep_path.max_path_edges` and
 /// `max_sweep_vertices`.
 ///
-/// # Migration
-///
-/// Existing callers add `[0.0; 2]` and `PathClosure::Open` after `section_x`.
-/// Use this function or [`Path3::MiteredPolyline`] to opt into
-/// authored orientation and dimensional joins. Existing `tessellate_sweep`
-/// and `Path3::Polyline` retain their automatic seed and legacy ring joins.
-/// The new recipe operation round-trips through text and interchange;
-/// older readers cannot read it. Evaluation schema 37 invalidates old hashes.
+/// Use this function or [`Path3::MiteredPolyline`] for authored orientation
+/// and dimensional joins; `tessellate_sweep` and `Path3::Polyline` use an
+/// automatic seed and ring joins.
 ///
 /// # Errors
 ///
@@ -3640,13 +3621,6 @@ fn check_sweep_spans(
 /// Profile discretization and f32 realization remain separate boundaries.
 /// Local span/winding checks and cap refusals match the controlled polyline
 /// contract; this is not a global self-intersection or solid certificate.
-///
-/// # Migration
-///
-/// Existing callers add `[0.0; 2]`, `PathClosure::Open`, and `PathJoin::Smooth`
-/// after `section_x`. These are also new fields on `Path3::Curves`. Schema 38
-/// invalidates recipe fingerprints; the new `curved_path_sweep` wire operation
-/// prevents older readers silently ignoring the added geometry controls.
 ///
 /// # Errors
 ///

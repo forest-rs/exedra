@@ -11,9 +11,12 @@
 //!
 //! The crate owns:
 //! - kurbo-backed 2D profiles closed by construction,
-//! - the constructive node set (primitives, extrude, revolve, loft, sweep,
-//!   planar faces, grids, implicit fields, stretch, CSG, transforms,
-//!   instances) and its content-addressed identity,
+//! - the constructive node set (primitives, extrude, extrude-to-plane,
+//!   revolve, loft, sweep, planar faces, grids, implicit fields, mesh imports,
+//!   stretch, CSG, blind pockets, plane cuts, edge finishes, UV maps,
+//!   workplane placement, transforms, mirrors, groups, instances) and its
+//!   content-addressed identity,
+//! - profile offsets, surface charts, clearance and planar measurement,
 //! - deterministic evaluation and tessellation with source maps and reports,
 //! - evaluated-body plane sections and capped cuts preserving surface attribution,
 //! - revision-checked planar workplanes with authored origin and in-plane axes.
@@ -27,11 +30,20 @@
 //!
 //! Evaluation is a pure function of the recipe and its policy: identical
 //! input bits produce bit-identical meshes on every platform and build mode.
-//! Trig always routes through `libm` (never `std`), discretization counts
-//! derive from parameters rather than accumulated floats, and iteration
-//! never depends on hash order. [`EVAL_SCHEMA_VERSION`] stamps every content
-//! hash so an upgrade to kurbo or to any discretization rule invalidates
-//! caches and goldens explicitly.
+//! Trig always routes through `libm` (never `std`), including in the mesh,
+//! mesh-operation and primitive crates evaluation calls, whose `libm`
+//! features this crate enables; discretization counts derive from
+//! parameters rather than accumulated floats, and iteration never depends on
+//! hash order. [`EVAL_SCHEMA_VERSION`] stamps every content
+//! hash so a change to any discretization rule invalidates caches and goldens
+//! explicitly. kurbo never supplies mesh coordinates or hash input: curve
+//! sampling and tessellation go through `exedra_curves`. It backs profile
+//! validation, interop paths and cubic offset fitting, and evaluation reaches
+//! it in one place: exact stretch validates each profile it rewrites with
+//! [`Profile2::new`](profile::Profile2::new) and falls back to mesh stretch
+//! when that fails. Those checks run on kurbo paths (arcs through kurbo's own
+//! trig), so a kurbo update or trig backend could send a borderline stretch
+//! down the other branch.
 //!
 //! ## Recommended imports
 //!
@@ -71,6 +83,7 @@
 //! assert!(result.bodies[0].body.mesh.validate_deep().is_empty());
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 #[cfg(feature = "std")]
@@ -78,6 +91,9 @@ extern crate std;
 
 pub use kurbo;
 
+pub mod axial_finish;
+#[cfg(test)]
+mod axial_finish_tests;
 pub mod builders;
 pub mod cache;
 #[cfg(test)]
@@ -100,6 +116,8 @@ pub mod interchange;
 pub mod ir;
 pub mod loft;
 #[cfg(test)]
+mod machining_tests;
+#[cfg(test)]
 mod material_tests;
 pub mod measure;
 pub mod offset;
@@ -107,6 +125,8 @@ pub mod ops;
 #[cfg(test)]
 mod panel_boolean_tests;
 pub mod path;
+#[cfg(test)]
+mod pocket_tests;
 pub mod profile;
 pub mod profile_section;
 pub mod section;
@@ -134,14 +154,22 @@ pub(crate) fn len_u32(n: usize) -> u32 {
 /// Version stamp folded into every content hash.
 ///
 /// Bump on any change that can alter evaluation output for an unchanged
-/// recipe: a kurbo upgrade, a discretization-rule change, a canonical
-/// encoding change. Caches and goldens keyed on hashes then invalidate
-/// explicitly instead of silently drifting.
+/// recipe: a discretization-rule change, a change to the curve sampling it
+/// delegates to `exedra_curves`, a canonical encoding change. Caches and
+/// goldens keyed on hashes then invalidate explicitly instead of silently
+/// drifting.
 ///
-/// Schema 41 splits every shaped sweep wall quad into two planar triangles and
-/// keeps complete turns separate from the base twist angle. Sweeps with a
-/// nonidentity section law change topology; constant sweeps are unchanged.
-pub const EVAL_SCHEMA_VERSION: u32 = 41;
+/// Schema 42 samples curves through `exedra_curves`: profile cubics and
+/// smooth-loft trajectories evaluate as its cubic spans and count their
+/// edges by its chord bound, sweep-path cubics take its adaptive intervals,
+/// and sweeps frame through its rotation-minimizing frames and the shared
+/// double reflection. Cubic points, path stations and sweep frames may
+/// change; lines and arcs are unchanged.
+///
+/// Schema 43 resolves every bulge arc's circle through
+/// `exedra_curves::profile::Arc::from_bulge`: offset arcs' centers and radii
+/// may change in their last bits; discretized arcs are unchanged.
+pub const EVAL_SCHEMA_VERSION: u32 = 43;
 
 #[cfg(test)]
 mod diagonal_boolean_tests;

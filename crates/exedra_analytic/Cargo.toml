@@ -6,14 +6,20 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Retained analytic geometry, shared boundary topology and explicit mesh realization for Exedra"
+readme = "README.md"
 keywords = ["geometry", "analytic", "tessellation", "no_std"]
 categories = ["data-structures", "algorithms"]
+
+[package.metadata.docs.rs]
+all-features = true
+# There are no platform specific docs.
+default-target = "x86_64-unknown-linux-gnu"
+targets = []
 
 [dependencies]
 exedra_curves.workspace = true
 exedra_math.workspace = true
 exedra_mesh.workspace = true
-exedra_profile.workspace = true
 exedra_triangulate.workspace = true
 # Non-optional by design: realization trig always routes through libm, so
 # meshes are bit-identical across platforms and backends.

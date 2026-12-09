@@ -13,11 +13,11 @@ use exedra::compile::{CompilePolicy, PartCompiler, PartId, PartInput, PartSource
 use exedra::constructive::chart::{ChartTransform, SurfaceChart};
 use exedra::constructive::ir::Placement3;
 use exedra::constructive::profile::{Loop2, Profile2, Seg2};
+use exedra::curves::profile::{ProfilePolicy, SegTag};
 use exedra::gltf::{
     GltfExportOptions, GltfMesh, GltfNode, GltfScene, MaterialResolver, Texture,
     export_glb_with_materials,
 };
-use exedra::profile::{ProfilePolicy, SegTag};
 use serde_json::{Value, json};
 use std::error::Error;
 
@@ -92,7 +92,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .nth(1)
         .unwrap_or_else(|| "turned-fitting".to_owned());
     let authoring_profile = profile()?;
-    let profile = authoring_profile.to_line_arc(&ProfilePolicy::new(1e-6))?;
+    let profile = authoring_profile.to_profile(&ProfilePolicy::new(1e-6))?;
     let chart = SurfaceChart::Revolve {
         reference_radius: 18.0,
         wall: ChartTransform {
@@ -264,7 +264,7 @@ fn write_scene(
 fn comparison(out: &str, profile: &Profile2, chart: SurfaceChart) -> Result<(), Box<dyn Error>> {
     use exedra::constructive::ir::CapMode;
     use exedra::constructive::tessellate::{EvalPolicy, tessellate_revolve_with_chart};
-    use exedra::profile::{CircularEdgeConstraints, circular_edge_count};
+    use exedra::curves::profile::{CircularEdgeConstraints, circular_edge_count};
     let sweep = 1.5 * core::f64::consts::PI;
     let tolerance = 0.015;
     let steps = circular_edge_count(
@@ -279,7 +279,7 @@ fn comparison(out: &str, profile: &Profile2, chart: SurfaceChart) -> Result<(), 
     ];
     let pose = |x| Placement3::rotate_x_then_translate(core::f64::consts::FRAC_PI_2, x, 0.0, 0.0);
     let native = Revolution::new(
-        profile.to_line_arc(&ProfilePolicy::new(1e-6))?,
+        profile.to_profile(&ProfilePolicy::new(1e-6))?,
         pose(-35.0),
         sweep,
     )?;

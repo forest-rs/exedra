@@ -32,8 +32,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use exedra_implicit::{Difference, Intersection, Opaque, ScalarField, Union};
 use exedra_mesh::{FaceTriangulation, Mesh, VertexId};
 use exedra_mesh_ops::boolean::{
-    BooleanDiagnostics, BooleanError, BooleanFailureKind, BooleanOp, BooleanOutput, BooleanScratch,
-    boolean_mesh,
+    BooleanDiagnostics, BooleanError, BooleanFailureKind, BooleanOp, BooleanOutput, BooleanParams,
+    BooleanScratch, boolean_mesh,
 };
 
 use crate::membership::{Parity, point_in_triangles};
@@ -60,10 +60,13 @@ pub(crate) enum SkipReason {
     OtherSuspect,
     /// Otherwise-manifold operands form an edge-only non-manifold contact.
     NonManifoldContact,
-    /// The pipeline reported an internal build failure.
-    BuildFailure,
     /// The pipeline reported an invariant violation (typed).
     InvariantViolation,
+    /// An operand (an earlier stage's output in chained trees) failed the
+    /// pipeline's input contract.
+    InvalidOperand,
+    /// The assembled result failed its stored-precision surface check.
+    OutputSurface,
 }
 
 impl SkipReason {
@@ -75,8 +78,9 @@ impl SkipReason {
             Self::SplitDeferred => "split_deferred",
             Self::OtherSuspect => "other_suspect",
             Self::NonManifoldContact => "non_manifold_contact",
-            Self::BuildFailure => "build_failure",
             Self::InvariantViolation => "invariant_violation",
+            Self::InvalidOperand => "invalid_operand",
+            Self::OutputSurface => "output_surface",
         }
     }
 }
@@ -187,7 +191,7 @@ fn eval_mesh_tree(
                 &left,
                 &right,
                 *op,
-                FaceTriangulation::Robust,
+                BooleanParams::new(FaceTriangulation::Robust),
                 scratch,
                 diagnostics,
             )
@@ -397,7 +401,8 @@ fn seam_identity_conflicts(mesh: &Mesh) -> u64 {
 fn classify_skip(error: &BooleanError, diagnostics: &BooleanDiagnostics) -> SkipReason {
     match error {
         BooleanError::NonManifoldContact => SkipReason::NonManifoldContact,
-        BooleanError::Build(_) => SkipReason::BuildFailure,
+        BooleanError::InvalidOperand { .. } => SkipReason::InvalidOperand,
+        BooleanError::OutputSurface(_) => SkipReason::OutputSurface,
         BooleanError::InvariantViolation { .. } => SkipReason::InvariantViolation,
         BooleanError::SuspectPatches { .. } => {
             if diagnostics.count_of(BooleanFailureKind::SplitDeferred) > 0 {
@@ -531,14 +536,16 @@ mod tests {
     }
 
     #[test]
-    fn shared_edge_union_has_a_named_geometric_skip() {
+    fn shared_edge_union_is_checked_as_touching_shells() {
         // This fixed adversarial seed is two boxes with a partial shared edge
-        // under Union. The oracle must report the public geometric refusal,
-        // never regress to its generic internal-build-failure bucket.
+        // under Union. The result is two shells touching along that edge, and
+        // every sampled point must agree with the referee.
         let outcome = run_case(ScenarioClass::Adversarial, 11_008_669_762_952_232_555, 80);
 
         assert_eq!(outcome.submode, "shared_edge");
-        assert_eq!(outcome.skip, Some(SkipReason::NonManifoldContact));
+        assert_eq!(outcome.skip, None);
+        assert!(outcome.mesh_points > 0);
+        assert_eq!(outcome.mesh_validation_errors, 0);
         assert!(outcome.findings.is_empty());
     }
 
@@ -581,211 +588,6 @@ mod triage {
             .unwrap_or(default)
     }
 
-    /// Collects `(op, left_mesh, right_mesh)` for every Op node in
-    /// post-order, evaluating through the pipeline.
-    fn op_stages(
-        node: &Node,
-        operands: &[Operand],
-        scratch: &mut BooleanScratch,
-        diagnostics: &mut BooleanDiagnostics,
-        stages: &mut Vec<(BooleanOp, Mesh, Mesh)>,
-    ) -> Mesh {
-        match node {
-            Node::Leaf(index) => operands[*index].mesh.clone(),
-            Node::Op(op, left, right) => {
-                let left = op_stages(left, operands, scratch, diagnostics, stages);
-                let right = op_stages(right, operands, scratch, diagnostics, stages);
-                stages.push((*op, left.clone(), right.clone()));
-                diagnostics.clear();
-                boolean_mesh(
-                    &left,
-                    &right,
-                    *op,
-                    FaceTriangulation::Robust,
-                    scratch,
-                    diagnostics,
-                )
-                .map(|output| output.mesh)
-                .unwrap_or(left)
-            }
-        }
-    }
-
-    /// Patch-level triage: rebuilds one boolean stage by hand and dumps
-    /// every classified patch. `ORACLE_CLASS`/`ORACLE_SEED` pick the case,
-    /// `ORACLE_STAGE` the post-order Op-node index (default: last).
-    #[test]
-    #[ignore = "triage tool, run by hand"]
-    fn isolate_patches() {
-        use exedra_mesh_ops::boolean::{
-            BooleanBvh, MeshSide, build_intersection_graph, classify_patches,
-            collect_coplanar_contacts, narrow_phase, split_mesh_along_graph,
-        };
-
-        let case = build_case(env_class(), env_seed(5_613_533_614_605_315_259));
-        eprintln!("case: {}", case.describe);
-        let mut scratch = BooleanScratch::default();
-        let mut diagnostics = BooleanDiagnostics::new(64);
-        let mut stages = Vec::new();
-        let _ = op_stages(
-            &case.tree,
-            &case.operands,
-            &mut scratch,
-            &mut diagnostics,
-            &mut stages,
-        );
-        let stage: usize = std::env::var("ORACLE_STAGE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(stages.len().saturating_sub(1));
-        let (op, mut split_a, mut split_b) = stages[stage].clone();
-        eprintln!("stage={stage} op={op:?}");
-        if std::env::var("ORACLE_DUMP").is_ok() {
-            for (label, mesh) in [("A", &split_a), ("B", &split_b)] {
-                eprint!("operand[{label}] vertices=[");
-                for vertex in mesh.vertices() {
-                    if let Some(p) = mesh.vertex_position(vertex) {
-                        eprint!("[{:?},{:?},{:?}],", p[0], p[1], p[2]);
-                    }
-                }
-                eprint!("] faces=[");
-                for face in mesh.faces() {
-                    eprint!("&[");
-                    for half_edge in mesh.face_loop(face) {
-                        if let Some(v) = mesh.from_vertex(half_edge) {
-                            eprint!("{},", v.index());
-                        }
-                    }
-                    eprint!("][..],");
-                }
-                eprintln!("]");
-            }
-        }
-
-        let strategy = FaceTriangulation::Robust;
-        diagnostics.clear();
-        let bvh_a = BooleanBvh::build(&split_a, strategy, &mut scratch);
-        let bvh_b = BooleanBvh::build(&split_b, strategy, &mut scratch);
-        let mut pairs = Vec::new();
-        bvh_a.query_overlaps(&bvh_b, &mut scratch, &mut pairs);
-        let mut segments = Vec::new();
-        narrow_phase(
-            &split_a,
-            &split_b,
-            &pairs,
-            strategy,
-            &mut scratch,
-            &mut segments,
-            &mut diagnostics,
-        );
-        let mut contacts = Vec::new();
-        collect_coplanar_contacts(
-            &split_a,
-            &split_b,
-            &pairs,
-            strategy,
-            &mut scratch,
-            &mut contacts,
-            &mut diagnostics,
-        );
-        let graph = build_intersection_graph(
-            &split_a,
-            &split_b,
-            &segments,
-            strategy,
-            &mut scratch,
-            &mut diagnostics,
-        );
-        eprintln!(
-            "graph: {} vertices, {} edges, {} polylines ({} closed)",
-            graph.vertices.len(),
-            graph.edges.len(),
-            graph.polylines.len(),
-            graph.polylines.iter().filter(|p| p.closed).count(),
-        );
-        for edge in &graph.edges {
-            let [a, b] = edge.vertices.map(|index| index as usize);
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "triage inspects the graph-to-mesh f32 boundary"
-            )]
-            let narrow = |point: [f64; 3]| point.map(|value| value as f32);
-            if narrow(graph.vertices[a].position) == narrow(graph.vertices[b].position) {
-                eprintln!(
-                    "  zero graph edge {}-{} position={:?} anchors=({:?}, {:?})/({:?}, {:?})",
-                    a,
-                    b,
-                    narrow(graph.vertices[a].position),
-                    graph.vertices[a].anchor_a,
-                    graph.vertices[b].anchor_a,
-                    graph.vertices[a].anchor_b,
-                    graph.vertices[b].anchor_b,
-                );
-            }
-        }
-        let outcome_a = split_mesh_along_graph(&mut split_a, &graph, MeshSide::A, &mut diagnostics);
-        let outcome_b = split_mesh_along_graph(&mut split_b, &graph, MeshSide::B, &mut diagnostics);
-        eprintln!(
-            "split A: {:?}\nsplit B: {:?}",
-            outcome_a.stats, outcome_b.stats
-        );
-        let classification = classify_patches(
-            &split_a,
-            &split_b,
-            &graph,
-            &outcome_a,
-            &outcome_b,
-            &contacts,
-            strategy,
-            &mut scratch,
-            &mut diagnostics,
-        );
-        eprintln!("diag_clean={}", diagnostics.is_clean());
-        for entry in diagnostics.entries() {
-            eprintln!("  diag: {entry:?}");
-        }
-        let tri_a = mesh_triangles_f64(&split_a);
-        let tri_b = mesh_triangles_f64(&split_b);
-        for (index, patch) in classification.patches.iter().enumerate() {
-            let (mesh, other) = match patch.mesh {
-                MeshSide::A => (&split_a, &tri_b),
-                MeshSide::B => (&split_b, &tri_a),
-            };
-            eprintln!(
-                "patch[{index}] mesh={:?} side={:?} faces={}",
-                patch.mesh,
-                patch.side,
-                patch.faces.len()
-            );
-            for &face in &patch.faces {
-                let mut sum = [0.0_f64; 3];
-                let mut count = 0.0;
-                for half_edge in mesh.face_loop(face) {
-                    if let Some(p) = mesh
-                        .to_vertex(half_edge)
-                        .and_then(|v| mesh.vertex_position(v))
-                    {
-                        sum = [
-                            sum[0] + f64::from(p[0]),
-                            sum[1] + f64::from(p[1]),
-                            sum[2] + f64::from(p[2]),
-                        ];
-                        count += 1.0;
-                    }
-                }
-                let centroid = [sum[0] / count, sum[1] / count, sum[2] / count];
-                let parity = point_in_triangles(centroid, other);
-                eprintln!(
-                    "  face {} centroid=({:.6},{:.6},{:.6}) other-parity={parity:?}",
-                    face.index(),
-                    centroid[0],
-                    centroid[1],
-                    centroid[2]
-                );
-            }
-        }
-    }
-
     /// Stage-isolating reproduction: which Op node first disagrees with
     /// the referee? `ORACLE_CLASS`/`ORACLE_SEED` pick the case.
     #[test]
@@ -814,7 +616,7 @@ mod triage {
                         &left,
                         &right,
                         *op,
-                        FaceTriangulation::Robust,
+                        BooleanParams::new(FaceTriangulation::Robust),
                         scratch,
                         diagnostics,
                     );

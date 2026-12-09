@@ -37,6 +37,16 @@ fn hex(v: f64) -> String {
     format!("{:016X}", v.to_bits())
 }
 
+/// An optional value in hex, or `-`.
+fn opt_hex(value: Option<f64>) -> String {
+    value.map_or_else(|| String::from("-"), hex)
+}
+
+/// An optional tag: its value, or `-`.
+fn opt_tag(tag: Option<SegTag>) -> String {
+    tag.map_or_else(|| String::from("-"), |SegTag(tag)| format!("{tag}"))
+}
+
 fn put_point(out: &mut String, p: Point) {
     let _ = write!(out, "{} {}", hex(p.x), hex(p.y));
 }
@@ -314,6 +324,11 @@ fn dump_seg_kind(line: &mut String, kind: &SegKind) {
         SegKind::Arc { bulge } => {
             let _ = write!(line, "arc {} to ", hex(*bulge));
         }
+        SegKind::ArcCenter { center, clockwise } => {
+            line.push_str("arc_center ");
+            put_point(line, *center);
+            line.push_str(if *clockwise { " cw to " } else { " ccw to " });
+        }
         SegKind::Cubic { c1, c2 } => {
             line.push_str("cubic ");
             put_point(line, *c1);
@@ -413,14 +428,14 @@ fn dump_kind(line: &mut String, kind: &NodeKind) {
                 support.0, child.0
             );
             match &attachment.surface {
-                SurfaceSelector::SourceStartCap(source) | SurfaceSelector::SourceEndCap(source) => {
-                    line.push_str(
-                        if matches!(attachment.surface, SurfaceSelector::SourceStartCap(_)) {
-                            "source_start_cap "
-                        } else {
-                            "source_end_cap "
-                        },
-                    );
+                SurfaceSelector::SourceStartCap(source)
+                | SurfaceSelector::SourceEndCap(source)
+                | SurfaceSelector::SourceFloor(source) => {
+                    line.push_str(match attachment.surface {
+                        SurfaceSelector::SourceStartCap(_) => "source_start_cap ",
+                        SurfaceSelector::SourceEndCap(_) => "source_end_cap ",
+                        _ => "source_floor ",
+                    });
                     // Prefix keeps the empty UTF-8 label a nonempty token.
                     line.push('x');
                     for byte in source.as_bytes() {
@@ -465,13 +480,14 @@ fn dump_kind(line: &mut String, kind: &NodeKind) {
                 .map_or_else(|| String::from("-"), |slot| format!("{}", slot.0));
             let _ = write!(
                 line,
-                "plane_cut child {} plane {} {} {} {} side {side} cap_region {} cap_material {material}",
+                "plane_cut child {} plane {} {} {} {} side {side} cap_region {} cap_material {material} cap_tag {}",
                 child.0,
                 hex(plane.normal[0]),
                 hex(plane.normal[1]),
                 hex(plane.normal[2]),
                 hex(plane.distance),
-                cap.region
+                cap.region,
+                opt_tag(cap.tag),
             );
         }
         NodeKind::ExtrudeToPlane {
@@ -505,6 +521,99 @@ fn dump_kind(line: &mut String, kind: &NodeKind) {
             put_caps(line, *caps);
             line.push_str(" placement");
             put_placement(line, placement);
+        }
+        NodeKind::Pocket {
+            base,
+            profile,
+            end,
+            depth,
+            tag,
+        } => {
+            let end = match end {
+                crate::ir::ExtrusionEnd::Start => "start",
+                crate::ir::ExtrusionEnd::End => "end",
+            };
+            let _ = write!(
+                line,
+                "pocket base {} profile {} end {end} depth {} tag {}",
+                base.0,
+                profile.0,
+                hex(*depth),
+                opt_tag(*tag),
+            );
+        }
+        NodeKind::AxialFinish {
+            base,
+            tag,
+            finish,
+            transition,
+        } => {
+            let kind = match finish {
+                crate::ir::CornerFinish::Fillet { .. } => "fillet",
+                crate::ir::CornerFinish::Chamfer { .. } => "chamfer",
+            };
+            let _ = write!(
+                line,
+                "axial_finish base {} tag {} {kind} {} transition {}",
+                base.0,
+                tag.0,
+                hex(finish.size()),
+                opt_tag(*transition),
+            );
+        }
+        NodeKind::Bore {
+            base,
+            entry,
+            direction,
+            steps,
+            tag,
+            clearance,
+        } => {
+            let _ = write!(line, "bore base {} entry", base.0);
+            for value in entry {
+                let _ = write!(line, " {}", hex(*value));
+            }
+            line.push_str(" direction");
+            for value in direction {
+                let _ = write!(line, " {}", hex(*value));
+            }
+            let _ = write!(
+                line,
+                " tag {} clearance {} steps {}",
+                opt_tag(*tag),
+                opt_hex(*clearance),
+                steps.len()
+            );
+            for step in steps {
+                let _ = write!(line, " {}", hex(step.radius));
+                match step.end {
+                    crate::ir::BoreEnd::Depth(depth) => {
+                        let _ = write!(line, " {}", hex(depth));
+                    }
+                    crate::ir::BoreEnd::Through => line.push_str(" through"),
+                }
+            }
+        }
+        NodeKind::Passages {
+            base,
+            passages,
+            tag,
+            clearance,
+        } => {
+            let _ = write!(
+                line,
+                "passages base {} tag {} clearance {} count {}",
+                base.0,
+                opt_tag(*tag),
+                opt_hex(*clearance),
+                passages.len()
+            );
+            for passage in passages {
+                for value in passage.point.iter().chain(&passage.direction) {
+                    let _ = write!(line, " {}", hex(*value));
+                }
+                let _ = write!(line, " {}", hex(passage.radius));
+            }
         }
         NodeKind::Revolve {
             profile,
@@ -1393,6 +1502,17 @@ fn parse_seg(
             let to = parse_point(tokens, line)?;
             Seg2::arc(to, bulge)
         }
+        "arc_center" => {
+            let center = parse_point(tokens, line)?;
+            let clockwise = match tokens.next() {
+                Some("cw") => true,
+                Some("ccw") => false,
+                _ => return Err(TextError::Malformed { line }),
+            };
+            expect(tokens, "to", line)?;
+            let to = parse_point(tokens, line)?;
+            Seg2::arc_centered(to, center, clockwise)
+        }
         "cubic" => {
             let c1 = parse_point(tokens, line)?;
             let c2 = parse_point(tokens, line)?;
@@ -1690,7 +1810,7 @@ fn parse_node(builder: &mut RecipeBuilder, body: &str, line: usize) -> Result<()
             let child = NodeId(next_u32(&mut tokens, line)?);
             expect(&mut tokens, "surface", line)?;
             let surface = match tokens.next() {
-                Some(kind @ ("source_start_cap" | "source_end_cap")) => {
+                Some(kind @ ("source_start_cap" | "source_end_cap" | "source_floor")) => {
                     let token = tokens
                         .next()
                         .and_then(|s| s.strip_prefix('x'))
@@ -1707,10 +1827,10 @@ fn parse_node(builder: &mut RecipeBuilder, body: &str, line: usize) -> Result<()
                         .collect::<Result<Vec<_>, _>>()?;
                     let source =
                         String::from_utf8(bytes).map_err(|_| TextError::Malformed { line })?;
-                    if kind == "source_start_cap" {
-                        SurfaceSelector::SourceStartCap(source)
-                    } else {
-                        SurfaceSelector::SourceEndCap(source)
+                    match kind {
+                        "source_start_cap" => SurfaceSelector::SourceStartCap(source),
+                        "source_end_cap" => SurfaceSelector::SourceEndCap(source),
+                        _ => SurfaceSelector::SourceFloor(source),
                     }
                 }
                 Some("start_cap") => SurfaceSelector::StartCap,
@@ -1769,11 +1889,18 @@ fn parse_node(builder: &mut RecipeBuilder, body: &str, line: usize) -> Result<()
             let material =
                 parse_opt_index(tokens.next().ok_or(TextError::Malformed { line })?, line)?
                     .map(crate::ir::SlotId);
+            expect(&mut tokens, "cap_tag", line)?;
+            let tag = parse_opt_index(tokens.next().ok_or(TextError::Malformed { line })?, line)?
+                .map(SegTag);
             NodeKind::PlaneCut {
                 child,
                 plane,
                 side,
-                cap: crate::section::CutCap { region, material },
+                cap: crate::section::CutCap {
+                    region,
+                    material,
+                    tag,
+                },
             }
         }
         "extrude_to_plane" => {
@@ -1803,6 +1930,116 @@ fn parse_node(builder: &mut RecipeBuilder, body: &str, line: usize) -> Result<()
                 placement,
                 height,
                 caps,
+            }
+        }
+        "pocket" => {
+            expect(&mut tokens, "base", line)?;
+            let base = NodeId(next_u32(&mut tokens, line)?);
+            expect(&mut tokens, "profile", line)?;
+            let profile = ProfileId(next_u32(&mut tokens, line)?);
+            expect(&mut tokens, "end", line)?;
+            let end = match tokens.next() {
+                Some("start") => crate::ir::ExtrusionEnd::Start,
+                Some("end") => crate::ir::ExtrusionEnd::End,
+                _ => return Err(TextError::Malformed { line }),
+            };
+            expect(&mut tokens, "depth", line)?;
+            let depth = next_f64(&mut tokens, line)?;
+            expect(&mut tokens, "tag", line)?;
+            let tag = parse_opt_index(tokens.next().ok_or(TextError::Malformed { line })?, line)?
+                .map(SegTag);
+            NodeKind::Pocket {
+                base,
+                profile,
+                end,
+                depth,
+                tag,
+            }
+        }
+        "axial_finish" => {
+            expect(&mut tokens, "base", line)?;
+            let base = NodeId(next_u32(&mut tokens, line)?);
+            expect(&mut tokens, "tag", line)?;
+            let tag = SegTag(next_u32(&mut tokens, line)?);
+            let kind = tokens.next().ok_or(TextError::Malformed { line })?;
+            let size = next_f64(&mut tokens, line)?;
+            let finish = match kind {
+                "fillet" => crate::ir::CornerFinish::Fillet { radius: size },
+                "chamfer" => crate::ir::CornerFinish::Chamfer { distance: size },
+                _ => return Err(TextError::Malformed { line }),
+            };
+            expect(&mut tokens, "transition", line)?;
+            let transition =
+                parse_opt_index(tokens.next().ok_or(TextError::Malformed { line })?, line)?
+                    .map(SegTag);
+            NodeKind::AxialFinish {
+                base,
+                tag,
+                finish,
+                transition,
+            }
+        }
+        "bore" => {
+            expect(&mut tokens, "base", line)?;
+            let base = NodeId(next_u32(&mut tokens, line)?);
+            expect(&mut tokens, "entry", line)?;
+            let entry = next_f64s::<3>(&mut tokens, line)?;
+            expect(&mut tokens, "direction", line)?;
+            let direction = next_f64s::<3>(&mut tokens, line)?;
+            expect(&mut tokens, "tag", line)?;
+            let tag = parse_opt_index(tokens.next().ok_or(TextError::Malformed { line })?, line)?
+                .map(SegTag);
+            expect(&mut tokens, "clearance", line)?;
+            let clearance = parse_opt_f64(&mut tokens, line)?;
+            expect(&mut tokens, "steps", line)?;
+            let count = next_u32(&mut tokens, line)? as usize;
+            if count > crate::ir::MAX_BORE_STEPS {
+                return Err(TextError::Malformed { line });
+            }
+            let mut steps = Vec::with_capacity(count);
+            for _ in 0..count {
+                let radius = next_f64(&mut tokens, line)?;
+                let end = match tokens.next().ok_or(TextError::Malformed { line })? {
+                    "through" => crate::ir::BoreEnd::Through,
+                    token => crate::ir::BoreEnd::Depth(parse_f64(token, line)?),
+                };
+                steps.push(crate::ir::BoreStep { radius, end });
+            }
+            NodeKind::Bore {
+                base,
+                entry,
+                direction,
+                steps,
+                tag,
+                clearance,
+            }
+        }
+        "passages" => {
+            expect(&mut tokens, "base", line)?;
+            let base = NodeId(next_u32(&mut tokens, line)?);
+            expect(&mut tokens, "tag", line)?;
+            let tag = parse_opt_index(tokens.next().ok_or(TextError::Malformed { line })?, line)?
+                .map(SegTag);
+            expect(&mut tokens, "clearance", line)?;
+            let clearance = parse_opt_f64(&mut tokens, line)?;
+            expect(&mut tokens, "count", line)?;
+            let count = next_u32(&mut tokens, line)? as usize;
+            if count > crate::ir::MAX_PASSAGES {
+                return Err(TextError::Malformed { line });
+            }
+            let mut passages = Vec::with_capacity(count);
+            for _ in 0..count {
+                passages.push(crate::ir::Passage {
+                    point: next_f64s::<3>(&mut tokens, line)?,
+                    direction: next_f64s::<3>(&mut tokens, line)?,
+                    radius: next_f64(&mut tokens, line)?,
+                });
+            }
+            NodeKind::Passages {
+                base,
+                passages,
+                tag,
+                clearance,
             }
         }
         "revolve" => {
@@ -2350,6 +2587,16 @@ fn split_suffix(body: &str, keyword: &str, line: usize) -> Result<(String, Strin
     Ok((String::from(&body[..position]), String::from(value)))
 }
 
+fn parse_opt_f64(
+    tokens: &mut core::str::SplitWhitespace<'_>,
+    line: usize,
+) -> Result<Option<f64>, TextError> {
+    match tokens.next().ok_or(TextError::Malformed { line })? {
+        "-" => Ok(None),
+        token => parse_f64(token, line).map(Some),
+    }
+}
+
 fn parse_opt_index(token: &str, line: usize) -> Result<Option<u32>, TextError> {
     if token == "-" {
         Ok(None)
@@ -2380,7 +2627,7 @@ pub(crate) mod tests_support {
         mb.build().expect("valid tetrahedron").mesh
     }
 
-    /// A recipe exercising every node kind and segment kind.
+    /// A recipe exercising node kinds and segment kinds, with their fields.
     pub(crate) fn full_coverage_recipe() -> Recipe {
         let mut b = RecipeBuilder::new();
         let rect = b.add_profile(builders::rect_from_corner(2.0, 1.0).expect("rect"));
@@ -2516,10 +2763,136 @@ pub(crate) mod tests_support {
                 placement: Placement3::rotate_z_then_translate(0.3, 40.0, 0.0, 0.0),
             })
             .expect("valid");
+        let recess = b.add_profile(
+            builders::rect_from_corner(0.5, 0.25)
+                .expect("recess")
+                .translated((0.25, 0.25))
+                .expect("recess"),
+        );
+        let pocket = b
+            .add_node(NodeKind::Pocket {
+                base: extrude,
+                profile: recess,
+                end: crate::ir::ExtrusionEnd::End,
+                depth: 0.5,
+                tag: Some(SegTag(9)),
+            })
+            .expect("valid");
+        let bore = b
+            .add_node(NodeKind::Bore {
+                base: extrude,
+                entry: [0.5, 0.5, 2.0],
+                direction: [0.0, 0.0, -1.0],
+                steps: vec![
+                    crate::ir::BoreStep {
+                        radius: 0.3,
+                        end: crate::ir::BoreEnd::Depth(0.25),
+                    },
+                    crate::ir::BoreStep {
+                        radius: 0.1,
+                        end: crate::ir::BoreEnd::Through,
+                    },
+                ],
+                tag: Some(SegTag(10)),
+                clearance: Some(0.05),
+            })
+            .expect("valid");
+        let passages = b
+            .add_node(NodeKind::Passages {
+                base: bore,
+                passages: vec![crate::ir::Passage {
+                    point: [0.0, 0.5, 1.0],
+                    direction: [1.0, 0.0, 0.0],
+                    radius: 0.2,
+                }],
+                tag: None,
+                clearance: None,
+            })
+            .expect("valid");
+        // A dome: a quarter disk about its axis, its arc about a center on
+        // the axis.
+        let dome = b.add_profile(
+            Profile2::simple(
+                Loop2::new(vec![
+                    Seg2::line((1.0, 0.0)),
+                    Seg2::arc_centered((0.0, 1.0), (0.0, 0.0), false),
+                    Seg2::line((0.0, 0.0)),
+                ])
+                .expect("dome"),
+            )
+            .expect("dome"),
+        );
+        let domed = b
+            .add_node(NodeKind::Revolve {
+                profile: dome,
+                placement: Placement3::translate(0.0, 0.0, 4.0),
+                sweep: core::f64::consts::TAU,
+                caps: CapMode::Both,
+            })
+            .expect("valid");
+        let finished = b
+            .add_node(NodeKind::AxialFinish {
+                base: extrude,
+                tag: SegTag(1),
+                finish: crate::ir::CornerFinish::Fillet { radius: 0.125 },
+                transition: Some(SegTag(11)),
+            })
+            .expect("valid");
+        // A plane cut whose cap is tagged, and a peg on the pocket's floor,
+        // named by its label.
+        let cut = b
+            .add_node(NodeKind::PlaneCut {
+                child: extrude,
+                plane: Plane3 {
+                    normal: [1.0, 0.0, 0.0],
+                    distance: 1.0,
+                },
+                side: crate::ir::PlaneSide::Negative,
+                cap: crate::section::CutCap {
+                    region: 7,
+                    material: None,
+                    tag: Some(SegTag(12)),
+                },
+            })
+            .expect("valid");
+        let recess_label = b.source_ref("recess");
+        let floored = b
+            .add_node(
+                Node::new(NodeKind::Pocket {
+                    base: extrude,
+                    profile: recess,
+                    end: crate::ir::ExtrusionEnd::Start,
+                    depth: 0.5,
+                    tag: None,
+                })
+                .with_source(recess_label),
+            )
+            .expect("valid");
+        let peg = b
+            .add_node(NodeKind::Extrude {
+                profile: rect,
+                placement: Placement3::IDENTITY,
+                height: 0.25,
+                caps: CapMode::Both,
+            })
+            .expect("valid");
+        let pegged = b
+            .add_node(NodeKind::OnWorkplane {
+                support: floored,
+                child: peg,
+                attachment: crate::workplane::WorkplaneAttachment {
+                    surface: crate::workplane::SurfaceSelector::SourceFloor("recess".into()),
+                    anchor: [0.5, 0.375, 0.5],
+                    projection: [0.0, 0.0, -1.0],
+                    x_direction: [1.0, 0.0, 0.0],
+                },
+            })
+            .expect("valid");
         let group = b
             .add_node(NodeKind::Group {
                 children: vec![
-                    transform, mirror, instance, stretch, face, imported, grid, implicit,
+                    transform, mirror, instance, stretch, face, imported, grid, implicit, pocket,
+                    passages, domed, finished, cut, pegged,
                 ],
             })
             .expect("valid");
@@ -2642,14 +3015,14 @@ mod tests {
         let a = dump_recipe(&recipe);
         let b = dump_recipe(&recipe);
         assert_eq!(a, b);
-        assert!(a.starts_with("constructive-ir-v1\nschema 41\n"));
+        assert!(a.starts_with("constructive-ir-v1\nschema 43\n"));
     }
 
     #[test]
     fn parse_rejects_garbage() {
         assert!(matches!(parse_recipe("nope"), Err(TextError::BadHeader)));
         let mut text = String::from(
-            "constructive-ir-v1\nschema 41\nsources 0\nslots 0\npolicies 0\nimports 0\n",
+            "constructive-ir-v1\nschema 43\nsources 0\nslots 0\npolicies 0\nimports 0\n",
         );
         text.push_str("profiles 0\nnodes 1\n  node 0 fancy thing source - material -\nroot 0\n");
         assert!(matches!(

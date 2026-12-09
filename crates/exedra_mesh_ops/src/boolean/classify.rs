@@ -19,7 +19,7 @@
 //! would otherwise never classify.
 //!
 //! Coplanar face-on-face contact regions (recorded before splitting by
-//! [`super::collect_coplanar_contacts`]) cannot be ray-classified — their
+//! [`super::coplanar::collect_coplanar_contacts`]) cannot be ray-classified — their
 //! sample points lie exactly on the other mesh — so they classify first,
 //! by exact 2D containment of the patch faces in the counterpart face
 //! polygons: such patches become [`PatchSide::Boundary`] carrying the
@@ -41,6 +41,7 @@
 //! exact.
 
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 
 use exedra_math::predicates::{Orientation, Orientation3d, orient2d, orient3d};
 use hashbrown::{HashMap, HashSet};
@@ -50,8 +51,9 @@ use super::coplanar::{
 };
 use super::diag::{BooleanDiagnostic, BooleanDiagnostics, BooleanFailureKind};
 use super::graph::IntersectionGraph;
+use super::slot_table::SlotTable;
 use super::split::{MeshSide, MeshSplitOutcome};
-use exedra_math::promote;
+use exedra_math::{narrow, promote};
 use exedra_mesh::{CornerId, FaceId, FaceTriangulation, Mesh, VertexId};
 
 /// Which side of the other mesh a patch lies on.
@@ -129,7 +131,7 @@ impl PatchClassification {
 /// Both meshes must already be split along `graph` (the outcomes carry the
 /// materialized cut vertices). `contacts` are the coplanar face-on-face
 /// contacts recorded on the pre-split meshes by
-/// [`super::collect_coplanar_contacts`] (pass an empty slice when no
+/// [`super::coplanar::collect_coplanar_contacts`] (pass an empty slice when no
 /// coplanar handling is wanted). `strategy` is the triangulation strategy
 /// the pipeline runs under (used to enumerate the other mesh's triangles
 /// for ray parity and to sample face interiors).
@@ -137,7 +139,7 @@ impl PatchClassification {
     clippy::too_many_arguments,
     reason = "pipeline stage threading fixed pipeline context"
 )]
-pub fn classify_patches(
+pub(crate) fn classify_patches(
     mesh_a: &Mesh,
     mesh_b: &Mesh,
     graph: &IntersectionGraph,
@@ -151,8 +153,8 @@ pub fn classify_patches(
     let mut classification = PatchClassification::default();
     let mut buffer = core::mem::take(&mut scratch.narrow_face_a);
 
-    let geometry_a = ClassificationGeometry::new(mesh_a, strategy, &mut buffer);
-    let geometry_b = ClassificationGeometry::new(mesh_b, strategy, &mut buffer);
+    let geometry_a = ClassificationGeometry::new(mesh_a, strategy);
+    let geometry_b = ClassificationGeometry::new(mesh_b, strategy);
     for (side, geometry, other, outcome) in [
         (MeshSide::A, &geometry_a, &geometry_b, outcome_a),
         (MeshSide::B, &geometry_b, &geometry_a, outcome_b),
@@ -164,6 +166,7 @@ pub fn classify_patches(
             graph,
             outcome,
             contacts,
+            &mut buffer,
             &mut classification.stats,
             diagnostics,
         );
@@ -194,6 +197,7 @@ fn classify_one_side(
     graph: &IntersectionGraph,
     outcome: &MeshSplitOutcome,
     contacts: &[CoplanarContact],
+    buffer: &mut Vec<[CornerId; 3]>,
     stats: &mut ClassifyStats,
     diagnostics: &mut BooleanDiagnostics,
 ) -> Vec<Patch> {
@@ -211,10 +215,17 @@ fn classify_one_side(
             .or_default()
             .push(u32::try_from(index).unwrap_or(u32::MAX));
     }
-    let origins: HashMap<FaceId, FaceId> = outcome.face_origins.iter().copied().collect();
-    // --- Cut edges as sorted mesh-vertex pairs.
+    // Origins only route coplanar contacts to post-split faces.
+    let origins: HashMap<FaceId, FaceId> = if contacts_by_face.is_empty() {
+        HashMap::new()
+    } else {
+        outcome.face_origins.iter().copied().collect()
+    };
+    // --- Cut edges as sorted mesh-vertex pairs. Every cut or contact edge
+    // has both endpoints in `cut_vertices`, so that dense table screens the
+    // per-half-edge flood before any pair hashing.
     let mut cut_edges: HashSet<(VertexId, VertexId)> = HashSet::new();
-    let mut cut_vertices: HashSet<VertexId> = HashSet::new();
+    let mut cut_vertices: SlotTable<()> = SlotTable::default();
     let mut incomplete_cut = false;
     for polyline in &graph.polylines {
         let count = polyline.vertices.len();
@@ -232,9 +243,24 @@ fn classify_one_side(
                 incomplete_cut = true;
                 continue;
             };
-            cut_vertices.insert(u);
-            cut_vertices.insert(v);
-            cut_edges.insert(sorted_pair(u, v));
+            cut_vertices.insert(u.index(), ());
+            cut_vertices.insert(v.index(), ());
+            if u == v || has_mesh_edge(mesh, u, v) {
+                cut_edges.insert(sorted_pair(u, v));
+                continue;
+            }
+            // Splitting realizes a cut that runs exactly along collinear
+            // boundary vertices by the existing edges through them. Those
+            // edges carry the cut; without them the flood would leak across.
+            let Some(path) = star_faces(mesh, u).find_map(|face| boundary_path(mesh, face, u, v))
+            else {
+                incomplete_cut = true;
+                continue;
+            };
+            for pair in path.windows(2) {
+                cut_vertices.insert(pair[1].index(), ());
+                cut_edges.insert(sorted_pair(pair[0], pair[1]));
+            }
         }
     }
     // Isolated touches do not bound a patch, but their materialized vertices
@@ -249,14 +275,14 @@ fn classify_one_side(
             .copied()
             .flatten()
         {
-            cut_vertices.insert(vertex);
+            cut_vertices.insert(vertex.index(), ());
         }
     }
 
     // --- Suspect faces: a graph edge attributed solely to a live face on
     // this side whose endpoints do not form a mesh edge means the split
     // stage deferred that face.
-    let mut suspect_faces: HashSet<FaceId> = HashSet::new();
+    let mut suspect_faces: SlotTable<()> = SlotTable::default();
     if incomplete_cut {
         for edge in &graph.edges {
             let mut faces: Vec<FaceId> = edge
@@ -280,7 +306,7 @@ fn classify_one_side(
                 .zip(outcome.graph_vertices[q as usize])
                 .is_some_and(|(u, v)| cut_edges.contains(&sorted_pair(u, v)));
             if live && !materialized {
-                suspect_faces.insert(face);
+                suspect_faces.insert(face.index(), ());
             }
         }
     }
@@ -299,9 +325,9 @@ fn classify_one_side(
                 MeshSide::B => vertex.anchor_a,
             };
             let endpoints = match anchor {
-                super::MeshAnchor::Vertex(v) => Some((v, v)),
-                super::MeshAnchor::EdgeSpan(a, b) => Some((a, b)),
-                super::MeshAnchor::FaceInterior(_) => None,
+                super::graph::MeshAnchor::Vertex(v) => Some((v, v)),
+                super::graph::MeshAnchor::EdgeSpan(a, b) => Some((a, b)),
+                super::graph::MeshAnchor::FaceInterior(_) => None,
             };
             if let Some((a, b)) = endpoints
                 && let (Some(a), Some(b)) =
@@ -321,20 +347,32 @@ fn classify_one_side(
     // before flooding so contact faces cannot merge with adjacent clear
     // surface faces across that existing edge.
     let faces = &geometry.faces;
-    let zero_area_faces: Vec<FaceId> = faces
+    // Without contacts every face is `Clear`: nothing is inherited and no
+    // contact boundary exists, so the contact passes visit no faces.
+    let contact_faces: &[FaceId] = if contacts_by_face.is_empty() {
+        &[]
+    } else {
+        faces
+    };
+    let zero_area_faces: Vec<FaceId> = contact_faces
         .iter()
-        .copied()
-        .filter(|&face| geometry.face_triangles(face).all(triangle_is_flat))
+        .enumerate()
+        .filter(|&(position, _)| geometry.triangles_at(position).all(triangle_is_flat))
+        .map(|(_, &face)| face)
         .collect();
-    let mut face_contacts: HashMap<FaceId, PatchContact> = HashMap::new();
+    let mut face_contacts: SlotTable<PatchContact> = SlotTable::default();
     for &face in faces {
-        let origin = origins.get(&face).copied().unwrap_or(face);
-        let membership = contacts_by_face
-            .get(&origin)
-            .map_or(PatchContact::Clear, |indices| {
-                face_contact(geometry, face, contacts, indices, side, &contact_carriers)
-            });
-        face_contacts.insert(face, membership);
+        let membership = if contacts_by_face.is_empty() {
+            PatchContact::Clear
+        } else {
+            let origin = origins.get(&face).copied().unwrap_or(face);
+            contacts_by_face
+                .get(&origin)
+                .map_or(PatchContact::Clear, |indices| {
+                    face_contact(geometry, face, contacts, indices, side, &contact_carriers)
+                })
+        };
+        face_contacts.insert(face.index(), membership);
     }
     // A split can leave a collinear bookkeeping face exactly on a contact
     // outline. It carries the edge subdivision needed by neighboring faces
@@ -348,7 +386,7 @@ fn classify_one_side(
     loop {
         let mut changed = false;
         for &face in &zero_area_faces {
-            if face_contacts.get(&face) != Some(&PatchContact::Clear) {
+            if face_contacts.get(face.index()) != Some(PatchContact::Clear) {
                 continue;
             }
             let mut inherited: Option<bool> = None;
@@ -356,19 +394,19 @@ fn classify_one_side(
                 let Some(neighbor) = mesh.twin(half_edge).and_then(|twin| mesh.face(twin)) else {
                     continue;
                 };
-                match face_contacts.get(&neighbor).copied() {
+                match face_contacts.get(neighbor.index()) {
                     Some(PatchContact::Contact { opposed }) => match inherited {
                         None => inherited = Some(opposed),
                         Some(seen) if seen == opposed => {}
                         Some(_) => {
-                            face_contacts.insert(face, PatchContact::Ambiguous);
+                            face_contacts.insert(face.index(), PatchContact::Ambiguous);
                             inherited = None;
                             changed = true;
                             break;
                         }
                     },
                     Some(PatchContact::Ambiguous) => {
-                        face_contacts.insert(face, PatchContact::Ambiguous);
+                        face_contacts.insert(face.index(), PatchContact::Ambiguous);
                         inherited = None;
                         changed = true;
                         break;
@@ -377,7 +415,7 @@ fn classify_one_side(
                 }
             }
             if let Some(opposed) = inherited {
-                face_contacts.insert(face, PatchContact::Contact { opposed });
+                face_contacts.insert(face.index(), PatchContact::Contact { opposed });
                 changed = true;
             }
         }
@@ -386,7 +424,7 @@ fn classify_one_side(
         }
     }
     let mut contact_edges: HashSet<(VertexId, VertexId)> = HashSet::new();
-    for &face in faces {
+    for &face in contact_faces {
         for half_edge in mesh.face_loop(face) {
             let (Some(from), Some(to), Some(twin)) = (
                 mesh.from_vertex(half_edge),
@@ -401,65 +439,86 @@ fn classify_one_side(
             if neighbor == FaceId::OUTSIDE {
                 continue;
             }
-            if face_contacts.get(&face) != face_contacts.get(&neighbor) {
-                cut_vertices.insert(from);
-                cut_vertices.insert(to);
+            if face_contacts.get(face.index()) != face_contacts.get(neighbor.index()) {
+                cut_vertices.insert(from.index(), ());
+                cut_vertices.insert(to.index(), ());
                 contact_edges.insert(sorted_pair(from, to));
             }
         }
     }
 
     // --- Flood fill across shared edges, stopping at transversal cuts and
-    // coplanar-contact boundaries.
-    let mut assigned: HashMap<FaceId, usize> = HashMap::new();
+    // coplanar-contact boundaries. The flood visits every corner of the
+    // patch once, so it also records the lowest-index vertex off the cut for
+    // `sample_point`. Patch face lists are gathered afterwards in face slot
+    // order, which is the ascending order the patches promise.
+    let mut patch_of: SlotTable<u32> = SlotTable::default();
     let mut patches: Vec<Patch> = Vec::new();
+    let mut clear_vertices: Vec<Option<VertexId>> = Vec::new();
+    let mut stack = Vec::new();
 
     for &seed in faces {
-        if assigned.contains_key(&seed) {
+        if patch_of.contains(seed.index()) {
             continue;
         }
-        let patch_index = patches.len();
-        let mut patch_faces = Vec::new();
-        let mut stack = alloc::vec![seed];
-        assigned.insert(seed, patch_index);
+        let patch_index = u32::try_from(patches.len()).unwrap_or(u32::MAX);
+        let mut clear_vertex: Option<VertexId> = None;
+        stack.push(seed);
+        patch_of.insert(seed.index(), patch_index);
         while let Some(face) = stack.pop() {
-            patch_faces.push(face);
             for half_edge in mesh.face_loop(face) {
-                let (Some(from), Some(to)) =
-                    (mesh.from_vertex(half_edge), mesh.to_vertex(half_edge))
-                else {
-                    continue;
-                };
-                let edge = sorted_pair(from, to);
-                if cut_edges.contains(&edge) || contact_edges.contains(&edge) {
-                    continue;
+                let to = mesh.to_vertex(half_edge);
+                if let Some(to) = to
+                    && !cut_vertices.contains(to.index())
+                    && clear_vertex.is_none_or(|best| to.index() < best.index())
+                {
+                    clear_vertex = Some(to);
                 }
                 let Some(twin) = mesh.twin(half_edge) else {
                     continue;
                 };
+                let (Some(from), Some(to)) = (mesh.to_vertex(twin), to) else {
+                    continue;
+                };
+                if cut_vertices.contains(from.index())
+                    && cut_vertices.contains(to.index())
+                    && (cut_edges.contains(&sorted_pair(from, to))
+                        || contact_edges.contains(&sorted_pair(from, to)))
+                {
+                    continue;
+                }
                 let Some(neighbor) = mesh.face(twin) else {
                     continue;
                 };
-                if neighbor == FaceId::OUTSIDE || assigned.contains_key(&neighbor) {
+                if neighbor == FaceId::OUTSIDE || patch_of.contains(neighbor.index()) {
                     continue;
                 }
-                assigned.insert(neighbor, patch_index);
+                patch_of.insert(neighbor.index(), patch_index);
                 stack.push(neighbor);
             }
         }
-        patch_faces.sort_unstable_by_key(|f| f.index());
         patches.push(Patch {
             mesh: side,
-            faces: patch_faces,
+            faces: Vec::new(),
             side: PatchSide::Suspect, // classified below
         });
+        clear_vertices.push(clear_vertex);
+    }
+    for &face in faces {
+        if let Some(patch) = patch_of.get(face.index()) {
+            patches[patch as usize].faces.push(face);
+        }
     }
 
     // Promote the opposing corners only when a clear patch needs rays.
     let mut ray_triangles = None;
     // --- Classify each patch.
-    for patch in &mut patches {
-        if patch.faces.iter().any(|f| suspect_faces.contains(f)) {
+    for (patch, &clear_vertex) in patches.iter_mut().zip(&clear_vertices) {
+        if patch
+            .faces
+            .iter()
+            .any(|f| suspect_faces.contains(f.index()))
+        {
             patch.side = PatchSide::Suspect;
             diagnostics.push(BooleanDiagnostic {
                 kind: BooleanFailureKind::SplitDeferred,
@@ -491,10 +550,10 @@ fn classify_one_side(
                 continue;
             }
         }
-        let sample = sample_point(geometry, patch, &cut_vertices);
+        let sample = sample_point(geometry, patch, clear_vertex);
         stats.ray_tests += 1;
-        let triangles = ray_triangles.get_or_insert_with(|| other.ray_triangles());
-        match ray_parity(sample, other.mesh, triangles, &mut stats.ray_retries) {
+        let triangles = ray_triangles.get_or_insert_with(|| RayTriangles::new(other, buffer));
+        match ray_parity(sample, triangles, &mut stats.ray_retries) {
             Some(true) => patch.side = PatchSide::Inside,
             Some(false) => patch.side = PatchSide::Outside,
             None => {
@@ -535,13 +594,12 @@ enum PatchContact {
     Ambiguous,
 }
 
-fn patch_contact(patch: &Patch, face_contacts: &HashMap<FaceId, PatchContact>) -> PatchContact {
+fn patch_contact(patch: &Patch, face_contacts: &SlotTable<PatchContact>) -> PatchContact {
     let mut contact: Option<bool> = None;
     let mut clear = false;
     for &face in &patch.faces {
         match face_contacts
-            .get(&face)
-            .copied()
+            .get(face.index())
             .unwrap_or(PatchContact::Clear)
         {
             PatchContact::Clear => clear = true,
@@ -733,9 +791,9 @@ fn interior_sample_placement(
     None
 }
 
-/// A deterministic sample point for the patch: the lowest-index patch
-/// vertex not on the cut curve (exact original geometry), else the
-/// centroid of the largest-area triangle across the patch's faces.
+/// A deterministic sample point for the patch: `clear_vertex`, the
+/// lowest-index patch vertex not on the cut curve (exact original geometry),
+/// else the centroid of the largest-area triangle across the patch's faces.
 ///
 /// The fallback must stand as far from the cut curve as the patch allows:
 /// cut vertices are f32-narrowed constructions, so sliver faces hugging
@@ -749,24 +807,10 @@ fn interior_sample_placement(
 fn sample_point(
     geometry: &ClassificationGeometry<'_>,
     patch: &Patch,
-    cut_vertices: &HashSet<VertexId>,
+    clear_vertex: Option<VertexId>,
 ) -> [f64; 3] {
     let mesh = geometry.mesh;
-    let mut best: Option<VertexId> = None;
-    for &face in &patch.faces {
-        for half_edge in mesh.face_loop(face) {
-            let Some(vertex) = mesh.to_vertex(half_edge) else {
-                continue;
-            };
-            if cut_vertices.contains(&vertex) {
-                continue;
-            }
-            if best.is_none_or(|b| vertex.index() < b.index()) {
-                best = Some(vertex);
-            }
-        }
-    }
-    if let Some(vertex) = best
+    if let Some(vertex) = clear_vertex
         && let Some(p) = mesh.vertex_position(vertex)
     {
         return promote(*p);
@@ -824,30 +868,49 @@ const RAY_DIRECTIONS: [[f64; 3]; 8] = [
 /// of one immutable, post-split operand. Corner IDs keep this cache small;
 /// promoted ray coordinates remain lazy. Preserve enumeration order and flat
 /// triangles because sampling keeps the first triangle even on zero-area ties.
+///
+/// The per-face triangle cache is built on first use: only coplanar contacts
+/// and the all-cut sampling fallback read it, while rays enumerate the
+/// opposing operand directly.
 struct ClassificationGeometry<'a> {
     mesh: &'a Mesh,
+    strategy: FaceTriangulation,
     faces: Vec<FaceId>,
+    triangulation: OnceCell<FaceTriangulations>,
+}
+
+/// Per-face triangle ranges (`offsets[i]..offsets[i + 1]` for `faces[i]`)
+/// into the enumerated corner triples.
+struct FaceTriangulations {
     offsets: Vec<usize>,
     triangles: Vec<[CornerId; 3]>,
 }
 
 impl<'a> ClassificationGeometry<'a> {
-    fn new(mesh: &'a Mesh, strategy: FaceTriangulation, buffer: &mut Vec<[CornerId; 3]>) -> Self {
-        let faces: Vec<_> = mesh.faces().collect();
-        let mut offsets = Vec::with_capacity(faces.len() + 1);
-        let mut triangles = Vec::new();
-        offsets.push(0);
-        for &face in &faces {
-            let _ = mesh.face_triangles_into(face, strategy, buffer);
-            triangles.extend_from_slice(buffer);
-            offsets.push(triangles.len());
-        }
+    fn new(mesh: &'a Mesh, strategy: FaceTriangulation) -> Self {
         Self {
             mesh,
-            faces,
-            offsets,
-            triangles,
+            strategy,
+            faces: mesh.faces().collect(),
+            triangulation: OnceCell::new(),
         }
+    }
+
+    fn triangulation(&self) -> &FaceTriangulations {
+        self.triangulation.get_or_init(|| {
+            let mut buffer = Vec::new();
+            let mut offsets = Vec::with_capacity(self.faces.len() + 1);
+            let mut triangles = Vec::new();
+            offsets.push(0);
+            for &face in &self.faces {
+                let _ = self
+                    .mesh
+                    .face_triangles_into(face, self.strategy, &mut buffer);
+                triangles.extend_from_slice(&buffer);
+                offsets.push(triangles.len());
+            }
+            FaceTriangulations { offsets, triangles }
+        })
     }
 
     fn face_triangles(&self, face: FaceId) -> impl Iterator<Item = [[f64; 3]; 3]> + '_ {
@@ -858,8 +921,27 @@ impl<'a> ClassificationGeometry<'a> {
             .binary_search_by_key(&face.index(), |face| face.index())
             .ok()
             .filter(|&index| self.faces[index] == face)
-            .map_or(0..0, |index| self.offsets[index]..self.offsets[index + 1]);
-        self.triangles[range]
+            .map_or(0..0, |index| index..index + 1);
+        self.positions_in(range)
+    }
+
+    /// Triangles of the face at `position` in [`Self::faces`].
+    fn triangles_at(&self, position: usize) -> impl Iterator<Item = [[f64; 3]; 3]> + '_ {
+        self.positions_in(position..position + 1)
+    }
+
+    /// Triangles of the faces at `positions` in [`Self::faces`].
+    fn positions_in(
+        &self,
+        positions: core::ops::Range<usize>,
+    ) -> impl Iterator<Item = [[f64; 3]; 3]> + '_ {
+        let FaceTriangulations { offsets, triangles } = self.triangulation();
+        let range = if positions.is_empty() {
+            0..0
+        } else {
+            offsets[positions.start]..offsets[positions.end]
+        };
+        triangles[range]
             .iter()
             .filter_map(|&triangle| self.positions(triangle))
     }
@@ -871,42 +953,268 @@ impl<'a> ClassificationGeometry<'a> {
         }
         Some(corners)
     }
+}
 
-    fn ray_triangles(&self) -> Vec<[[f64; 3]; 3]> {
-        self.triangles
-            .iter()
-            .filter_map(|&triangle| self.positions(triangle))
-            .filter(|&corners| !triangle_is_flat(corners))
-            .collect()
+/// One operand's non-flat triangles, prepared for exact ray parity.
+///
+/// Each ray first rejects triangles whose bounding box it provably misses,
+/// which is exact: [`segment_crosses_triangle`] reports a crossing or a
+/// degeneracy only when the closed segment meets the closed triangle. The
+/// box test only ever errs toward running the exact test, so parity is
+/// unchanged while most triangles cost a few comparisons instead of
+/// several exact orientation predicates. Corners stay as stored `f32`
+/// positions; promotion to `f64` is exact.
+///
+/// The first [`RAY_SCAN_LIMIT`] rays scan every box. A cut with more clear
+/// patches than that would make classification quadratic, so the triangles
+/// are then reordered along a Morton curve under a bounding-box hierarchy
+/// once, and later rays visit only the subtrees they can touch. That prunes
+/// a scan to the boxes near the ray's path, but a ray still tests every
+/// triangle whose box that path crosses. Parity and degeneracy do not depend
+/// on the order triangles are visited.
+struct RayTriangles {
+    triangles: Vec<[[f32; 3]; 3]>,
+    /// Vertex bounds of the whole mesh, for the far-point scale.
+    vertex_bounds: Option<([f64; 3], [f64; 3])>,
+    rays_cast: usize,
+    /// Built after [`RAY_SCAN_LIMIT`] rays; empty until then.
+    hierarchy: Vec<RayNode>,
+}
+
+/// Rays per operand that scan every triangle box before the hierarchy pays
+/// for its one-time `O(n log n)` build.
+const RAY_SCAN_LIMIT: usize = 8;
+
+/// Triangles per hierarchy leaf.
+const RAY_LEAF_TRIANGLES: usize = 4;
+
+/// A hierarchy node over `triangles[start..start + len]`; `right` is the
+/// second child of a branch (the first child follows it directly), or zero
+/// for a leaf.
+#[derive(Copy, Clone, Debug)]
+struct RayNode {
+    min: [f32; 3],
+    max: [f32; 3],
+    start: u32,
+    len: u32,
+    right: u32,
+}
+
+impl RayTriangles {
+    fn new(geometry: &ClassificationGeometry<'_>, buffer: &mut Vec<[CornerId; 3]>) -> Self {
+        let mesh = geometry.mesh;
+        let mut triangles = Vec::new();
+        for &face in &geometry.faces {
+            let _ = mesh.face_triangles_into(face, geometry.strategy, buffer);
+            triangles.extend(buffer.iter().filter_map(|&triangle| {
+                let mut corners = [[0.0_f32; 3]; 3];
+                for (slot, corner) in corners.iter_mut().zip(triangle) {
+                    *slot = *mesh.vertex_position(mesh.to_vertex(corner)?)?;
+                }
+                (!triangle_is_flat(corners.map(promote))).then_some(corners)
+            }));
+        }
+        let mut vertex_bounds: Option<([f64; 3], [f64; 3])> = None;
+        for vertex in mesh.vertices() {
+            if let Some(p) = mesh.vertex_position(vertex) {
+                let p = promote(*p);
+                let (min, max) = vertex_bounds.get_or_insert((p, p));
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(p[axis]);
+                    max[axis] = max[axis].max(p[axis]);
+                }
+            }
+        }
+        Self {
+            triangles,
+            vertex_bounds,
+            rays_cast: 0,
+            hierarchy: Vec::new(),
+        }
+    }
+
+    /// Visits, until `visit` returns `false`, every triangle whose box the
+    /// segment `point + t * delta`, `t` in `[0, 1]`, may touch.
+    fn visit_near_segment(
+        &mut self,
+        segment: &SlabSegment,
+        mut visit: impl FnMut(&[[f32; 3]; 3]) -> bool,
+    ) {
+        self.rays_cast += 1;
+        if self.rays_cast > RAY_SCAN_LIMIT && self.hierarchy.is_empty() {
+            self.build_hierarchy();
+        }
+        let mut leaf = |triangles: &[[[f32; 3]; 3]]| {
+            triangles.iter().all(|corners| {
+                let (min, max) = triangle_box(corners);
+                !segment.may_touch(min, max) || visit(corners)
+            })
+        };
+        if self.hierarchy.is_empty() {
+            leaf(&self.triangles);
+            return;
+        }
+        let mut stack = alloc::vec![0_u32];
+        while let Some(index) = stack.pop() {
+            let node = self.hierarchy[index as usize];
+            if !segment.may_touch(node.min, node.max) {
+                continue;
+            }
+            if node.right != 0 {
+                stack.push(node.right);
+                stack.push(index + 1);
+            } else if !leaf(&self.triangles[node.start as usize..(node.start + node.len) as usize])
+            {
+                return;
+            }
+        }
+    }
+
+    fn build_hierarchy(&mut self) {
+        super::morton_sort(
+            &mut self.triangles,
+            centroid,
+            RAY_LEAF_TRIANGLES,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        let len = self.triangles.len();
+        build_ray_node(&self.triangles, &mut self.hierarchy, 0, len);
+    }
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.triangles.is_empty()
     }
 }
 
-/// Exact ray parity of `point` against `mesh`: `Some(true)` when inside.
+/// A ray segment `point + t * delta`, `t` in `[0, 1]`, prepared for
+/// conservative box tests.
+struct SlabSegment {
+    point: [f64; 3],
+    delta: [f64; 3],
+    /// `1 / delta` per axis.
+    inverse: [f64; 3],
+    /// Growth applied to every box; it must dominate the few-ulp rounding of
+    /// the slab parameters so a segment touching the unexpanded box is never
+    /// rejected.
+    margin: f64,
+}
+
+impl SlabSegment {
+    /// Conservative slab test: `false` only when the segment stays clear of
+    /// the box `min..=max` grown by `margin` on every side.
+    fn may_touch(&self, min: [f32; 3], max: [f32; 3]) -> bool {
+        let mut enter = 0.0_f64;
+        let mut exit = 1.0_f64;
+        for axis in 0..3 {
+            let low = f64::from(min[axis]) - self.margin;
+            let high = f64::from(max[axis]) + self.margin;
+            let point = self.point[axis];
+            if self.delta[axis] == 0.0 {
+                if point < low || point > high {
+                    return false;
+                }
+                continue;
+            }
+            let a = (low - point) * self.inverse[axis];
+            let b = (high - point) * self.inverse[axis];
+            enter = enter.max(a.min(b));
+            exit = exit.min(a.max(b));
+            if enter > exit {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn triangle_box(corners: &[[f32; 3]; 3]) -> ([f32; 3], [f32; 3]) {
+    let mut min = corners[0];
+    let mut max = corners[0];
+    for corner in &corners[1..] {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(corner[axis]);
+            max[axis] = max[axis].max(corner[axis]);
+        }
+    }
+    (min, max)
+}
+
+/// The triangle's centroid, summed in `f64` so that corners near the ends
+/// of the `f32` range cannot overflow; the mean of finite corners narrows
+/// back to a finite `f32`.
+fn centroid(corners: &[[f32; 3]; 3]) -> [f32; 3] {
+    let [a, b, c] = corners.map(promote);
+    narrow(core::array::from_fn(|axis| {
+        (a[axis] + b[axis] + c[axis]) / 3.0
+    }))
+}
+
+/// Builds the subtree over `triangles[start..start + len]` and returns its
+/// node index; children follow their parent in depth-first order.
+fn build_ray_node(
+    triangles: &[[[f32; 3]; 3]],
+    nodes: &mut Vec<RayNode>,
+    start: usize,
+    len: usize,
+) -> u32 {
+    let index = u32::try_from(nodes.len()).expect("ray hierarchy fits u32");
+    let span = |value: usize| u32::try_from(value).expect("ray hierarchy fits u32");
+    nodes.push(RayNode {
+        min: [f32::INFINITY; 3],
+        max: [f32::NEG_INFINITY; 3],
+        start: span(start),
+        len: span(len),
+        right: 0,
+    });
+    let (min, max) = if len <= RAY_LEAF_TRIANGLES {
+        triangles[start..start + len].iter().map(triangle_box).fold(
+            ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]),
+            |(min, max), (low, high)| {
+                (
+                    core::array::from_fn(|axis| min[axis].min(low[axis])),
+                    core::array::from_fn(|axis| max[axis].max(high[axis])),
+                )
+            },
+        )
+    } else {
+        let half = len / 2;
+        let left = build_ray_node(triangles, nodes, start, half) as usize;
+        let right = build_ray_node(triangles, nodes, start + half, len - half);
+        nodes[index as usize].right = right;
+        let (left, right) = (nodes[left], nodes[right as usize]);
+        (
+            core::array::from_fn(|axis| left.min[axis].min(right.min[axis])),
+            core::array::from_fn(|axis| left.max[axis].max(right.max[axis])),
+        )
+    };
+    nodes[index as usize].min = min;
+    nodes[index as usize].max = max;
+    index
+}
+
+/// Exact ray parity of `point` against prepared triangles: `Some(true)` when
+/// inside.
 ///
 /// Casts a segment from `point` to a far point beyond the mesh bounds and
 /// counts strict triangle crossings with exact [`orient3d`] signs. Any
 /// touch or coplanar overlap retries with the next direction; `None` when
 /// every direction degenerates.
-fn ray_parity(
-    point: [f64; 3],
-    mesh: &Mesh,
-    triangles: &[[[f64; 3]; 3]],
-    retries: &mut u64,
-) -> Option<bool> {
+fn ray_parity(point: [f64; 3], triangles: &mut RayTriangles, retries: &mut u64) -> Option<bool> {
     // Far-point scale from the mesh bounds plus the sample point.
-    let mut min = point;
-    let mut max = point;
-    for vertex in mesh.vertices() {
-        if let Some(p) = mesh.vertex_position(vertex) {
-            let p = promote(*p);
-            for axis in 0..3 {
-                min[axis] = min[axis].min(p[axis]);
-                max[axis] = max[axis].max(p[axis]);
-            }
-        }
+    let (mut min, mut max) = triangles.vertex_bounds.unwrap_or((point, point));
+    for axis in 0..3 {
+        min[axis] = min[axis].min(point[axis]);
+        max[axis] = max[axis].max(point[axis]);
     }
     let diameter = (max[0] - min[0]) + (max[1] - min[1]) + (max[2] - min[2]);
     let scale = 4.0 * diameter.max(1.0);
+    // Slab rounding is a few ulps of the largest coordinate involved; this
+    // margin exceeds it by many orders of magnitude while still culling.
+    let magnitude = (0..3).fold(scale, |acc, axis| {
+        acc.max(min[axis].abs()).max(max[axis].abs())
+    });
+    let margin = magnitude * 1e-9;
 
     'directions: for direction in RAY_DIRECTIONS {
         let far = [
@@ -914,16 +1222,26 @@ fn ray_parity(
             point[1] + direction[1] * scale,
             point[2] + direction[2] * scale,
         ];
+        let delta = [far[0] - point[0], far[1] - point[1], far[2] - point[2]];
+        let segment = SlabSegment {
+            point,
+            delta,
+            inverse: delta.map(|component| 1.0 / component),
+            margin,
+        };
         let mut crossings = 0_u64;
-        for &corners in triangles {
-            match segment_crosses_triangle(point, far, corners) {
+        let mut degenerate = false;
+        triangles.visit_near_segment(&segment, |corners| {
+            match segment_crosses_triangle(point, far, corners.map(promote)) {
                 Crossing::Crosses => crossings += 1,
                 Crossing::Misses => {}
-                Crossing::Degenerate => {
-                    *retries += 1;
-                    continue 'directions;
-                }
+                Crossing::Degenerate => degenerate = true,
             }
+            !degenerate
+        });
+        if degenerate {
+            *retries += 1;
+            continue 'directions;
         }
         return Some(crossings % 2 == 1);
     }
@@ -1077,14 +1395,105 @@ fn carrier_on_boundary(a: [f64; 3], b: [f64; 3], axis: usize, polygon: &[[f64; 2
         })
 }
 
+/// Whether a half-edge joins `u` and `v`, found by rotating around `u`.
+fn has_mesh_edge(mesh: &Mesh, u: VertexId, v: VertexId) -> bool {
+    star(mesh, u).any(|half_edge| mesh.to_vertex(half_edge) == Some(v))
+}
+
+/// Outgoing half-edges of `vertex`, rotating from its stored one.
+fn star(mesh: &Mesh, vertex: VertexId) -> impl Iterator<Item = exedra_mesh::HalfEdgeId> + '_ {
+    let start = mesh.vertex_out(vertex);
+    let mut current = start;
+    let mut steps = 0;
+    core::iter::from_fn(move || {
+        let half_edge = current?;
+        steps += 1;
+        current = mesh
+            .twin(half_edge)
+            .and_then(|twin| mesh.next(twin))
+            .filter(|&next| Some(next) != start && steps < mesh.half_edge_count());
+        Some(half_edge)
+    })
+}
+
+/// Faces around `vertex`.
+fn star_faces(mesh: &Mesh, vertex: VertexId) -> impl Iterator<Item = FaceId> + '_ {
+    star(mesh, vertex)
+        .filter_map(|half_edge| mesh.face(half_edge))
+        .filter(|&face| face != FaceId::OUTSIDE)
+}
+
+/// The boundary path of `face` from `u` to `v` through exactly collinear
+/// corners, the way splitting realizes a cut along existing edges.
+fn boundary_path(mesh: &Mesh, face: FaceId, u: VertexId, v: VertexId) -> Option<Vec<VertexId>> {
+    let from = promote(*mesh.vertex_position(u)?);
+    let to = promote(*mesh.vertex_position(v)?);
+    let on_span = |vertex: VertexId| {
+        mesh.vertex_position(vertex).is_some_and(|&position| {
+            let point = promote(position);
+            (0..3).all(|axis| {
+                let (low, high) = (from[axis].min(to[axis]), from[axis].max(to[axis]));
+                (low..=high).contains(&point[axis])
+            }) && [(0, 1), (1, 2), (2, 0)].into_iter().all(|(x, y)| {
+                orient2d([from[x], from[y]], [to[x], to[y]], [point[x], point[y]])
+                    == Orientation::Collinear
+            })
+        })
+    };
+    let corners: Vec<VertexId> = mesh
+        .face_loop(face)
+        .filter_map(|half_edge| mesh.to_vertex(half_edge))
+        .collect();
+    let start = corners.iter().position(|&corner| corner == u)?;
+    let end = corners.iter().position(|&corner| corner == v)?;
+    [1, corners.len() - 1].into_iter().find_map(|step| {
+        let mut path = alloc::vec![u];
+        let mut index = start;
+        loop {
+            index = (index + step) % corners.len();
+            path.push(corners[index]);
+            if index == end {
+                return Some(path);
+            }
+            if !on_span(corners[index]) {
+                return None;
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boolean::{
-        BooleanBvh, BooleanScratch, build_intersection_graph, collect_coplanar_contacts,
-        narrow_phase, split_mesh_along_graph,
-    };
+    use crate::boolean::coplanar::collect_coplanar_contacts;
+    use crate::boolean::graph::build_intersection_graph;
+    use crate::boolean::narrow::narrow_phase;
+    use crate::boolean::split::split_mesh_along_graph;
+    use crate::boolean::{BooleanBvh, BooleanScratch};
     use exedra_mesh::MeshBuilder;
+
+    #[test]
+    fn ray_hierarchy_orders_triangles_beside_huge_outliers() {
+        // Corners near the ends of the `f32` range must not overflow the
+        // centroids that key the ray hierarchy, or every key collapses into
+        // one cell and the alternating order below survives into leaves.
+        let p127 = f32::from_bits(254 << 23);
+        let p104 = f32::from_bits(231 << 23);
+        let sliver = |x: f32, width: f32| [[x, 0.0, 0.0], [x + width, 0.0, 0.0], [x, 1.0, 0.0]];
+        let mut triangles: Vec<[[f32; 3]; 3]> = (0..64_u8)
+            .flat_map(|i| [sliver(f32::from(i), 0.5), sliver(64.0 + f32::from(i), 0.5)])
+            .collect();
+        triangles.extend([sliver(-p127, p104), sliver(p127, p104)]);
+        super::super::morton_sort(
+            &mut triangles,
+            centroid,
+            RAY_LEAF_TRIANGLES,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        let xs: Vec<f32> = triangles.iter().map(|t| t[0][0]).collect();
+        assert!(xs.is_sorted(), "{xs:?}");
+    }
 
     fn assert_crossing(p: [f64; 3], q: [f64; 3], t: [[f64; 3]; 3], expected: Crossing) {
         // Endpoint order, winding and dominant projection axis must not change
@@ -1244,7 +1653,7 @@ mod tests {
                 faces: alloc::vec![face],
                 side: PatchSide::Suspect,
             };
-            let cut_vertices = mesh.vertices().collect();
+
             for strategy in [FaceTriangulation::Fan, FaceTriangulation::Robust] {
                 // Both triangles of this square have equal area. The kernel's
                 // first triangle supplies the sample, independently per mesh.
@@ -1259,8 +1668,8 @@ mod tests {
                 });
                 let expected = [0, 1, 2]
                     .map(|axis| (corners[0][axis] + corners[1][axis] + corners[2][axis]) / 3.0);
-                let geometry = ClassificationGeometry::new(&mesh, strategy, &mut Vec::new());
-                assert_eq!(sample_point(&geometry, &patch, &cut_vertices), expected);
+                let geometry = ClassificationGeometry::new(&mesh, strategy);
+                assert_eq!(sample_point(&geometry, &patch, None), expected);
             }
         }
     }
@@ -1273,8 +1682,7 @@ mod tests {
             face.index(),
             face.generation().checked_add(1).expect("next generation"),
         );
-        let geometry =
-            ClassificationGeometry::new(&mesh, FaceTriangulation::Robust, &mut Vec::new());
+        let geometry = ClassificationGeometry::new(&mesh, FaceTriangulation::Robust);
         assert_eq!(geometry.face_triangles(face).count(), 2);
         assert_eq!(geometry.face_triangles(stale).count(), 0);
         assert_eq!(geometry.face_triangles(FaceId::OUTSIDE).count(), 0);
@@ -1325,11 +1733,47 @@ mod tests {
     }
 
     #[test]
+    fn ray_hierarchy_matches_scanning_every_triangle() {
+        // Rays past `RAY_SCAN_LIMIT` traverse the lazily built hierarchy. Each
+        // answer and retry count must equal a fresh scan of every triangle,
+        // including samples on the surface that exhaust their directions.
+        let mesh = exedra_testkit::sphere_mesh();
+        for strategy in [FaceTriangulation::Fan, FaceTriangulation::Robust] {
+            let geometry = ClassificationGeometry::new(&mesh, strategy);
+            let mut shared = RayTriangles::new(&geometry, &mut Vec::new());
+            let mut surface = mesh
+                .vertices()
+                .map(|vertex| promote(*mesh.vertex_position(vertex).expect("live vertex")));
+            for step in 0..48_u32 {
+                let t = f64::from(step) / 48.0;
+                let point = if step % 6 == 5 {
+                    surface.next().expect("enough surface samples")
+                } else {
+                    [
+                        1.7 * t - 0.85,
+                        0.37 - 0.9 * t * t,
+                        0.21 * (4.0 * t - 2.0) * t,
+                    ]
+                };
+                let (mut shared_retries, mut fresh_retries) = (0, 0);
+                let mut fresh = RayTriangles::new(&geometry, &mut Vec::new());
+                assert_eq!(
+                    ray_parity(point, &mut shared, &mut shared_retries),
+                    ray_parity(point, &mut fresh, &mut fresh_retries),
+                    "point {point:?}"
+                );
+                assert_eq!(shared_retries, fresh_retries, "point {point:?}");
+            }
+            assert!(!shared.hierarchy.is_empty());
+        }
+    }
+
+    #[test]
     fn prepared_rays_preserve_membership_and_surface_refusal() {
         let mesh = cube([0.0; 3]);
         for strategy in [FaceTriangulation::Fan, FaceTriangulation::Robust] {
-            let geometry = ClassificationGeometry::new(&mesh, strategy, &mut Vec::new());
-            let triangles = geometry.ray_triangles();
+            let geometry = ClassificationGeometry::new(&mesh, strategy);
+            let mut triangles = RayTriangles::new(&geometry, &mut Vec::new());
             for (point, expected, expected_retries) in [
                 ([0.5, 0.5, 0.5], Some(true), 0),
                 ([2.0, 0.5, 0.5], Some(false), 0),
@@ -1338,7 +1782,7 @@ mod tests {
                 ([0.25, 0.75, 0.5], Some(true), 0),
             ] {
                 let mut retries = 0;
-                assert_eq!(ray_parity(point, &mesh, &triangles, &mut retries), expected);
+                assert_eq!(ray_parity(point, &mut triangles, &mut retries), expected);
                 assert_eq!(retries, expected_retries);
             }
         }
@@ -1356,8 +1800,8 @@ mod tests {
         let flat = builder.build().expect("flat triangle").mesh;
         for mesh in [flat, Mesh::new()] {
             for strategy in [FaceTriangulation::Fan, FaceTriangulation::Robust] {
-                let geometry = ClassificationGeometry::new(&mesh, strategy, &mut Vec::new());
-                let triangles = geometry.ray_triangles();
+                let geometry = ClassificationGeometry::new(&mesh, strategy);
+                let mut triangles = RayTriangles::new(&geometry, &mut Vec::new());
                 assert!(triangles.is_empty());
                 if let Some(face) = mesh.faces().next() {
                     let patch = Patch {
@@ -1368,14 +1812,11 @@ mod tests {
                     // Area eligibility and rays skip the flat face, but a
                     // fallback sample still uses its first zero-area triangle.
                     assert!(geometry.face_triangles(face).all(triangle_is_flat));
-                    assert_eq!(
-                        sample_point(&geometry, &patch, &mesh.vertices().collect()),
-                        [1.0, 0.0, 0.0]
-                    );
+                    assert_eq!(sample_point(&geometry, &patch, None), [1.0, 0.0, 0.0]);
                 }
                 let mut retries = 0;
                 assert_eq!(
-                    ray_parity([0.0; 3], &mesh, &triangles, &mut retries),
+                    ray_parity([0.0; 3], &mut triangles, &mut retries),
                     Some(false)
                 );
                 assert_eq!(retries, 0);
@@ -1403,14 +1844,8 @@ mod tests {
             &mut segments,
             &mut diagnostics,
         );
-        let graph = build_intersection_graph(
-            &mesh_a,
-            &mesh_b,
-            &segments,
-            strategy,
-            &mut scratch,
-            &mut diagnostics,
-        );
+        let graph =
+            build_intersection_graph(&mesh_a, &mesh_b, &segments, strategy, &mut diagnostics);
         let outcome_a = split_mesh_along_graph(&mut mesh_a, &graph, MeshSide::A, &mut diagnostics);
         let outcome_b = split_mesh_along_graph(&mut mesh_b, &graph, MeshSide::B, &mut diagnostics);
         let classification = classify_patches(

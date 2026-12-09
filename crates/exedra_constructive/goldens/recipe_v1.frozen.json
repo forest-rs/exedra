@@ -2,7 +2,8 @@
   "format": "exedra-recipe",
   "version": 1,
   "sources": [
-    "text:demo"
+    "text:demo",
+    "recess"
   ],
   "slots": [
     "front"
@@ -210,6 +211,74 @@
           }
         ]
       ]
+    },
+    {
+      "outer": [
+        {
+          "kind": "line",
+          "to": [
+            0.75,
+            0.25
+          ],
+          "tag": 0
+        },
+        {
+          "kind": "line",
+          "to": [
+            0.75,
+            0.5
+          ],
+          "tag": 1
+        },
+        {
+          "kind": "line",
+          "to": [
+            0.25,
+            0.5
+          ],
+          "tag": 2
+        },
+        {
+          "kind": "line",
+          "to": [
+            0.25,
+            0.25
+          ],
+          "tag": 3
+        }
+      ],
+      "holes": []
+    },
+    {
+      "outer": [
+        {
+          "kind": "line",
+          "to": [
+            1.0,
+            0.0
+          ]
+        },
+        {
+          "kind": "arc_center",
+          "to": [
+            0.0,
+            1.0
+          ],
+          "center": [
+            0.0,
+            0.0
+          ],
+          "clockwise": false
+        },
+        {
+          "kind": "line",
+          "to": [
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "holes": []
     }
   ],
   "nodes": [
@@ -804,6 +873,166 @@
       ]
     },
     {
+      "op": "pocket",
+      "base": 0,
+      "profile": 3,
+      "end": "end",
+      "depth": 0.5,
+      "tag": 9
+    },
+    {
+      "op": "bore",
+      "base": 0,
+      "entry": [
+        0.5,
+        0.5,
+        2.0
+      ],
+      "direction": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "steps": [
+        {
+          "radius": 0.3,
+          "depth": 0.25
+        },
+        {
+          "radius": 0.1
+        }
+      ],
+      "tag": 10,
+      "clearance": 0.05
+    },
+    {
+      "op": "passages",
+      "base": 15,
+      "passages": [
+        {
+          "point": [
+            0.0,
+            0.5,
+            1.0
+          ],
+          "direction": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "radius": 0.2
+        }
+      ]
+    },
+    {
+      "op": "revolve",
+      "profile": 4,
+      "placement": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          4.0
+        ]
+      ],
+      "sweep": 6.283185307179586,
+      "caps": "both"
+    },
+    {
+      "op": "axial_finish",
+      "base": 0,
+      "tag": 1,
+      "finish": "fillet",
+      "size": 0.125,
+      "transition": 11
+    },
+    {
+      "op": "plane_cut",
+      "child": 0,
+      "plane": [
+        1.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "side": "negative",
+      "cap_region": 7,
+      "cap_material": null,
+      "cap_tag": 12
+    },
+    {
+      "op": "pocket",
+      "base": 0,
+      "profile": 3,
+      "end": "start",
+      "depth": 0.5,
+      "source": 1
+    },
+    {
+      "op": "extrude",
+      "profile": 0,
+      "placement": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "height": 0.25,
+      "caps": "both"
+    },
+    {
+      "op": "on_workplane",
+      "support": 20,
+      "child": 21,
+      "attachment": {
+        "surface": {
+          "kind": "source_floor",
+          "source": "recess"
+        },
+        "anchor": [
+          0.5,
+          0.375,
+          0.5
+        ],
+        "projection": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "x_direction": [
+          1.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
       "op": "group",
       "children": [
         7,
@@ -813,9 +1042,15 @@
         4,
         11,
         12,
-        13
+        13,
+        14,
+        16,
+        17,
+        18,
+        19,
+        22
       ]
     }
   ],
-  "root": 14
+  "root": 23
 }

@@ -196,6 +196,11 @@ pub(crate) fn incomplete_message(report: &DelaunayReport) -> alloc::string::Stri
     if report.hit_point_limit {
         reasons.push(alloc::string::String::from("the point budget ran out"));
     }
+    if report.hit_round_limit {
+        reasons.push(alloc::string::String::from(
+            "the refinement round budget ran out",
+        ));
+    }
     if report.hit_crease_limit {
         reasons.push(alloc::string::String::from(
             "the crease sample budget ran out",

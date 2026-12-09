@@ -3,7 +3,7 @@
 
 //! Filled-region arrangement wind tunnel with geometry identity checked first.
 
-use exedra_profile::{
+use exedra_curves::profile::{
     Curve, Loop, Profile, ProfilePolicy, RegionOp, RegionPolicy, RegionResult, Segment,
 };
 use std::{hint::black_box, time::Instant};
@@ -48,14 +48,16 @@ fn signature(result: &RegionResult) -> u64 {
                 for coordinate in segment.to {
                     add(coordinate.to_bits());
                 }
-                add(match segment.curve {
+                add(match &segment.curve {
                     Curve::Line => 0,
                     Curve::Arc { bulge } => bulge.to_bits(),
                     Curve::ArcCenter { center, clockwise } => {
                         center[0].to_bits()
                             ^ center[1].to_bits().rotate_left(19)
-                            ^ u64::from(clockwise)
+                            ^ u64::from(*clockwise)
                     }
+                    // Region results keep lines and arcs only.
+                    Curve::Bezier(_) => u64::MAX,
                 });
                 add(segment.tag.map_or(u64::MAX, |tag| u64::from(tag.0)));
             }

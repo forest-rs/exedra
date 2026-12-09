@@ -17,11 +17,14 @@
 //! - `mesh_ops` contains direct mesh modeling and geometric queries.
 //! - `edit` contains opt-in command execution, preview and reports for editors.
 //! - `primitives` contains deterministic primitive mesh generators (opt-in).
-//! - `analytic` contains planar analytic topology (opt-in).
+//! - `analytic` contains retained analytic boundaries: exact curves and
+//!   surfaces, specialized constructors, bounded Booleans and certified mesh
+//!   realization (opt-in namespace).
 //! - `implicit` contains implicit fields written as formulas, and
 //!   `isosurface` meshes them (opt-in; `isosurface` selects `implicit`).
-//! - `profile` contains the line and arc profiles both `constructive` and
-//!   `analytic` accept; either feature enables it.
+//! - `curves` contains curve evaluation, sampling and frames, and in
+//!   `curves::profile` the line, arc and rational Bezier profiles both
+//!   `constructive` and `analytic` accept; either feature enables it.
 //! - `step` exchanges supported retained analytic boundaries (opt-in).
 //! - `gltf` exports compiled geometry and caller-prepared structure (opt-in).
 //! - `serde` exposes recipe interchange and forwards to optional Assembly interchange.
@@ -34,12 +37,22 @@
 //! # Backends and features
 //!
 //! Exedra requires one numeric backend. The default `std` backend suits host
-//! applications; `libm` supports `no_std` applications. The default feature
-//! set is `std`, `compile`, and `mesh_ops`; `compile` also selects
-//! `constructive`. Assembly is an optional structural surface above the same
-//! geometry service, so `assembly` selects `compile`.
-//! `edit`, `analytic`, `implicit`, `isosurface`, `primitives`, and `gltf`
-//! remain opt-in.
+//! applications; `libm` supports `no_std` applications. The backends differ
+//! only in trigonometry: every geometry crate uses `libm` for it whenever that
+//! feature is enabled, and compilation and constructive evaluation always
+//! enable it, so a default build does not depend on the platform's math
+//! library.
+//! The default feature set is `std`, `compile`, and `mesh_ops`; `compile` also
+//! selects `constructive`. Assembly is an optional structural surface above the
+//! same geometry service, so `assembly` selects `compile`.
+//!
+//! Features select namespaces, not the whole dependency graph. Compilation and
+//! constructive evaluation depend on the analytic, implicit, isosurface and
+//! primitive crates, so a default build compiles them although their
+//! `analytic`, `implicit`, `isosurface`, and `primitives` namespaces stay hidden
+//! until selected. On top of the defaults, only `assembly`, `edit`, `gltf`,
+//! `step`, `scene`, and `serde` add crates.
+//!
 //! `gltf` selects `compile` and `std`; `serde` selects `constructive` and `std`.
 //! Neither selects `assembly`. Select `assembly,gltf` for the optional Assembly
 //! export adapter, or `assembly,serde` for Assembly interchange. Standalone
@@ -82,6 +95,7 @@
 //! and [facade ADR](https://github.com/forest-rs/exedra/blob/main/crates/exedra/docs/adr-0001-facade-boundary.md)
 //! for feature selection and the facade boundary.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 
 #[cfg(feature = "std")]
@@ -143,13 +157,15 @@ pub use exedra_mesh_ops as mesh_ops;
 #[cfg(feature = "edit")]
 pub use exedra_edit as edit;
 
-/// Analytic extrusions and planar shells with explicit mesh realization.
+/// Retained analytic boundaries, their constructors and bounded operations,
+/// with explicit mesh realization.
 #[cfg(feature = "analytic")]
 pub use exedra_analytic as analytic;
 
-/// Line and circular-arc profiles shared by the constructive and analytic heads.
+/// Curves and the line and circular-arc profiles shared by the constructive
+/// and analytic heads.
 #[cfg(any(feature = "analytic", feature = "constructive"))]
-pub use exedra_profile as profile;
+pub use exedra_curves as curves;
 
 /// Implicit fields written once as formulas, and their composition.
 #[cfg(feature = "implicit")]

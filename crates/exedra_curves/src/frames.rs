@@ -40,6 +40,9 @@ pub struct FrameReport {
     /// (the incoming and outgoing directions cancel): they take the
     /// incoming direction.
     pub cusps: u32,
+    /// The first such station, if any, so a caller that refuses cusps can
+    /// say where.
+    pub first_cusp: Option<u32>,
     /// Stations whose supplied tangent was zero or not finite: their
     /// tangent was estimated from the chords instead. 0 without supplied
     /// tangents.
@@ -75,7 +78,7 @@ impl core::fmt::Display for TangentCount {
 impl core::error::Error for TangentCount {}
 
 /// Frames along `points`, transported without spin by
-/// [`exedra_math::path::double_reflection`] (Wang, Juttler, Zheng and Liu,
+/// [`crate::path::double_reflection`] (Wang, Juttler, Zheng and Liu,
 /// "Computation of Rotation Minimizing Frames", ACM Transactions on
 /// Graphics 27(1), 2008, section 4).
 ///
@@ -208,7 +211,7 @@ fn frame(
     // closed), or `None` where they coincide.
     let segments = if closed { n } else { n - 1 };
     directions.clear();
-    directions.extend((0..segments).map(|i| normalize(sub(points[(i + 1) % n], points[i]))));
+    directions.extend((0..segments).map(|i| direction(sub(points[(i + 1) % n], points[i]))));
     // The first direction leaving each point, skipping repeated points:
     // one backward pass, wrapping once around a closed curve.
     outgoing.clear();
@@ -239,7 +242,7 @@ fn frame(
             }
         }
         if let Some(tangents) = supplied {
-            match normalize(tangents[i]) {
+            match direction(tangents[i]) {
                 Some(tangent) => return tangent,
                 None => report.estimated += 1,
             }
@@ -247,6 +250,9 @@ fn frame(
         match (incoming, outgoing[i]) {
             (Some(a), Some(b)) => bisector(a, b).unwrap_or_else(|| {
                 report.cusps += 1;
+                report
+                    .first_cusp
+                    .get_or_insert(u32::try_from(i).unwrap_or(u32::MAX));
                 a
             }),
             (Some(d), None) | (None, Some(d)) => d,
@@ -264,42 +270,48 @@ fn frame(
         binormal: cross(t0, normal),
     });
     for i in 1..n {
-        let previous = frames[i - 1];
         let tangent = tangent_at(i, &mut report);
-        let moved = exedra_math::path::double_reflection(
-            previous.point,
-            previous.normal,
-            previous.tangent,
-            points[i],
-            tangent,
-        );
-        // Re-orthonormalize against rounding; a repeated point carries the
-        // previous normal, which the new tangent may not be perpendicular to.
-        let normal =
-            perpendicular(moved, tangent).unwrap_or_else(|| least_aligned_perpendicular(tangent));
-        frames.push(Frame {
-            point: points[i],
-            tangent,
-            normal,
-            binormal: cross(tangent, normal),
-        });
+        frames.push(transported(&frames[i - 1], points[i], tangent));
     }
     if closed && n > 1 {
-        let last = frames[n - 1];
-        let around = exedra_math::path::double_reflection(
-            last.point,
-            last.normal,
-            last.tangent,
-            points[0],
-            t0,
-        );
-        let around = perpendicular(around, t0).unwrap_or(normal);
-        // Both are unit and perpendicular to `t0`, so their cross product
-        // is `sin(angle) t0`.
-        report.seam_cos = dot(normal, around);
-        report.seam_sin = dot(cross(normal, around), t0);
+        [report.seam_cos, report.seam_sin] = seam(&frames[0], &frames[n - 1]);
     }
     report
+}
+
+/// The frame at `point` with unit `tangent`, carried from `previous` by
+/// the double reflection: one step of [`rotation_minimizing_frames`].
+pub(crate) fn transported(previous: &Frame, point: [f64; 3], tangent: [f64; 3]) -> Frame {
+    let moved = crate::path::double_reflection(
+        previous.point,
+        previous.normal,
+        previous.tangent,
+        point,
+        tangent,
+    );
+    // Re-orthonormalize against rounding; a repeated point carries the
+    // previous normal, which the new tangent may not be perpendicular to.
+    let normal =
+        perpendicular(moved, tangent).unwrap_or_else(|| least_aligned_perpendicular(tangent));
+    Frame {
+        point,
+        tangent,
+        normal,
+        binormal: cross(tangent, normal),
+    }
+}
+
+/// A closed loop's seam twist `[cos, sin]`: the `last` frame carried on
+/// to the `first` station, measured against the first normal
+/// ([`FrameReport::seam_cos`]).
+pub(crate) fn seam(first: &Frame, last: &Frame) -> [f64; 2] {
+    let (normal, t0) = (first.normal, first.tangent);
+    let around =
+        crate::path::double_reflection(last.point, last.normal, last.tangent, first.point, t0);
+    let around = perpendicular(around, t0).unwrap_or(normal);
+    // Both are unit and perpendicular to `t0`, so their cross product is
+    // `sin(angle) t0`.
+    [dot(normal, around), dot(cross(normal, around), t0)]
 }
 
 /// The unit direction of `v`'s part perpendicular to the unit `t`, or
@@ -322,6 +334,17 @@ pub(crate) fn perpendicular(v: [f64; 3], t: [f64; 3]) -> Option<[f64; 3]> {
     } else {
         None
     }
+}
+
+/// `v`'s direction, scaled by its largest coordinate before normalizing,
+/// so tiny and huge vectors keep theirs; `None` for a zero or non-finite
+/// vector.
+pub(crate) fn direction(v: [f64; 3]) -> Option<[f64; 3]> {
+    let largest = v.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
+    if largest == 0.0 || !largest.is_finite() {
+        return None;
+    }
+    normalize(v.map(|c| c / largest))
 }
 
 /// The unit bisector of the unit directions `a` and `b`, or `None` at a
@@ -404,6 +427,7 @@ mod tests {
         let (frames, report) = rotation_minimizing_frames(&points, false, None);
         assert_eq!(report.repeated, 1);
         assert_eq!(report.cusps, 1);
+        assert_eq!(report.first_cusp, Some(2));
         assert_eq!(frames[0].tangent, [1.0, 0.0, 0.0]);
         assert_eq!(frames[2].tangent, [1.0, 0.0, 0.0]);
         for frame in &frames {
@@ -462,7 +486,7 @@ mod tests {
         // The angle turns the first normal onto the transported one.
         let last = frames[47];
         let first = frames[0];
-        let around = exedra_math::path::double_reflection(
+        let around = crate::path::double_reflection(
             last.point,
             last.normal,
             last.tangent,

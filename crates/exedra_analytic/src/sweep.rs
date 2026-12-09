@@ -13,9 +13,9 @@ use crate::body::{Body, BodyError, EdgeId, FaceId};
 use crate::geometry::GeometryError;
 use crate::realize::{RealizationError, RealizationPolicy, RealizedBody};
 use alloc::vec::Vec;
+use exedra_curves::path::{CurvePathSource, CurvePathView, PathClosure, PathJoin, PathSegment3};
+use exedra_curves::profile::{IntoProfile, Profile, ProfilePolicy, SegTag, SegmentRef};
 use exedra_math::Placement3;
-use exedra_math::path::{CurvePathSource, CurvePathView, PathClosure, PathJoin, PathSegment3};
-use exedra_profile::{IntoProfile, Profile, ProfilePolicy, SegTag, SegmentRef};
 
 mod build;
 mod chart;
@@ -81,6 +81,12 @@ pub struct Sweep {
 pub enum SweepError {
     /// Placement, supporting geometry, or a derived frame is invalid.
     Geometry(GeometryError),
+    /// A profile segment is a rational Bezier, which sweeping does not yet
+    /// build.
+    UnsupportedCurve {
+        /// The segment.
+        segment: SegmentRef,
+    },
     /// The path is empty, closed, or not represented by explicit curve spans.
     UnsupportedPath,
     /// The authored miter stretch limit is non-finite or smaller than one.
@@ -295,8 +301,8 @@ impl CurvePathSource for Sweep {
 mod tests {
     use super::*;
     use alloc::vec;
-    use exedra_math::path::{CurvePathView, PathClosure, PathJoin, PathSegment3};
-    use exedra_profile::{Loop, Segment};
+    use exedra_curves::path::{CurvePathView, PathClosure, PathJoin, PathSegment3};
+    use exedra_curves::profile::{Loop, Segment};
 
     fn square(half: f64) -> Loop {
         Loop::new(vec![

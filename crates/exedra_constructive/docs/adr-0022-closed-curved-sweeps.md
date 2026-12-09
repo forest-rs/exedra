@@ -39,22 +39,3 @@ They do not certify distant self-intersections or unsampled swept interiors.
 A wide section may require tighter tangent sampling even when its centerline
 chord tolerance is satisfied. Original sampling/corner evidence survives Boolean
 composition as source evidence, not as validity checks on the resulting mesh.
-
-## Migration
-
-- Add `section_origin: [0.0; 2]`, `closure: PathClosure::Open`, and
-  `joins: PathJoin::Smooth` to existing `Path3::Curves` constructions for the
-  existing open smooth behavior.
-- Add those three arguments after `section_x` to `tessellate_curved_sweep`.
-  Add `closure` and `joins` before the policy in `discretize_path`.
-- `PathClosure` is owned by `path` and remains reexported from `ir`.
-  `PathStation` adds `incoming_tangent`; `PathSampling` adds `closure`, `joins`
-  and `corners`. New sampling failures report invalid joins/planes, nonplanarity
-  and nonclosing endpoints explicitly.
-- Text and interchange write `curved_path_sweep`, preventing older readers from
-  silently ignoring the added geometry semantics. Legacy `curved_sweep` payloads
-  still read as open smooth paths with a zero datum.
-- Evaluation schema 38 deliberately invalidates cached fingerprints and stamped
-  text. Frozen wire-format inputs remain unchanged; fingerprint goldens update.
-
-No dependency or unsafe change is needed.

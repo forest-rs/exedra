@@ -58,6 +58,7 @@
 //! assert_eq!(top.as_slice().len(), 1);
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 #[cfg(feature = "std")]

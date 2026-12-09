@@ -95,6 +95,7 @@
 //! # Ok::<(), exedra_mesh::BuildError>(())
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 #[cfg(feature = "std")]
@@ -117,7 +118,6 @@ pub mod op;
 pub mod prepare;
 mod render;
 mod session;
-mod sorted_merge;
 mod topology;
 pub mod uv_mapping;
 mod uvs;

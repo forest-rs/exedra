@@ -45,37 +45,37 @@ use exedra_mesh::{CornerId, FaceId, FaceTriangulation, Mesh};
 /// promoted positions), captured before splitting mutates the meshes so
 /// classification can test post-split faces against them.
 #[derive(Clone, Debug, PartialEq)]
-pub struct CoplanarContact {
+pub(crate) struct CoplanarContact {
     /// The pre-split face of mesh A.
-    pub face_a: FaceId,
+    pub(crate) face_a: FaceId,
     /// The pre-split face of mesh B.
-    pub face_b: FaceId,
+    pub(crate) face_b: FaceId,
     /// True when the faces' outward normals oppose (typical touching
     /// solids); false when they agree (flush overlapping boundaries).
-    pub opposed: bool,
+    pub(crate) opposed: bool,
     /// Dominant axis of the shared plane's normal; projection drops this
     /// coordinate and keeps the other two in cyclic order.
-    pub axis: usize,
+    pub(crate) axis: usize,
     /// Face A's loop projected into the shared plane.
-    pub polygon_a: Vec<[f64; 2]>,
+    pub(crate) polygon_a: Vec<[f64; 2]>,
     /// Face B's loop projected into the shared plane.
-    pub polygon_b: Vec<[f64; 2]>,
+    pub(crate) polygon_b: Vec<[f64; 2]>,
 }
 
 /// Deterministic contact-detection counters.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub struct CoplanarStats {
+pub(crate) struct CoplanarStats {
     /// Unique candidate face pairs examined.
-    pub face_pairs: u64,
+    pub(crate) face_pairs: u64,
     /// Face pairs found exactly coplanar.
-    pub coplanar_face_pairs: u64,
+    pub(crate) coplanar_face_pairs: u64,
     /// Positive-area contacts recorded.
-    pub contacts: u64,
+    pub(crate) contacts: u64,
     /// Coplanar face pairs with zero-area (edge/vertex) overlap, skipped
     /// as fully handled.
-    pub grazing_pairs: u64,
+    pub(crate) grazing_pairs: u64,
     /// Face pairs deferred with a typed diagnostic.
-    pub deferred_pairs: u64,
+    pub(crate) deferred_pairs: u64,
 }
 
 /// Detects coplanar face-on-face contacts among broad-phase candidates.
@@ -90,7 +90,7 @@ pub struct CoplanarStats {
 /// `(face_a, face_b)` order. Unhandled coplanar configurations push
 /// [`BooleanFailureKind::CoplanarAmbiguity`] diagnostics — typed, never
 /// silent.
-pub fn collect_coplanar_contacts(
+pub(crate) fn collect_coplanar_contacts(
     mesh_a: &Mesh,
     mesh_b: &Mesh,
     pairs: &[BooleanCandidatePair],

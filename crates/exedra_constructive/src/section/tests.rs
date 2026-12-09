@@ -385,6 +385,7 @@ fn cap() -> CutCap {
     CutCap {
         region: 1000,
         material: Some(SlotId(7)),
+        tag: None,
     }
 }
 fn check_split(source: &TessellatedBody, plane: Plane3) -> PlaneSplit {
@@ -1086,21 +1087,19 @@ fn rounding_cannot_merge_separate_section_boundaries() {
 }
 
 #[test]
-fn projected_collinearity_cannot_change_the_nonplanar_surface() {
+fn projected_collinearity_keeps_the_nonplanar_surface_closed() {
+    // The bent top corner is collinear with its neighbours only in the
+    // projection. Robust face enumeration keeps it as a triangle corner, so
+    // the triangulated top still meets the bent side wall without a crack.
     let body = collinear_prism(true);
     assert!(body.mesh.validate_deep().is_empty());
-    assert!(matches!(
-        split_body(
-            &body,
-            Plane3 {
-                normal: [0.0, 0.0, 1.0],
-                distance: 0.7
-            },
-            &SectionPolicy::default(),
-            cap()
-        ),
-        Err(SectionError::Triangulation)
-    ));
+    check_split(
+        &body,
+        Plane3 {
+            normal: [0.0, 0.0, 1.0],
+            distance: 0.7,
+        },
+    );
 }
 
 #[test]

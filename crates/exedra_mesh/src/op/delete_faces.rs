@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use crate::session::{
     clear_deleted_corner_attrs, collect_half_edge_vertices, contains_face, find_outgoing_half_edge,
-    preflight_boundary_continuation, sort_dedup, stitch_outside_loops_for_vertices,
+    sort_dedup, stitch_outside_loops_for_vertices,
 };
 use crate::{ChangeSink, DeletePolicy, EditSession, FaceId, HalfEdgeId, VertexId};
 
@@ -62,13 +62,22 @@ pub fn delete_faces<S: ChangeSink>(
     sort_dedup(&mut boundary_replacements);
     sort_dedup(&mut dirty_faces);
     sort_dedup(&mut dirty_vertices);
-    preflight_boundary_continuation(session.mesh(), &deleted_half_edges, &boundary_replacements)?;
+    session.preflight_boundary_continuation(
+        &deleted_half_edges,
+        &boundary_replacements,
+        &dirty_vertices,
+    )?;
 
     for &face in faces {
         let removed = session.mesh_mut().faces.remove(face.as_id());
         debug_assert!(removed.is_some(), "validated face should remove");
         session.record_deleted_face(face);
     }
+    // The session index is patched in place: deleted half-edges leave it
+    // while their endpoints still resolve, and the OUTSIDE replacements are
+    // added once they exist. Rebuilding it here made every deletion scan the
+    // whole mesh, which turned batches of local re-facing quadratic.
+    session.unindex_half_edges(&deleted_half_edges);
     for half_edge in deleted_half_edges {
         let removed = session.mesh_mut().half_edges.remove(half_edge.as_id());
         debug_assert!(removed.is_some(), "validated half-edge should remove");
@@ -76,6 +85,7 @@ pub fn delete_faces<S: ChangeSink>(
         clear_deleted_corner_attrs(session.mesh_mut(), half_edge);
     }
 
+    let mut created_boundaries = Vec::<HalfEdgeId>::with_capacity(boundary_replacements.len());
     for twin in boundary_replacements {
         let from = session
             .mesh()
@@ -94,19 +104,13 @@ pub fn delete_faces<S: ChangeSink>(
             .expect("surviving interior half-edge must be live")
             .twin = boundary;
         session.record_created_half_edge(boundary);
-        collect_half_edge_vertices(session.mesh(), boundary, &mut dirty_vertices);
+        created_boundaries.push(boundary);
     }
-    sort_dedup(&mut dirty_vertices);
+    session.refresh_outgoing_index(&created_boundaries);
 
-    // Deleting and replacing half-edges makes any index inherited from an
-    // earlier operation in this edit session stale. Rebuild it once, then use
-    // its directional boundary caches to repair only continuations at changed
-    // vertices. An OUTSIDE `next` link is determined entirely by the incoming
-    // and outgoing boundary edges at its shared vertex, so untouched vertices
-    // cannot need repair. This replaces the former whole-mesh collect, sort,
-    // and stitch pass and leaves the rebuilt index available for `out` repair.
-    session.invalidate_outgoing_index();
-    let _ = session.ensure_outgoing_index();
+    // An OUTSIDE `next` link is determined entirely by the incoming and
+    // outgoing boundary edges at its shared vertex, so only the deleted loops'
+    // vertices can need repair.
     stitch_outside_loops_for_vertices(session, &dirty_vertices);
 
     for face in dirty_faces {

@@ -186,9 +186,7 @@ sampled mesh publication and renderer resources remain separate host concerns.
 The workspace pins one exact Layerstack revision; cooperating libraries must use
 matching native types.
 
-## License
-
-Apache-2.0 OR MIT
+## Native boundary archive
 
 `native::define_native_body` prepares an ordinary caller-owned transaction storing
 native f64 geometry, topology, face feature-tag IDs, explicit face-local trims and
@@ -220,3 +218,7 @@ negative zero, a next-representable radius and a `1_000_000.03` occurrence datum
 The reopened body accepts another native bore, realizes locally and exports STEP
 with its retained f64 occurrence frame. This verifies this Exedra-specific
 archive path; it is not a USD-BRep schema conformance claim.
+
+## License
+
+Apache-2.0 OR MIT

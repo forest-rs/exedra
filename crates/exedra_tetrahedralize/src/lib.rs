@@ -63,6 +63,7 @@
 //! assert!(tets.validate().is_ok());
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 
@@ -256,6 +257,9 @@ pub struct Tetrahedralization {
     created: Vec<TetId>,
     boundary: Vec<(u32, usize)>,
     links: Vec<([u32; 2], u32, usize)>,
+    /// Open-addressed table pairing `links` by edge: the packed edge and
+    /// the link's index, or [`NONE`] where empty.
+    pairs: Vec<(u64, u32)>,
 }
 
 impl Tetrahedralization {
@@ -356,6 +360,7 @@ impl Tetrahedralization {
             created: Vec::new(),
             boundary: Vec::new(),
             links: Vec::new(),
+            pairs: Vec::new(),
         })
     }
 
@@ -915,18 +920,29 @@ impl Tetrahedralization {
         }
         // Faces through the new vertex pair up by their other two vertices;
         // a face left unpaired lies in a hull face the new vertex split.
-        self.links.sort_unstable_by_key(|&(edge, _, _)| edge);
-        let mut k = 0;
-        while k < self.links.len() {
-            let (edge, tet, slot) = self.links[k];
-            if let Some(&(other_edge, other, other_slot)) = self.links.get(k + 1)
-                && other_edge == edge
-            {
-                self.tets[tet as usize].neighbors[slot] = other;
-                self.tets[other as usize].neighbors[other_slot] = tet;
-                k += 2;
-            } else {
-                k += 1;
+        // Each edge comes up at most twice, so a table twice the links'
+        // size pairs them in one sweep, whatever order the hash visits.
+        let size = (2 * self.links.len()).next_power_of_two().max(16);
+        let shift = 64 - size.trailing_zeros();
+        self.pairs.clear();
+        self.pairs.resize(size, (0, NONE));
+        for k in 0..self.links.len() {
+            let ([a, b], tet, slot) = self.links[k];
+            let key = (u64::from(a) << 32) | u64::from(b);
+            let mut at = hash_slot(key, shift);
+            loop {
+                let (held, link) = self.pairs[at];
+                if link == NONE {
+                    self.pairs[at] = (key, index_u32(k));
+                    break;
+                }
+                if held == key {
+                    let (_, other, other_slot) = self.links[link as usize];
+                    self.tets[tet as usize].neighbors[slot] = other;
+                    self.tets[other as usize].neighbors[other_slot] = tet;
+                    break;
+                }
+                at = (at + 1) & (size - 1);
             }
         }
         // A cavity vertex that no new tetrahedron uses still records a cavity
@@ -994,6 +1010,13 @@ fn link_faces(tets: &mut [Tet]) {
             k += 1;
         }
     }
+}
+
+/// The slot of `key` in a table of `2^(64 - shift)` slots, by Fibonacci
+/// hashing.
+fn hash_slot(key: u64, shift: u32) -> usize {
+    usize::try_from(key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> shift)
+        .expect("a slot below the table size")
 }
 
 /// A key equal for equal positions, the two zeros included.

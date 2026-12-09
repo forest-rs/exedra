@@ -2,8 +2,8 @@
 
 `exedra_constructive::workplane` owns planar patch selection, authored frame
 validation, and body/local coordinate conversion. The mesh kernel continues to
-own face topology and triangulation. There are no new dependencies, recipe nodes,
-or changes to existing signatures; this additive API requires no migration.
+own face topology and triangulation. Workplanes add no dependencies or recipe
+nodes.
 
 Selection names one face, a face region, or an existing operand-qualified region.
 All selected faces must be edge-connected. Unqualified regions spanning Boolean

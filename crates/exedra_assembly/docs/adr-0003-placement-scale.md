@@ -42,7 +42,7 @@ was also a heap node with its own key string, binding table and metadata.
    placement list is `AssemblyError::EmptyPlacementSet`. Sets share their
    parent's key namespace with instances. Placement `i` is addressed as
    `PlacementPath` `parent/key#i`; to keep that unambiguous, keys and pattern
-   key fragments may no longer contain `#`.
+   key fragments may not contain `#`.
 4. **`flatten` emits sets as `RenderBatch`es.** One batch per compiled body
    carries every world placement and per-placement bounds, and resolves
    materials once. World placements, seeds and tints are shared `Arc`
@@ -76,12 +76,12 @@ AS-1 after this change, with default bounds:
 
 Build times exclude generating the part's mesh, which is not assembly work.
 
-Exact bounds still cost about 330 ms at 100,000 placements, as before.
+Exact bounds still cost about 330 ms at 100,000 placements.
 
-`RenderItem::world_bounds` is no longer exact by default; callers that relied
-on exact placed bounds use `flatten_with(.., BoundsPolicy::Exact)`. Keys
-containing `#` are now rejected, including when loading interchange. `RenderList` gained `batches`, and
-consumers that iterate only `items` do not see placement sets.
+`RenderItem::world_bounds` is not exact by default; callers that need exact
+placed bounds use `flatten_with(.., BoundsPolicy::Exact)`. Keys containing `#`
+are rejected, including when loading interchange. Placement sets appear in
+`RenderList::batches`, not in `items`.
 
 Per-placement bindings, metadata and paths beyond the index are
 intentionally absent: a placement that needs its own identity or materials

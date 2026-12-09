@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Deterministic curve geometry: cubic and rational B-spline evaluation,
-//! explicit sampling, rotation-minimizing frames, tubes and ribbons, and
-//! arc length and tolerance-driven sampling.
+//! explicit sampling, rotation-minimizing frames, tubes and ribbons, arc
+//! length and tolerance-driven sampling, and realization plans that keep
+//! curves ready to draw.
 //!
 //! The crate knows curves as mathematics and nothing of any scene format: a
 //! caller (a USD reader, a procedural generator) decides which controls
@@ -32,7 +33,7 @@
 //!   [`NurbsCurve`] owns its own, for curves kept as values.
 //! - **Frames** ([`rotation_minimizing_frames`],
 //!   [`rotation_minimizing_frames_along`]): the double-reflection transport
-//!   shared with Exedra's sweeps (`exedra_math::path::double_reflection`),
+//!   shared with Exedra's sweeps ([`path::double_reflection`]),
 //!   along estimated or supplied tangents, with repeated points, cusps and
 //!   a closed loop's signed seam twist reported.
 //! - **Sweeps** ([`tube`], [`ribbon`]): triangles around or along the
@@ -44,6 +45,30 @@
 //!   [`PreparedNurbs::adaptive_sample`]): arc length by stated
 //!   Gauss-Legendre quadrature with the parameter at a length, and sampling
 //!   refined to a chord or angle [`Tolerance`] under a cap, reported.
+//! - **Intersections** ([`intersect`]): crossings of planar Bezier pieces,
+//!   polynomial or rational, and of a piece with a circle, isolated by
+//!   outward-rounded interval subdivision and each proven unique within a
+//!   stated bound, or refused where the arithmetic cannot settle them.
+//! - **Enclosures** ([`enclosure`]): outward-rounded hulls of planar
+//!   rational Bezier pieces, halved with their shared ends kept, for
+//!   proving pieces apart, and boxes about a NURBS source's points over
+//!   parameter intervals, for distance and support bounds.
+//! - **Paths** ([`path`]): the owned and borrowed sweep paths of lines,
+//!   arcs and cubics that Exedra's heads share, and the double-reflection
+//!   step that frames them.
+//! - **Profiles** ([`profile`]): exact 2D loops of lines, circular arcs
+//!   and rational Bezier segments, validated against an explicit
+//!   separation, combined as regions, finished at their corners, and
+//!   sampled with deterministic arc counts, as Exedra's geometry heads
+//!   share them.
+//! - **Realization** ([`realize`]): a [`realize::RealizationPlan`] built
+//!   once from an owned [`realize::CurveDescription`] (a cubic chain or a
+//!   [`NurbsCurve`], widths, ribbon normals, closure) keeps per-span Bezier
+//!   pieces, bounds, joints, stations and frames, updates them per field
+//!   (moved controls redo only the spans they shape, new widths touch
+//!   nothing else) with a [`realize::PlanWork`] of what was redone, and
+//!   realizes CPU tubes and ribbons or [`realize::GpuCurve`] arrays a
+//!   shader tessellates, reporting the element ranges that changed.
 //! - **Reusable buffers**: every allocating function has an `_into` form
 //!   that fills a caller's buffers, and those that need scratch take a
 //!   [`Workspace`], so a caller that keeps them allocates nothing once they
@@ -147,16 +172,23 @@
 //!   library.
 //! - `libm`: the same through `libm`, for `no_std` builds.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 
 mod basis;
 mod conic;
+pub mod enclosure;
 mod frames;
+pub mod intersect;
+mod interval;
 mod knots;
 mod measure;
 mod nurbs;
+pub mod path;
+pub mod profile;
 mod query;
+pub mod realize;
 mod sample;
 mod sweep;
 mod vector;
@@ -168,11 +200,11 @@ pub use frames::{
     rotation_minimizing_frames_into,
 };
 pub use measure::{
-    AdaptiveReport, Tolerance, adaptive_stations, adaptive_stations_into, chain_lengths,
+    AdaptiveReport, Interval, Tolerance, adaptive_stations, adaptive_stations_into, chain_lengths,
     chain_lengths_into, chain_station_at_length,
 };
 pub use nurbs::{Nurbs, NurbsCurve, NurbsError, NurbsSamples, PreparedNurbs, ValidNurbs};
-pub use query::{Closest, RangeBounds};
+pub use query::{ChordBound, Closest, RangeBounds};
 pub use sample::{
     ControlOutOfRange, Span, Station, sample, sample_derivative, sample_derivative_into,
     sample_into, sample_linear, sample_linear_into, stations, stations_into,

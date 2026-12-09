@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::num::NonZeroU32;
 
-use exedra_triangulate::{PolygonInput, TriParams, triangulate};
+use exedra_triangulate::{PolygonInput, TriParams, triangulate_preserving_boundary};
 use hashbrown::HashMap;
 
 use crate::{
@@ -267,6 +267,12 @@ pub enum ValidationError {
         /// Vertex index.
         vertex: u32,
     },
+    /// A vertex with incident half-edges stores no outgoing half-edge, so
+    /// star traversal from it finds nothing.
+    VertexOutMissing {
+        /// Vertex index.
+        vertex: u32,
+    },
     /// Boundary modeling invariant is broken.
     BoundaryInvariantBroken {
         /// Half-edge index.
@@ -341,6 +347,9 @@ impl fmt::Display for ValidationError {
             ),
             Self::VertexStarNotClosed { vertex } => {
                 write!(f, "vertex star not closed: {vertex}")
+            }
+            Self::VertexOutMissing { vertex } => {
+                write!(f, "connected vertex {vertex} has no outgoing half-edge")
             }
             Self::BoundaryInvariantBroken { half_edge } => {
                 write!(f, "boundary invariant broken at half-edge {half_edge}")
@@ -618,8 +627,11 @@ pub enum FaceTriangulation {
     /// Plane-projected robust triangulation via `exedra_triangulate`.
     ///
     /// Handles concave faces and legalizes almost-collinear ears without
-    /// moving or dropping their vertices. Falls back to the fan deterministically
-    /// when the projected polygon is not simple (enumeration never fails).
+    /// moving or dropping their vertices: every corner of the face, including
+    /// one collinear with its neighbours, is a corner of some triangle, so the
+    /// enumerations of adjacent faces share every boundary edge. Falls back to
+    /// the fan deterministically when the projected polygon is not simple
+    /// (enumeration never fails).
     Robust,
 }
 
@@ -725,7 +737,10 @@ pub struct FaceBuildAttrs<'a> {
 #[derive(Clone, Debug, Default)]
 pub struct MeshBuilder {
     vertices: Vec<[f32; 3]>,
-    faces: Vec<Vec<u32>>,
+    /// Every face loop's vertex indices, concatenated in face order.
+    face_corners: Vec<u32>,
+    /// Start of each face loop in `face_corners`.
+    face_starts: Vec<usize>,
     face_attrs: Vec<OwnedFaceBuildAttrs>,
 }
 
@@ -1893,11 +1908,18 @@ impl Mesh {
 
         let (u, v) = dominant_projection(&points)?;
         let projected: Vec<[f64; 2]> = points.iter().map(|p| [p[u], p[v]]).collect();
+        if let Some(fan) = strictly_convex_ear_order(&projected) {
+            return Some(fan.map(|t| t.map(|index| corners[index])).collect());
+        }
         let input = PolygonInput {
             outer: &projected,
             holes: &[],
         };
-        let mut result = triangulate(&input, &TriParams::ear_clip()).ok()?;
+        // Every boundary sample stays a triangle corner. A seam vertex can be
+        // collinear with its neighbours only in the projection; omitting it
+        // would leave a sliver crack between this face's triangles and the
+        // adjacent face's, so per-face enumerations would not tile the surface.
+        let mut result = triangulate_preserving_boundary(&input, &TriParams::ear_clip()).ok()?;
         // Boolean seams can add nearly collinear boundary samples. The
         // index-first ear clipper may join three of them into a sliver even
         // though another diagonal covers the same polygon cleanly. Keep the
@@ -1906,7 +1928,8 @@ impl Mesh {
             && result.triangles.iter().any(|triangle| {
                 near_collinear_triangle(triangle.map(|index| projected[index as usize]))
             })
-            && let Ok(legalized) = triangulate(&input, &TriParams::constrained_delaunay())
+            && let Ok(legalized) =
+                triangulate_preserving_boundary(&input, &TriParams::constrained_delaunay())
         {
             result = legalized;
         }
@@ -2360,8 +2383,23 @@ impl Mesh {
             }
         }
 
+        // Every vertex some half-edge leaves must store an outgoing half-edge;
+        // only isolated vertices may leave it unset.
+        let mut connected = alloc::vec![false; self.vertices.slot_count()];
+        for (_, record) in self.half_edges.iter() {
+            if let Some(twin) = self.half_edges.get(record.twin.as_id())
+                && let Some(slot) = connected.get_mut(twin.to.index() as usize)
+            {
+                *slot = true;
+            }
+        }
         for (vertex_id, vertex_record) in self.vertices.iter() {
             if vertex_record.out == HalfEdgeId::INVALID {
+                if connected[vertex_id.index() as usize] {
+                    errors.push(ValidationError::VertexOutMissing {
+                        vertex: vertex_id.index(),
+                    });
+                }
                 continue;
             }
             // The stored outgoing half-edge must actually originate here;
@@ -2448,7 +2486,8 @@ impl MeshBuilder {
     pub const fn new() -> Self {
         Self {
             vertices: Vec::new(),
-            faces: Vec::new(),
+            face_corners: Vec::new(),
+            face_starts: Vec::new(),
             face_attrs: Vec::new(),
         }
     }
@@ -2471,7 +2510,7 @@ impl MeshBuilder {
         loop_indices: &[u32],
         attrs: &FaceBuildAttrs<'_>,
     ) -> Result<(), BuildError> {
-        let face = self.faces.len();
+        let face = self.face_starts.len();
         if loop_indices.len() < 3 {
             return Err(BuildError::InvalidFaceLoop {
                 face,
@@ -2514,13 +2553,28 @@ impl MeshBuilder {
             }
         }
 
-        self.faces.push(loop_indices.to_vec());
+        self.face_starts.push(self.face_corners.len());
+        self.face_corners.extend_from_slice(loop_indices);
         self.face_attrs.push(OwnedFaceBuildAttrs::from_borrowed(
             face,
             loop_indices.len(),
             attrs,
         )?);
         Ok(())
+    }
+
+    /// Face loops in insertion order.
+    fn face_loops(&self) -> impl Iterator<Item = &[u32]> + '_ {
+        let ends = self
+            .face_starts
+            .iter()
+            .skip(1)
+            .copied()
+            .chain(core::iter::once(self.face_corners.len()));
+        self.face_starts
+            .iter()
+            .zip(ends)
+            .map(|(&start, end)| &self.face_corners[start..end])
     }
 
     /// Builds the final mesh and provenance mapping.
@@ -2531,12 +2585,13 @@ impl MeshBuilder {
             vertex_ids.push(mesh.add_vertex(*position));
         }
 
-        let mut face_ids = Vec::with_capacity(self.faces.len());
-        let mut face_edge_ids = Vec::with_capacity(self.faces.len());
-        let mut edge_records: Vec<(u32, u32, HalfEdgeId)> = Vec::new();
-        let mut endpoints: Vec<(u32, u32)> = Vec::new();
+        let mut face_ids = Vec::with_capacity(self.face_starts.len());
+        let mut face_edge_ids = Vec::with_capacity(self.face_starts.len());
+        let mut edge_records: Vec<(u32, u32, HalfEdgeId)> =
+            Vec::with_capacity(self.face_corners.len());
+        let mut endpoints: Vec<(u32, u32)> = Vec::with_capacity(2 * self.face_corners.len());
 
-        for (face_index, loop_indices) in self.faces.iter().enumerate() {
+        for (face_index, loop_indices) in self.face_loops().enumerate() {
             let degree = index_to_u32(loop_indices.len());
             let face = FaceId::from(mesh.faces.insert(Face {
                 edge: HalfEdgeId::INVALID,
@@ -2586,13 +2641,33 @@ impl MeshBuilder {
             face_edge_ids.push(loop_half_edges);
         }
 
-        let mut grouped: Vec<(u32, u32, u32, u32, HalfEdgeId)> = edge_records
-            .iter()
-            .map(|(from, to, hid)| (u32::min(*from, *to), u32::max(*from, *to), *from, *to, *hid))
-            .collect();
-        // The live half-edge ID makes this a total, unique key. Stability
-        // cannot affect the result, so sorting needs no auxiliary allocation.
-        grouped.sort_unstable_by_key(|(a, b, from, to, hid)| (*a, *b, *from, *to, hid.index()));
+        // Order half-edges by `(a, b, from, to, half-edge)` with `a`/`b` the
+        // lower/higher endpoint. The live half-edge ID makes this a total,
+        // unique key. Bucketing by `a` with a counting pass and then sorting
+        // each bucket (one vertex's edges) by the rest of the key yields the
+        // same order as one global sort. That is linear in the mesh while
+        // vertex valence stays bounded; a vertex with `k` incident edges
+        // still sorts its bucket in `O(k log k)`.
+        let mut bucket_start = vec![0_usize; self.vertices.len() + 1];
+        for &(from, to, _) in &edge_records {
+            bucket_start[u32::min(from, to) as usize + 1] += 1;
+        }
+        for vertex in 0..self.vertices.len() {
+            bucket_start[vertex + 1] += bucket_start[vertex];
+        }
+        let mut grouped =
+            vec![(0_u32, 0_u32, 0_u32, 0_u32, HalfEdgeId::INVALID); edge_records.len()];
+        let mut bucket_fill = bucket_start.clone();
+        for &(from, to, hid) in &edge_records {
+            let a = u32::min(from, to);
+            let slot = &mut bucket_fill[a as usize];
+            grouped[*slot] = (a, u32::max(from, to), from, to, hid);
+            *slot += 1;
+        }
+        for bucket in bucket_start.windows(2) {
+            grouped[bucket[0]..bucket[1]]
+                .sort_unstable_by_key(|(_, b, from, to, hid)| (*b, *from, *to, hid.index()));
+        }
 
         let mut boundary_interior = Vec::<HalfEdgeId>::new();
         let mut cursor = 0_usize;
@@ -2822,6 +2897,81 @@ fn dominant_projection(points: &[[f64; 3]]) -> Option<(usize, usize)> {
 
 /// Scale-independent trigger for legalizing a stored-coordinate boundary ear.
 /// This changes only its diagonals; it is never a triangle deletion tolerance.
+/// The ear clipper's triangles for a strictly convex counter-clockwise
+/// polygon, without running it; `None` for any other polygon.
+///
+/// The ear clipper scans live vertices in index order and clips the first
+/// ear. Every vertex of a strictly convex polygon is an ear, so it clips
+/// vertex `0`, then `1`, and so on, each against the last vertex: the fan
+/// `[n - 1, i, i + 1]`. A face whose fan has a near-collinear triangle takes
+/// the general path, which legalizes it.
+fn strictly_convex_ear_order(projected: &[[f64; 2]]) -> Option<impl Iterator<Item = [usize; 3]>> {
+    use exedra_math::predicates::{Orientation, orient2d};
+
+    let n = projected.len();
+    if n < 4 {
+        return None;
+    }
+    // The triangulator refuses a polygon whose rounded area is not positive;
+    // evaluate it the same way.
+    let mut twice_area = 0.0;
+    for i in 0..n {
+        let (a, b) = (projected[i], projected[(i + 1) % n]);
+        twice_area += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    if twice_area <= 0.0 {
+        return None;
+    }
+    // Strict left turns everywhere make the edge direction rotate
+    // monotonically, by less than half a turn per corner; it then crosses
+    // the vertical twice per revolution, so at most two sign changes of the
+    // edges' x extent mean exactly one revolution: a convex, simple polygon.
+    let mut sign_changes = 0;
+    let mut last_sign = None;
+    for i in 0..n {
+        let (previous, corner, next) = (
+            projected[(i + n - 1) % n],
+            projected[i],
+            projected[(i + 1) % n],
+        );
+        if orient2d(previous, corner, next) != Orientation::Ccw {
+            return None;
+        }
+        let dx = next[0] - corner[0];
+        let sign = if dx > 0.0 {
+            Some(true)
+        } else if dx < 0.0 {
+            Some(false)
+        } else {
+            None
+        };
+        if let Some(sign) = sign {
+            if last_sign.is_some_and(|last| last != sign) {
+                sign_changes += 1;
+            }
+            last_sign = Some(sign);
+        }
+    }
+    let first_sign = (0..n).find_map(|i| {
+        let dx = projected[(i + 1) % n][0] - projected[i][0];
+        (dx != 0.0).then_some(dx > 0.0)
+    });
+    if first_sign.is_some_and(|first| last_sign.is_some_and(|last| first != last)) {
+        sign_changes += 1;
+    }
+    if sign_changes > 2 {
+        return None;
+    }
+    let fan = (0..n - 2).map(move |i| [n - 1, i, i + 1]);
+    if fan
+        .clone()
+        .any(|t| near_collinear_triangle(t.map(|index| projected[index])))
+    {
+        return None;
+    }
+    Some(fan)
+}
+
 fn near_collinear_triangle([a, b, c]: [[f64; 2]; 3]) -> bool {
     let ab = [b[0] - a[0], b[1] - a[1]];
     let ac = [c[0] - a[0], c[1] - a[1]];
@@ -4594,6 +4744,39 @@ mod tests {
     }
 
     #[test]
+    fn face_triangles_robust_keeps_corners_collinear_only_in_projection() {
+        // A vertical wall whose top edge carries a rounded seam vertex: in
+        // the projection that drops the wall's dominant normal axis the
+        // vertex lies exactly on the top edge, but in 3D it is off it. Every
+        // corner must still be a triangle corner, or this face's triangles
+        // would leave a crack against the neighbour sharing that edge.
+        let mut builder = MeshBuilder::new();
+        for point in [
+            [-0.762_618_2, -0.5, -0.320_151_5],
+            [-0.717_157_2, -0.5, -0.282_842_6],
+            [-0.717_157_2, 0.5, -0.282_842_6],
+            [-0.732_310_83, 0.5, -0.295_278_9],
+            [-0.777_771_83, 0.5, -0.332_587_8],
+            [-0.777_771_83, -0.5, -0.332_587_8],
+        ] {
+            builder.push_vertex(point);
+        }
+        builder.add_face(&[0, 1, 2, 3, 4, 5]).expect("wall face");
+        let built = builder.build().expect("wall builds");
+        let mesh = &built.mesh;
+        let face = built.face_ids[0];
+        let (triangles, fell_back) = mesh.face_triangles_counted(face, FaceTriangulation::Robust);
+        assert!(!fell_back);
+        assert_eq!(triangles.len(), 4);
+        for corner in mesh.face_loop(face) {
+            assert!(
+                triangles.iter().flatten().any(|&used| used == corner),
+                "corner {corner:?} is missing from the robust triangulation"
+            );
+        }
+    }
+
+    #[test]
     fn face_triangles_robust_falls_back_on_nonsimple_faces() {
         // A bowtie ngon: topologically a valid loop, geometrically
         // self-intersecting, so the projected polygon is not simple.
@@ -5120,7 +5303,7 @@ mod tests {
 
     fn perforated_grid_triangles(builder: &MeshBuilder) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
         let mut triangles = Vec::new();
-        for face in &builder.faces {
+        for face in builder.face_loops() {
             for corner in 1..face.len() - 1 {
                 triangles.push([face[0], face[corner], face[corner + 1]]);
             }
@@ -5334,5 +5517,66 @@ mod tests {
                 "tolerance {tol}"
             );
         }
+    }
+
+    #[test]
+    fn convex_faces_skip_the_ear_clipper_with_its_exact_result() {
+        use exedra_triangulate::{PolygonInput, TriParams, triangulate_preserving_boundary};
+
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let mut fast = 0;
+        for case in 0..4000 {
+            let n = 4 + case % 9;
+            // Sorted angles on a jittered ellipse: convex unless the jitter
+            // or the f32 rounding dents it; a few cases are star-shaped.
+            let mut angles: Vec<f64> = (0..n).map(|_| next() * core::f64::consts::TAU).collect();
+            angles.sort_by(f64::total_cmp);
+            let dent = case % 7 == 0;
+            let polygon: Vec<[f64; 2]> = angles
+                .iter()
+                .enumerate()
+                .map(|(i, &angle)| {
+                    let radius = if dent && i % 2 == 1 {
+                        0.4
+                    } else {
+                        1.0 + 1e-3 * next()
+                    };
+                    #[expect(clippy::cast_possible_truncation, reason = "positions are f32")]
+                    [angle.cos() * radius * 3.0, angle.sin() * radius]
+                        .map(|x| f64::from((x + 10.0) as f32))
+                })
+                .collect();
+            let Some(fan) = super::strictly_convex_ear_order(&polygon) else {
+                continue;
+            };
+            fast += 1;
+            let general = triangulate_preserving_boundary(
+                &PolygonInput {
+                    outer: &polygon,
+                    holes: &[],
+                },
+                &TriParams::ear_clip(),
+            )
+            .expect("convex polygons triangulate");
+            let fan: Vec<[u32; 3]> = fan
+                .map(|t| t.map(|index| u32::try_from(index).unwrap()))
+                .collect();
+            assert_eq!(fan, general.triangles, "{polygon:?}");
+        }
+        assert!(fast > 1000, "only {fast} convex cases");
+        // A pentagram turns left at every corner but winds twice.
+        let star: Vec<[f64; 2]> = (0..5)
+            .map(|i| {
+                let angle = f64::from(i * 2) * core::f64::consts::TAU / 5.0;
+                [angle.cos(), angle.sin()]
+            })
+            .collect();
+        assert!(super::strictly_convex_ear_order(&star).is_none());
     }
 }

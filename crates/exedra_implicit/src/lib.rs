@@ -39,6 +39,7 @@
 //! assert!(Ball.eval_interval(&region).contains(0.0));
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 #[cfg(feature = "std")]

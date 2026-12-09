@@ -9,7 +9,7 @@ to interpret. They require no recipe, runner, clock, or application state.
 The kernel owns topology and primitive edits. Constructive owns authored recipes
 and semantic provenance. Applications own execution and history.
 
-See the [boundary and migration decision](docs/adr-0001-mesh-operation-boundary.md).
+See the [boundary decision](docs/adr-0001-mesh-operation-boundary.md).
 
 ## Choosing an operation
 
@@ -25,10 +25,63 @@ See the [boundary and migration decision](docs/adr-0001-mesh-operation-boundary.
 | Project a mesh loop, measure boundaries, inspect bounds | `planar`, `measure`, `inspect` |
 | Select regions, author normals or UVs | `region`, `normal_edit`, `uv` |
 
+Mesh Booleans scale near-linearly with the operands plus the cut on
+well-shaped meshes (bounded vertex valence, faces crossed by few cut segments),
+as measured by `exedra_boolean_bench`; the `boolean` module's cost notes give
+the assumptions and where costs grow faster.
+
 Each operation documents its supported inputs and failure semantics. Kernel
 edit sessions are eager; use a clone when an application needs transactional
 behavior. Geometric source IDs are transient evidence, not persistent feature
 selectors. The crate-level rustdoc includes a direct edit example.
+
+## Booleans
+
+`boolean::boolean_mesh` combines two closed solids and returns the result with
+face and vertex provenance, or a typed `BooleanError` plus diagnostics. Its
+stages (broad and narrow phase, intersection graph, splitting, classification,
+stitching) are internal; `preview_intersections` exposes the traced curves.
+
+Operands are checked before splitting. Each must have finite coordinates, no
+open boundary and positive enclosed volume, and its faces must have area;
+these hold everywhere and cost one scan or come from the broad phase's own
+triangle pass. Where the other operand meets it, every vertex must have one
+fan of faces and the surface must not pass through itself; touching at a
+point, along an edge or face to face is fine. Elsewhere the operand is
+trusted: checking the whole surface would roughly double the cost of a large
+Boolean, so a crossing away from the cut is carried into the result
+unreported. A violation is
+`BooleanError::InvalidOperand` naming the operand and a `BooleanOperandIssue`.
+Later errors therefore describe the operation, never a malformed input, and
+`InternalInvariantViolation` always means a pipeline bug.
+
+Use `FaceTriangulation::Robust` for modeling chains. It tiles every planar
+face, keeping collinear seam vertices as triangle corners so adjacent faces
+share their edges exactly. `FaceTriangulation::Fan` is cheaper but only tiles
+faces whose fan from the first corner does not fold; Boolean results carry
+concave faces and collinear seams, so a fan operand that fails this is refused
+as `BooleanOperandIssue::FanUnsafeFace`.
+
+Results that touch themselves only along an edge, such as the union of boxes
+sharing an edge, are returned as separate shells with their own copies of the
+contact edge. Before a result is returned, the faces the operation created
+are checked at stored `f32` precision for degenerate triangulations and for
+crossing the rest of the surface (`BooleanError::OutputSurface`), so a chain
+of Booleans starting from valid solids only ever sees valid operands.
+
+Every decision is exact, but intersection points are rounded when stored,
+and on fine or nearly tangent tessellations that can tilt a created face
+through its neighbour. `BooleanParams::rounding_crossings` chooses what
+happens then: `RoundingCrossingPolicy::Refuse`, the default, refuses the
+result as `OutputSurface` with `SelfIntersection`, because the next Boolean
+could not use it; `RoundingCrossingPolicy::Accept` returns it with the
+crossings counted in `BooleanStats::rounding_crossings`, up to 16 witnessed
+in `BooleanOutput::rounding_crossings`, and a diagnostic. Open or untriangulable
+results are refused either way. An accepted result is not a valid operand: a
+later Boolean refuses it only if its cut reaches a crossing, and otherwise
+carries the crossing on unreported, so accepted results suit rendering and
+export, not further modeling. Snap rounding or wider position storage is the
+planned fix.
 
 ## Texture coordinates
 
@@ -62,11 +115,8 @@ Existing mapping refuses missing coordinates. Use projection with
 `write_missing_only` to fill gaps, or select distinct source/target channels to
 copy and transform coordinates while retaining the original channel.
 
-Migration: existing `project_planar`, `project_box`, and `project_cylinder` keep
-their scale-then-offset semantics. The new mapping API is opt-in. Exhaustive
-`UvError` matches must handle `Mapping`, `IncompatibleLayer` and `BulkWrite`.
-`UvOutput` adds mapping evidence and finite bounds and implements `PartialEq`
-instead of `Eq`; struct literals can use `..Default::default()`.
+`project_planar`, `project_box`, and `project_cylinder` apply scale, then
+offset. `UvOutput` carries mapping evidence and finite bounds.
 
 `uv::quality::inspect_uv_quality` measures the stored triangle map in texels per
 position unit, using explicit image dimensions and triangulation. Reports expose
@@ -84,9 +134,9 @@ Match the renderer's triangulation when inspecting its output. Robust polygon
 fallbacks are reported and excluded; the kernel may allocate for robust polygons.
 Returned revisions belong to the caller's source mesh, not a cross-mesh cache key.
 
-Migration: quality inspection is additive; existing UV authoring behavior and
-reports are unchanged. Thresholds are opt-in and image dimensions have no implicit
-model-unit conversion. The default `[1, 1]` reports repeats per position unit.
+Quality inspection does not change UV authoring. Thresholds are opt-in and
+image dimensions have no implicit model-unit conversion. The default `[1, 1]`
+reports repeats per position unit.
 
 ## Edge finishing
 
@@ -139,15 +189,13 @@ two tangencies. It conservatively refuses obstructions even just beyond the
 fillet arc. End tangencies must fit before the next existing cap-boundary vertex;
 finishing does not dissolve collinear Boolean subdivisions to gain clearance.
 
-Migration for concave finishing: call signatures and policy encoding are
-unchanged. Previously refused straight concave selections now add material;
-`ConcaveEdge` identifies the remaining unsupported turns and junctions.
+Straight concave selections add material; `ConcaveEdge` identifies the
+unsupported concave turns and junctions.
 
-Migration: existing `round_sharp_edges` calls retain their return type. Use
-`round_edges` when selection or provenance is needed, and choose
-`CustomOrDerived` to consume the new normal overrides. Callers that relied on
-silently clamped band counts must choose a supported count or tolerance.
-Exhaustive `RoundError` matches must handle the new `InvalidEdge` variant.
+Use `round_edges` when selection or provenance is needed, and choose
+`CustomOrDerived` to consume the rounded normal overrides. A chord
+tolerance that needs more bands than supported is a typed
+`RoundError::InvalidPolicy`, never a silently clamped count.
 
 ## Polygon footprints
 

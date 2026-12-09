@@ -100,9 +100,10 @@ fn small_u32(n: usize) -> u32 {
 
 fn hostile_seg(rng: &mut Rng) -> Seg2 {
     let to = rng.hostile_point();
-    match rng.range(4) {
+    match rng.range(5) {
         0 => Seg2::line(to),
         1 => Seg2::arc(to, rng.hostile_f64()),
+        3 => Seg2::arc_centered(to, rng.hostile_point(), rng.range(2) == 0),
         2 => Seg2::cubic(to, rng.hostile_point(), rng.hostile_point()),
         _ => Seg2::policy(
             to,
@@ -131,7 +132,7 @@ fn hostile_placement(rng: &mut Rng) -> Placement3 {
 fn hostile_kind(rng: &mut Rng, profiles: usize, nodes: usize) -> NodeKind {
     let profile = ProfileId(rng.hostile_u32() % (small_u32(profiles.max(1)) + 3));
     let node = NodeId(rng.hostile_u32() % (small_u32(nodes.max(1)) + 3));
-    match rng.range(13) {
+    match rng.range(17) {
         0 => NodeKind::Extrude {
             profile,
             placement: hostile_placement(rng),
@@ -202,11 +203,71 @@ fn hostile_kind(rng: &mut Rng, profiles: usize, nodes: usize) -> NodeKind {
             ),
             placement: hostile_placement(rng),
         },
+        12 => NodeKind::Pocket {
+            base: node,
+            profile,
+            end: if rng.range(2) == 0 {
+                crate::ir::ExtrusionEnd::Start
+            } else {
+                crate::ir::ExtrusionEnd::End
+            },
+            depth: rng.hostile_f64(),
+            tag: hostile_tag(rng),
+        },
+        13 => NodeKind::Bore {
+            base: node,
+            entry: [rng.hostile_f64(), rng.hostile_f64(), rng.hostile_f64()],
+            direction: [rng.hostile_f64(), rng.hostile_f64(), rng.hostile_f64()],
+            steps: (0..rng.range(4))
+                .map(|_| crate::ir::BoreStep {
+                    radius: rng.hostile_f64(),
+                    end: if rng.range(3) == 0 {
+                        crate::ir::BoreEnd::Through
+                    } else {
+                        crate::ir::BoreEnd::Depth(rng.hostile_f64())
+                    },
+                })
+                .collect(),
+            tag: hostile_tag(rng),
+            clearance: None,
+        },
+        15 => NodeKind::AxialFinish {
+            base: node,
+            tag: crate::profile::SegTag(rng.hostile_u32()),
+            finish: if rng.range(2) == 0 {
+                crate::ir::CornerFinish::Fillet {
+                    radius: rng.hostile_f64(),
+                }
+            } else {
+                crate::ir::CornerFinish::Chamfer {
+                    distance: rng.hostile_f64(),
+                }
+            },
+            transition: hostile_tag(rng),
+        },
+        14 => NodeKind::Passages {
+            base: node,
+            passages: (0..rng.range(4))
+                .map(|_| crate::ir::Passage {
+                    point: [rng.hostile_f64(), rng.hostile_f64(), rng.hostile_f64()],
+                    direction: [rng.hostile_f64(), rng.hostile_f64(), rng.hostile_f64()],
+                    radius: rng.hostile_f64(),
+                })
+                .collect(),
+            tag: hostile_tag(rng),
+            clearance: None,
+        },
         _ => NodeKind::MeshImport {
             import: ImportId(rng.hostile_u32()),
             placement: hostile_placement(rng),
         },
     }
+}
+
+/// No tag, or any tag.
+fn hostile_tag(rng: &mut Rng) -> Option<crate::profile::SegTag> {
+    (rng.range(2) == 0)
+        .then(|| crate::profile::SegTag(u32::try_from(rng.next() >> 32).expect("half fits")))
 }
 
 /// A field from hostile parameters, as far as the field constructors take

@@ -72,6 +72,79 @@ pub use exedra_mesh::uv_mapping::{
 /// One plane-selected displacement for [`NodeKind::StretchVertices`].
 pub use exedra_mesh_ops::stretch::VertexStretchStep;
 
+/// One end of an extrusion: its start cap, at the profile, or its end cap,
+/// at the full height.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ExtrusionEnd {
+    /// The cap in the profile's plane.
+    Start,
+    /// The cap at the extrusion's height.
+    End,
+}
+
+/// Where one part of a [`NodeKind::Bore`] ends, along the bore from its
+/// entry.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum BoreEnd {
+    /// At this distance from the entry, beyond the part before.
+    Depth(f64),
+    /// Through the far side of the body; only the last part ends so.
+    Through,
+}
+
+/// One coaxial part of a [`NodeKind::Bore`], from the entry inward.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct BoreStep {
+    /// Positive radius, smaller than the part before's.
+    pub radius: f64,
+    /// Where the part ends.
+    pub end: BoreEnd,
+}
+
+/// One circular passage of a [`NodeKind::Passages`]: the infinite
+/// cylinder about a line.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Passage {
+    /// A point on the axis.
+    pub point: [f64; 3],
+    /// The axis's direction, of any length.
+    pub direction: [f64; 3],
+    /// Positive radius.
+    pub radius: f64,
+}
+
+/// How a [`NodeKind::AxialFinish`] treats each corner it finishes.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum CornerFinish {
+    /// A tangent arc of this positive radius.
+    Fillet {
+        /// Radius.
+        radius: f64,
+    },
+    /// A straight cut this positive distance back along each side.
+    Chamfer {
+        /// Setback along each side.
+        distance: f64,
+    },
+}
+
+impl CornerFinish {
+    /// The radius or setback.
+    #[must_use]
+    pub const fn size(self) -> f64 {
+        match self {
+            Self::Fillet { radius } => radius,
+            Self::Chamfer { distance } => distance,
+        }
+    }
+}
+
+/// The most parts a [`NodeKind::Bore`] has.
+pub const MAX_BORE_STEPS: usize = 256;
+
+/// The most cylinders a [`NodeKind::Passages`] cuts.
+pub const MAX_PASSAGES: usize = 32;
+
 /// Which caps an extrusion or revolution closes.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum CapMode {
@@ -149,7 +222,7 @@ impl LoftSection {
 }
 
 /// Shared mathematical sweep paths and framing intent.
-pub use exedra_math::path::{FramePolicy, Path3, PathClosure, PathJoin};
+pub use exedra_curves::path::{FramePolicy, Path3, PathClosure, PathJoin};
 
 /// Section scale and twist along a sweep path.
 pub use crate::section_law::{Law, SectionLaw, SectionLawError};
@@ -284,9 +357,97 @@ pub enum NodeKind {
         /// Which caps to close.
         caps: CapMode,
     },
+    /// A blind pocket cut into a closed extrusion from one of its caps.
+    ///
+    /// `base` is a closed [`Self::Extrude`] or another pocket of one, and
+    /// `profile`, a filled region without holes, is drawn in the base
+    /// profile's coordinates. The pocket removes that region from the cap
+    /// at `end` down to `depth`, which stays below the extrusion's height.
+    /// Mesh evaluation subtracts the region's extrusion from the base; the
+    /// native head cuts the same pocket exactly.
+    Pocket {
+        /// The pocketed extrusion.
+        base: NodeId,
+        /// The region removed, in the base profile's coordinates.
+        profile: ProfileId,
+        /// The cap the pocket opens on.
+        end: ExtrusionEnd,
+        /// Depth from that cap; positive and below the extrusion's height.
+        depth: f64,
+        /// Provenance tag of the pocket's floor and walls, in place of its
+        /// profile's segment tags: native heads tag those faces with it.
+        tag: Option<crate::profile::SegTag>,
+    },
+    /// Fillets or chamfers a closed extrusion's full-length edges where
+    /// two profile segments tagged `tag` meet.
+    ///
+    /// `base` is a closed [`Self::Extrude`] or another axial finish of one,
+    /// and pockets may be cut into the finished extrusion. The edges are
+    /// treated as the profile's corners would be, by the shared profile
+    /// corner treatment, so only corners between straight segments can be.
+    /// Mesh evaluation extrudes the treated profile; the native head
+    /// finishes the extrusion exactly.
+    AxialFinish {
+        /// The finished extrusion.
+        base: NodeId,
+        /// The tag both segments meeting at a finished corner carry.
+        tag: crate::profile::SegTag,
+        /// The treatment.
+        finish: CornerFinish,
+        /// Provenance tag of the faces the treatment makes; without one,
+        /// they take `tag`.
+        transition: Option<crate::profile::SegTag>,
+    },
+    /// A coaxial hole drilled into a closed body, in this node's coordinates
+    /// after its base's transforms.
+    ///
+    /// The bore enters at `entry`, on the base's surface, and runs along
+    /// `direction` into material in `steps`, each narrower and deeper than
+    /// the one before, the last perhaps through the far side; between steps
+    /// it leaves annular shoulders, and a last step that stops leaves a
+    /// floor. A drill reaches its entry from outside, so the first step's
+    /// cylinder continues back out of the base. Mesh evaluation subtracts
+    /// the steps' cylinders; the native head cuts the bore exactly.
+    Bore {
+        /// The drilled body.
+        base: NodeId,
+        /// Where the bore enters the base.
+        entry: [f64; 3],
+        /// The bore's direction into material, of any length.
+        direction: [f64; 3],
+        /// Its parts, from the entry inward; at most [`MAX_BORE_STEPS`].
+        steps: Vec<BoreStep>,
+        /// Provenance tag of the faces the bore makes: native heads tag
+        /// its walls, shoulders and floor with it.
+        tag: Option<crate::profile::SegTag>,
+        /// The least distance the bore must keep from the boundaries it
+        /// does not cut, which native heads check in place of their
+        /// policy's; mesh evaluation certifies no clearance.
+        clearance: Option<f64>,
+    },
+    /// Circular passages cut through a closed body, in this node's
+    /// coordinates after its base's transforms.
+    ///
+    /// Each passage removes the infinite cylinder about its axis, so it
+    /// runs through the body wherever the cylinder meets it, and parallel
+    /// passages may cross one another. Mesh evaluation subtracts cylinders
+    /// reaching past the base; the native head cuts parallel passages
+    /// exactly.
+    Passages {
+        /// The body cut.
+        base: NodeId,
+        /// Its passages; at least one and at most [`MAX_PASSAGES`].
+        passages: Vec<Passage>,
+        /// Provenance tag of the passages' walls: native heads tag them
+        /// with it.
+        tag: Option<crate::profile::SegTag>,
+        /// The least distance the passages must keep from the boundaries
+        /// they do not cut, which native heads check in place of their
+        /// policy's; mesh evaluation certifies no clearance.
+        clearance: Option<f64>,
+    },
     /// Revolve a profile by right-handed positive rotation about local +Y:
     /// a quarter turn carries +X toward -Z, before applying placement.
-    /// See [`crate::tessellate::tessellate_revolve`] for the schema-27 migration.
     ///
     /// The profile lives in the local XY plane with profile x as radius
     /// and profile y as height along the axis, so the axis of revolution
@@ -639,6 +800,13 @@ impl Recipe {
     pub fn source_of(&self, node: NodeId) -> Option<&str> {
         let source = self.node(node)?.source?;
         self.source(source)
+    }
+
+    /// Whether more than one generating node carries `source`, so that no
+    /// source-qualified selector can name one of them.
+    #[must_use]
+    pub fn source_is_ambiguous(&self, source: &str) -> bool {
+        self.ambiguous_sources.iter().any(|label| label == source)
     }
 
     /// Looks up a profile; `None` for out-of-range ids.
@@ -1429,6 +1597,105 @@ impl RecipeBuilder {
                 }
                 Ok(())
             }
+            NodeKind::Pocket {
+                base,
+                profile,
+                end: _,
+                depth,
+                tag: _,
+            } => {
+                self.check_node(*base)?;
+                self.check_profile(*profile)?;
+                if !self.profiles[profile.0 as usize].holes().is_empty() {
+                    return Err(RecipeError::InvalidParameter {
+                        what: "pocket profile holes",
+                    });
+                }
+                let Some((_, height)) = pocketed_extrusion(&self.nodes, *base) else {
+                    return Err(RecipeError::InvalidParameter {
+                        what: "pocket base",
+                    });
+                };
+                if !(depth.is_finite() && *depth > 0.0 && *depth < height) {
+                    return Err(RecipeError::InvalidParameter { what: "depth" });
+                }
+                Ok(())
+            }
+            NodeKind::AxialFinish {
+                base,
+                tag: _,
+                finish,
+                transition: _,
+            } => {
+                self.check_node(*base)?;
+                if finished_extrusion(&self.nodes, *base).is_none() {
+                    return Err(RecipeError::InvalidParameter {
+                        what: "axial finish base",
+                    });
+                }
+                let size = finish.size();
+                if !(size.is_finite() && size > 0.0) {
+                    return Err(RecipeError::InvalidParameter { what: "size" });
+                }
+                Ok(())
+            }
+            NodeKind::Bore {
+                base,
+                entry,
+                direction,
+                steps,
+                tag: _,
+                clearance,
+            } => {
+                self.check_node(*base)?;
+                check_clearance(*clearance)?;
+                if !entry.iter().all(|v| v.is_finite()) {
+                    return Err(RecipeError::InvalidParameter { what: "entry" });
+                }
+                if exedra_math::normalize(*direction).is_none() {
+                    return Err(RecipeError::InvalidParameter { what: "direction" });
+                }
+                if steps.is_empty() || steps.len() > MAX_BORE_STEPS {
+                    return Err(RecipeError::InvalidParameter { what: "bore steps" });
+                }
+                let (mut radius, mut depth) = (f64::INFINITY, 0.0);
+                for (index, step) in steps.iter().enumerate() {
+                    if !(step.radius.is_finite() && step.radius > 0.0 && step.radius < radius) {
+                        return Err(RecipeError::InvalidParameter { what: "radius" });
+                    }
+                    radius = step.radius;
+                    match step.end {
+                        BoreEnd::Depth(end) if end.is_finite() && end > depth => depth = end,
+                        BoreEnd::Through if index + 1 == steps.len() => {}
+                        _ => return Err(RecipeError::InvalidParameter { what: "depth" }),
+                    }
+                }
+                Ok(())
+            }
+            NodeKind::Passages {
+                base,
+                passages,
+                tag: _,
+                clearance,
+            } => {
+                self.check_node(*base)?;
+                check_clearance(*clearance)?;
+                if passages.is_empty() || passages.len() > MAX_PASSAGES {
+                    return Err(RecipeError::InvalidParameter { what: "passages" });
+                }
+                for passage in passages {
+                    if !passage.point.iter().all(|v| v.is_finite()) {
+                        return Err(RecipeError::InvalidParameter { what: "point" });
+                    }
+                    if exedra_math::normalize(passage.direction).is_none() {
+                        return Err(RecipeError::InvalidParameter { what: "direction" });
+                    }
+                    if !(passage.radius.is_finite() && passage.radius > 0.0) {
+                        return Err(RecipeError::InvalidParameter { what: "radius" });
+                    }
+                }
+                Ok(())
+            }
             NodeKind::Revolve {
                 profile,
                 placement,
@@ -1833,6 +2100,50 @@ impl RecipeBuilder {
     }
 }
 
+/// The closed extrusion a pocket chain from `base` cuts, through any axial
+/// finishes of it, as its node and height, or `None` where the chain ends
+/// anywhere else.
+pub(crate) fn pocketed_extrusion(nodes: &[Node], mut base: NodeId) -> Option<(NodeId, f64)> {
+    loop {
+        match &nodes.get(base.0 as usize)?.kind {
+            NodeKind::Pocket { base: next, .. } | NodeKind::AxialFinish { base: next, .. } => {
+                base = *next;
+            }
+            NodeKind::Extrude {
+                height,
+                caps: CapMode::Both,
+                ..
+            } => return Some((base, *height)),
+            _ => return None,
+        }
+    }
+}
+
+/// The closed extrusion an axial finish chain from `base` finishes, or
+/// `None` where the chain ends anywhere else.
+pub(crate) fn finished_extrusion(nodes: &[Node], mut base: NodeId) -> Option<NodeId> {
+    loop {
+        match &nodes.get(base.0 as usize)?.kind {
+            NodeKind::AxialFinish { base: next, .. } => base = *next,
+            NodeKind::Extrude {
+                caps: CapMode::Both,
+                ..
+            } => return Some(base),
+            _ => return None,
+        }
+    }
+}
+
+/// Checks that an authored clearance, if any, is positive and finite.
+fn check_clearance(clearance: Option<f64>) -> Result<(), RecipeError> {
+    match clearance {
+        Some(value) if !(value.is_finite() && value > 0.0) => {
+            Err(RecipeError::InvalidParameter { what: "clearance" })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Checks that every policy-defined segment references a registered policy.
 fn check_profile_policies(profile: &Profile2, policies: usize) -> Result<(), RecipeError> {
     for loop_ in core::iter::once(profile.outer()).chain(profile.holes().iter()) {
@@ -2060,6 +2371,10 @@ fn ambiguous_sources(nodes: &[Node], sources: &[String], root: NodeId) -> Vec<St
             | NodeKind::Stretch { child, .. }
             | NodeKind::StretchVertices { child, .. } => visit(*child),
             NodeKind::Instance { of, .. } => visit(*of),
+            NodeKind::Pocket { base, .. }
+            | NodeKind::AxialFinish { base, .. }
+            | NodeKind::Bore { base, .. }
+            | NodeKind::Passages { base, .. } => visit(*base),
             NodeKind::Group { children }
             | NodeKind::Csg {
                 operands: children, ..
@@ -2135,6 +2450,26 @@ fn put_f64(out: &mut Vec<u8>, v: f64) {
     out.extend_from_slice(&v.to_bits().to_le_bytes());
 }
 
+fn put_clearance(out: &mut Vec<u8>, clearance: Option<f64>) {
+    match clearance {
+        None => out.push(0),
+        Some(value) => {
+            out.push(1);
+            put_f64(out, value);
+        }
+    }
+}
+
+fn put_tag(out: &mut Vec<u8>, tag: Option<crate::profile::SegTag>) {
+    match tag {
+        None => out.push(0),
+        Some(crate::profile::SegTag(tag)) => {
+            out.push(1);
+            put_u32(out, tag);
+        }
+    }
+}
+
 fn put_u32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
 }
@@ -2200,6 +2535,11 @@ fn node_canon_bytes(
                     put_u32(out, len_u32(source.len()));
                     out.extend_from_slice(source.as_bytes());
                 }
+                crate::workplane::SurfaceSelector::SourceFloor(source) => {
+                    out.push(6);
+                    put_u32(out, len_u32(source.len()));
+                    out.extend_from_slice(source.as_bytes());
+                }
                 crate::workplane::SurfaceSelector::StartCap => out.push(0),
                 crate::workplane::SurfaceSelector::EndCap => out.push(1),
                 crate::workplane::SurfaceSelector::Region(region) => {
@@ -2242,6 +2582,7 @@ fn node_canon_bytes(
                     put_u32(out, slot.0);
                 }
             }
+            put_tag(out, cap.tag);
         }
         NodeKind::ExtrudeToPlane {
             profile,
@@ -2628,6 +2969,84 @@ fn node_canon_bytes(
             out.push(12);
             put_u128(out, import_hashes[import.0 as usize]);
             put_placement(out, placement);
+        }
+        NodeKind::Pocket {
+            base,
+            profile,
+            end,
+            depth,
+            tag,
+        } => {
+            out.push(21);
+            child(out, *base);
+            put_u128(out, profile_hashes[profile.0 as usize]);
+            out.push(match end {
+                ExtrusionEnd::Start => 0,
+                ExtrusionEnd::End => 1,
+            });
+            put_f64(out, *depth);
+            put_tag(out, *tag);
+        }
+        NodeKind::AxialFinish {
+            base,
+            tag,
+            finish,
+            transition,
+        } => {
+            out.push(24);
+            child(out, *base);
+            put_u32(out, tag.0);
+            out.push(match finish {
+                CornerFinish::Fillet { .. } => 0,
+                CornerFinish::Chamfer { .. } => 1,
+            });
+            put_f64(out, finish.size());
+            put_tag(out, *transition);
+        }
+        NodeKind::Bore {
+            base,
+            entry,
+            direction,
+            steps,
+            tag,
+            clearance,
+        } => {
+            out.push(22);
+            child(out, *base);
+            for value in entry.iter().chain(direction) {
+                put_f64(out, *value);
+            }
+            put_u32(out, len_u32(steps.len()));
+            for step in steps {
+                put_f64(out, step.radius);
+                match step.end {
+                    BoreEnd::Depth(depth) => {
+                        out.push(0);
+                        put_f64(out, depth);
+                    }
+                    BoreEnd::Through => out.push(1),
+                }
+            }
+            put_tag(out, *tag);
+            put_clearance(out, *clearance);
+        }
+        NodeKind::Passages {
+            base,
+            passages,
+            tag,
+            clearance,
+        } => {
+            out.push(23);
+            child(out, *base);
+            put_u32(out, len_u32(passages.len()));
+            for passage in passages {
+                for value in passage.point.iter().chain(&passage.direction) {
+                    put_f64(out, *value);
+                }
+                put_f64(out, passage.radius);
+            }
+            put_tag(out, *tag);
+            put_clearance(out, *clearance);
         }
         NodeKind::Implicit {
             field,
@@ -3587,7 +4006,7 @@ mod tests {
         let r = simple_recipe(3.0);
         assert_eq!(
             r.recipe_fingerprint().0,
-            0xe30fb41fecda958cfeee9ad5f7e51b30,
+            0x4fb9f01a59c90666bfe5bbb837298393,
             "canonical encoding changed; bump EVAL_SCHEMA_VERSION"
         );
     }

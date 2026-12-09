@@ -51,6 +51,7 @@
 //! assert!(result.triangles.iter().flatten().all(|&index| index < 4));
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 
@@ -296,10 +297,32 @@ fn restore_boundary_samples(input: &PolygonInput<'_>, triangles: &mut Vec<[u32; 
     if retained.iter().all(|&present| present) {
         return;
     }
-    let mut owners = BTreeMap::new();
+    // Only directed ring edges need owners. A vertex has exactly one outgoing
+    // boundary edge, so dense input-index tables replace a tree containing all
+    // three directed edges of every triangle. Splits update the two local
+    // triangles in constant time without allocating tree nodes.
+    let mut next = alloc::vec![u32::MAX; input.vertex_count()];
+    let mut base = 0_u32;
+    for ring in core::iter::once(input.outer).chain(input.holes.iter().copied()) {
+        let len = len_u32(ring.len());
+        for from in 0..len {
+            if !retained[(base + from) as usize] {
+                continue;
+            }
+            let mut to = (from + 1) % len;
+            while !retained[(base + to) as usize] {
+                to = (to + 1) % len;
+            }
+            next[(base + from) as usize] = base + to;
+        }
+        base += len;
+    }
+    let mut owners = alloc::vec![usize::MAX; input.vertex_count()];
     for (index, &[a, b, c]) in triangles.iter().enumerate() {
         for (from, to) in [(a, b), (b, c), (c, a)] {
-            owners.insert((from, to), index);
+            if next[from as usize] == to {
+                owners[from as usize] = index;
+            }
         }
     }
     let mut base = 0_u32;
@@ -322,7 +345,8 @@ fn restore_boundary_samples(input: &PolygonInput<'_>, triangles: &mut Vec<[u32; 
                     && ring[sample as usize] != ring[to as usize]
                 {
                     let (a, b, v) = (base + previous, base + to, base + sample);
-                    let index = owners.remove(&(a, b)).expect("accepted boundary edge");
+                    let index = owners[a as usize];
+                    assert_ne!(index, usize::MAX, "accepted boundary edge has an owner");
                     let c = *triangles[index]
                         .iter()
                         .find(|&&v| v != a && v != b)
@@ -330,7 +354,9 @@ fn restore_boundary_samples(input: &PolygonInput<'_>, triangles: &mut Vec<[u32; 
                     let added = triangles.len();
                     triangles[index] = [a, v, c];
                     triangles.push([v, b, c]);
-                    for (edge, owner) in [
+                    next[a as usize] = v;
+                    next[v as usize] = b;
+                    for ((from, to), owner) in [
                         ((a, v), index),
                         ((v, c), index),
                         ((c, a), index),
@@ -338,7 +364,9 @@ fn restore_boundary_samples(input: &PolygonInput<'_>, triangles: &mut Vec<[u32; 
                         ((b, c), added),
                         ((c, v), added),
                     ] {
-                        owners.insert(edge, owner);
+                        if next[from as usize] == to {
+                            owners[from as usize] = owner;
+                        }
                     }
                     previous = sample;
                 }
@@ -793,6 +821,9 @@ pub struct RefineParams {
     pub max_radius_edge_ratio: f64,
     /// Hard cap on generated vertices. Zero returns the legalized cover.
     pub max_steiner_points: u32,
+    /// Hard cap on attempted candidate insertions after initial triangulation.
+    /// Declined candidates count too; zero returns the legalized cover.
+    pub max_candidate_insertions: u32,
     /// Whether boundary segments may be split by generated midpoints.
     pub boundary_splits: BoundarySplits,
 }
@@ -808,6 +839,7 @@ impl RefineParams {
         Self {
             max_radius_edge_ratio,
             max_steiner_points: 1024,
+            max_candidate_insertions: 16384,
             boundary_splits: BoundarySplits::Allowed,
         }
     }
@@ -816,6 +848,14 @@ impl RefineParams {
     #[must_use]
     pub const fn with_max_steiner_points(mut self, max_steiner_points: u32) -> Self {
         self.max_steiner_points = max_steiner_points;
+        self
+    }
+
+    /// Replaces the candidate-insertion attempt budget. This bounds refinement
+    /// iterations, not the work inside one geometric insertion or initial CDT.
+    #[must_use]
+    pub const fn with_max_candidate_insertions(mut self, maximum: u32) -> Self {
+        self.max_candidate_insertions = maximum;
         self
     }
 
@@ -895,13 +935,15 @@ pub struct RefineStats {
     /// produce a non-CCW triangle, need a forbidden boundary split, or could
     /// not be located.
     pub declined_insertions: u32,
+    /// Attempted candidate insertions, including declined candidates.
+    pub candidate_insertions: u32,
     /// Triangles still violating the quality bound when refinement stopped.
     pub remaining_bad_triangles: usize,
     /// Remaining violations whose smallest angle lies between two boundary
     /// segments. The input fixes that angle, so no insertion can meet the
     /// bound there; these are never chased.
     pub input_limited_triangles: usize,
-    /// Whether the configured generated-point budget or the representable
+    /// Whether the configured generated-point or candidate-insertion budget, or the representable
     /// internal index budget stopped refinement with work pending.
     pub budget_exhausted: bool,
 }

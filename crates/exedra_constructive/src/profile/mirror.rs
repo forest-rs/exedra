@@ -41,6 +41,10 @@ impl MirrorLine {
         match kind {
             SegKind::Line => SegKind::Line,
             SegKind::Arc { bulge } => SegKind::Arc { bulge: -*bulge },
+            SegKind::ArcCenter { center, clockwise } => SegKind::ArcCenter {
+                center: self.reflect(*center),
+                clockwise: !clockwise,
+            },
             SegKind::Cubic { c1, c2 } => SegKind::Cubic {
                 c1: self.reflect(*c1),
                 c2: self.reflect(*c2),
@@ -71,7 +75,7 @@ mod tests {
         assert!(circle.segs().iter().all(|s| s.tag == Some(SegTag(10))));
         let profile = Profile2::simple(circle)
             .unwrap()
-            .to_line_arc(&exedra_profile::ProfilePolicy::new(1e-9))
+            .to_profile(&exedra_curves::profile::ProfilePolicy::new(1e-9))
             .unwrap();
         assert!((profile.area() - core::f64::consts::PI).abs() < 1e-14);
     }

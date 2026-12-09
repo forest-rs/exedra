@@ -268,14 +268,18 @@ fn positive_scales_that_underflow_float_accessors_keep_matrix_nodes() {
 fn partial_geometry() -> PartSource {
     use exedra_constructive::ir::{CsgOp, NodeKind, PrimitiveSpec, RecipeBuilder};
     let mut builder = RecipeBuilder::new();
-    let boxes = [Placement3::IDENTITY, Placement3::translate(1.0, 1.0, 0.0)].map(|placement| {
-        builder
-            .add_node(NodeKind::Primitive {
-                spec: PrimitiveSpec::Box { size: [1.0; 3] },
-                placement,
-            })
-            .unwrap()
-    });
+    let import = builder.add_import(self_intersecting_cubes()).unwrap();
+    let boxes = [
+        NodeKind::Primitive {
+            spec: PrimitiveSpec::Box { size: [1.0; 3] },
+            placement: Placement3::IDENTITY,
+        },
+        NodeKind::MeshImport {
+            import,
+            placement: Placement3::translate(0.5, 0.5, 0.0),
+        },
+    ]
+    .map(|kind| builder.add_node(kind).unwrap());
     let refused = builder
         .add_node(NodeKind::Csg {
             op: CsgOp::Union,
@@ -358,4 +362,30 @@ fn only_exported_geometry_must_be_complete() {
     node.geometry = Some(partial_mesh.into());
     scene.nodes.push(node);
     assert!(refused(&scene, defaults), "a drawable node is exported");
+}
+
+/// Two interpenetrating unit cubes stored as one closed mesh. The import is
+/// valid topology, but every Boolean refuses it as a self-intersecting operand.
+fn self_intersecting_cubes() -> Mesh {
+    let mut builder = exedra_mesh::MeshBuilder::new();
+    for (base, offset) in [(0_u32, 0.0_f32), (8, 0.5)] {
+        for z in [0.0, 1.0] {
+            for [x, y] in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] {
+                builder.push_vertex([x + offset, y + offset, z + offset]);
+            }
+        }
+        for face in [
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [1, 2, 6, 5],
+            [2, 3, 7, 6],
+            [3, 0, 4, 7],
+        ] {
+            builder
+                .add_face(&face.map(|index| index + base))
+                .expect("cube face");
+        }
+    }
+    builder.build().expect("two closed shells").mesh
 }

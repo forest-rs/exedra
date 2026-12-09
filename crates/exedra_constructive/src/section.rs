@@ -22,16 +22,19 @@
 //!     4.0, CapMode::Both, &EvalPolicy::default())?;
 //! let cut = split_body(&body,
 //!     Plane3 { normal: [0.3, -0.2, 1.0], distance: 1.71 },
-//!     &SectionPolicy::default(), CutCap { region: 100, material: None })?;
+//!     &SectionPolicy::default(), CutCap { region: 100, material: None, tag: None })?;
 //! assert!(cut.negative.is_some() && cut.positive.is_some());
 //! assert_eq!(cut.section.regions.len(), 1);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 use crate::ir::{Placement3, Plane3, SlotId};
+use crate::profile::SegTag;
 use crate::profile_section::plane::{check_frame, convert_region};
 use crate::profile_section::{SectionProfile, SectionProfileError};
+use crate::source_map::{SurfaceAncestry, SurfaceOrigin};
 use crate::tessellate::{Feature, TessellatedBody};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use exedra_mesh_ops::section as geometry;
 
@@ -45,6 +48,10 @@ pub struct CutCap {
     pub region: u32,
     /// Optional material-slot override. `None` inherits the body's occurrence material.
     pub material: Option<SlotId>,
+    /// Provenance tag of the cap, as a profile segment's tags the walls it
+    /// sweeps: native heads tag the cap face with it. Meshes carry no
+    /// per-face tags.
+    pub tag: Option<SegTag>,
 }
 
 /// One oriented section boundary in section-frame XY coordinates.
@@ -237,11 +244,12 @@ pub fn section_body(
 
 /// Splits an evaluated body into two closed, capped halves.
 ///
-/// Surviving surface triangles retain source features, regions, material slots,
-/// corner UVs/normals, and original edge seams/sharpness. Caps use `cap` and
-/// section-frame XY UVs; cap rims are sharp. New faces/vertices use
-/// [`Feature::PlaneCutCap`]/[`Feature::PlaneCutSeam`]. Derived bodies clear source
-/// sampling and realization evidence. No solid-validity certificate is implied.
+/// Surviving surface triangles retain source features, surface origins,
+/// regions, material slots, corner UVs/normals, and original edge
+/// seams/sharpness. Caps use `cap` and section-frame XY UVs; cap rims are
+/// sharp. New faces/vertices use [`Feature::PlaneCutCap`]/[`Feature::PlaneCutSeam`];
+/// cap faces originate unlabelled. Derived bodies clear source sampling and
+/// realization evidence. No solid-validity certificate is implied.
 ///
 /// # Errors
 /// Returns [`SectionError`] for the same failures as [`section_body`], cap
@@ -252,6 +260,19 @@ pub fn split_body(
     policy: &SectionPolicy,
     cap: CutCap,
 ) -> Result<PlaneSplit, SectionError> {
+    split_labelled(source, plane, policy, cap, None)
+}
+
+/// [`split_body`], with the cap faces originating from the cutting node
+/// labelled `label`.
+pub(crate) fn split_labelled(
+    source: &TessellatedBody,
+    plane: Plane3,
+    policy: &SectionPolicy,
+    cap: CutCap,
+    label: Option<&str>,
+) -> Result<PlaneSplit, SectionError> {
+    let label: Option<Arc<str>> = label.map(Arc::from);
     source
         .source_map
         .check(&source.mesh)
@@ -259,8 +280,12 @@ pub fn split_body(
     let split = geometry::split_mesh(&source.mesh, plane, policy, cap.region)
         .map_err(SectionError::from)?;
     Ok(PlaneSplit {
-        negative: split.negative.map(|half| bind_half(source, half, cap)),
-        positive: split.positive.map(|half| bind_half(source, half, cap)),
+        negative: split
+            .negative
+            .map(|half| bind_half(source, half, cap, label.as_ref())),
+        positive: split
+            .positive
+            .map(|half| bind_half(source, half, cap, label.as_ref())),
         section: bind_section(source, split.section),
     })
 }
@@ -293,7 +318,12 @@ fn bind_section(source: &TessellatedBody, section: geometry::PlaneSection) -> Pl
     }
 }
 
-fn bind_half(source: &TessellatedBody, half: geometry::CutMesh, cap: CutCap) -> TessellatedBody {
+fn bind_half(
+    source: &TessellatedBody,
+    half: geometry::CutMesh,
+    cap: CutCap,
+    label: Option<&Arc<str>>,
+) -> TessellatedBody {
     let features = half
         .mesh
         .faces()
@@ -327,7 +357,21 @@ fn bind_half(source: &TessellatedBody, half: geometry::CutMesh, cap: CutCap) -> 
             material.map(|slot| (output, slot))
         })
         .collect();
-    let source_map = crate::source_map::SourceMap::new(&half.mesh, features, vertices);
+    let origins = half
+        .mesh
+        .faces()
+        .map(|face| match half.face_sources[&face] {
+            geometry::CutFaceSource::Original(face) => {
+                source.source_map.surface_ancestry(face).cloned()
+            }
+            geometry::CutFaceSource::Cap => Some(SurfaceAncestry::new(SurfaceOrigin {
+                feature: Feature::PlaneCutCap,
+                source: label.cloned(),
+            })),
+        })
+        .collect();
+    let source_map =
+        crate::source_map::SourceMap::new(&half.mesh, features, vertices).with_origins(origins);
     TessellatedBody {
         mesh: half.mesh,
         source_map,

@@ -20,11 +20,13 @@
 //! caller's [`BooleanDiagnostics`] and skipped. Exactly coplanar pairs
 //! produce no segments here: they are counted in
 //! [`BooleanNarrowPhaseStats::coplanar_pairs`] and owned by the coplanar
-//! contact stage ([`super::collect_coplanar_contacts`]), which handles
+//! contact stage ([`super::coplanar::collect_coplanar_contacts`]), which handles
 //! face-on-face overlap regions and reports what it cannot handle as
 //! typed [`super::BooleanFailureKind::CoplanarAmbiguity`] deferrals.
 
 use alloc::vec::Vec;
+
+use hashbrown::HashMap;
 
 use exedra_math::predicates::{Orientation3d, orient3d};
 
@@ -35,7 +37,7 @@ use exedra_mesh::{CornerId, FaceTriangulation, Mesh};
 
 /// How an intersection endpoint relates to one of the two triangles.
 #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum EndpointSource {
+pub(crate) enum EndpointSource {
     /// The endpoint lies in the triangle's interior (on its plane).
     Interior,
     /// The endpoint lies on triangle edge `index` (0: v0→v1, 1: v1→v2,
@@ -48,18 +50,18 @@ pub enum EndpointSource {
 /// One endpoint of an intersection segment, with provenance on both
 /// triangles.
 #[derive(Copy, Clone, Debug, PartialEq)]
-pub struct IntersectionEndpoint {
+pub(crate) struct IntersectionEndpoint {
     /// Constructed position (f64; deterministic, not exact).
-    pub position: [f64; 3],
+    pub(crate) position: [f64; 3],
     /// Relation to triangle A.
-    pub source_a: EndpointSource,
+    pub(crate) source_a: EndpointSource,
     /// Relation to triangle B.
-    pub source_b: EndpointSource,
+    pub(crate) source_b: EndpointSource,
 }
 
 /// Segment classification.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum SegmentKind {
+pub(crate) enum SegmentKind {
     /// The triangles cross along a positive-length segment.
     Transversal,
     /// The triangles touch at a single point (or along a zero-length
@@ -69,34 +71,34 @@ pub enum SegmentKind {
 
 /// One intersection segment between a candidate triangle pair.
 #[derive(Copy, Clone, Debug, PartialEq)]
-pub struct IntersectionSegment {
+pub(crate) struct IntersectionSegment {
     /// The candidate pair that produced this segment.
-    pub pair: BooleanCandidatePair,
+    pub(crate) pair: BooleanCandidatePair,
     /// First endpoint (endpoints are ordered ascending along
     /// `cross(normal_a, normal_b)`).
-    pub start: IntersectionEndpoint,
+    pub(crate) start: IntersectionEndpoint,
     /// Second endpoint.
-    pub end: IntersectionEndpoint,
+    pub(crate) end: IntersectionEndpoint,
     /// Whether this is a crossing or a touch.
-    pub kind: SegmentKind,
+    pub(crate) kind: SegmentKind,
 }
 
 /// Deterministic narrow-phase counters.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub struct BooleanNarrowPhaseStats {
+pub(crate) struct BooleanNarrowPhaseStats {
     /// Candidate pairs tested.
-    pub pairs_tested: u64,
+    pub(crate) pairs_tested: u64,
     /// Transversal segments emitted.
-    pub segments: u64,
+    pub(crate) segments: u64,
     /// Touch contacts emitted.
-    pub touches: u64,
+    pub(crate) touches: u64,
     /// Pairs skipped as exactly coplanar (owned by the coplanar contact
-    /// stage, [`super::collect_coplanar_contacts`]).
-    pub coplanar_pairs: u64,
+    /// stage, [`super::coplanar::collect_coplanar_contacts`]).
+    pub(crate) coplanar_pairs: u64,
     /// Pairs skipped for degenerate input triangles.
-    pub degenerate_pairs: u64,
+    pub(crate) degenerate_pairs: u64,
     /// Pairs with no intersection.
-    pub disjoint_pairs: u64,
+    pub(crate) disjoint_pairs: u64,
 }
 
 /// Computes intersection segments for broad-phase candidate pairs.
@@ -112,7 +114,7 @@ pub struct BooleanNarrowPhaseStats {
 /// `scratch` supplies reusable triangle-staging buffers shared with the
 /// broad phase (allocation-free steady state; reuse is observable via
 /// [`BooleanScratch::counters`]).
-pub fn narrow_phase(
+pub(crate) fn narrow_phase(
     mesh_a: &Mesh,
     mesh_b: &Mesh,
     pairs: &[BooleanCandidatePair],
@@ -189,20 +191,28 @@ pub fn narrow_phase(
     stats
 }
 
-/// Per-mesh triangle memo over a reused enumeration buffer: candidate
-/// pairs arrive sorted, so consecutive pairs usually share a face and the
-/// buffer is only re-filled on face changes.
+/// Per-mesh triangle memo over a reused enumeration buffer.
+///
+/// Candidate pairs arrive sorted by mesh A's triangle, so A's faces repeat
+/// consecutively while B's faces recur across many A triangles. Each face is
+/// enumerated once per call: its triangles are appended to the buffer and
+/// located by face afterwards.
 struct TriangleCache<'a> {
     buffer: &'a mut Vec<[CornerId; 3]>,
-    face: Option<exedra_mesh::FaceId>,
+    faces: HashMap<exedra_mesh::FaceId, (usize, usize)>,
+    current: Option<(exedra_mesh::FaceId, (usize, usize))>,
+    staging: Vec<[CornerId; 3]>,
     last: Option<(BooleanTriangleRef, [[f64; 3]; 3])>,
 }
 
 impl<'a> TriangleCache<'a> {
     fn new(buffer: &'a mut Vec<[CornerId; 3]>) -> Self {
+        buffer.clear();
         Self {
             buffer,
-            face: None,
+            faces: HashMap::new(),
+            current: None,
+            staging: Vec::new(),
             last: None,
         }
     }
@@ -220,14 +230,25 @@ impl<'a> TriangleCache<'a> {
             counters.enumeration_cache_hits += 1;
             return Some(*positions);
         }
-        if self.face != Some(triangle.face) {
-            let _ = mesh.face_triangles_into(triangle.face, strategy, self.buffer);
-            counters.face_enumerations += 1;
-            self.face = Some(triangle.face);
-        } else {
+        let (start, len) = if let Some((face, range)) = self.current
+            && face == triangle.face
+        {
             counters.enumeration_cache_hits += 1;
-        }
-        let corners = self.buffer.get(triangle.triangle_index as usize)?;
+            range
+        } else if let Some(&range) = self.faces.get(&triangle.face) {
+            counters.enumeration_cache_hits += 1;
+            range
+        } else {
+            let _ = mesh.face_triangles_into(triangle.face, strategy, &mut self.staging);
+            counters.face_enumerations += 1;
+            let range = (self.buffer.len(), self.staging.len());
+            self.buffer.extend_from_slice(&self.staging);
+            self.faces.insert(triangle.face, range);
+            range
+        };
+        self.current = Some((triangle.face, (start, len)));
+        let index = triangle.triangle_index as usize;
+        let corners = (index < len).then(|| self.buffer[start + index])?;
         let mut positions = [[0.0_f64; 3]; 3];
         for (slot, corner) in positions.iter_mut().zip(corners.iter()) {
             let vertex = mesh.to_vertex(*corner)?;

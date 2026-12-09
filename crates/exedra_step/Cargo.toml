@@ -10,6 +10,12 @@ description = "Explicit STEP exchange for retained Exedra analytic boundaries"
 keywords = ["geometry", "analytic", "step", "cad", "no_std"]
 categories = ["data-structures", "graphics", "no-std"]
 
+[package.metadata.docs.rs]
+all-features = true
+# There are no platform specific docs.
+default-target = "x86_64-unknown-linux-gnu"
+targets = []
+
 [dependencies]
 exedra_analytic.workspace = true
 exedra_math.workspace = true

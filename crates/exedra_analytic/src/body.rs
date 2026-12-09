@@ -12,6 +12,7 @@
 
 mod cylindrical;
 mod planar;
+pub(crate) mod ruled;
 pub(crate) mod trims;
 pub use cylindrical::{CylindricalBand, CylindricalBandError};
 pub(crate) use trims::planar_nurbs;
@@ -19,6 +20,7 @@ pub use trims::{LoopTrims, TrimCurve};
 
 use crate::geometry::{Curve, ParameterDomain, ParameterRange, Surface, SurfaceEvaluation};
 use alloc::vec::Vec;
+use exedra_curves::enclosure::{SourceRange, line_enclosure};
 use exedra_math::Placement3;
 
 macro_rules! local_id {
@@ -220,7 +222,10 @@ pub struct ValidationPolicy {
 /// Evidence about incidence and geometric support checks.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ValidationReport {
-    /// Largest measured endpoint gap or conservative curve/support gap bound.
+    /// Largest endpoint agreement evidence or conservative curve/support bound.
+    /// Line endpoints use an outward original-coefficient distance upper bound;
+    /// other endpoints use evaluated f64 distance. A bound may overestimate the
+    /// actual geometric disagreement.
     pub max_gap: f64,
     /// Number of face-edge occurrences checked for geometric support.
     pub coedges: usize,
@@ -511,10 +516,21 @@ impl<F, E> Body<F, E> {
     /// Circular support bounds may cover the full supporting circle, giving
     /// a conservative refusal for a short arc on a nearly coincident support.
     /// Detached entries are permitted so edits can preserve existing IDs.
+    /// Partial-U/full-V ruled rectangles use original-source enclosure proofs,
+    /// admitting at most 65,536 cumulative source control records and 1,000,000
+    /// preparation/metadata/enclosure work units in this validation call.
+    /// These limits do not bound retained geometry size or caller metadata.
     ///
     /// # Errors
     /// Returns the first [`BodyError`]. No geometry is moved or healed.
     pub fn validate(&self, policy: &ValidationPolicy) -> Result<ValidationReport, BodyError> {
+        self.validate_with_source_budget(policy, &mut crate::geometry::SourceBudget::default())
+    }
+    pub(crate) fn validate_with_source_budget(
+        &self,
+        policy: &ValidationPolicy,
+        source_budget: &mut crate::geometry::SourceBudget,
+    ) -> Result<ValidationReport, BodyError> {
         if !policy.max_gap.is_finite() || policy.max_gap < 0.0 {
             return Err(BodyError::InvalidTolerance {
                 max_gap: policy.max_gap,
@@ -562,19 +578,43 @@ impl<F, E> Body<F, E> {
             if curve.period().is_some_and(|period| range.span() > period) {
                 return Err(BodyError::RepeatedCurve { edge: id });
             }
-            for (vertex, t) in [
-                (edge.start, range.bounds()[0]),
-                (edge.end, range.bounds()[1]),
+            for (vertex, t, fraction) in [
+                (edge.start, range.bounds()[0], 0.0),
+                (edge.end, range.bounds()[1], 1.0),
             ] {
                 let point = self
                     .parts
                     .vertices
                     .get(vertex.index())
                     .ok_or(BodyError::MissingVertex { edge: id, vertex })?;
-                let curve = curve
+                let evaluated = curve
                     .evaluate(t)
                     .ok_or(BodyError::NonFiniteCurve { edge: id })?;
-                let gap = length(sub(*point, curve.point));
+                let gap = match curve {
+                    Curve::Line(line)
+                        if exact_line_endpoint(
+                            line.origin(),
+                            line.direction(),
+                            t,
+                            evaluated.point,
+                            *point,
+                        ) =>
+                    {
+                        0.0
+                    }
+                    Curve::Line(line) => line_enclosure(
+                        line.origin(),
+                        line.direction(),
+                        SourceRange {
+                            parameters: range.bounds(),
+                            reversed: false,
+                        },
+                        [fraction, fraction],
+                    )
+                    .and_then(|endpoint| endpoint.distance_bounds(*point))
+                    .map_or(f64::INFINITY, |distance| distance[1]),
+                    _ => length(sub(*point, evaluated.point)),
+                };
                 if !gap.is_finite() || gap > policy.max_gap {
                     return Err(BodyError::EndpointGap {
                         edge: id,
@@ -679,6 +719,17 @@ impl<F, E> Body<F, E> {
             {
                 return Err(BodyError::NonRegularSurface { face: id });
             }
+            // A partial original ruled domain needs source proof preparation
+            // once per face, reused for both ruling orientations and loops.
+            let ruled_boundaries = match &face.surface {
+                Surface::Ruled(ruled)
+                    if face.domain.u != ParameterRange::UNIT
+                        && face.domain.v == ParameterRange::UNIT =>
+                {
+                    ruled.domain_boundaries_with_budget(face.domain, source_budget)
+                }
+                _ => None,
+            };
             for &loop_id in &face.loops {
                 let loop_ = self
                     .boundary_loop(loop_id)
@@ -692,10 +743,24 @@ impl<F, E> Body<F, E> {
                             if poles.into_iter().any(|p| p) {
                                 crate::geometry::cone_generator_gap(cone, line, range, poles)
                             } else {
-                                support_gap(curve, range, &face.surface)
+                                support_gap_in(
+                                    curve,
+                                    range,
+                                    &face.surface,
+                                    face.domain,
+                                    ruled_boundaries.as_ref(),
+                                    source_budget,
+                                )
                             }
                         } else {
-                            support_gap(curve, range, &face.surface)
+                            support_gap_in(
+                                curve,
+                                range,
+                                &face.surface,
+                                face.domain,
+                                ruled_boundaries.as_ref(),
+                                source_budget,
+                            )
                         }
                     } else {
                         let uses = &mut collapsed_uses.as_mut().expect("collapsed edge surveyed")
@@ -849,7 +914,10 @@ pub enum BodyError {
         edge: EdgeId,
         /// Endpoint vertex.
         vertex: VertexId,
-        /// Measured distance.
+        /// Endpoint agreement evidence in model units: a conservative original-
+        /// coefficient distance upper bound for lines, evaluated f64 distance
+        /// for other curves. Exceeding the policy can be a conservative refusal;
+        /// this value does not assert a matching geometric distance lower bound.
         gap: f64,
         /// Allowed distance.
         allowed: f64,
@@ -921,6 +989,42 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 fn length(v: [f64; 3]) -> f64 {
     libm::hypot(libm::hypot(v[0], v[1]), v[2])
 }
+// Preserve exact endpoint identities without treating a rounded evaluation as
+// proof. These products are exact in IEEE binary arithmetic. Knuth's TwoSum
+// residual then proves that adding the finite original coefficient was exact
+// too. Other products use the original-source outward enclosure above.
+fn exact_line_endpoint(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    parameter: f64,
+    evaluated: [f64; 3],
+    vertex: [f64; 3],
+) -> bool {
+    for k in 0..3 {
+        if evaluated[k] != vertex[k] {
+            return false;
+        }
+        let product = if parameter == 0.0 || direction[k] == 0.0 {
+            0.0
+        } else if parameter == 1.0 {
+            direction[k]
+        } else if parameter == -1.0 {
+            -direction[k]
+        } else if direction[k] == 1.0 {
+            parameter
+        } else if direction[k] == -1.0 {
+            -parameter
+        } else {
+            return false;
+        };
+        let partial = evaluated[k] - origin[k];
+        let tail = (origin[k] - (evaluated[k] - partial)) + (product - partial);
+        if tail != 0.0 {
+            return false;
+        }
+    }
+    true
+}
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -944,11 +1048,66 @@ fn plane_distance(frame: Placement3) -> impl Fn([f64; 3]) -> f64 {
     let origin = frame.rows.map(|r| r[3]);
     move |p| normal.map_or(f64::INFINITY, |n| dot(sub(p, origin), n).abs())
 }
+fn support_gap_in(
+    curve: &Curve,
+    range: ParameterRange,
+    surface: &Surface,
+    domain: ParameterDomain,
+    boundaries: Option<&crate::geometry::RuledBoundaries>,
+    source_budget: &mut crate::geometry::SourceBudget,
+) -> f64 {
+    let Surface::Ruled(ruled) = surface else {
+        return support_gap(curve, range, surface);
+    };
+    if domain.u == ParameterRange::UNIT || domain.v != ParameterRange::UNIT {
+        return support_gap(curve, range, surface);
+    }
+    // An unchanged defining curve over a subinterval stays on that generating
+    // rim, regardless of traversal. This is a locus proof, not sampled agreement.
+    if ruled.curves().iter().any(|source| {
+        source.curve() == curve
+            && source.range().contains(range.bounds()[0])
+            && source.range().contains(range.bounds()[1])
+    }) {
+        return 0.0;
+    }
+    let Some(boundaries) = boundaries else {
+        return f64::INFINITY;
+    };
+    // A legacy full-support comparison can hide cancellation in a malformed
+    // actual ruling. Partial-domain admission uses only the outward checked
+    // boundary correspondence above, never a minimum with that older path.
+    let mut gap = f64::INFINITY;
+    for reverse in [false, true] {
+        let Ok(actual) = crate::geometry::CurveSpan::new(curve.clone(), range, reverse) else {
+            continue;
+        };
+        for side in [1, 3] {
+            gap = gap.min(boundaries.alignment(side, &actual, source_budget));
+        }
+    }
+    if source_budget.refusal.is_some() {
+        f64::INFINITY
+    } else {
+        gap
+    }
+}
 fn support_gap(curve: &Curve, range: ParameterRange, surface: &Surface) -> f64 {
     if let Surface::Ruled(ruled) = surface {
         // Full-curve comparison against the patch's exact four boundaries.
         // This is sufficient, not complete for arbitrary interior trims.
-        return [false, true]
+        // A stored source span is already checked. Identical defining geometry
+        // over the same range has exactly the same locus in either direction;
+        // no alignment-roundoff allowance or temporary span is needed.
+        if ruled
+            .curves()
+            .iter()
+            .any(|span| span.curve() == curve && span.range() == range)
+        {
+            return 0.0;
+        }
+        let mut gap = f64::INFINITY;
+        for alignment in [false, true]
             .into_iter()
             .filter_map(|reverse| {
                 crate::geometry::CurveSpan::new(curve.clone(), range, reverse).ok()
@@ -958,7 +1117,15 @@ fn support_gap(curve: &Curve, range: ParameterRange, surface: &Surface) -> f64 {
                     .filter_map(|side| ruled.boundary(side))
                     .map(move |ideal| ideal.alignment(&actual))
             })
-            .fold(f64::INFINITY, f64::min);
+        {
+            gap = gap.min(alignment);
+            // Alignment bounds are nonnegative. Zero is the exhaustive
+            // minimum, so later boundary spans need not be constructed.
+            if gap == 0.0 {
+                return gap;
+            }
+        }
+        return gap;
     }
     let frame = surface.frame();
     match curve {
@@ -1114,6 +1281,343 @@ pub(crate) mod tests {
     use super::*;
     use alloc::vec;
     const POLICY: ValidationPolicy = ValidationPolicy { max_gap: 1e-12 };
+
+    fn line_rectangle_parts(cancelling: bool) -> BodyParts {
+        use crate::geometry::CurveSpan;
+        let lower = Curve::line([0., 0., 0.], [4., 0., 0.]).unwrap();
+        let upper = Curve::line([0., 0., 16.], [4., 0., 0.]).unwrap();
+        let surface = Surface::ruled(
+            CurveSpan::new(lower.clone(), ParameterRange::UNIT, false).unwrap(),
+            CurveSpan::new(upper.clone(), ParameterRange::UNIT, false).unwrap(),
+        )
+        .unwrap();
+        let (right, range) = if cancelling {
+            let direction = 2.0_f64.powi(60) + 256.;
+            let min = 0.1_f64;
+            (
+                Curve::line([4., 0., -(direction * min)], [0., 0., direction]).unwrap(),
+                ParameterRange::new(min, min.next_up()).unwrap(),
+            )
+        } else {
+            (
+                Curve::line([4., 0., 0.], [0., 0., 16.]).unwrap(),
+                ParameterRange::UNIT,
+            )
+        };
+        BodyParts {
+            vertices: vec![[0., 0., 0.], [4., 0., 0.], [4., 0., 16.], [0., 0., 16.]],
+            edges: vec![
+                Edge::new(lower, ParameterRange::UNIT, VertexId(0), VertexId(1), ()),
+                Edge::new(right, range, VertexId(1), VertexId(2), ()),
+                Edge::new(upper, ParameterRange::UNIT, VertexId(3), VertexId(2), ()),
+                Edge::new(
+                    Curve::line([0., 0., 0.], [0., 0., 16.]).unwrap(),
+                    ParameterRange::UNIT,
+                    VertexId(0),
+                    VertexId(3),
+                    (),
+                ),
+            ],
+            loops: vec![BoundaryLoop {
+                coedges: (0..4)
+                    .map(|i| Coedge {
+                        edge: EdgeId(i),
+                        reversed: i >= 2,
+                    })
+                    .collect(),
+            }],
+            faces: vec![Face {
+                surface,
+                domain: ParameterDomain {
+                    u: ParameterRange::UNIT,
+                    v: ParameterRange::UNIT,
+                },
+                sense: Sense::Forward,
+                loops: vec![LoopId(0)],
+                role: (),
+            }],
+            trims: vec![],
+        }
+    }
+
+    #[test]
+    fn public_line_endpoint_admission_refuses_hidden_coefficient_cancellation() {
+        let parts = line_rectangle_parts(true);
+        let (curve, range) = parts.edges[1].regular().unwrap();
+        // The rounded evaluator aliases the authoritative endpoints. Exact
+        // original-f64 coefficients instead give Z about -6.4 and 9.6.
+        assert_eq!(
+            curve.evaluate(range.bounds()[0]).unwrap().point,
+            parts.vertices[1]
+        );
+        assert_eq!(
+            curve.evaluate(range.bounds()[1]).unwrap().point,
+            parts.vertices[2]
+        );
+        assert!(
+            matches!(Body::try_from_parts(parts,&ValidationPolicy{max_gap:1e-9}),Err(BodyError::EndpointGap{edge:EdgeId(1),gap,..}) if gap>6.)
+        );
+        let exact = Body::try_from_parts(
+            line_rectangle_parts(false),
+            &ValidationPolicy { max_gap: 0. },
+        )
+        .unwrap();
+        assert_eq!(
+            exact
+                .validate(&ValidationPolicy { max_gap: 0. })
+                .unwrap()
+                .max_gap,
+            0.
+        );
+    }
+
+    #[test]
+    fn public_realization_never_reports_false_tolerance_for_a_cancelling_line() {
+        use crate::realize::{RealizationError, RealizationPolicy};
+        // A caller can explicitly admit a loose input gap, but realization must
+        // revalidate against its own policy and retain the actual upper bound.
+        let body = Body::try_from_parts(
+            line_rectangle_parts(true),
+            &ValidationPolicy { max_gap: 100. },
+        )
+        .unwrap();
+        let input = body.validate(&ValidationPolicy { max_gap: 100. }).unwrap();
+        assert!(input.max_gap > 6.);
+        assert!(matches!(
+            body.realize(Placement3::IDENTITY, &RealizationPolicy::default()),
+            Err(RealizationError::Boundary(BodyError::EndpointGap {
+                edge: EdgeId(1),
+                ..
+            }))
+        ));
+        let loose = body
+            .realize(
+                Placement3::IDENTITY,
+                &RealizationPolicy {
+                    geometry_gap: 100.,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!loose.report.within_tolerance());
+        assert!(loose.report.geometry_gap >= input.max_gap);
+        assert!(loose.report.max_deviation >= 2. * input.max_gap);
+    }
+
+    #[test]
+    fn rounded_unit_addition_is_not_an_exact_endpoint_identity() {
+        let parts = BodyParts::<(), ()> {
+            vertices: vec![[1e16, 0., 0.], [1e16, 0., 0.]],
+            edges: vec![Edge::new(
+                Curve::line([1e16, 0., 0.], [1., 0., 0.]).unwrap(),
+                ParameterRange::UNIT,
+                VertexId(0),
+                VertexId(1),
+                (),
+            )],
+            ..Default::default()
+        };
+        assert!(
+            matches!(Body::try_from_parts(parts,&ValidationPolicy{max_gap:0.}),Err(BodyError::EndpointGap{vertex:VertexId(1),gap,..}) if gap>=1.)
+        );
+    }
+
+    fn exhaustive_ruled_gap(curve: &Curve, range: ParameterRange, surface: &Surface) -> f64 {
+        let Surface::Ruled(ruled) = surface else {
+            panic!("ruled surface required");
+        };
+        let boundaries: [_; 4] = core::array::from_fn(|side| ruled.boundary(side));
+        let mut gap = f64::INFINITY;
+        for reverse in [false, true] {
+            if let Ok(actual) = crate::geometry::CurveSpan::new(curve.clone(), range, reverse) {
+                for ideal in boundaries.iter().flatten() {
+                    let alignment = ideal.alignment(&actual);
+                    assert!(alignment >= 0.0);
+                    gap = gap.min(alignment);
+                }
+            }
+        }
+        gap
+    }
+
+    fn ruled_support_fixture(rational: bool, reversed: bool) -> Surface {
+        use crate::geometry::{CurveSpan, NurbsCurve};
+        let (curve, range) = if rational {
+            (
+                Curve::nurbs(
+                    NurbsCurve::new(
+                        4,
+                        vec![2.0, 2.0, 2.0, 2.0, 5.0, 5.0, 5.0, 5.0],
+                        vec![[0.0; 3], [1.0, 2.0, 0.0], [3.0, 2.0, 0.0], [4.0, 0.0, 0.0]],
+                        Some(vec![1.0, 0.7, 1.4, 1.0]),
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+                ParameterRange::new(2.0, 5.0).unwrap(),
+            )
+        } else {
+            (
+                Curve::line([0.0; 3], [4.0, 0.0, 0.0]).unwrap(),
+                ParameterRange::UNIT,
+            )
+        };
+        let upper = curve
+            .transformed(Placement3::translate(0.0, 0.0, 2.0))
+            .unwrap();
+        Surface::ruled(
+            CurveSpan::new(curve, range, reversed).unwrap(),
+            CurveSpan::new(upper, range, reversed).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn ruled_support_lazy_minimum_matches_exhaustive_boundary_search() {
+        for rational in [false, true] {
+            for reversed in [false, true] {
+                let surface = ruled_support_fixture(rational, reversed);
+                let Surface::Ruled(ruled) = &surface else {
+                    unreachable!()
+                };
+                for side in 0..4 {
+                    let ideal = ruled.boundary(side).unwrap();
+                    let curve = ideal.curve();
+                    let range = ideal.range();
+                    let exhaustive = exhaustive_ruled_gap(curve, range, &surface);
+                    assert_eq!(support_gap(curve, range, &surface), 0.0);
+                    assert!(exhaustive >= 0.0);
+
+                    // These are not source identities: every candidate must
+                    // still contribute to the same conservative minimum.
+                    let shifted = curve
+                        .transformed(Placement3::translate(0.125, 0.0, 0.0))
+                        .unwrap();
+                    let exhaustive = exhaustive_ruled_gap(&shifted, range, &surface);
+                    assert!(exhaustive > 0.0);
+                    assert_eq!(
+                        support_gap(&shifted, range, &surface).to_bits(),
+                        exhaustive.to_bits()
+                    );
+                }
+                let last = ruled.boundary(3).unwrap();
+                let Curve::Line(line) = last.curve() else {
+                    unreachable!()
+                };
+                let backward = Curve::line(
+                    core::array::from_fn(|k| {
+                        line.origin()[k] + line.direction()[k] + if k == 0 { 0.125 } else { 0.0 }
+                    }),
+                    line.direction().map(|v| -v),
+                )
+                .unwrap();
+                assert_eq!(
+                    exhaustive_ruled_gap(&backward, ParameterRange::UNIT, &surface),
+                    0.125
+                );
+                assert_eq!(
+                    support_gap(&backward, ParameterRange::UNIT, &surface),
+                    0.125
+                );
+
+                // Finite checked inputs can still have an unrepresentable
+                // normalized span. Both searches must retain the refusal.
+                let huge = ParameterRange::new(0.0, 1e300).unwrap();
+                let line = Curve::line([0.0; 3], [1e100, 0.0, 0.0]).unwrap();
+                assert_eq!(exhaustive_ruled_gap(&line, huge, &surface), f64::INFINITY);
+                assert_eq!(support_gap(&line, huge, &surface), f64::INFINITY);
+            }
+        }
+    }
+
+    #[test]
+    fn ruled_source_identity_proves_zero_beyond_alignment_roundoff_guards() {
+        use crate::geometry::CurveSpan;
+        let rational = ruled_support_fixture(true, false);
+        let circle = Curve::circle(Placement3::IDENTITY, 2.0).unwrap();
+        let range = ParameterRange::new(0.0, core::f64::consts::TAU).unwrap();
+        let harmonic = Surface::ruled(
+            CurveSpan::new(circle.clone(), range, true).unwrap(),
+            CurveSpan::new(
+                circle
+                    .transformed(Placement3::translate(0.0, 0.0, 2.0))
+                    .unwrap(),
+                range,
+                true,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        for surface in [&rational, &harmonic] {
+            let Surface::Ruled(ruled) = surface else {
+                unreachable!()
+            };
+            for span in ruled.curves() {
+                // This is a stronger exact-locus proof, not equality with the
+                // old comparison's positive arithmetic allowance.
+                assert!(exhaustive_ruled_gap(span.curve(), span.range(), surface) > 0.0);
+                assert_eq!(support_gap(span.curve(), span.range(), surface), 0.0);
+                let bounds = span.range().bounds();
+                let partial =
+                    ParameterRange::new(bounds[0], (bounds[0] + bounds[1]) / 2.0).unwrap();
+                assert_eq!(
+                    support_gap(span.curve(), partial, surface).to_bits(),
+                    exhaustive_ruled_gap(span.curve(), partial, surface).to_bits(),
+                    "different ranges must use the full comparison",
+                );
+            }
+        }
+
+        let Surface::Ruled(ruled) = &rational else {
+            unreachable!()
+        };
+        let boundaries: [_; 4] = core::array::from_fn(|side| ruled.boundary(side).unwrap());
+        let vertices = [
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 0.0, 2.0],
+            [0.0, 0.0, 2.0],
+        ];
+        let endpoints = [(0, 1), (1, 2), (3, 2), (0, 3)];
+        let parts = BodyParts {
+            vertices: vertices.into(),
+            edges: boundaries
+                .into_iter()
+                .zip(endpoints)
+                .map(|(span, (start, end))| Edge {
+                    geometry: EdgeGeometry::Curve {
+                        curve: span.curve().clone(),
+                        range: span.range(),
+                    },
+                    start: VertexId(start),
+                    end: VertexId(end),
+                    role: (),
+                })
+                .collect(),
+            loops: vec![BoundaryLoop {
+                coedges: (0..4)
+                    .map(|i| Coedge {
+                        edge: EdgeId(i),
+                        reversed: i >= 2,
+                    })
+                    .collect(),
+            }],
+            faces: vec![Face {
+                surface: rational,
+                domain: ParameterDomain {
+                    u: ParameterRange::UNIT,
+                    v: ParameterRange::UNIT,
+                },
+                sense: Sense::Forward,
+                loops: vec![LoopId(0)],
+                role: (),
+            }],
+            trims: vec![],
+        };
+        let zero = ValidationPolicy { max_gap: 0.0 };
+        let body = Body::try_from_parts(parts, &zero).unwrap();
+        assert_eq!(body.validate(&zero).unwrap().max_gap, 0.0);
+    }
 
     #[test]
     fn torus_support_bounds_whole_curves_including_chords_and_oblique_circles() {

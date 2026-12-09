@@ -10,6 +10,12 @@ readme = "README.md"
 keywords = ["geometry", "cad", "recipe", "no_std"]
 categories = ["graphics", "data-structures"]
 
+[package.metadata.docs.rs]
+all-features = true
+# There are no platform specific docs.
+default-target = "x86_64-unknown-linux-gnu"
+targets = []
+
 [lints]
 workspace = true
 
@@ -28,6 +34,7 @@ std = [
 ]
 
 [dependencies]
+exedra_curves = { features = ["libm"], workspace = true }
 exedra_implicit = { features = ["libm"], workspace = true }
 exedra_isosurface = { features = ["libm"], workspace = true }
 exedra_math = { features = ["libm"], workspace = true }
@@ -36,7 +43,6 @@ exedra_mesh_ops = { features = ["libm"], workspace = true }
 # Explicit libm opts primitive coordinates into the deterministic backend even
 # when another workspace consumer enables exedra_primitives/std.
 exedra_primitives = { features = ["libm"], workspace = true }
-exedra_profile.workspace = true
 exedra_triangulate.workspace = true
 hashbrown.workspace = true
 kurbo.workspace = true

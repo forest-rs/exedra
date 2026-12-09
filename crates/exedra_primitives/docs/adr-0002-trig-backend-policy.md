@@ -38,6 +38,5 @@ users opt into one small math dependency through the existing `libm` feature.
 Primitive topology and selections remain stable even if backend coordinate bits
 differ slightly.
 
-Migration note: callers that deliberately enabled both `std` and `libm`
-previously received platform math and now receive libm coordinates. Callers
-that require platform math should enable `std` without `libm`.
+Callers that enable both `std` and `libm` receive libm coordinates; enable
+`std` without `libm` for platform math.

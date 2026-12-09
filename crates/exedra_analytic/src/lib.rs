@@ -14,6 +14,7 @@
 //! kernel. Body validation checks incidence and analytic support agreement;
 //! it does not certify global self-intersection or shell containment.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 #[cfg(feature = "std")]
@@ -38,6 +39,7 @@ pub mod query;
 pub mod realize;
 pub mod rectilinear;
 pub mod revolve;
+pub mod split;
 pub mod sweep;
 pub mod validation;
 pub use planar::{

@@ -46,6 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cap: CutCap {
                     region: 100,
                     material: Some(cap),
+                    tag: None,
                 },
             })
             .with_source(source),

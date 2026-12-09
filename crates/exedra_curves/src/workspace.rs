@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use crate::measure::Refined;
 use crate::vector::WeightedPoint;
+use crate::{Frame, SweptMesh};
 
 /// Scratch storage for the crate's `_into` functions, for curves in `N`
 /// dimensions: plane curves for `N = 2`, space curves for the default
@@ -36,8 +37,14 @@ pub struct Workspace<const N: usize = 3> {
     pub(crate) refined: Vec<Refined<N>>,
     /// Adaptive sampling's next round.
     pub(crate) refining: Vec<Refined<N>>,
-    /// The Bezier control polygon of the interval being tested.
-    pub(crate) polygon: Vec<[f64; N]>,
+    /// The weighted Bezier controls of the interval being bounded.
+    pub(crate) piece: Vec<WeightedPoint<N>>,
+    /// The Bezier coefficients of that interval's tangent numerator.
+    pub(crate) numerator: Vec<[f64; N]>,
+    /// One piece's frames while a realization plan frames its pieces.
+    pub(crate) frames: Vec<Frame>,
+    /// One piece's sweep while a realization appends its pieces.
+    pub(crate) mesh: SweptMesh,
 }
 
 impl<const N: usize> Workspace<N> {
@@ -53,7 +60,10 @@ impl<const N: usize> Workspace<N> {
             ring_sides: 0,
             refined: Vec::new(),
             refining: Vec::new(),
-            polygon: Vec::new(),
+            piece: Vec::new(),
+            numerator: Vec::new(),
+            frames: Vec::new(),
+            mesh: SweptMesh::new(),
         }
     }
 }

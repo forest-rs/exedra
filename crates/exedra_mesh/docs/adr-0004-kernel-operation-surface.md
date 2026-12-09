@@ -54,4 +54,4 @@ hierarchy, runner layer, or command-object representation in Exedra.
   cache invalidation, propagation helpers, and other mutation plumbing.
 
 The [mesh-operation consolidation](../../exedra_mesh_ops/docs/adr-0001-mesh-operation-boundary.md)
-records current ownership and migration from the former `exedra_ops` surface.
+records current ownership.

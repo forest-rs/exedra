@@ -14,7 +14,9 @@ use exedra_constructive::{
 };
 use exedra_gltf::{GltfExportOptions, export_glb_with_options};
 use exedra_mesh::{FaceTriangulation, Mesh};
-use exedra_mesh_ops::boolean::{BooleanDiagnostics, BooleanOp, BooleanScratch, boolean_mesh};
+use exedra_mesh_ops::boolean::{
+    BooleanDiagnostics, BooleanOp, BooleanParams, BooleanScratch, boolean_mesh,
+};
 use std::path::PathBuf;
 
 fn add(assembly: &mut Assembly, name: &str, mesh: Mesh, material: &str) {
@@ -73,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &drilled,
             &cutter.mesh,
             BooleanOp::Difference,
-            FaceTriangulation::Robust,
+            BooleanParams::new(FaceTriangulation::Robust),
             &mut BooleanScratch::default(),
             &mut BooleanDiagnostics::default(),
         )?

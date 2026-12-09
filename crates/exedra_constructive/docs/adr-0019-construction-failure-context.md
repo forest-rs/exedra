@@ -20,18 +20,3 @@ Witness coordinates are the coordinates supplied to tessellation; retained
 evaluation uses the current construction space (including applicable transforms).
 The outgoing sampled edge at the trajectory point identifies each section's
 authored segment/tag. No second discretization or guessed correspondence is used.
-
-## Migration
-
-Replace `(placement, profile)` entries in `NodeKind::Loft::sections` with
-`LoftSection::new(placement, profile)`. Add `.with_source(source)` for authored
-section labels. The immediate tessellation API still accepts placed profile pairs.
-
-`EvalError` adds owned source and optional section context. Assembly compilation
-errors add the part key and box the evaluation payload to keep result sizes bounded. `LoftError::Foldover` adds a boxed witness and no longer
-implements `Eq` because the evidence contains floating-point coordinates. Match
-additional fields with `..` when only the error category matters.
-
-No geometry algorithm or interpolation policy changes. Shared patch boundaries,
-construction UV charts, renderer batching and domain-specific construction rules
-remain separate work.

@@ -105,6 +105,18 @@ pub enum SegDto {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tag: Option<u32>,
     },
+    /// Circular arc about an authored center.
+    ArcCenter {
+        /// Endpoint.
+        to: [f64; 2],
+        /// The circle's center.
+        center: [f64; 2],
+        /// Whether the arc travels clockwise about it.
+        clockwise: bool,
+        /// Optional provenance tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<u32>,
+    },
     /// Cubic Bézier.
     Cubic {
         /// Endpoint.
@@ -142,6 +154,13 @@ pub enum RealizedDto {
     Arc {
         /// Bulge value.
         bulge: f64,
+    },
+    /// Circular arc about an authored center.
+    ArcCenter {
+        /// The circle's center.
+        center: [f64; 2],
+        /// Whether the arc travels clockwise about it.
+        clockwise: bool,
     },
     /// Cubic Bézier.
     Cubic {
@@ -771,6 +790,28 @@ pub type PlacementDto = [[f64; 4]; 3];
 /// Plane as `[nx, ny, nz, d]` (`dot(n, p) = d`).
 pub type PlaneDto = [f64; 4];
 
+/// One coaxial part of a bore, from the entry inward.
+#[derive(Copy, Clone, Debug, Serialize, Deserialize)]
+pub struct BoreStepDto {
+    /// Positive radius, smaller than the part before's.
+    pub radius: f64,
+    /// Distance from the entry where the part ends; absent for a last part
+    /// that goes through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
+}
+
+/// One circular passage: the infinite cylinder about a line.
+#[derive(Copy, Clone, Debug, Serialize, Deserialize)]
+pub struct PassageDto {
+    /// A point on the axis.
+    pub point: [f64; 3],
+    /// The axis's direction.
+    pub direction: [f64; 3],
+    /// Positive radius.
+    pub radius: f64,
+}
+
 /// One ordered plane-selected vertex displacement.
 #[derive(Copy, Clone, Debug, Serialize, Deserialize)]
 pub struct VertexStretchStepDto {
@@ -890,6 +931,9 @@ pub enum NodeKindDto {
         cap_region: u32,
         /// Optional generated cap material slot.
         cap_material: Option<u32>,
+        /// Optional provenance tag of the generated cap.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cap_tag: Option<u32>,
     },
     /// Closed extrusion along placement +Z to a node-local plane.
     ExtrudeToPlane {
@@ -933,6 +977,65 @@ pub enum NodeKindDto {
         height: f64,
         /// Cap mode: "both" | "start" | "end" | "none".
         caps: String,
+    },
+    /// A blind pocket cut into a closed extrusion from one of its caps.
+    Pocket {
+        /// The pocketed extrusion or pocket node.
+        base: u32,
+        /// Profile index of the region removed.
+        profile: u32,
+        /// The cap the pocket opens on: "start" | "end".
+        end: String,
+        /// Depth from that cap.
+        depth: f64,
+        /// Optional provenance tag of the pocket's floor and walls.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<u32>,
+    },
+    /// Fillets or chamfers a closed extrusion's full-length edges where two
+    /// profile segments tagged `tag` meet.
+    AxialFinish {
+        /// The finished extrusion or axial finish node.
+        base: u32,
+        /// The tag both segments meeting at a finished corner carry.
+        tag: u32,
+        /// "fillet" or "chamfer".
+        finish: String,
+        /// Fillet radius or chamfer setback.
+        size: f64,
+        /// Optional provenance tag of the faces the treatment makes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transition: Option<u32>,
+    },
+    /// A coaxial, possibly stepped, hole drilled into a closed body.
+    Bore {
+        /// The drilled node.
+        base: u32,
+        /// Where the bore enters the base.
+        entry: [f64; 3],
+        /// The bore's direction into material.
+        direction: [f64; 3],
+        /// Its parts, from the entry inward.
+        steps: Vec<BoreStepDto>,
+        /// Optional provenance tag of the faces the bore makes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<u32>,
+        /// Optional least distance from the boundaries it does not cut.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clearance: Option<f64>,
+    },
+    /// Circular passages cut through a closed body.
+    Passages {
+        /// The node cut.
+        base: u32,
+        /// Its passages.
+        passages: Vec<PassageDto>,
+        /// Optional provenance tag of the passages' walls.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<u32>,
+        /// Optional least distance from the boundaries they do not cut.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clearance: Option<f64>,
     },
     /// Revolution about local Y.
     Revolve {
@@ -1427,6 +1530,12 @@ fn loop_dto(source: &Loop2) -> Vec<SegDto> {
                     bulge: *bulge,
                     tag,
                 },
+                SegKind::ArcCenter { center, clockwise } => SegDto::ArcCenter {
+                    to,
+                    center: [center.x, center.y],
+                    clockwise: *clockwise,
+                    tag,
+                },
                 SegKind::Cubic { c1, c2 } => SegDto::Cubic {
                     to,
                     c1: [c1.x, c1.y],
@@ -1439,6 +1548,10 @@ fn loop_dto(source: &Loop2) -> Vec<SegDto> {
                     realized: match realized.as_ref() {
                         SegKind::Line => RealizedDto::Line,
                         SegKind::Arc { bulge } => RealizedDto::Arc { bulge: *bulge },
+                        SegKind::ArcCenter { center, clockwise } => RealizedDto::ArcCenter {
+                            center: [center.x, center.y],
+                            clockwise: *clockwise,
+                        },
                         SegKind::Cubic { c1, c2 } => RealizedDto::Cubic {
                             c1: [c1.x, c1.y],
                             c2: [c2.x, c2.y],
@@ -1461,6 +1574,15 @@ fn loop_value(segs: &[SegDto]) -> Result<Loop2, InterchangeError> {
             let (seg, tag) = match dto {
                 SegDto::Line { to, tag } => (Seg2::line((to[0], to[1])), tag),
                 SegDto::Arc { to, bulge, tag } => (Seg2::arc((to[0], to[1]), *bulge), tag),
+                SegDto::ArcCenter {
+                    to,
+                    center,
+                    clockwise,
+                    tag,
+                } => (
+                    Seg2::arc_centered((to[0], to[1]), (center[0], center[1]), *clockwise),
+                    tag,
+                ),
                 SegDto::Cubic { to, c1, c2, tag } => (
                     Seg2::cubic((to[0], to[1]), (c1[0], c1[1]), (c2[0], c2[1])),
                     tag,
@@ -1474,6 +1596,10 @@ fn loop_value(segs: &[SegDto]) -> Result<Loop2, InterchangeError> {
                     let inner = match realized {
                         RealizedDto::Line => SegKind::Line,
                         RealizedDto::Arc { bulge } => SegKind::Arc { bulge: *bulge },
+                        RealizedDto::ArcCenter { center, clockwise } => SegKind::ArcCenter {
+                            center: kurbo::Point::new(center[0], center[1]),
+                            clockwise: *clockwise,
+                        },
                         RealizedDto::Cubic { c1, c2 } => SegKind::Cubic {
                             c1: kurbo::Point::new(c1[0], c1[1]),
                             c2: kurbo::Point::new(c2[0], c2[1]),
@@ -1571,6 +1697,7 @@ fn kind_dto(kind: &NodeKind) -> NodeKindDto {
             .into(),
             cap_region: cap.region,
             cap_material: cap.material.map(|slot| slot.0),
+            cap_tag: cap.tag.map(|SegTag(tag)| tag),
         },
         NodeKind::ExtrudeToPlane {
             profile,
@@ -1591,6 +1718,81 @@ fn kind_dto(kind: &NodeKind) -> NodeKindDto {
             placement: placement_dto(placement),
             height: *height,
             caps: caps_name(*caps),
+        },
+        NodeKind::Pocket {
+            base,
+            profile,
+            end,
+            depth,
+            tag,
+        } => NodeKindDto::Pocket {
+            base: base.0,
+            profile: profile.0,
+            end: match end {
+                crate::ir::ExtrusionEnd::Start => "start",
+                crate::ir::ExtrusionEnd::End => "end",
+            }
+            .into(),
+            depth: *depth,
+            tag: tag.map(|SegTag(tag)| tag),
+        },
+        NodeKind::AxialFinish {
+            base,
+            tag,
+            finish,
+            transition,
+        } => NodeKindDto::AxialFinish {
+            base: base.0,
+            tag: tag.0,
+            finish: match finish {
+                crate::ir::CornerFinish::Fillet { .. } => "fillet",
+                crate::ir::CornerFinish::Chamfer { .. } => "chamfer",
+            }
+            .into(),
+            size: finish.size(),
+            transition: transition.map(|SegTag(tag)| tag),
+        },
+        NodeKind::Bore {
+            base,
+            entry,
+            direction,
+            steps,
+            tag,
+            clearance,
+        } => NodeKindDto::Bore {
+            base: base.0,
+            entry: *entry,
+            direction: *direction,
+            steps: steps
+                .iter()
+                .map(|step| BoreStepDto {
+                    radius: step.radius,
+                    depth: match step.end {
+                        crate::ir::BoreEnd::Depth(depth) => Some(depth),
+                        crate::ir::BoreEnd::Through => None,
+                    },
+                })
+                .collect(),
+            tag: tag.map(|SegTag(tag)| tag),
+            clearance: *clearance,
+        },
+        NodeKind::Passages {
+            base,
+            passages,
+            tag,
+            clearance,
+        } => NodeKindDto::Passages {
+            base: base.0,
+            passages: passages
+                .iter()
+                .map(|passage| PassageDto {
+                    point: passage.point,
+                    direction: passage.direction,
+                    radius: passage.radius,
+                })
+                .collect(),
+            tag: tag.map(|SegTag(tag)| tag),
+            clearance: *clearance,
         },
         NodeKind::Revolve {
             profile,
@@ -2133,6 +2335,7 @@ fn kind_value(dto: &NodeKindDto) -> Result<NodeKind, InterchangeError> {
             side,
             cap_region,
             cap_material,
+            cap_tag,
         } => NodeKind::PlaneCut {
             child: NodeId(*child),
             plane: plane_value(*plane),
@@ -2144,6 +2347,7 @@ fn kind_value(dto: &NodeKindDto) -> Result<NodeKind, InterchangeError> {
             cap: crate::section::CutCap {
                 region: *cap_region,
                 material: cap_material.map(SlotId),
+                tag: cap_tag.map(SegTag),
             },
         },
         NodeKindDto::ExtrudeToPlane {
@@ -2165,6 +2369,80 @@ fn kind_value(dto: &NodeKindDto) -> Result<NodeKind, InterchangeError> {
             placement: placement_value(*placement),
             height: *height,
             caps: caps_value(caps)?,
+        },
+        NodeKindDto::Pocket {
+            base,
+            profile,
+            end,
+            depth,
+            tag,
+        } => NodeKind::Pocket {
+            base: NodeId(*base),
+            profile: ProfileId(*profile),
+            end: match end.as_str() {
+                "start" => crate::ir::ExtrusionEnd::Start,
+                "end" => crate::ir::ExtrusionEnd::End,
+                _ => return Err(InterchangeError::UnknownValue { field: "end" }),
+            },
+            depth: *depth,
+            tag: tag.map(SegTag),
+        },
+        NodeKindDto::AxialFinish {
+            base,
+            tag,
+            finish,
+            size,
+            transition,
+        } => NodeKind::AxialFinish {
+            base: NodeId(*base),
+            tag: SegTag(*tag),
+            finish: match finish.as_str() {
+                "fillet" => crate::ir::CornerFinish::Fillet { radius: *size },
+                "chamfer" => crate::ir::CornerFinish::Chamfer { distance: *size },
+                _ => return Err(InterchangeError::UnknownValue { field: "finish" }),
+            },
+            transition: transition.map(SegTag),
+        },
+        NodeKindDto::Bore {
+            base,
+            entry,
+            direction,
+            steps,
+            tag,
+            clearance,
+        } => NodeKind::Bore {
+            base: NodeId(*base),
+            entry: *entry,
+            direction: *direction,
+            steps: steps
+                .iter()
+                .map(|step| crate::ir::BoreStep {
+                    radius: step.radius,
+                    end: step
+                        .depth
+                        .map_or(crate::ir::BoreEnd::Through, crate::ir::BoreEnd::Depth),
+                })
+                .collect(),
+            tag: tag.map(SegTag),
+            clearance: *clearance,
+        },
+        NodeKindDto::Passages {
+            base,
+            passages,
+            tag,
+            clearance,
+        } => NodeKind::Passages {
+            base: NodeId(*base),
+            passages: passages
+                .iter()
+                .map(|passage| crate::ir::Passage {
+                    point: passage.point,
+                    direction: passage.direction,
+                    radius: passage.radius,
+                })
+                .collect(),
+            tag: tag.map(SegTag),
+            clearance: *clearance,
         },
         NodeKindDto::Revolve {
             profile,
@@ -2641,6 +2919,11 @@ pub enum SurfaceSelectorDto {
         /// Opaque authored label.
         source: String,
     },
+    /// Pocket floor qualified by its pocket node's source label.
+    SourceFloor {
+        /// Opaque authored label.
+        source: String,
+    },
     /// Unique geometric region.
     Region {
         /// Authored region number.
@@ -2679,6 +2962,7 @@ impl From<crate::workplane::WorkplaneAttachment> for WorkplaneAttachmentDto {
                 SurfaceSelector::SourceEndCap(source) => {
                     SurfaceSelectorDto::SourceEndCap { source }
                 }
+                SurfaceSelector::SourceFloor(source) => SurfaceSelectorDto::SourceFloor { source },
                 SurfaceSelector::EndCap => SurfaceSelectorDto::EndCap,
                 SurfaceSelector::Region(region) => SurfaceSelectorDto::Region { region },
                 SurfaceSelector::OperandRegion(value) => SurfaceSelectorDto::OperandRegion {
@@ -2704,6 +2988,7 @@ impl From<WorkplaneAttachmentDto> for crate::workplane::WorkplaneAttachment {
                 SurfaceSelectorDto::SourceEndCap { source } => {
                     SurfaceSelector::SourceEndCap(source)
                 }
+                SurfaceSelectorDto::SourceFloor { source } => SurfaceSelector::SourceFloor(source),
                 SurfaceSelectorDto::EndCap => SurfaceSelector::EndCap,
                 SurfaceSelectorDto::Region { region } => SurfaceSelector::Region(region),
                 SurfaceSelectorDto::OperandRegion { operand, region } => {

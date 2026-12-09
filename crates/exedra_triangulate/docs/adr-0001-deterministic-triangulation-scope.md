@@ -222,12 +222,6 @@ when it finds a geometric witness. `NonSimple` is limited to an input loop
 that degenerates under pruning, and `UnbridgeableHole` reports unsuccessful
 bridge selection without claiming that every possible bridge is impossible.
 
-Migration: callers with exhaustive `TriError` matches must handle the new
-variant. Constructive schema 40 invalidates cached evaluations and text
-schema stamps because previously refused recipes can now produce geometry
-and deterministic cap diagonals may change. The input and output geometry
-representations are unchanged.
-
 Failed cover construction now searches original nonadjacent boundary edges for
 an exact crossing or touch, returning `BoundaryContact` with both cyclic edge
 identities. This is a failure-only, allocation-free search of at most N(N-1)/2
@@ -247,5 +241,4 @@ does not attach mesh identities or claim an analytic curve intersection.
 - One more workspace crate — accepted because it has three consumers and zero
   dependencies, matching the `exedra_qef`/`exedra_spatial` leaf pattern.
 - Uniformly tiny or wide-exponent noncollinear inputs may now change from the
-  incorrect `Collinear` result to their mathematical orientation. Existing
-  callers require no source migration.
+  incorrect `Collinear` result to their mathematical orientation.

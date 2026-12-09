@@ -43,9 +43,11 @@ and the creases a formula's `min`, `max` and `abs` mark.
    at its orthocenter; faces between inside and outside tetrahedra are the
    restricted Delaunay surface. Faces too large, too badly shaped, too far
    from the surface or folded are refined where their dual edge meets the
-   surface, and each vertex's faces must close into one disk. A face that
-   needs a point inside a protecting ball, or a crease segment the surface
-   cuts across, splits those balls, and the pass starts again.
+   surface, and each vertex's faces must close into one disk, which for a
+   crease sample holds the crease to its neighbors. A face that needs a
+   point inside a protecting ball, or a crease segment the surface cuts
+   across, splits those balls, and the pass starts again; one pass finds
+   every such ball along the creases.
 
 `DelaunayParams::new` derives every length from the cell size. The result
 holds `f64` positions, outward-wound triangles and the edges along creases;
@@ -61,6 +63,11 @@ as face regions, so a combination's faces can be told apart by part.
 
 Features thinner than a cell are found only where probing reaches them, and
 the minimum crease step bounds the thinnest feature whose creases stay sharp.
+Knife edges whose sides meet at twenty degrees or more stay sharp; sharper
+ones still mesh as one closed piece, but the surface may cut across the edge
+between samples, which the report counts as unresolved creases, and at
+coarse cells may leave vertices whose faces do not close, which makes the
+report incomplete.
 
 The default `std` feature uses native math. For `no_std`, disable defaults and
 enable `libm`.

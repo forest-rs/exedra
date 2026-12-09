@@ -160,9 +160,9 @@ pub fn cylinder(params: &CylinderParams) -> Primitive {
     // edge[0] is the vertical seam candidate, edge[1] is top rim, edge[2] is
     // the opposite vertical edge, and edge[3] is bottom rim for each side
     // quad emitted as [bottom_i, top_i, top_next, bottom_next].
-    for i in 0..segments {
-        rim_top.push(build.face_edge_ids[i][1]);
-        rim_bottom.push(build.face_edge_ids[i][3]);
+    for edges in &build.face_edge_ids[..segments] {
+        rim_top.push(edges[1]);
+        rim_bottom.push(edges[3]);
     }
 
     let mut assignments = Vec::with_capacity(segments + top_faces.len() + bottom_faces.len());

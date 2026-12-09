@@ -154,6 +154,17 @@ pub fn policy_fingerprint(policy: &CompilePolicy) -> PolicyFingerprint {
     ] {
         bytes.extend_from_slice(&limit.to_le_bytes());
     }
+    match policy.native.quality {
+        None => bytes.push(0),
+        Some(quality) => {
+            bytes.push(1);
+            bytes.extend_from_slice(&quality.max_boundary_spacing.to_bits().to_le_bytes());
+            bytes.extend_from_slice(&quality.max_radius_edge_ratio.to_bits().to_le_bytes());
+            bytes.extend_from_slice(&quality.max_steiner_points.to_le_bytes());
+            bytes.extend_from_slice(&quality.max_candidate_insertions.to_le_bytes());
+            bytes.extend_from_slice(&quality.max_grid_triangle_tests.to_le_bytes());
+        }
+    }
     bytes.extend_from_slice(
         &exedra_constructive::cache::policy_fingerprint(&policy.evaluation).to_le_bytes(),
     );
@@ -1014,7 +1025,11 @@ fn compile_source(
                     .collect();
                 let (mesh, correspondence) =
                     crate::NativeRealization::from_realized(realized, faces, policy.native_chart);
-                Some(EvaluatedPart::from_native(mesh, correspondence))
+                Some(EvaluatedPart::from_native(
+                    mesh,
+                    correspondence,
+                    source.label(),
+                ))
             } else {
                 None
             };
@@ -1295,7 +1310,7 @@ mod native_mapping_tests {
     use super::*;
     #[test]
     fn retained_face_order_matches_actual_regrouped_render_triangles() {
-        let validation = exedra_profile::ProfilePolicy::new(1e-9);
+        let validation = exedra_curves::profile::ProfilePolicy::new(1e-9);
         let profile = exedra_constructive::builders::rect_centered(4.0, 3.0).unwrap();
         let source: crate::NativeSource = exedra_analytic::extrusion::Extrusion::from_profile(
             &profile,

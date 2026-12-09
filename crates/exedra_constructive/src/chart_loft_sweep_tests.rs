@@ -448,9 +448,9 @@ fn invalid_loft_metrics_reference_and_chart_rounding_fail_typed() {
 #[test]
 fn existing_metric_fingerprints_stay_unchanged() {
     for (metric, expected) in [
-        (None, 0xa5f78987a976a724b93563b0bdcaa5bd_u128),
-        (Some(extrusion()), 0xa9f8e1bfb6ca8aa4e01590b33e2683cc),
-        (Some(revolution()), 0x2ab076b0398e90de753b41fda09e55e0),
+        (None, 0x44a209963d40da529a54af29c94e5c72_u128),
+        (Some(extrusion()), 0xe11ae23beb44046d37de965f4cf8ad63),
+        (Some(revolution()), 0xfd395f1a997b3719095b0868281bea7b),
     ] {
         let mut b = RecipeBuilder::new();
         let profile = b.add_profile(builders::rect_from_corner(2.0, 1.0).unwrap());
@@ -479,7 +479,7 @@ fn existing_metric_fingerprints_stay_unchanged() {
         assert_eq!(
             recipe.recipe_fingerprint().0,
             expected,
-            "pre-extension identity at schema 41"
+            "pre-extension identity at schema 43"
         );
     }
 }

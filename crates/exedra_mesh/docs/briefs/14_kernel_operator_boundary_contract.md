@@ -46,7 +46,7 @@ A crisp contract preserves modularity and replaceability.
 - Compose Exedra edits inside eager edit scopes; supply propagation policies intentionally.
 - Orchestrate preview/commit (clone/COW/undo later) without mutating the committed base mesh in preview.
 - Maintain operator-local caches keyed by (mesh version/change set, params hash).
-- Use `invalidation` (formerly `understory_dirty`) for Exedra Edit runtime cache invalidation (not for kernel dirtiness).
+- Use `invalidation` for Exedra Edit runtime cache invalidation (not for kernel dirtiness).
 - Own UV generation utilities and seam tooling.
 
 ## What Exedra Edit must NOT do (boundary violations)

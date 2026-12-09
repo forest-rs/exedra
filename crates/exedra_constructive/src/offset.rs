@@ -35,8 +35,8 @@
 //! units instead of the legacy relative tolerances. It returns an
 //! [`OffsetResult`] with source correspondence, analytic/fitted method,
 //! requested fitting tolerance and charged work. Fitting is a tolerance
-//! target, **not a certified continuous error bound**: the pinned Kurbo
-//! fitter has a depth limit and may return an out-of-tolerance fit at that
+//! target, **not a certified continuous error bound**: Kurbo's fitter
+//! has a depth limit and may return an out-of-tolerance fit at that
 //! limit. Result checks use the bounded profile discretizer; their chord
 //! bounds do not certify continuous-curve topology or the fitted offset.
 //! A sampled clearance floor remains strictly positive: for nonzero
@@ -107,8 +107,8 @@ pub use policy::{
 
 use crate::ir::PolicyId;
 use crate::profile::{
-    Loop2, Profile2, ProfileError, Seg2, SegKind, SegTag, bulge_arc_center_radius,
-    distance_to_ring, flattened_ring, ring_self_intersects, rings_intersect,
+    Loop2, Profile2, ProfileError, Seg2, SegKind, SegTag, distance_to_ring, flattened_ring,
+    kind_arc, ring_self_intersects, rings_intersect,
 };
 
 /// Relative tolerance for fitting the offset of a cubic segment.
@@ -213,8 +213,8 @@ impl Profile2 {
     /// Offsets with absolute recipe-unit accuracy controls, finite work limits,
     /// and analytic-versus-fitted source correspondence.
     ///
-    /// Migration: use this instead of [`Self::offset`] when relative legacy
-    /// tolerances or unchecked work costs are unsuitable. Read the geometry
+    /// Use this instead of [`Self::offset`] when relative tolerances or
+    /// unchecked work costs are unsuitable. Read the geometry
     /// from [`OffsetResult::profile`]; retain the result to keep derivation evidence.
     /// Cubic fitting tolerance is a target, not a certified continuous bound.
     /// Checks operate on bounded chord approximations; finer contacts can be
@@ -703,15 +703,20 @@ fn build_piece(
                 policy,
             })
         }
-        SegKind::Arc { bulge } => {
-            let (center, radius) = bulge_arc_center_radius(from, to, *bulge);
-            if !positive_finite(radius) {
+        SegKind::Arc { .. } | SegKind::ArcCenter { .. } => {
+            let Some(arc) = kind_arc(from, to, kind).filter(|arc| positive_finite(arc.radius))
+            else {
                 return Err(ProfileError::OffsetArcCollapsed { hole, seg: index });
-            }
+            };
+            let bulge = match kind {
+                SegKind::Arc { bulge } => *bulge,
+                _ => libm::tan(arc.sweep * 0.25),
+            };
+            let (center, radius) = (Point::new(arc.center[0], arc.center[1]), arc.radius);
             // A positive bulge sweeps counter-clockwise, which puts the
             // right normal on the far side of the center: offsetting grows
             // such an arc and shrinks a clockwise one.
-            let sign = if *bulge > 0.0 { 1.0 } else { -1.0 };
+            let sign = if bulge > 0.0 { 1.0 } else { -1.0 };
             let offset_radius = radius + sign * distance;
             if !positive_finite(offset_radius) {
                 return Err(ProfileError::OffsetArcCollapsed { hole, seg: index });
@@ -732,8 +737,8 @@ fn build_piece(
                 kind: PieceKind::Arc {
                     center,
                     radius: offset_radius,
-                    bulge: *bulge,
-                    sweep: 4.0 * libm::atan(*bulge),
+                    bulge,
+                    sweep: 4.0 * libm::atan(bulge),
                 },
                 tag: seg.tag,
                 policy,
@@ -1126,7 +1131,7 @@ fn trimmed_bulge(center: Point, start: Point, end: Point, sweep: f64) -> Option<
 mod tests {
     use super::*;
     use crate::builders;
-    use crate::profile::CanonBytes;
+    use crate::profile::{CanonBytes, bulge_arc};
 
     const MITER: CornerPolicy = CornerPolicy::Miter { limit: 4.0 };
 
@@ -1246,12 +1251,15 @@ mod tests {
             };
             // Same sweep, bit for bit: no corner touched this arc.
             assert_eq!(bulge.to_bits(), source_bulge.to_bits());
-            let (center, radius) = bulge_arc_center_radius(from, seg.to, bulge);
-            let (source_center, source_radius) =
-                bulge_arc_center_radius(source_from, source_seg.to, source_bulge);
-            assert!((center - source_center).hypot() < 1e-12, "concentric");
+            let arc = bulge_arc(from, seg.to, bulge).unwrap();
+            let source = bulge_arc(source_from, source_seg.to, source_bulge).unwrap();
+            let gap = [
+                arc.center[0] - source.center[0],
+                arc.center[1] - source.center[1],
+            ];
+            assert!(gap[0].hypot(gap[1]) < 1e-12, "concentric");
             assert!(
-                (radius - (source_radius + 0.5)).abs() < 1e-12,
+                (arc.radius - (source.radius + 0.5)).abs() < 1e-12,
                 "radius grew"
             );
             assert_eq!(seg.tag, source_seg.tag);

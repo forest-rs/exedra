@@ -25,6 +25,7 @@
 //! # Ok::<(), exedra_compile::CompileError>(())
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 #[cfg(feature = "std")]
@@ -41,8 +42,10 @@ pub use compile::{
 };
 pub use exedra_mesh::NormalsSource;
 pub use native::{
-    NativeBoundaryStorage, NativeChartError, NativeFaceSelection, NativeFamily, NativeGeometryRef,
-    NativeMeasure, NativeMeasureError, NativeRealization, NativeSelectionError, NativeSource,
+    LoweredRecipe, NativeBooleanError, NativeBoundaryStorage, NativeChartError,
+    NativeFaceSelection, NativeFamily, NativeGeometryRef, NativeLoweringError,
+    NativeLoweringPolicy, NativeMeasure, NativeMeasureError, NativeOperation, NativeRealization,
+    NativeSelectionError, NativeSource, UnkeptRequest, rigid_inverse,
 };
 
 /// Index in one explicit compilation input list.

@@ -4,13 +4,14 @@
 //! Small, deterministic 3-vector helpers over plain arrays.
 //!
 //! The Exedra workspace speaks `[f32; 3]` and `[f64; 3]` at every public
-//! boundary (Exedra ADR-0001). This crate is the one place those arrays get
-//! their arithmetic — [`add`], [`sub`], [`scale`], [`dot`], [`cross`],
-//! [`norm`], [`normalize`], [`distance_squared`], [`lerp`], [`det3`] — plus
-//! the [`promote`]/[`narrow`] pair kernels use at their single `f32` ↔ `f64`
-//! boundary and the [`finite`], [`is_unit`], and [`is_orthogonal_frame`]
-//! predicates. Mesh storage (`f32`) and kernel arithmetic (`f64`) call the
-//! same functions; the arrays choose the precision.
+//! boundary ([`exedra_mesh` ADR-0001](https://github.com/forest-rs/exedra/blob/main/crates/exedra_mesh/docs/adr-0001-math-and-simd.md)).
+//! This crate is the one place those arrays get their arithmetic — [`add`],
+//! [`sub`], [`scale`], [`dot`], [`cross`], [`norm`], [`normalize`],
+//! [`distance_squared`], [`lerp`], [`det3`] — plus the [`promote`]/[`narrow`]
+//! pair kernels use at their single `f32` ↔ `f64` boundary and the
+//! [`finite`], [`is_unit`], and [`is_orthogonal_frame`] predicates. Mesh
+//! storage (`f32`) and kernel arithmetic (`f64`) call the same functions; the
+//! arrays choose the precision.
 //!
 //! [`Placement3`] and [`Plane3`] provide shared affine and plane representations
 //! for geometry crates, independent of recipes and meshes. [`Quat`] represents
@@ -57,13 +58,13 @@
 //! assert!((direction[2] - 0.8).abs() < 1.0e-12);
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 
 mod frame;
 mod geometry;
 pub mod keyed;
-pub mod path;
 pub mod predicates;
 mod quat;
 pub mod surface;
@@ -131,10 +132,18 @@ pub trait Real:
     /// Uses the same backend as [`Real::sin_cos`].
     #[must_use]
     fn acos(self) -> Self;
+
+    /// Arc sine in radians, in `[-π/2, π/2]`; NaN outside `[-1, 1]`. Near
+    /// zero it keeps the precision [`Real::acos`] loses near one, so small
+    /// angles are best taken as `2 asin(|u - v| / 2)` between unit vectors.
+    ///
+    /// Uses the same backend as [`Real::sin_cos`].
+    #[must_use]
+    fn asin(self) -> Self;
 }
 
 macro_rules! impl_real {
-    ($t:ty, $sqrt:path, $sincos:path, $acos:path) => {
+    ($t:ty, $sqrt:path, $sincos:path, $acos:path, $asin:path) => {
         impl Real for $t {
             const ZERO: Self = 0.0;
             const ONE: Self = 1.0;
@@ -164,6 +173,11 @@ macro_rules! impl_real {
             #[inline]
             fn acos(self) -> Self {
                 $acos(self)
+            }
+
+            #[inline]
+            fn asin(self) -> Self {
+                $asin(self)
             }
         }
     };
@@ -197,8 +211,14 @@ mod backend {
     }
 }
 
-impl_real!(f32, backend::sqrt_f32, trig::sincosf, trig::acosf);
-impl_real!(f64, backend::sqrt_f64, trig::sincos, trig::acos);
+impl_real!(
+    f32,
+    backend::sqrt_f32,
+    trig::sincosf,
+    trig::acosf,
+    trig::asinf
+);
+impl_real!(f64, backend::sqrt_f64, trig::sincos, trig::acos, trig::asin);
 
 /// Componentwise sum `a + b`.
 #[inline]

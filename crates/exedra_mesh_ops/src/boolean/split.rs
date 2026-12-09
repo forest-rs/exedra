@@ -44,11 +44,10 @@ use hashbrown::{HashMap, HashSet};
 use exedra_math::predicates::{Orientation, orient2d};
 
 use super::diag::{BooleanDiagnostic, BooleanDiagnostics, BooleanFailureKind};
-use super::edge_index::HalfEdgeIndex;
 use super::graph::{IntersectionGraph, MeshAnchor};
 use exedra_math::{cross, dot, narrow, promote, sub};
 use exedra_mesh::{
-    DeletePolicy, FaceId, Mesh, PropagatePolicy, VertexId, attr,
+    DeletePolicy, EditSession, FaceId, Mesh, PropagatePolicy, VertexId, attr,
     op::{
         add_face, add_vertex, delete_faces, set_edge_seam, set_edge_sharpness, set_face_region,
         set_vertex_position, split_edge,
@@ -66,33 +65,33 @@ pub enum MeshSide {
 
 /// Deterministic splitting counters.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub struct SplitStats {
+pub(crate) struct SplitStats {
     /// Kernel edge splits performed.
-    pub edge_splits: u64,
+    pub(crate) edge_splits: u64,
     /// Faces re-partitioned along chains.
-    pub faces_split: u64,
+    pub(crate) faces_split: u64,
     /// Faces created by re-partitioning.
-    pub faces_created: u64,
+    pub(crate) faces_created: u64,
     /// Interior graph vertices materialized.
-    pub interior_vertices: u64,
+    pub(crate) interior_vertices: u64,
     /// Faces deferred with a typed diagnostic.
-    pub deferred_faces: u64,
+    pub(crate) deferred_faces: u64,
     /// Graph edges skipped because they already lie on mesh edges.
-    pub on_edge_edges: u64,
+    pub(crate) on_edge_edges: u64,
 }
 
 /// The result of splitting one mesh along the graph.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct MeshSplitOutcome {
+pub(crate) struct MeshSplitOutcome {
     /// `(created face, original face)` for every face produced by
     /// re-partitioning — the origin attribution later stages and
     /// constructive source maps compose with.
-    pub face_origins: Vec<(FaceId, FaceId)>,
+    pub(crate) face_origins: Vec<(FaceId, FaceId)>,
     /// Graph-vertex index → mesh vertex on this side, for every graph
     /// vertex that materialized (existing, on-edge, or interior).
-    pub graph_vertices: Vec<Option<VertexId>>,
+    pub(crate) graph_vertices: Vec<Option<VertexId>>,
     /// Splitting counters.
-    pub stats: SplitStats,
+    pub(crate) stats: SplitStats,
 }
 
 /// Splits `mesh` so the intersection curves of `graph` lie on mesh edges.
@@ -102,7 +101,7 @@ pub struct MeshSplitOutcome {
 /// index; chains within a face process in ascending graph-vertex order.
 /// Deferred configurations are diagnosed per face and leave that face
 /// untouched (the mesh stays valid either way).
-pub fn split_mesh_along_graph(
+pub(crate) fn split_mesh_along_graph(
     mesh: &mut Mesh,
     graph: &IntersectionGraph,
     side: MeshSide,
@@ -113,8 +112,12 @@ pub fn split_mesh_along_graph(
         ..MeshSplitOutcome::default()
     };
 
-    let mut half_edge_index = HalfEdgeIndex::build(mesh);
-    let anchor_of = |index: usize| {
+    // One edit session spans every stage. Its adjacency index is built once
+    // on the first edge lookup and patched in place by each kernel edge
+    // split and each local face delete/refill, so the whole split stays
+    // proportional to the cut rather than to the mesh per edit.
+    let mut session = mesh.edit();
+    let anchor_of = |session: &mut EditSession<'_>, index: usize| {
         let vertex = &graph.vertices[index];
         let (anchor, faces) = match side {
             MeshSide::A => (vertex.anchor_a, &vertex.faces_a),
@@ -122,8 +125,8 @@ pub fn split_mesh_along_graph(
         };
         match anchor {
             MeshAnchor::Vertex(_) => anchor,
-            MeshAnchor::EdgeSpan(a, b) if half_edge_index.find(a, b).is_some() => anchor,
-            _ => boundary_anchor(mesh, faces, narrow(vertex.position)).unwrap_or(anchor),
+            MeshAnchor::EdgeSpan(a, b) if session.find_half_edge(a, b).is_some() => anchor,
+            _ => boundary_anchor(session.mesh(), faces, narrow(vertex.position)).unwrap_or(anchor),
         }
     };
     // Graph-vertex degrees over the cut network: degree-0 vertices are
@@ -140,12 +143,12 @@ pub fn split_mesh_along_graph(
     // vertices to mesh vertices (kernel edge splits for the latter).
     let mut on_edge: HashMap<(VertexId, VertexId), Vec<u32>> = HashMap::new();
     for (index, &vertex_degree) in degree.iter().enumerate() {
-        match anchor_of(index) {
+        match anchor_of(&mut session, index) {
             MeshAnchor::Vertex(vertex) => {
                 outcome.graph_vertices[index] = Some(vertex);
             }
             MeshAnchor::EdgeSpan(u, v) => {
-                if vertex_degree > 0 && half_edge_index.find(u, v).is_some() {
+                if vertex_degree > 0 && session.find_half_edge(u, v).is_some() {
                     on_edge
                         .entry((u, v))
                         .or_default()
@@ -162,7 +165,6 @@ pub fn split_mesh_along_graph(
 
     let policy = PropagatePolicy::default();
     {
-        let mut session = mesh.edit();
         for ((u, v), mut points) in edge_groups {
             // Order points along the edge by the dominant axis of the
             // (promoted) edge vector: deterministic, division-free compare.
@@ -197,7 +199,7 @@ pub fn split_mesh_along_graph(
                     outcome.graph_vertices[point as usize] = Some(v);
                     continue;
                 }
-                let Some(half_edge) = half_edge_index.find(cursor, v) else {
+                let Some(half_edge) = session.find_half_edge(cursor, v) else {
                     diagnostics.push(BooleanDiagnostic {
                         kind: BooleanFailureKind::InternalInvariantViolation,
                         a: None,
@@ -215,16 +217,11 @@ pub fn split_mesh_along_graph(
                     });
                     break;
                 };
-                half_edge_index.refresh_after_split(session.mesh(), half_edge, cursor, v);
                 let _ = set_vertex_position(&mut session, new_vertex, position);
                 outcome.graph_vertices[point as usize] = Some(new_vertex);
                 outcome.stats.edge_splits += 1;
                 cursor = new_vertex;
             }
-        }
-        #[expect(unused_must_use, reason = "discard sink output")]
-        {
-            session.finish();
         }
     }
 
@@ -239,10 +236,10 @@ pub fn split_mesh_along_graph(
             .zip(outcome.graph_vertices[q as usize])
             .is_some_and(|(u, v)| {
                 u == v
-                    || half_edge_index.find(u, v).is_some()
+                    || session.find_half_edge(u, v).is_some()
                     || edge.crossings.iter().any(|&(a, b)| {
                         boundary_contains_span(
-                            mesh,
+                            session.mesh(),
                             match side {
                                 MeshSide::A => a,
                                 MeshSide::B => b,
@@ -282,7 +279,18 @@ pub fn split_mesh_along_graph(
 
     // --- Stage 3: re-partition each crossed face along its chains.
     for (face, edge_indices) in faces {
-        split_one_face(mesh, graph, face, &edge_indices, &mut outcome, diagnostics);
+        split_one_face(
+            &mut session,
+            graph,
+            face,
+            &edge_indices,
+            &mut outcome,
+            diagnostics,
+        );
+    }
+    #[expect(unused_must_use, reason = "discard sink output")]
+    {
+        session.finish();
     }
     outcome
         .face_origins
@@ -374,7 +382,13 @@ fn dominant_axis(v: [f64; 3]) -> usize {
 
 #[cfg(test)]
 fn find_half_edge(mesh: &Mesh, from: VertexId, to: VertexId) -> Option<exedra_mesh::HalfEdgeId> {
-    HalfEdgeIndex::build(mesh).find(from, to)
+    let ends = |half_edge| (mesh.from_vertex(half_edge), mesh.to_vertex(half_edge));
+    mesh.half_edges()
+        .find(|&half_edge| ends(half_edge) == (Some(from), Some(to)))
+        .or_else(|| {
+            mesh.half_edges()
+                .find(|&half_edge| ends(half_edge) == (Some(to), Some(from)))
+        })
 }
 
 fn defer(
@@ -403,13 +417,14 @@ enum FacePartitionVertex {
 }
 
 fn split_one_face(
-    mesh: &mut Mesh,
+    session: &mut EditSession<'_>,
     graph: &IntersectionGraph,
     face: FaceId,
     edge_indices: &[u32],
     outcome: &mut MeshSplitOutcome,
     diagnostics: &mut BooleanDiagnostics,
 ) {
+    let mesh = session.mesh();
     // Face-local adjacency over graph vertices.
     let mut local: HashMap<u32, Vec<u32>> = HashMap::new();
     for &edge_index in edge_indices {
@@ -445,7 +460,7 @@ fn split_one_face(
         && !local.is_empty()
         && local.values().all(|neighbors| neighbors.len() == 2)
     {
-        split_face_with_interior_loops(mesh, graph, face, &local, outcome, diagnostics);
+        split_face_with_interior_loops(session, graph, face, &local, outcome, diagnostics);
         return;
     }
 
@@ -726,7 +741,7 @@ fn split_one_face(
 
     if !closed_loops.is_empty() {
         split_face_with_partitioned_interior_loops(
-            mesh,
+            session,
             graph,
             face,
             &boundary_partition,
@@ -753,10 +768,8 @@ fn split_one_face(
 
     // The partition is now fully accepted. Materialize its symbolic graph
     // vertices once, immediately before the mesh rebuild. No earlier typed
-    // deferral can leave an isolated vertex, grow an arena, or advance the
-    // mesh revision.
+    // deferral can leave an isolated vertex or grow an arena.
     let mut materialized_sub_loops = Vec::with_capacity(sub_loops.len());
-    let mut session = mesh.edit();
     for sub_loop in sub_loops {
         let mut materialized = Vec::with_capacity(sub_loop.len());
         for vertex in sub_loop {
@@ -767,7 +780,7 @@ fn split_one_face(
                         vertex
                     } else {
                         let position = narrow(graph.vertices[graph_vertex as usize].position);
-                        let vertex = add_vertex(&mut session, position);
+                        let vertex = add_vertex(session, position);
                         outcome.graph_vertices[graph_vertex as usize] = Some(vertex);
                         outcome.stats.interior_vertices += 1;
                         vertex
@@ -778,11 +791,8 @@ fn split_one_face(
         }
         materialized_sub_loops.push(materialized);
     }
-    #[expect(unused_must_use, reason = "discard sink output")]
-    {
-        session.finish();
-    }
     let sub_loops = materialized_sub_loops;
+    let mesh = session.mesh();
 
     // Capture attributes, delete, re-add, re-apply, record origins.
     let region = mesh
@@ -806,28 +816,23 @@ fn split_one_face(
         captured
     };
 
-    let mut session = mesh.edit();
-    if delete_faces(&mut session, &[face], DeletePolicy::KeepIsolated).is_err() {
+    if delete_faces(session, &[face], DeletePolicy::KeepIsolated).is_err() {
         diagnostics.push(BooleanDiagnostic {
             kind: BooleanFailureKind::InternalInvariantViolation,
             a: None,
             b: None,
             detail: "crossed face could not be deleted for re-partitioning",
         });
-        #[expect(unused_must_use, reason = "discard sink output")]
-        {
-            session.finish();
-        }
         return;
     }
     let mut created = 0_u64;
     for index in rebuild_order {
         let sub = &sub_loops[index];
-        match add_face(&mut session, sub) {
+        match add_face(session, sub) {
             Ok(new_face) => {
                 outcome.face_origins.push((new_face, face));
                 if let Some(region) = region {
-                    let _ = set_face_region(&mut session, new_face, region);
+                    let _ = set_face_region(session, new_face, region);
                 }
                 created += 1;
             }
@@ -845,16 +850,12 @@ fn split_one_face(
     for (from, to, sharpness, seam) in boundary_attrs {
         if let Some(half_edge) = session.find_half_edge(from, to) {
             if let Some(sharpness) = sharpness {
-                let _ = set_edge_sharpness(&mut session, half_edge, sharpness);
+                let _ = set_edge_sharpness(session, half_edge, sharpness);
             }
             if let Some(seam) = seam {
-                let _ = set_edge_seam(&mut session, half_edge, seam);
+                let _ = set_edge_seam(session, half_edge, seam);
             }
         }
-    }
-    #[expect(unused_must_use, reason = "discard sink output")]
-    {
-        session.finish();
     }
     outcome.stats.faces_split += 1;
     outcome.stats.faces_created += created;
@@ -1210,7 +1211,7 @@ fn point_in_projected_loop(point: [f64; 2], polygon: &[[f64; 2]]) -> Option<bool
     reason = "the split transaction is explicit"
 )]
 fn split_face_with_partitioned_interior_loops(
-    mesh: &mut Mesh,
+    session: &mut EditSession<'_>,
     graph: &IntersectionGraph,
     face: FaceId,
     boundary: &[FacePartitionVertex],
@@ -1219,6 +1220,7 @@ fn split_face_with_partitioned_interior_loops(
     outcome: &mut MeshSplitOutcome,
     diagnostics: &mut BooleanDiagnostics,
 ) {
+    let mesh = session.mesh();
     let mut loops = loops.to_vec();
     let aliases = collapse_loop_aliases(&mut loops, graph);
     let position = |vertex: FacePartitionVertex| -> Option<[f64; 3]> {
@@ -1486,7 +1488,6 @@ fn split_face_with_partitioned_interior_loops(
     };
 
     let mut materialized = fragments;
-    let mut session = mesh.edit();
     for fragment in &mut materialized {
         for vertex in fragment {
             if let FacePartitionVertex::Graph(graph_vertex) = *vertex {
@@ -1495,7 +1496,7 @@ fn split_face_with_partitioned_interior_loops(
                         existing
                     } else {
                         let created = add_vertex(
-                            &mut session,
+                            session,
                             narrow(graph.vertices[graph_vertex as usize].position),
                         );
                         outcome.graph_vertices[graph_vertex as usize] = Some(created);
@@ -1509,17 +1510,13 @@ fn split_face_with_partitioned_interior_loops(
     for &(dropped, kept) in aliases.iter().rev() {
         outcome.graph_vertices[dropped as usize] = outcome.graph_vertices[kept as usize];
     }
-    if delete_faces(&mut session, &[face], DeletePolicy::KeepIsolated).is_err() {
+    if delete_faces(session, &[face], DeletePolicy::KeepIsolated).is_err() {
         diagnostics.push(BooleanDiagnostic {
             kind: BooleanFailureKind::InternalInvariantViolation,
             a: None,
             b: None,
             detail: "mixed-cut face could not be deleted for re-facing",
         });
-        #[expect(unused_must_use, reason = "discard sink output")]
-        {
-            session.finish();
-        }
         return;
     }
     let mut created = 0_u64;
@@ -1531,11 +1528,11 @@ fn split_face_with_partitioned_interior_loops(
                 FacePartitionVertex::Graph(_) => unreachable!("materialized above"),
             })
             .collect();
-        match add_face(&mut session, &vertices) {
+        match add_face(session, &vertices) {
             Ok(new_face) => {
                 outcome.face_origins.push((new_face, face));
                 if let Some(region) = region {
-                    let _ = set_face_region(&mut session, new_face, region);
+                    let _ = set_face_region(session, new_face, region);
                 }
                 created += 1;
             }
@@ -1550,16 +1547,12 @@ fn split_face_with_partitioned_interior_loops(
     for (from, to, sharpness, seam) in boundary_attrs {
         if let Some(half_edge) = session.find_half_edge(from, to) {
             if let Some(sharpness) = sharpness {
-                let _ = set_edge_sharpness(&mut session, half_edge, sharpness);
+                let _ = set_edge_sharpness(session, half_edge, sharpness);
             }
             if let Some(seam) = seam {
-                let _ = set_edge_seam(&mut session, half_edge, seam);
+                let _ = set_edge_seam(session, half_edge, seam);
             }
         }
-    }
-    #[expect(unused_must_use, reason = "discard sink output")]
-    {
-        session.finish();
     }
     outcome.stats.faces_split += 1;
     outcome.stats.faces_created += created;
@@ -1578,13 +1571,14 @@ fn split_face_with_partitioned_interior_loops(
 /// Everything is triangulated before the first mesh mutation: a
 /// degenerate projection or triangulation defers with the face untouched.
 fn split_face_with_interior_loops(
-    mesh: &mut Mesh,
+    session: &mut EditSession<'_>,
     graph: &IntersectionGraph,
     face: FaceId,
     local: &HashMap<u32, Vec<u32>>,
     outcome: &mut MeshSplitOutcome,
     diagnostics: &mut BooleanDiagnostics,
 ) {
+    let mesh = session.mesh();
     // Trace the loops deterministically: the lowest unconsumed vertex
     // starts a loop, stepping first to its lowest-index neighbor. Every
     // vertex is degree 2 here: the caller routes only pure closed-loop
@@ -1849,12 +1843,11 @@ fn split_face_with_interior_loops(
     };
 
     // Materialize loop vertices, delete the face, add the fragments.
-    let mut session = mesh.edit();
     for indices in &hole_indices {
         for &index in indices {
             if outcome.graph_vertices[index as usize].is_none() {
                 let position = narrow(graph.vertices[index as usize].position);
-                let vertex = add_vertex(&mut session, position);
+                let vertex = add_vertex(session, position);
                 outcome.graph_vertices[index as usize] = Some(vertex);
                 outcome.stats.interior_vertices += 1;
             }
@@ -1871,28 +1864,24 @@ fn split_face_with_interior_loops(
                 .push(outcome.graph_vertices[index as usize].expect("materialized just above"));
         }
     }
-    if delete_faces(&mut session, &[face], DeletePolicy::KeepIsolated).is_err() {
+    if delete_faces(session, &[face], DeletePolicy::KeepIsolated).is_err() {
         diagnostics.push(BooleanDiagnostic {
             kind: BooleanFailureKind::InternalInvariantViolation,
             a: None,
             b: None,
             detail: "drilled face could not be deleted for re-facing",
         });
-        #[expect(unused_must_use, reason = "discard sink output")]
-        {
-            session.finish();
-        }
         return;
     }
     let mut created = 0_u64;
     for &fragment_index in &order {
         let fragment = fragment_labels[fragment_index]
             .map(|label| index_map[usize::try_from(label).unwrap_or(usize::MAX)]);
-        match add_face(&mut session, &fragment) {
+        match add_face(session, &fragment) {
             Ok(new_face) => {
                 outcome.face_origins.push((new_face, face));
                 if let Some(region) = region {
-                    let _ = set_face_region(&mut session, new_face, region);
+                    let _ = set_face_region(session, new_face, region);
                 }
                 created += 1;
             }
@@ -1910,16 +1899,12 @@ fn split_face_with_interior_loops(
     for (from, to, sharpness, seam) in boundary_attrs {
         if let Some(half_edge) = session.find_half_edge(from, to) {
             if let Some(sharpness) = sharpness {
-                let _ = set_edge_sharpness(&mut session, half_edge, sharpness);
+                let _ = set_edge_sharpness(session, half_edge, sharpness);
             }
             if let Some(seam) = seam {
-                let _ = set_edge_seam(&mut session, half_edge, seam);
+                let _ = set_edge_seam(session, half_edge, seam);
             }
         }
-    }
-    #[expect(unused_must_use, reason = "discard sink output")]
-    {
-        session.finish();
     }
     outcome.stats.faces_split += 1;
     outcome.stats.faces_created += created;
@@ -1928,11 +1913,11 @@ fn split_face_with_interior_loops(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boolean::graph::{GraphEdge, GraphVertex};
-    use crate::boolean::{
-        BooleanBvh, BooleanDiagnostics, BooleanScratch, IntersectionGraph,
-        build_intersection_graph, narrow_phase,
+    use crate::boolean::graph::{
+        GraphEdge, GraphVertex, IntersectionGraph, build_intersection_graph,
     };
+    use crate::boolean::narrow::narrow_phase;
+    use crate::boolean::{BooleanBvh, BooleanDiagnostics, BooleanScratch};
     use exedra_mesh::{FaceTriangulation, MeshBuilder};
 
     /// A collinear vertex dropped by triangulation returns on the fragment
@@ -1964,7 +1949,7 @@ mod tests {
         // The first diagonal can split this quad and contains one interior
         // graph vertex. The second diagonal then spans the two new sub-loops,
         // forcing a typed ambiguity. Planning must stay symbolic so that the
-        // rejected batch leaves neither the center vertex nor a revision bump.
+        // rejected batch leaves no center vertex behind.
         let mut builder = MeshBuilder::new();
         for position in [
             [0.0, 0.0, 0.0],
@@ -2032,23 +2017,26 @@ mod tests {
             ..MeshSplitOutcome::default()
         };
         let baseline_vertices = mesh.vertices().count();
-        let baseline_revision = mesh.revision();
         let mut diagnostics = BooleanDiagnostics::default();
 
+        let mut session = mesh.edit();
         split_one_face(
-            &mut mesh,
+            &mut session,
             &graph,
             face,
             &[0, 1, 2],
             &mut outcome,
             &mut diagnostics,
         );
+        #[expect(unused_must_use, reason = "discard sink output")]
+        {
+            session.finish();
+        }
 
         assert_eq!(outcome.stats.deferred_faces, 1);
         assert_eq!(outcome.stats.interior_vertices, 0);
         assert_eq!(outcome.graph_vertices[4], None);
         assert_eq!(mesh.vertices().count(), baseline_vertices);
-        assert_eq!(mesh.revision(), baseline_revision);
         assert_eq!(mesh.faces().collect::<Vec<_>>(), alloc::vec![face]);
         assert!(mesh.validate_deep().is_empty());
         assert!(diagnostics.entries().iter().any(|diagnostic| {
@@ -2184,14 +2172,19 @@ mod tests {
         };
         let mut diagnostics = BooleanDiagnostics::default();
 
+        let mut session = mesh.edit();
         split_one_face(
-            &mut mesh,
+            &mut session,
             &graph,
             face,
             &[0, 1, 2, 3, 4, 5, 6, 7, 8],
             &mut outcome,
             &mut diagnostics,
         );
+        #[expect(unused_must_use, reason = "discard sink output")]
+        {
+            session.finish();
+        }
 
         assert!(diagnostics.is_clean(), "{:?}", diagnostics.entries());
         assert_eq!(outcome.stats.deferred_faces, 0);
@@ -2365,14 +2358,8 @@ mod tests {
             &mut segments,
             &mut diagnostics,
         );
-        let graph = build_intersection_graph(
-            &mesh_a,
-            &mesh_b,
-            &segments,
-            strategy,
-            &mut scratch,
-            &mut diagnostics,
-        );
+        let graph =
+            build_intersection_graph(&mesh_a, &mesh_b, &segments, strategy, &mut diagnostics);
         let outcome_a = split_mesh_along_graph(&mut mesh_a, &graph, MeshSide::A, &mut diagnostics);
         let outcome_b = split_mesh_along_graph(&mut mesh_b, &graph, MeshSide::B, &mut diagnostics);
         EndToEnd {

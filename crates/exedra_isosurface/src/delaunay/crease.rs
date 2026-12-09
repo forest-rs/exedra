@@ -141,6 +141,11 @@ impl Creases {
                     gaps.push((last, c));
                 }
             }
+            // A crease traced round a loop stops short of its seed; a seed in
+            // that gap would start a stray line of its own.
+            if stop == [None, None] && closes(sampler, &line, settings) {
+                gaps.push((line[line.len() - 1], line[0]));
+            }
             stops.push(stop);
             traced.add(sampler, &line);
             creases.lines.push(line);
@@ -393,19 +398,16 @@ impl Creases {
         settings: &Settings,
     ) {
         let step_at = |line: &[[f64; 3]], start: bool| end_step(line, start, settings);
-        // Lines whose ends meet, each heading on towards the other, close
-        // into loops. A closing step much shorter than its neighbors loses
-        // its last sample, so the steps stay graded around the loop.
+        // Lines whose ends meet close into loops. A closing step much
+        // shorter than its neighbors loses its last sample, so the steps
+        // stay graded around the loop.
         let mut closed: Vec<bool> = self
             .lines
             .iter_mut()
-            .map(|line| {
+            .zip(stops)
+            .map(|(line, stop)| {
                 let gap = |line: &[[f64; 3]]| distance(line[0], line[line.len() - 1]);
-                let n = line.len();
-                let closed = n > 2
-                    && gap(line) < 1.5 * step_at(line, true).min(step_at(line, false))
-                    && dot(sub(line[0], line[n - 1]), sub(line[n - 1], line[n - 2])) > 0.0
-                    && dot(sub(line[n - 1], line[0]), sub(line[0], line[1])) > 0.0;
+                let closed = *stop == [None, None] && closes(sampler, line, settings);
                 while closed && line.len() > 3 && gap(line) < 0.5 * step_at(line, false) {
                     line.pop();
                 }
@@ -832,7 +834,9 @@ impl Creases {
     /// For each sample, the distance to the nearest sample of another line,
     /// or of the same line more than a few steps along it.
     fn feature_gaps(&self, settings: &Settings) -> Vec<Vec<f64>> {
-        let mut index = Protection::new(settings.max_step);
+        // Cubes as wide as the reach searched, so a search looks only at the
+        // cubes beside a point's.
+        let mut index = Protection::new(2.0 * settings.max_step);
         for (l, line) in self.lines.iter().enumerate() {
             for (i, &p) in line.iter().enumerate() {
                 index.add(
@@ -1004,7 +1008,9 @@ struct Traced {
 impl Traced {
     fn new(settings: &Settings) -> Self {
         Self {
-            balls: Protection::new(settings.max_step),
+            // Balls are `protect` times a step of at most about the
+            // longest.
+            balls: Protection::new(settings.protect.max(1.0) * settings.max_step),
             normals: Vec::new(),
             settings: *settings,
         }
@@ -1035,7 +1041,7 @@ impl Traced {
         scale: f64,
         normal: Option<[f64; 3]>,
     ) -> bool {
-        self.balls.around(p, 1).any(|&(q, r, ball)| {
+        self.balls.in_cube(p).any(|&(q, r, ball)| {
             let theirs = self.normals[ball.line as usize][ball.index as usize];
             distance(p, q) < scale * r
                 && same_tie(normal, theirs)
@@ -1050,6 +1056,24 @@ impl Traced {
 /// crease's own, the difference of its two pieces' normals.
 fn tie_normal(sampler: &Sampler<'_>, p: [f64; 3]) -> Option<[f64; 3]> {
     unit(sampler.crease(p).ties[0]?.function.gradient)
+}
+
+/// Whether a line's ends meet, each heading on towards the other with the
+/// way between them on the crease: a crease traced round a loop from one
+/// seed stops up to a step and a half short of it, and either end step may
+/// have been shortened.
+fn closes(sampler: &Sampler<'_>, line: &[[f64; 3]], settings: &Settings) -> bool {
+    let n = line.len();
+    if n < 3 {
+        return false;
+    }
+    let (first, last) = (line[0], line[n - 1]);
+    let reach = 2.5 * end_step(line, true, settings).max(end_step(line, false, settings));
+    distance(first, last) < reach
+        && dot(sub(first, last), sub(last, line[n - 2])) > 0.0
+        && dot(sub(last, first), sub(first, line[1])) > 0.0
+        && tie_normal(sampler, last)
+            .is_some_and(|normal| strays(sampler, last, first, normal, settings).is_some())
 }
 
 /// The step from a line's start or end to the sample beside it, at least
@@ -1410,18 +1434,25 @@ fn deviation(
 type Ball = ([f64; 3], f64, BallId);
 
 /// Protecting balls, found by point.
+///
+/// Each ball is binned in every cube it reaches into, so the balls holding
+/// a point are all in the point's own cube.
 pub(super) struct Protection {
     cell: f64,
     cells: HashMap<[i64; 3], Vec<Ball>>,
+    /// The largest radius added.
+    largest: f64,
 }
 
 impl Protection {
-    /// An empty set of balls, binned in cubes of side `cell`, which should
-    /// be about the largest radius.
+    /// An empty set of balls, binned in cubes of side `cell`. A ball
+    /// reaches into three cubes along each axis when `cell` is at least the
+    /// largest radius, and more when it is not.
     pub(super) fn new(cell: f64) -> Self {
         Self {
             cell,
             cells: HashMap::new(),
+            largest: 0.0,
         }
     }
 
@@ -1434,40 +1465,94 @@ impl Protection {
         p.map(|v| {
             let q = v / self.cell;
             let whole = q as i64;
-            if (whole as f64) > q { whole - 1 } else { whole }
+            if (whole as f64) > q {
+                whole.saturating_sub(1)
+            } else {
+                whole
+            }
         })
     }
 
-    pub(super) fn add(&mut self, p: [f64; 3], radius: f64, ball: BallId) {
-        let key = self.key(p);
-        self.cells.entry(key).or_default().push((p, radius, ball));
+    /// The number of cubes beyond a point's own that a distance of `reach`
+    /// from it can cross along each axis.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "reaches of a few cubes; saturates beyond"
+    )]
+    fn rings(&self, reach: f64) -> i64 {
+        // `f64::ceil` needs `std`; round up from the truncating cast, as
+        // `key` rounds down.
+        let q = reach / self.cell;
+        let whole = q as i64;
+        if (whole as f64) < q {
+            whole.saturating_add(1)
+        } else {
+            whole
+        }
     }
 
-    /// Every ball in the cubes within `rings` of `p`'s.
+    pub(super) fn add(&mut self, p: [f64; 3], radius: f64, ball: BallId) {
+        self.largest = self.largest.max(radius);
+        let low = self.key(p.map(|v| v - radius));
+        let high = self.key(p.map(|v| v + radius));
+        for i in low[0]..=high[0] {
+            for j in low[1]..=high[1] {
+                for k in low[2]..=high[2] {
+                    self.cells
+                        .entry([i, j, k])
+                        .or_default()
+                        .push((p, radius, ball));
+                }
+            }
+        }
+    }
+
+    /// Every ball reaching into `p`'s cube, among them every ball holding
+    /// `p`.
+    fn in_cube(&self, p: [f64; 3]) -> impl Iterator<Item = &Ball> {
+        self.cells.get(&self.key(p)).into_iter().flatten()
+    }
+
+    /// Every ball in the cubes within `rings` of `p`'s, some more than
+    /// once.
     fn around(&self, p: [f64; 3], rings: i64) -> impl Iterator<Item = &Ball> {
         let [i, j, k] = self.key(p);
         (-rings..=rings).flat_map(move |a| {
             (-rings..=rings).flat_map(move |b| {
-                (-rings..=rings)
-                    .flat_map(move |c| self.cells.get(&[i + a, j + b, k + c]).into_iter().flatten())
+                (-rings..=rings).flat_map(move |c| {
+                    let key = [
+                        i.saturating_add(a),
+                        j.saturating_add(b),
+                        k.saturating_add(c),
+                    ];
+                    self.cells.get(&key).into_iter().flatten()
+                })
             })
         })
     }
 
     /// The ball holding `p`, if any; the least by identity when several
-    /// do. Radii are at most the cube side.
+    /// do.
     pub(super) fn covering(&self, p: [f64; 3]) -> Option<BallId> {
-        self.around(p, 1)
+        self.in_cube(p)
             .filter(|&&(q, r, _)| distance(p, q) < r)
             .map(|&(_, _, ball)| ball)
             .min()
     }
 
+    /// The radius of the smallest ball whose center lies within `scale` of
+    /// its radii from `p`.
+    pub(super) fn smallest_near(&self, p: [f64; 3], scale: f64) -> Option<f64> {
+        self.around(p, self.rings(scale * self.largest))
+            .filter(|&&(q, r, _)| distance(p, q) < scale * r)
+            .map(|&(_, r, _)| r)
+            .min_by(f64::total_cmp)
+    }
+
     /// The distance from `p` to the nearest center that `keep` accepts,
-    /// if one lies within `reach`, which should be at most twice the cube
-    /// side.
+    /// if one lies within `reach`.
     fn nearest(&self, p: [f64; 3], reach: f64, keep: impl Fn(BallId) -> bool) -> Option<f64> {
-        self.around(p, 2)
+        self.around(p, self.rings(reach))
             .filter(|&&(_, _, ball)| keep(ball))
             .map(|&(q, _, _)| distance(p, q))
             .filter(|&d| d < reach)
@@ -1490,7 +1575,24 @@ mod tests {
     use exedra_implicit::{Aabb, Cuboid, Cylinder, Intersection};
 
     use super::super::{DelaunayParams, Settings};
-    use super::{Creases, Sampler};
+    use super::{BallId, Creases, Protection, Sampler};
+
+    #[test]
+    fn balls_wider_than_a_cube_are_found_wherever_they_reach() {
+        // A ball wider than the cubes it is binned in, as a long step beside
+        // a corner or a protection above one makes.
+        let mut balls = Protection::new(1.0);
+        let ball = BallId { line: 0, index: 0 };
+        balls.add([0.0; 3], 1.125, ball);
+        for p in [[1.0625, 0.0, 0.0], [-1.0625, 0.0, 0.0], [0.0, 0.0, 1.1]] {
+            assert_eq!(balls.covering(p), Some(ball), "{p:?}");
+        }
+        assert_eq!(balls.covering([1.2, 0.0, 0.0]), None);
+        // Its center lies within four of its radii of a point five cubes
+        // away.
+        assert_eq!(balls.smallest_near([4.4, 0.0, 0.0], 4.0), Some(1.125));
+        assert_eq!(balls.smallest_near([4.6, 0.0, 0.0], 4.0), None);
+    }
 
     #[test]
     fn a_short_line_in_a_loops_gap_joins_it() {

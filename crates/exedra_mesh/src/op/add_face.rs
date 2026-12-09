@@ -142,6 +142,19 @@ pub fn add_face<S: ChangeSink>(
         .expect("new face must be live")
         .edge = loop_half_edges[0];
 
+    // A previously isolated corner gains its first outgoing half-edge here;
+    // star traversal starts from the stored one.
+    for (&vertex, &half_edge) in loop_vertices.iter().zip(&loop_half_edges) {
+        let record = session
+            .mesh_mut()
+            .vertices
+            .get_mut(vertex.as_id())
+            .expect("preflight-validated loop vertex must be live");
+        if record.out == HalfEdgeId::INVALID {
+            record.out = half_edge;
+        }
+    }
+
     // Preflight built a valid outgoing index. Patch only the reused/new edges
     // before stitching so a batch of face additions does not repeatedly sort
     // the complete mesh and boundary topology.

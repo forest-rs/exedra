@@ -19,8 +19,10 @@ use crate::body::{
 use crate::geometry::{Curve, GeometryError, ParameterDomain, ParameterRange, Surface};
 use crate::realize::{RealizationError, RealizationPolicy, RealizedBody};
 use alloc::vec::Vec;
+use exedra_curves::profile::{
+    IntoProfile, Loop, LoopRef, Profile, ProfilePolicy, SegTag, SegmentRef,
+};
 use exedra_math::Placement3;
-use exedra_profile::{IntoProfile, Loop, LoopRef, Profile, ProfilePolicy, SegTag, SegmentRef};
 
 mod caps;
 pub use caps::SphericalCapError;
@@ -77,6 +79,12 @@ pub struct Revolution {
 pub enum RevolutionError {
     /// Placement or supporting geometry is invalid.
     Geometry(GeometryError),
+    /// A profile segment is a rational Bezier, which revolution does not
+    /// yet build.
+    UnsupportedCurve {
+        /// The segment.
+        segment: SegmentRef,
+    },
     /// The sweep must be finite, positive and at most `TAU`.
     Sweep {
         /// Requested radians.
@@ -170,6 +178,9 @@ impl Revolution {
     /// Returns a typed refusal for invalid sweep/placement, nonregular toroidal arcs,
     /// unsupported axis contact/topology, numerical limits or generated boundary disagreement.
     pub fn new(profile: Profile, frame: Placement3, sweep: f64) -> Result<Self, RevolutionError> {
+        if let Some(segment) = profile.bezier_segment() {
+            return Err(RevolutionError::UnsupportedCurve { segment });
+        }
         crate::geometry::rigid(frame).map_err(RevolutionError::Geometry)?;
         if !sweep.is_finite() || sweep <= 0.0 || sweep > core::f64::consts::TAU {
             return Err(RevolutionError::Sweep { sweep });
@@ -551,8 +562,10 @@ fn loops(profile: &Profile) -> impl Iterator<Item = (LoopRef, &Loop)> {
             .map(|(i, l)| (LoopRef::Hole(i), l)),
     )
 }
-fn axis_line(from: [f64; 2], segment: &exedra_profile::Segment) -> bool {
-    matches!(segment.curve, exedra_profile::Curve::Line) && from[0] == 0.0 && segment.to[0] == 0.0
+fn axis_line(from: [f64; 2], segment: &exedra_curves::profile::Segment) -> bool {
+    matches!(segment.curve, exedra_curves::profile::Curve::Line)
+        && from[0] == 0.0
+        && segment.to[0] == 0.0
 }
 fn vertex_is_pole(ring: &Loop, i: usize) -> bool {
     let n = ring.segments().len();
@@ -625,7 +638,7 @@ fn push_meridian(
     parts: &mut BodyParts<FaceRole, EdgeRole>,
     start: VertexId,
     end: VertexId,
-    arc: Option<exedra_profile::Arc>,
+    arc: Option<exedra_curves::profile::Arc>,
     angle: f64,
     role: EdgeRole,
 ) -> Result<EdgeId, RevolutionError> {
@@ -657,7 +670,7 @@ fn push_meridian(
     ))
 }
 fn arc_wall(
-    a: exedra_profile::Arc,
+    a: exedra_curves::profile::Arc,
     sweep: f64,
 ) -> Result<(Surface, ParameterDomain, Sense), GeometryError> {
     let mut start = a.start_angle;
@@ -746,7 +759,7 @@ pub(crate) fn wall(
 mod tests {
     use super::*;
     use alloc::vec;
-    use exedra_profile::{ProfilePolicy, Segment};
+    use exedra_curves::profile::{ProfilePolicy, Segment};
 
     fn polygon(points: &[[f64; 2]]) -> Loop {
         Loop::new(points.iter().copied().map(Segment::line).collect()).unwrap()
@@ -890,11 +903,12 @@ mod tests {
     #[test]
     fn combined_cap_and_wall_area_overflow_is_a_numeric_refusal() {
         let profile = Profile::new(
+            // As wide as rounding at its height lets it be told apart.
             polygon(&[
-                [0.875, 0.0],
-                [0.875, 6.7e307],
-                [0.125, 6.7e307],
-                [0.125, 0.0],
+                [3.0e307, 0.0],
+                [3.0e307, 6.7e307],
+                [1.0e307, 6.7e307],
+                [1.0e307, 0.0],
             ]),
             vec![],
             &ProfilePolicy::new(1e-9),
@@ -1077,6 +1091,7 @@ mod tests {
             tolerance: 1.0,
             min_arc_segments: 46_000,
             max_edge_segments: 46_000,
+            quality: None,
             max_vertices: u32::MAX,
             max_boundary_samples: u32::MAX,
             geometry_gap: 1e-9,

@@ -10,8 +10,8 @@ use exedra_analytic::revolve::Revolution;
 use exedra_constructive::builders;
 use exedra_constructive::ir::Placement3;
 use exedra_constructive::profile::{Loop2, Profile2, Seg2};
+use exedra_curves::profile::{Profile, ProfilePolicy, SegTag};
 use exedra_mesh::Mesh;
-use exedra_profile::{Profile, ProfilePolicy, SegTag};
 use serde_json::{Value, json};
 use std::error::Error;
 use std::hint::black_box;
@@ -38,7 +38,7 @@ struct Prepared {
     sweep: Option<f64>,
 }
 fn shared(profile: &Profile2) -> Result<Profile> {
-    Ok(profile.to_line_arc(&POLICY)?)
+    Ok(profile.to_profile(&POLICY)?)
 }
 fn prepare(spec: &Value) -> Result<Prepared> {
     if spec["kind"] == "revolve" {

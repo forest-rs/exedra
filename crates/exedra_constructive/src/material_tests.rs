@@ -385,11 +385,12 @@ fn repeated_partial_instances_do_not_hide_topology_refusals_from_booleans() {
     let a = builder.material_slot("a");
     let b = builder.material_slot("b");
     let first = cube(&mut builder, Some(a), 0.0);
+    let import = builder.add_import(self_intersecting_cubes()).unwrap();
     let second = builder
         .add_node(
-            Node::new(NodeKind::Primitive {
-                spec: PrimitiveSpec::Box { size: [1.0; 3] },
-                placement: Placement3::translate(1.0, 1.0, 0.0),
+            Node::new(NodeKind::MeshImport {
+                import,
+                placement: Placement3::translate(0.5, 0.5, 0.0),
             })
             .with_material(b),
         )
@@ -703,4 +704,30 @@ fn mixed_boolean_slots_survive_mirrors_instances_and_mesh_stretch() {
             }
         }
     }
+}
+
+/// Two interpenetrating unit cubes stored as one closed mesh. The import is
+/// valid topology, but every Boolean refuses it as a self-intersecting operand.
+fn self_intersecting_cubes() -> exedra_mesh::Mesh {
+    let mut builder = exedra_mesh::MeshBuilder::new();
+    for (base, offset) in [(0_u32, 0.0_f32), (8, 0.5)] {
+        for z in [0.0, 1.0] {
+            for [x, y] in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] {
+                builder.push_vertex([x + offset, y + offset, z + offset]);
+            }
+        }
+        for face in [
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [1, 2, 6, 5],
+            [2, 3, 7, 6],
+            [3, 0, 4, 7],
+        ] {
+            builder
+                .add_face(&face.map(|index| index + base))
+                .expect("cube face");
+        }
+    }
+    builder.build().expect("two closed shells").mesh
 }

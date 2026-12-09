@@ -113,10 +113,10 @@ pub fn cone(params: &ConeParams) -> Primitive {
     };
 
     let seam_edge = vec![build.face_edge_ids[segments - 1][1]];
-    let mut rim_bottom = Vec::with_capacity(segments);
-    for i in 0..segments {
-        rim_bottom.push(build.face_edge_ids[i][2]);
-    }
+    let rim_bottom = build.face_edge_ids[..segments]
+        .iter()
+        .map(|edges| edges[2])
+        .collect::<Vec<_>>();
 
     let mut assignments = Vec::with_capacity(side_faces.len() + bottom_faces.len());
     for face in &side_faces {

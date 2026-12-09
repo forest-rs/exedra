@@ -347,22 +347,6 @@ pub(super) fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
     (length > 0.0 && length.is_finite()).then(|| v.map(|c| c / length))
 }
 
-/// The point with equal power distance to four weighted points.
-pub(super) fn orthocenter(p: [[f64; 3]; 4], w: [f64; 4]) -> [f64; 3] {
-    let a = p[0];
-    let [b, c, d] = [p[1], p[2], p[3]].map(|q| sub(q, a));
-    let (bc, cd, db) = (cross(b, c), cross(c, d), cross(d, b));
-    let determinant = dot(b, cd);
-    let (rb, rc, rd) = (
-        dot(b, b) - (w[1] - w[0]),
-        dot(c, c) - (w[2] - w[0]),
-        dot(d, d) - (w[3] - w[0]),
-    );
-    let x: [f64; 3] =
-        core::array::from_fn(|k| (rb * cd[k] + rc * db[k] + rd * bc[k]) / (2.0 * determinant));
-    add(a, x)
-}
-
 /// The center of the circle through a triangle's corners.
 pub(super) fn circumcenter(p: [[f64; 3]; 3]) -> [f64; 3] {
     let a = p[0];

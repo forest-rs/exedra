@@ -23,11 +23,29 @@ exedra = "0.1"
 ```
 
 It enables `std`, `compile`, and `mesh_ops`; `compile` also enables
-`constructive`. `assembly` selects the same compilation service.
-`assembly`, `edit`, `analytic`, `implicit`, `isosurface`, `primitives`, `gltf`, `step`, `scene`,
-and `serde` interchange are opt-in. `gltf` and `serde` also select `std`, and
-`isosurface` selects `implicit`. For a
-`no_std` application, disable defaults and select `libm` plus the needed heads:
+`constructive`. `assembly` selects the same compilation service. The
+`assembly`, `edit`, `analytic`, `implicit`, `isosurface`, `primitives`,
+`gltf`, `step`, `scene`, and `serde` features are opt-in. `gltf` and `serde`
+also select `std`, `step` selects `analytic`, and `isosurface` selects
+`implicit`.
+
+Features select namespaces, not the whole dependency graph. Compilation and
+constructive evaluation themselves depend on `exedra_analytic`,
+`exedra_implicit`, `exedra_isosurface`, `exedra_primitives` and their support
+crates, so a default build already compiles them; on top of the defaults,
+selecting those namespaces adds no crates, and only `assembly`, `edit`, `gltf`,
+`step`, `scene`, and `serde` do.
+
+The backends differ only in trigonometry, which neither rounds correctly.
+Every geometry crate uses `libm` for it whenever its `libm` feature is
+enabled, even alongside `std`, and compilation and constructive evaluation
+always enable it in the crates they call, so a build with either (the
+default) does not depend on the platform's math library. A `std`-only build
+without them uses platform trigonometry, except in analytic realization and
+curve profile sampling, which always use `libm`.
+
+For a `no_std` application, disable defaults and select `libm` plus the needed
+heads:
 
 ```toml
 [dependencies]
@@ -47,7 +65,12 @@ their own operations and conversions directly.
 - `exedra::mesh_ops`: direct mesh modeling, geometric queries and correspondence.
 - `exedra::edit`: opt-in mesh command execution, preview and reporting.
 - `exedra::primitives`: deterministic primitive mesh generators and selections.
-- `exedra::analytic`: planar analytic topology and tessellation.
+- `exedra::analytic`: retained analytic boundaries over plane, cylinder, cone,
+  sphere, torus and ruled surfaces; specialized constructors, bounded Booleans
+  and certified mesh realization.
+- `exedra::curves`: curve evaluation, sampling, frames and sweep paths, and in
+  `curves::profile` the line, arc and rational Bezier profiles `constructive`
+  and `analytic` share.
 - `exedra::implicit`: implicit fields written once as formulas.
 - `exedra::isosurface`: surface meshes extracted from implicit fields.
 - `exedra::gltf`: glTF and GLB export.
@@ -61,9 +84,9 @@ behavior between domains.
 ## Compilation and structure
 
 Standalone compilation and extraction use `compile` without an `Assembly`.
-Existing Assembly compilation and export APIs still work as adapters over the
-same service; defaults now select `compile` instead of `assembly`. Enable
-`assembly` explicitly when using its root anchor or namespace:
+Assembly compilation and export APIs are adapters over the same service, and
+the defaults select `compile`, not `assembly`. Enable `assembly` explicitly when
+using its root anchor or namespace:
 
 ```toml
 [dependencies]
@@ -71,8 +94,8 @@ exedra = { version = "0.1", features = ["assembly"] }
 ```
 
 `gltf` selects independent compilation and `serde` selects recipe interchange;
-neither selects `assembly`. Existing Assembly export callers select
-`assembly,gltf`; Assembly interchange callers select `assembly,serde`.
+neither selects `assembly`. Assembly export callers select `assembly,gltf`;
+Assembly interchange callers select `assembly,serde`.
 
 The [caller-owned export example](../../examples/caller_owned_export/) serializes
 a recipe, compiles it, resolves a hierarchy and materials, and exports GLB using

@@ -10,8 +10,8 @@ use crate::{
 const POLICY: CorrespondencePolicy = CorrespondencePolicy::new(ProfilePolicy::new(1e-9));
 
 fn check_sources(input: &Profile2, output: &MatchedProfile) {
-    let source = input.to_line_arc(&POLICY.profile).unwrap();
-    let prepared = output.profile.to_line_arc(&POLICY.profile).unwrap();
+    let source = input.to_profile(&POLICY.profile).unwrap();
+    let prepared = output.profile.to_profile(&POLICY.profile).unwrap();
     assert!(
         (source.area() - prepared.area()).abs() < 1e-9,
         "exact split preserves area"
@@ -295,10 +295,36 @@ fn cubics_and_missing_holes_keep_authored_refusal_context() {
             ],
             &POLICY
         ),
-        Err(CorrespondenceError::Profile {
+        Err(CorrespondenceError::Curve {
             section: 1,
-            error: LineArcError::Unsupported { hole: None, seg: 1 }
+            segment: SegmentRef {
+                loop_ref: LoopRef::Outer,
+                segment: 1
+            }
         })
+    ));
+    // Refused for its cubic before it is proved: one bulging across the
+    // far side is not refused as a profile.
+    let looping = Profile2::simple(
+        Loop2::new(vec![
+            Seg2::line((4.0, 0.0)),
+            Seg2::cubic((4.0, 2.0), (-2.0, 0.0), (-2.0, 2.0)),
+            Seg2::line((0.0, 2.0)),
+            Seg2::line((0.0, 0.0)),
+        ])
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(looping.to_profile(&POLICY.profile).is_err());
+    assert!(matches!(
+        correspond_profiles(
+            &[
+                CorrespondenceProfile::new(&a),
+                CorrespondenceProfile::new(&looping)
+            ],
+            &POLICY
+        ),
+        Err(CorrespondenceError::Curve { section: 1, .. })
     ));
     let b = CorrespondenceProfile::new(&a)
         .with_landmarks(LoopRef::Hole(usize::MAX), [BoundaryPoint::new(0, 0.0)]);

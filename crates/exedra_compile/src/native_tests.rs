@@ -9,16 +9,16 @@ use exedra_analytic::{
     extrusion::{Extrusion, Pocket},
 };
 use exedra_constructive::builders;
+use exedra_curves::profile::{ProfilePolicy, SegTag};
 use exedra_math::{Placement3, cross, dot, norm, sub};
-use exedra_profile::{ProfilePolicy, SegTag};
 
 fn source(tag: SegTag, frame: Placement3) -> NativeSource {
     let policy = ProfilePolicy::new(1e-9);
     let profile = builders::rect_centered(40.0, 30.0)
         .unwrap()
-        .to_line_arc(&policy)
+        .to_profile(&policy)
         .unwrap();
-    let bore = builders::circle(3.0).unwrap().to_line_arc(&policy).unwrap();
+    let bore = builders::circle(3.0).unwrap().to_profile(&policy).unwrap();
     Extrusion::new(profile, frame, 12.0)
         .unwrap()
         .with_pocket(
@@ -193,7 +193,7 @@ fn native_accuracy_refusals_and_unmet_emission_bounds_are_visible() {
     let p = ProfilePolicy::new(1e-9);
     let shape = builders::rect_centered(4.0, 4.0)
         .unwrap()
-        .to_line_arc(&p)
+        .to_profile(&p)
         .unwrap();
     let shifted: NativeSource =
         Extrusion::new(shape, Placement3::translate(1_000_000.03, 0.0, 0.0), 10.0)
@@ -215,7 +215,7 @@ fn loft_measure_unavailability_is_typed_and_all_families_install() {
     let policy = ProfilePolicy::new(1e-9);
     let profile = builders::rect_centered(4.0, 4.0)
         .unwrap()
-        .to_line_arc(&policy)
+        .to_profile(&policy)
         .unwrap();
     let loft = exedra_analytic::loft::Loft::from_profiles(
         [
@@ -251,14 +251,14 @@ fn loft_measure_unavailability_is_typed_and_all_families_install() {
             .report
             .within_tolerance()
     );
-    let outline = exedra_profile::Loop::new(vec![
-        exedra_profile::Segment::line([6.0, -2.0]),
-        exedra_profile::Segment::line([6.0, 2.0]),
-        exedra_profile::Segment::line([4.0, 2.0]),
-        exedra_profile::Segment::line([4.0, -2.0]),
+    let outline = exedra_curves::profile::Loop::new(vec![
+        exedra_curves::profile::Segment::line([6.0, -2.0]),
+        exedra_curves::profile::Segment::line([6.0, 2.0]),
+        exedra_curves::profile::Segment::line([4.0, 2.0]),
+        exedra_curves::profile::Segment::line([4.0, -2.0]),
     ])
     .unwrap();
-    let radial = exedra_profile::Profile::new(outline, vec![], &policy).unwrap();
+    let radial = exedra_curves::profile::Profile::new(outline, vec![], &policy).unwrap();
     let revolution: NativeSource = exedra_analytic::revolve::Revolution::new(
         radial,
         Placement3::IDENTITY,
@@ -267,16 +267,16 @@ fn loft_measure_unavailability_is_typed_and_all_families_install() {
     .unwrap()
     .into();
     assert_eq!(revolution.family(), NativeFamily::Revolution);
-    let spans = [exedra_math::path::PathSegment3::Line {
+    let spans = [exedra_curves::path::PathSegment3::Line {
         to: [0.0, 0.0, 5.0],
     }];
-    let path = exedra_math::path::CurvePathView {
+    let path = exedra_curves::path::CurvePathView {
         start: [0.0; 3],
         segments: &spans,
         section_x: [1.0, 0.0, 0.0],
         section_origin: [0.0; 2],
-        closure: exedra_math::path::PathClosure::Open,
-        joins: exedra_math::path::PathJoin::Smooth,
+        closure: exedra_curves::path::PathClosure::Open,
+        joins: exedra_curves::path::PathJoin::Smooth,
     };
     let sweep: NativeSource =
         exedra_analytic::sweep::Sweep::new(profile, &path, Placement3::IDENTITY)
@@ -301,7 +301,7 @@ fn available_native_measures_must_be_finite() {
     let policy = ProfilePolicy::new(1e-9);
     let profile = builders::rect_centered(1e100, 1e100)
         .unwrap()
-        .to_line_arc(&policy)
+        .to_profile(&policy)
         .unwrap();
     let native = NativeSource::from(Extrusion::new(profile, Placement3::IDENTITY, 1e200).unwrap());
     assert_eq!(
@@ -329,7 +329,7 @@ fn positive_native_measures_must_not_silently_underflow() {
     let policy = ProfilePolicy::new(1e-110);
     let profile = builders::rect_centered(1e-100, 1e-100)
         .unwrap()
-        .to_line_arc(&policy)
+        .to_profile(&policy)
         .unwrap();
     let native = NativeSource::from(Extrusion::new(profile, Placement3::IDENTITY, 1e-200).unwrap());
     assert_eq!(
@@ -392,7 +392,7 @@ fn bored_plate_retains_new_scope_provenance_and_native_picking_across_display_po
     let validation = ProfilePolicy::new(1e-9);
     let profile = builders::rect_centered(40.0, 30.0)
         .unwrap()
-        .to_line_arc(&validation)
+        .to_profile(&validation)
         .unwrap();
     let plate = Extrusion::new(profile, Placement3::IDENTITY, 10.0).unwrap();
     let old = NativeSource::from(plate.clone());
@@ -882,4 +882,36 @@ fn explicit_periodic_chart_trims_participate_in_identity_and_survive_role_mappin
     snapshot(&mut compiler, &a, 0.05);
     snapshot(&mut compiler, &b, 0.05);
     assert_eq!(compiler.counters().native_realizations, 2);
+}
+
+#[test]
+fn estimated_extrusion_measures_are_unavailable() {
+    use exedra_curves::profile::{Bezier, Loop, Profile, Segment};
+    let arch = |weights| {
+        let outline = Loop::new(vec![
+            Segment::line([4.0, 0.0]),
+            Segment::bezier(
+                [0.0, 0.0],
+                Bezier::new(vec![[3.0, 2.0], [1.0, 2.0]], weights),
+            ),
+        ])
+        .unwrap();
+        let profile = Profile::new(outline, vec![], &ProfilePolicy::new(1e-9)).unwrap();
+        NativeSource::from(Extrusion::new(profile, Placement3::IDENTITY, 2.0).unwrap())
+    };
+    let unavailable = |measure| NativeMeasureError::Unavailable {
+        family: NativeFamily::Extrusion,
+        measure,
+    };
+    // A polynomial crown's area is exact, 18 (1/20 + 4/30 + 1/20) under
+    // y = 6t(1 - t), and its length an estimate.
+    let polynomial = arch(None);
+    assert!((polynomial.volume().unwrap() - 2.0 * 4.2).abs() < 1e-12);
+    assert_eq!(
+        polynomial.surface_area(),
+        Err(unavailable(NativeMeasure::SurfaceArea))
+    );
+    // A rational one's area is an estimate too.
+    let rational = arch(Some(vec![1.0, 2.0, 2.0, 1.0]));
+    assert_eq!(rational.volume(), Err(unavailable(NativeMeasure::Volume)));
 }

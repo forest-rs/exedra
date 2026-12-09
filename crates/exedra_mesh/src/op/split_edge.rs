@@ -226,7 +226,10 @@ pub fn split_edge<S: ChangeSink>(
         session.mark_face_dirty(t_face);
     }
 
-    session.invalidate_outgoing_index();
+    // Both old half-edges keep their origins and only re-aim at the new
+    // vertex; the two children leave it. Patching those four records keeps a
+    // session's adjacency index valid across a run of splits.
+    session.refresh_built_outgoing_index(&[half_edge, twin, child_h, child_t]);
     Ok(new_vertex)
 }
 

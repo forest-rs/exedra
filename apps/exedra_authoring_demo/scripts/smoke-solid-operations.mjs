@@ -10,6 +10,7 @@ import {
   ExedraError,
   extrude,
   profiles,
+  revolve,
 } from "@exedra/authoring";
 import {
   AuthoringKernel,
@@ -265,6 +266,142 @@ try {
     verifyDisplayAndStep(part);
   } finally {
     clipped.dispose();
+  }
+  // A boss on a host's end cap stands exactly on it, however the host is
+  // turned, so the two combine exactly.
+  for (const rotationXYZ of [
+    [0, 0, 0],
+    [0.3, 0, 0],
+    [0.7, 0, 0],
+    [0, 0, 0.3],
+    [0.2, 0.3, 0.4],
+  ]) {
+    const host = extrude(profiles.rectangle({ width: 20, height: 16 }), {
+      height: 4,
+      placement: { translation: [1, 2, 3], rotationXYZ },
+    });
+    const boss = host
+      .cap("end")
+      .workplane()
+      .extrude(profiles.rectangle({ width: 4, height: 4 }), { height: 5 });
+    const document = session.build({
+      fused: host.union(boss),
+      cut: host.subtract(boss),
+      boss,
+    });
+    try {
+      const { fused, cut } = document.parts;
+      assert.ok(
+        Math.abs(fused.measurements.volume.value - 1360) < 1e-9,
+        `${rotationXYZ}`,
+      );
+      assert.ok(Math.abs(cut.measurements.volume.value - 1280) < 1e-9);
+      // The host built the boss's plane, not the boss.
+      assert.equal(document.parts.boss.family, "extrusion");
+      assert.equal(document.parts.boss.machining, null);
+      assert.equal(document.parts.boss.solidOperations, null);
+      results.push({ kind: "bossOnTurnedHost", rotationXYZ });
+    } finally {
+      document.dispose();
+    }
+  }
+  // A bored part keeps its caps, which still carry workplanes, and any
+  // planar solid takes a bore.
+  const plate = extrude(profiles.rectangle({ width: 100, height: 70 }), {
+    height: 20,
+  });
+  const bored = session.build({
+    plate: plate.throughBore({
+      point: [0, 0, 10],
+      direction: [1, 0, 1],
+      radius: 8,
+      separation: 2,
+      feature: "bore",
+    }),
+    fused: stock.union(other).throughBore({
+      point: [2.5, 0, 5],
+      direction: [0, 0, 1],
+      radius: 1,
+      separation: 0.5,
+    }),
+  });
+  try {
+    const part = bored.parts.plate;
+    assert.equal(part.family, "body");
+    for (const end of ["start", "end"]) {
+      const cap = part.cap(end);
+      assert.equal(cap.role, "cap");
+      const plane = cap.workplane();
+      assert.ok(Math.abs(plane.origin[2] - (end === "end" ? 20 : 0)) < 1e-9);
+    }
+    assert.equal(part.faces("bore").length, 1);
+    assert.equal(bored.parts.fused.machining.operations.length, 1);
+  } finally {
+    bored.dispose();
+  }
+  // Refusals name what is wrong.
+  const square = profiles.rectangle({ width: 10, height: 10 });
+  const ring = square.withCutoutsAt(profiles.circle({ radius: 2 }), [[0, 0]]);
+  for (const [bad, code, operation, check] of [
+    [
+      plate.pocket(ring, { end: "end", depth: 2 }),
+      "pocket.profile",
+      "solid.pocket",
+    ],
+    [
+      plate.pocket(square, { end: "end", depth: 30 }),
+      "pocket.invalid",
+      "solid.pocket",
+    ],
+    [
+      revolve(square.translated([20, 0])).pocket(square, {
+        end: "end",
+        depth: 1,
+      }),
+      "operation.unsupportedFamily",
+      "solid.pocket",
+    ],
+    [
+      plate.floor("recess").workplane().extrude(square, { height: 1 }),
+      "selection.missing",
+      "workplane.floor",
+    ],
+    [
+      extrude(profiles.rectangle({ width: 100, height: 70 }).tagged("rim"), {
+        height: 20,
+      })
+        .floor("rim")
+        .workplane()
+        .extrude(square, { height: 1 }),
+      "selection.floor",
+      "workplane.floor",
+    ],
+    [
+      plate.throughBore({
+        point: [45, 0, 10],
+        direction: [0, 0, 1],
+        radius: 4,
+        separation: 2,
+        feature: "bore",
+      }),
+      "bore.clearance",
+      "solid.throughBore",
+      (diagnostic) =>
+        Number.isInteger(diagnostic.face) &&
+        diagnostic.feature === "bore" &&
+        diagnostic.requiredClearance === 2,
+    ],
+  ]) {
+    assert.throws(
+      () => session.build({ result: bad }),
+      (error) =>
+        error instanceof ExedraError &&
+        error.diagnostic.code === code &&
+        error.diagnostic.operation === operation &&
+        Number.isInteger(error.diagnostic.node) &&
+        (check === undefined || check(error.diagnostic)),
+      `${code}`,
+    );
   }
 } finally {
   session.dispose();

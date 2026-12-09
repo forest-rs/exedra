@@ -10,8 +10,8 @@ tetrahedralization for any finite input, and identical input bits produce
 identical tetrahedra on every platform.
 
 It knows nothing about meshes, fields, or tolerances. Consumers decide what the
-tetrahedra mean: an isosurface extractor labels vertices inside or outside a
-field and keeps the faces between the two; remeshing and volume meshing are
+tetrahedra mean: an isosurface extractor labels each tetrahedron inside or
+outside a field and keeps the faces between the two; remeshing and volume meshing are
 other natural uses. The crate is `no_std` + `alloc` and depends only on
 `exedra_math`.
 

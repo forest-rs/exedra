@@ -17,6 +17,7 @@
 //! The declared schema is AP214 `AUTOMOTIVE_DESIGN`; an independent STEP reader
 //! is an integration validation tool rather than a core dependency.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 #[cfg(feature = "std")]

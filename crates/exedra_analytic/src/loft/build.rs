@@ -13,8 +13,8 @@ use crate::{
     geometry::{Curve, CurveSpan, ParameterDomain, ParameterRange, Surface},
 };
 use alloc::{vec, vec::Vec};
+use exedra_curves::profile::{IntoProfile, LoopRef, SegmentRef};
 use exedra_math::{Placement3, dot, norm, sub};
-use exedra_profile::{IntoProfile, LoopRef, SegmentRef};
 
 pub(super) fn construct<P: IntoProfile>(
     inputs: impl IntoIterator<Item = (Placement3, P)>,
@@ -50,6 +50,12 @@ pub(super) fn construct<P: IntoProfile>(
         let profile = input
             .into_profile(&policy.profile)
             .map_err(|error| LoftError::Profile { section: i, error })?;
+        if let Some(segment) = profile.bezier_segment() {
+            return Err(LoftError::UnsupportedCurve {
+                section: i,
+                segment,
+            });
+        }
         input_segments = input_segments.saturating_add(
             loops(&profile)
                 .map(|(_, r)| r.segments().len())

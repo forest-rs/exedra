@@ -60,20 +60,3 @@ caller responsibility.
 The separate `constructive_probe` example exercises composed recipes, geometry
 validity, provenance freshness, cache identity, and GLB export. Its known refusals
 are pinned alongside successful outcomes.
-
-## Migration
-
-- Recompute persisted recipe and assembly fingerprints and discard evaluation
-  caches from schema 12. Wire-format v1 remains unchanged.
-- Handle `RecipeError::UnsupportedImportLayer` and `TooManyOperands`,
-  `TessellateError::CollapsedGeometry`, and `Feature::BooleanSeam` in exhaustive
-  matches. Keep unsupported custom import metadata outside the imported mesh.
-- Include `csg_fan_unsafe_faces` when constructing `EvalCounters` explicitly.
-  Consumers requiring verified output must inspect warnings as well as fidelity.
-- Expect invalid lofts to return an evaluation report with error diagnostics
-  rather than aborting the whole recipe. Check the report before export.
-- Author corresponding loft segments in the same order; matching total point
-  counts alone no longer suffices. New count-based discretization helpers may
-  return `ToleranceBudgetExceeded` for caller-requested counts over the cap.
-- Reflecting instance placements are now supported; the previous
-  `eval.instance.reflecting` refusal is no longer emitted.

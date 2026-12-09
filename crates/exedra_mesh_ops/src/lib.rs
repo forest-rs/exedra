@@ -41,6 +41,7 @@
 //! source before editing; later kernel failures may leave partial edits. See each
 //! operation's failure contract and finish the caller's change sink on error too.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 #[cfg(feature = "std")]
@@ -75,10 +76,7 @@ pub mod transform;
 pub mod uv;
 pub mod workplane;
 
-pub use boolean::{
-    Aabb, BooleanBroadPhaseStats, BooleanBvh, BooleanCandidatePair, BooleanScratch,
-    BooleanTriangleRef,
-};
+pub use boolean::{Aabb, BooleanScratch, BooleanTriangleRef};
 pub use round::{
     RoundError, RoundFaceSource, RoundKind, RoundPolicy, RoundResult, RoundStats, round_edges,
     round_sharp_edges,

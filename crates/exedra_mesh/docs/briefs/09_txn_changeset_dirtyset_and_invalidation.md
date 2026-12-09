@@ -1,11 +1,11 @@
-# Brief: EditSession → ChangeSet → DirtySet, and how it plays with `invalidation` (formerly )
+# Brief: EditSession → ChangeSet → DirtySet, and how it plays with `invalidation`
 
 ## Decision
 All Exedra mutations happen in an explicit eager **edit scope** (`EditSession`).
 Finishing a recorded edit scope produces a deterministic **ChangeSet**
 containing created/deleted IDs and a conservative **DirtySet** for invalidation.
 Exedra Edit uses Exedra’s ChangeSet/DirtySet as the **source of truth** for
-mesh-derived invalidation, and uses `invalidation` (formerly `understory_dirty`) only for
+mesh-derived invalidation, and uses `invalidation` only for
 **Exedra Edit runtime caches and workflow state**.
 
 ## Why

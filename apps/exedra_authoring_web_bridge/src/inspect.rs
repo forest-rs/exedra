@@ -8,8 +8,14 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use exedra_analytic::{body::Body, geometry::Surface};
+use exedra_analytic::{
+    End,
+    body::{Body, FaceId},
+    geometry::Surface,
+};
 use exedra_compile::{NativeFamily, NativeGeometryRef, NativeMeasureError, NativeSource};
+use exedra_constructive::{source_map::SurfaceOrigin, tessellate::Feature};
+use exedra_curves::profile::SegTag;
 use serde_json::{Value, json};
 
 pub(crate) fn family(value: NativeFamily) -> &'static str {
@@ -47,21 +53,99 @@ fn measure(value: Result<f64, NativeMeasureError>, measure: &'static str) -> Val
         }
     }
 }
-fn faces<F, E>(
-    body: &Body<F, E>,
-    names: &BTreeMap<u32, String>,
+/// What lowering recorded of a part's faces: the origin of each face a
+/// selector can name, and the faces that merge surfaces of several
+/// origins, which stand for none of them.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FaceOrigins<'a> {
+    pub surfaces: &'a [(FaceId, SurfaceOrigin)],
+    pub merged: &'a [FaceId],
+}
+
+impl FaceOrigins<'_> {
+    /// The one feature a selector can name `face` by, unless it merges
+    /// several.
+    fn feature(&self, face: FaceId) -> Option<Feature> {
+        if self.merged.contains(&face) {
+            return None;
+        }
+        let mut features = self
+            .surfaces
+            .iter()
+            .filter(|(at, _)| *at == face)
+            .map(|(_, origin)| origin.feature);
+        let first = features.next()?;
+        features.all(|other| other == first).then_some(first)
+    }
+
+    /// The face, alone, that is the cap at `end`: a body's caps are its
+    /// construction's only where exactly one face carries the cap.
+    fn cap(&self, end: End) -> Option<FaceId> {
+        let wanted = match end {
+            End::Start => Feature::CapStart,
+            End::End => Feature::CapEnd,
+        };
+        let mut caps = self
+            .surfaces
+            .iter()
+            .filter(|(face, origin)| origin.feature == wanted && !self.merged.contains(face))
+            .map(|(face, _)| *face);
+        let first = caps.next()?;
+        caps.all(|other| other == first).then_some(first)
+    }
+}
+
+/// The role of `face` of `native` in its construction.
+fn role(native: &NativeSource, origins: FaceOrigins<'_>, face: FaceId) -> &'static str {
+    use exedra_analytic::{extrusion, loft, revolve, sweep};
+    let index = face.index();
+    match native.geometry() {
+        NativeGeometryRef::Extrusion(v) => match v.body().faces()[index].role {
+            extrusion::FaceRole::Cap(_) => "cap",
+            extrusion::FaceRole::Wall { .. } => "wall",
+            extrusion::FaceRole::Floor { .. } => "floor",
+        },
+        NativeGeometryRef::Revolution(v) => match v.body().faces()[index].role {
+            revolve::FaceRole::Cap { .. } => "cap",
+            revolve::FaceRole::Wall { .. } => "wall",
+        },
+        NativeGeometryRef::Sweep(v) => match v.body().faces()[index].role {
+            sweep::FaceRole::Cap { .. } => "cap",
+            sweep::FaceRole::Wall { .. } => "wall",
+        },
+        NativeGeometryRef::Loft(v) => match v.body().faces()[index].role {
+            loft::FaceRole::Cap { .. } => "cap",
+            loft::FaceRole::Wall { .. } => "wall",
+        },
+        // A body keeps no construction roles of its own, only the origins
+        // lowering followed to its faces.
+        NativeGeometryRef::Body { .. } | NativeGeometryRef::BoredPlate(_) => {
+            match origins.feature(face) {
+                Some(Feature::CapStart | Feature::CapEnd) => "cap",
+                Some(Feature::PocketFloor) => "floor",
+                _ => "boundary",
+            }
+        }
+    }
+}
+
+fn faces(
     native: &NativeSource,
-    role: impl Fn(&F) -> &'static str,
+    body: &Body<Vec<SegTag>>,
+    names: &BTreeMap<u32, String>,
+    origins: FaceOrigins<'_>,
 ) -> Vec<Value> {
-    let caps = [
-        native.cap(exedra_analytic::End::Start),
-        native.cap(exedra_analytic::End::End),
-    ];
+    let caps = match native.geometry() {
+        NativeGeometryRef::Body { .. } | NativeGeometryRef::BoredPlate(_) => {
+            [origins.cap(End::Start), origins.cap(End::End)]
+        }
+        _ => [native.cap(End::Start), native.cap(End::End)],
+    };
     body.faces()
         .iter()
         .enumerate()
         .map(|(id, face)| {
-            let role = role(&face.role);
+            let face_id = FaceId(u32::try_from(id).expect("native face IDs fit u32"));
             let surface = match face.surface {
                 Surface::Plane(_) => "plane",
                 Surface::Cylinder(_) => "cylinder",
@@ -70,18 +154,15 @@ fn faces<F, E>(
                 Surface::Sphere(_) => "sphere",
                 Surface::Ruled(_) => "ruled",
             };
-            let mut features: Vec<_> = native
-                .face_tags(exedra_analytic::body::FaceId(
-                    u32::try_from(id).expect("native face IDs fit u32"),
-                ))
-                .expect("iterated native face")
+            let mut features: Vec<_> = face
+                .role
+                .iter()
                 .filter_map(|tag| names.get(&tag.0))
                 .collect();
             features.sort();
             features.dedup();
+            let role = role(native, origins, face_id);
             let mut value = json!({"id":id,"role":role,"surface":surface,"features":features});
-            let face_id =
-                exedra_analytic::body::FaceId(u32::try_from(id).expect("native face IDs fit u32"));
             if caps[0] == Some(face_id) {
                 value["end"] = json!("start");
             } else if caps[1] == Some(face_id) {
@@ -94,98 +175,26 @@ fn faces<F, E>(
         })
         .collect()
 }
-fn bore_info(source: &exedra_analytic::bore::BoredPlate) -> Result<Value, Error> {
-    use exedra_analytic::geometry::Curve;
-    let report = source.report();
-    let definition = source.bore();
-    let frame = source.frame();
-    let document_point = frame.transform_point(definition.point());
-    let document_direction = frame.transform_vector(definition.direction());
-    if document_point
-        .iter()
-        .chain(&document_direction)
-        .any(|v| !v.is_finite())
-    {
-        return Err(Error::new(
-            "bore.numericLimit",
-            "part.inspect",
-            "Placed bore-axis evidence exceeds finite f64 values",
-        ));
-    }
-    let rims=report.rims.iter().map(|id| {
-        let edge=source.body().edge(*id).ok_or_else(||Error::new("inspection.boreRim","part.inspect","Native bore rim edge is absent"))?;
-        let (curve,_)=edge.regular().ok_or_else(||Error::new("inspection.boreRim","part.inspect","Native bore rim is a collapsed boundary"))?;
-        let (major,minor,local_center)=match curve {
-            Curve::Ellipse(e)=>(e.semi_major(),e.semi_minor(),e.frame().transform_point([0.0;3])),
-            Curve::Circle(c)=>(c.radius(),c.radius(),c.frame().transform_point([0.0;3])),
-            Curve::Line(_)|Curve::Nurbs(_)=>return Err(Error::new("inspection.boreRim","part.inspect","Native bore rim is not a conic")),
-        };
-        let document_center=frame.transform_point(local_center);
-        if document_center.iter().chain([&major,&minor]).any(|v|!v.is_finite()){return Err(Error::new("bore.numericLimit","part.inspect","Placed native rim evidence exceeds finite f64 values"));}
-        Ok(json!({"edge":id.0,"semiMajor":major,"semiMinor":minor,"documentCenter":document_center}))
-    }).collect::<Result<Vec<_>,Error>>()?;
-    Ok(
-        json!({"coordinateSpace":"construction","point":definition.point(),"direction":definition.direction(),"radius":definition.radius(),
-        "documentPoint":document_point,"documentDirection":document_direction,
-        "rims":rims,"wallFace":report.wall.0,"minimumClearance":report.min_clearance,"maxNativeGap":report.max_gap,"axisDot":report.axis_dot}),
-    )
-}
+
 pub(crate) fn metadata(
     native: &NativeSource,
     names: &BTreeMap<u32, String>,
+    origins: FaceOrigins<'_>,
 ) -> Result<Value, Error> {
-    let faces = match native.geometry() {
-        NativeGeometryRef::Body { body, .. } => faces(body, names, native, |_| "boundary"),
-        NativeGeometryRef::Extrusion(v) => faces(v.body(), names, native, |role| match role {
-            exedra_analytic::extrusion::FaceRole::Cap(_) => "cap",
-            exedra_analytic::extrusion::FaceRole::Wall { .. } => "wall",
-            exedra_analytic::extrusion::FaceRole::Floor { .. } => "floor",
-        }),
-        NativeGeometryRef::Revolution(v) => faces(v.body(), names, native, |role| match role {
-            exedra_analytic::revolve::FaceRole::Cap { .. } => "cap",
-            exedra_analytic::revolve::FaceRole::Wall { .. } => "wall",
-        }),
-        NativeGeometryRef::Sweep(v) => faces(v.body(), names, native, |role| match role {
-            exedra_analytic::sweep::FaceRole::Cap { .. } => "cap",
-            exedra_analytic::sweep::FaceRole::Wall { .. } => "wall",
-        }),
-        NativeGeometryRef::Loft(v) => faces(v.body(), names, native, |role| match role {
-            exedra_analytic::loft::FaceRole::Cap { .. } => "cap",
-            exedra_analytic::loft::FaceRole::Wall { .. } => "wall",
-        }),
-        NativeGeometryRef::BoredPlate(v) => faces(v.body(), names, native, |role| match role {
-            exedra_analytic::bore::FaceRole::Plate { role, .. } => match role {
-                exedra_analytic::extrusion::FaceRole::Cap(_) => "cap",
-                exedra_analytic::extrusion::FaceRole::Wall { .. } => "wall",
-                exedra_analytic::extrusion::FaceRole::Floor { .. } => "floor",
-            },
-            exedra_analytic::bore::FaceRole::BoreWall { .. } => "wall",
-        }),
-    };
-    let support = match native.geometry() {
-        NativeGeometryRef::Body { body, .. } => exedra_step::check_geometry_support(body),
-        NativeGeometryRef::Extrusion(v) => exedra_step::check_geometry_support(v.body()),
-        NativeGeometryRef::Revolution(v) => exedra_step::check_geometry_support(v.body()),
-        NativeGeometryRef::Sweep(v) => exedra_step::check_geometry_support(v.body()),
-        NativeGeometryRef::Loft(v) => exedra_step::check_geometry_support(v.body()),
-        NativeGeometryRef::BoredPlate(v) => exedra_step::check_geometry_support(v.body()),
-    };
-    let step_support = match support {
+    let body = native.to_body();
+    let faces = faces(native, &body, names, origins);
+    let step_support = match exedra_step::check_geometry_support(&body) {
         Ok(()) => json!({"status":"supported"}),
         Err(error) => {
             json!({"status":"unsupported","diagnostic":Error::step("part.stepSupport",error)})
         }
-    };
-    let bore = match native.geometry() {
-        NativeGeometryRef::BoredPlate(v) => bore_info(v)?,
-        _ => Value::Null,
     };
     let storage = native.boundary_storage();
     let bounds = native
         .conservative_bounds()
         .map_err(|error| Error::new("bounds.numericLimit", "part.inspect", error.to_string()))?;
     Ok(
-        json!({"family":family(native.family()),"stepSupport":step_support,"chartKind":native.chart_kind().map(chart_kind),"bore":bore,"faces":faces,"measurements":{
+        json!({"family":family(native.family()),"stepSupport":step_support,"chartKind":native.chart_kind().map(chart_kind),"faces":faces,"measurements":{
             "volume":measure(native.volume(),"volume"),"surfaceArea":measure(native.surface_area(),"surfaceArea"),
             "bounds":bounds,"boundsKind":"conservativeNativeSupport","faces":storage.faces,"edges":storage.edges,"vertices":storage.vertices
         }}),
@@ -197,8 +206,8 @@ mod tests {
     use super::*;
     use exedra_analytic::loft::{Loft, LoftPolicy};
     use exedra_constructive::builders;
+    use exedra_curves::profile::ProfilePolicy;
     use exedra_math::Placement3;
-    use exedra_profile::ProfilePolicy;
     #[test]
     fn valid_loft_inspection_preserves_unavailable_integrals_without_fabrication() {
         let profile = builders::rect_centered(4.0, 3.0).unwrap();
@@ -211,7 +220,12 @@ mod tests {
             &LoftPolicy::new(ProfilePolicy::new(1e-6)),
         )
         .unwrap();
-        let value = metadata(&NativeSource::from(loft), &BTreeMap::new()).unwrap();
+        let value = metadata(
+            &NativeSource::from(loft),
+            &BTreeMap::new(),
+            FaceOrigins::default(),
+        )
+        .unwrap();
         assert_eq!(value["family"], "loft");
         // Its ruled walls export exactly as B-spline surfaces.
         assert_eq!(value["stepSupport"]["status"], "supported");
@@ -227,54 +241,5 @@ mod tests {
             value["measurements"]["boundsKind"],
             "conservativeNativeSupport"
         );
-    }
-    #[test]
-    fn bored_plate_inspection_keeps_inherited_roles_generated_tag_and_step_support() {
-        let validation = ProfilePolicy::new(1e-6);
-        let profile = builders::rect_centered(40.0, 30.0)
-            .unwrap()
-            .to_line_arc(&validation)
-            .unwrap();
-        let plate = exedra_analytic::extrusion::Extrusion::new(profile, Placement3::IDENTITY, 10.0)
-            .unwrap();
-        let bored = plate
-            .with_through_bore(
-                exedra_analytic::bore::Bore::new([0.0; 3], [0.2, 0.0, 1.0], 2.0)
-                    .unwrap()
-                    .tagged(exedra_profile::SegTag(9)),
-                &exedra_analytic::bore::BorePolicy {
-                    separation: 0.1,
-                    geometry_gap: 1e-8,
-                    min_axis_dot: 0.1,
-                },
-            )
-            .unwrap();
-        let wall = bored.report().wall.0 as usize;
-        let mut names = BTreeMap::new();
-        names.insert(9, String::from("bore"));
-        let value = metadata(&NativeSource::from(bored), &names).unwrap();
-        assert_eq!(value["family"], "boredPlate");
-        assert_eq!(value["stepSupport"]["status"], "supported");
-        assert_eq!(value["measurements"]["faces"], 7);
-        assert_eq!(value["faces"][wall]["role"], "wall");
-        assert_eq!(value["faces"][wall]["feature"], "bore");
-        assert_eq!(
-            value["faces"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|face| face["role"] == "cap")
-                .count(),
-            2
-        );
-        for measure in ["volume", "surfaceArea"] {
-            assert_eq!(value["measurements"][measure]["status"], "available");
-            assert!(
-                value["measurements"][measure]["value"]
-                    .as_f64()
-                    .unwrap()
-                    .is_finite()
-            );
-        }
     }
 }

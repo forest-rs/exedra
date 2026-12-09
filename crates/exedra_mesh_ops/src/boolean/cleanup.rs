@@ -561,7 +561,9 @@ fn fan_volume(corners: &[[f64; 3]]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boolean::{BooleanDiagnostics, BooleanOp, BooleanScratch, boolean_mesh};
+    use crate::boolean::{
+        BooleanDiagnostics, BooleanOp, BooleanParams, BooleanScratch, boolean_mesh,
+    };
     use exedra_mesh::{FaceTriangulation, MeshBuilder};
 
     /// The 4 x 4 x 1 slab from the stitch drill tests.
@@ -626,7 +628,7 @@ mod tests {
             &slab(),
             &sliver_drill(),
             BooleanOp::Difference,
-            FaceTriangulation::Fan,
+            BooleanParams::new(FaceTriangulation::Fan),
             &mut scratch,
             &mut diagnostics,
         )
@@ -693,7 +695,7 @@ mod tests {
             &cube([0.0, 0.0, 0.0]),
             &cube([1.0, 0.0, 0.0]),
             BooleanOp::Union,
-            FaceTriangulation::Fan,
+            BooleanParams::new(FaceTriangulation::Fan),
             &mut scratch,
             &mut diagnostics,
         )

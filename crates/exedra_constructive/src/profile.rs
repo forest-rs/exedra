@@ -19,8 +19,8 @@
 //! errors.
 //!
 //! All curve mathematics routes through [`kurbo`]: conversion to
-//! [`kurbo::BezPath`] powers areas, bounding boxes, and interop. The only
-//! curve math owned here is the bulge parameterization itself. Note that
+//! [`kurbo::BezPath`] powers areas, bounding boxes, and interop; a bulge
+//! arc's circle is `exedra_curves`' [`Arc::from_bulge`]. Note that
 //! arcs render into a `BezPath` as cubic approximations — exact for lines
 //! and cubics, documented-approximate for arcs — which is fine for winding
 //! signs and bounds, while the deterministic evaluation path discretizes
@@ -28,6 +28,7 @@
 
 use alloc::vec::Vec;
 
+use exedra_curves::profile::Arc;
 use kurbo::{BezPath, PathEl, Point, Shape};
 
 mod cursor;
@@ -39,7 +40,7 @@ pub use placement::CutoutPatternError;
 
 /// Shared opaque segment tag, carried through profiles, source maps and
 /// analytic face roles without conversion or interpretation.
-pub use exedra_profile::SegTag;
+pub use exedra_curves::profile::SegTag;
 
 /// Geometry of one segment; the start point is the previous segment's
 /// endpoint, the end point lives in [`Seg2::to`].
@@ -58,6 +59,18 @@ pub enum SegKind {
     Arc {
         /// Tangent of a quarter of the sweep angle.
         bulge: f64,
+    },
+    /// Circular arc to the endpoint about an authored center.
+    ///
+    /// The center is kept exactly, so arcs that share one stay on one
+    /// circle and an arc about a revolution's axis stays on it; the radius
+    /// and sweep follow from the ends, whose distances from the center may
+    /// differ only by the rounding of their coordinates.
+    ArcCenter {
+        /// The circle's center.
+        center: Point,
+        /// Whether the arc travels clockwise about it.
+        clockwise: bool,
     },
     /// Cubic Bézier to the endpoint with two control points.
     Cubic {
@@ -114,6 +127,20 @@ impl Seg2 {
         }
     }
 
+    /// An arc segment to `to` about `center`, travelling clockwise or
+    /// counter-clockwise.
+    #[must_use]
+    pub fn arc_centered(to: impl Into<Point>, center: impl Into<Point>, clockwise: bool) -> Self {
+        Self {
+            to: to.into(),
+            kind: SegKind::ArcCenter {
+                center: center.into(),
+                clockwise,
+            },
+            tag: None,
+        }
+    }
+
     /// A cubic segment to `to` with control points `c1`, `c2`.
     #[must_use]
     pub fn cubic(to: impl Into<Point>, c1: impl Into<Point>, c2: impl Into<Point>) -> Self {
@@ -163,7 +190,9 @@ impl Loop2 {
     ///
     /// Requirements: at least two segments; every coordinate finite (with
     /// `-0.0` normalized to `0.0`); consecutive endpoints distinct (no
-    /// zero-length chords); arc bulges finite and nonzero.
+    /// zero-length chords); arc bulges finite and nonzero, with a circle
+    /// whose radius and center `f64` holds; arc centers finite, with ends
+    /// as far from them as rounding allows.
     ///
     /// # Errors
     ///
@@ -187,6 +216,7 @@ impl Loop2 {
                         return Err(ProfileError::InvalidBulge { seg: index });
                     }
                 }
+                SegKind::ArcCenter { center, .. } => normalize_point(center),
                 SegKind::Cubic { c1, c2 } => {
                     normalize_point(c1);
                     normalize_point(c2);
@@ -204,6 +234,7 @@ impl Loop2 {
                             return Err(ProfileError::InvalidBulge { seg: index });
                         }
                     }
+                    SegKind::ArcCenter { center, .. } => normalize_point(center),
                     SegKind::Cubic { c1, c2 } => {
                         normalize_point(c1);
                         normalize_point(c2);
@@ -221,6 +252,21 @@ impl Loop2 {
             let start = segs[(index + segs.len() - 1) % segs.len()].to;
             if start == segs[index].to {
                 return Err(ProfileError::ZeroLengthChord { seg: index });
+            }
+            // Every arc's circle must resolve in `f64`: one whose radius or
+            // center overflows has no geometry to render, offset or bound.
+            let mut kind = &segs[index].kind;
+            while let SegKind::PolicyTo { realized, .. } = kind {
+                kind = realized;
+            }
+            match kind {
+                SegKind::Arc { bulge } if bulge_arc(start, segs[index].to, *bulge).is_none() => {
+                    return Err(ProfileError::InvalidBulge { seg: index });
+                }
+                SegKind::ArcCenter { .. } if kind_arc(start, segs[index].to, kind).is_none() => {
+                    return Err(ProfileError::InvalidArcCenter { seg: index });
+                }
+                _ => {}
             }
         }
         Ok(Self { segs })
@@ -404,6 +450,13 @@ fn append_kind(path: &mut BezPath, from: Point, to: Point, kind: &SegKind) {
         SegKind::Line => path.line_to(to),
         SegKind::Cubic { c1, c2 } => path.curve_to(*c1, *c2, to),
         SegKind::Arc { bulge } => append_bulge_arc(path, from, to, *bulge),
+        SegKind::ArcCenter { .. } => match kind_arc(from, to, kind) {
+            Some(arc) => append_arc(path, &arc),
+            None => {
+                debug_assert!(false, "validated loops resolve every arc");
+                path.line_to(to);
+            }
+        },
         SegKind::PolicyTo {
             policy: _,
             realized,
@@ -415,6 +468,10 @@ fn translate_kind(kind: &SegKind, offset: kurbo::Vec2) -> SegKind {
     match kind {
         SegKind::Line => SegKind::Line,
         SegKind::Arc { bulge } => SegKind::Arc { bulge: *bulge },
+        SegKind::ArcCenter { center, clockwise } => SegKind::ArcCenter {
+            center: *center + offset,
+            clockwise: *clockwise,
+        },
         SegKind::Cubic { c1, c2 } => SegKind::Cubic {
             c1: *c1 + offset,
             c2: *c2 + offset,
@@ -430,6 +487,10 @@ fn reverse_kind(kind: &SegKind) -> SegKind {
     match kind {
         SegKind::Line => SegKind::Line,
         SegKind::Arc { bulge } => SegKind::Arc { bulge: -bulge },
+        SegKind::ArcCenter { center, clockwise } => SegKind::ArcCenter {
+            center: *center,
+            clockwise: !clockwise,
+        },
         SegKind::Cubic { c1, c2 } => SegKind::Cubic { c1: *c2, c2: *c1 },
         SegKind::PolicyTo { policy, realized } => SegKind::PolicyTo {
             policy: *policy,
@@ -440,17 +501,27 @@ fn reverse_kind(kind: &SegKind) -> SegKind {
 
 /// Appends the bulge arc `from -> to` to `path` as kurbo cubics.
 ///
-/// The center and radius derive from the chord and bulge with only
-/// arithmetic and one square root; the cubic rendering goes through
+/// The circle comes from [`bulge_arc`]; the cubic rendering goes through
 /// [`kurbo::Arc`] and is approximate (interop only — the deterministic
-/// discretization path never uses it).
+/// discretization path never uses it). [`Loop2::new`] refuses an arc whose
+/// circle does not resolve, so every arc here has one.
 fn append_bulge_arc(path: &mut BezPath, from: Point, to: Point, bulge: f64) {
-    let (center, radius, start_angle, sweep) = bulge_arc_parts(from, to, bulge);
+    let Some(resolved) = bulge_arc(from, to, bulge) else {
+        debug_assert!(false, "validated loops resolve every arc");
+        path.line_to(to);
+        return;
+    };
+    append_arc(path, &resolved);
+}
+
+/// Appends the resolved arc `resolved` as kurbo cubics.
+fn append_arc(path: &mut BezPath, resolved: &Arc) {
+    let radius = resolved.radius;
     let arc = kurbo::Arc {
-        center,
+        center: Point::new(resolved.center[0], resolved.center[1]),
         radii: kurbo::Vec2::new(radius, radius),
-        start_angle,
-        sweep_angle: sweep,
+        start_angle: resolved.start_angle,
+        sweep_angle: resolved.sweep,
         x_rotation: 0.0,
     };
     // Radius-relative tolerance: this rendering only feeds areas, bounds,
@@ -463,41 +534,54 @@ fn append_bulge_arc(path: &mut BezPath, from: Point, to: Point, bulge: f64) {
     });
 }
 
-/// Derives `(center, radius)` for a bulge arc with libm-only math.
-///
-/// Arithmetic plus one [`libm::sqrt`] — no `hypot`, no trig — so the result
-/// is bit-identical on every platform and safe on paths that feed content
-/// hashes. The signed radius from the intersecting-chords theorem carries
-/// the bulge sign, which places the center on the correct side for both
-/// sweep directions and for major as well as minor arcs.
-pub(crate) fn bulge_arc_center_radius(from: Point, to: Point, bulge: f64) -> (Point, f64) {
-    let dx = to.x - from.x;
-    let dy = to.y - from.y;
-    let half_chord = 0.5 * libm::sqrt(dx * dx + dy * dy);
-    // sagitta = bulge * half chord; radius from the intersecting chords
-    // theorem: r = (h² + s²) / (2 s).
-    let sagitta = bulge * half_chord;
-    let signed_radius = (half_chord * half_chord + sagitta * sagitta) / (2.0 * sagitta);
-    let inv_chord = 0.5 / half_chord;
-    let offset = signed_radius - sagitta;
-    let center = Point::new(
-        (from.x + to.x) * 0.5 + (-dy * inv_chord) * offset,
-        (from.y + to.y) * 0.5 + (dx * inv_chord) * offset,
-    );
-    (center, signed_radius.abs())
+/// The circle the bulge arc `from -> to` lies on, its start angle and sweep,
+/// as `exedra_curves` resolves them with libm alone; `None` where its radius
+/// or center overflows `f64`, as for a bulge too slight for its chord.
+pub(crate) fn bulge_arc(from: Point, to: Point, bulge: f64) -> Option<Arc> {
+    Arc::from_bulge([from.x, from.y], [to.x, to.y], bulge)
 }
 
-/// Derives `(center, radius, start_angle, sweep)` for a bulge arc.
-///
-/// Arithmetic plus libm `sqrt`, `atan2`, and `atan`; used for interop
-/// rendering. The deterministic discretization path re-derives what it needs
-/// with its own libm-only calls.
-pub(crate) fn bulge_arc_parts(from: Point, to: Point, bulge: f64) -> (Point, f64, f64, f64) {
-    let (center, radius) = bulge_arc_center_radius(from, to, bulge);
-    let start_angle = libm::atan2(from.y - center.y, from.x - center.x);
-    // sweep = 4 * atan(bulge), positive counter-clockwise.
-    let sweep = 4.0 * libm::atan(bulge);
-    (center, radius, start_angle, sweep)
+/// The circle an arc of either form from `from` to `to` lies on, its start
+/// angle and sweep, as `exedra_curves` resolves them; `None` for a kind
+/// that is no arc, or an arc whose circle does not resolve.
+pub(crate) fn kind_arc(from: Point, to: Point, kind: &SegKind) -> Option<Arc> {
+    use exedra_curves::profile::Curve;
+    let curve = match *kind {
+        SegKind::Arc { bulge } => Curve::Arc { bulge },
+        SegKind::ArcCenter { center, clockwise } => Curve::ArcCenter {
+            center: [center.x, center.y],
+            clockwise,
+        },
+        _ => return None,
+    };
+    Arc::resolve([from.x, from.y], [to.x, to.y], &curve)
+        .ok()
+        .flatten()
+}
+
+impl SegKind {
+    /// This kind with a center-defined arc from `from` to `to` replaced by
+    /// the bulge arc through the same ends, for geometry that samples or
+    /// offsets arcs rather than keeping them exactly. Validation resolves
+    /// every arc, so the replacement exists.
+    #[must_use]
+    pub(crate) fn bulged(&self, from: Point, to: Point) -> Self {
+        match self {
+            Self::ArcCenter { .. } => Self::Arc {
+                bulge: libm::tan(
+                    kind_arc(from, to, self)
+                        .expect("validated loops resolve every arc")
+                        .sweep
+                        * 0.25,
+                ),
+            },
+            Self::PolicyTo { policy, realized } => Self::PolicyTo {
+                policy: *policy,
+                realized: alloc::boxed::Box::new(realized.bulged(from, to)),
+            },
+            kind => kind.clone(),
+        }
+    }
 }
 
 /// A profile: one counter-clockwise outer loop plus clockwise hole loops.
@@ -646,32 +730,48 @@ impl Profile2 {
         Self::new(self.outer.translated(offset)?, holes)
     }
 
-    /// This profile as a line and arc [`exedra_profile::Profile`], for heads
-    /// that accept only exact lines and circular arcs.
+    /// This profile as a shared [`exedra_curves::profile::Profile`], which
+    /// the geometry heads build exactly.
     ///
-    /// Endpoints, bulges and tags carry over unchanged, and `policy` validates
-    /// the arrangement. Cubic segments are refused rather than approximated,
-    /// and policy-defined segments are refused because their policy is local
-    /// to a recipe.
+    /// Endpoints, bulges and tags carry over unchanged, cubic segments
+    /// become polynomial Bezier segments with the same controls, and
+    /// `policy` validates the arrangement. Policy-defined segments are
+    /// refused, because their policy is local to a recipe.
     ///
     /// ```
     /// use exedra_constructive::builders::{circle, rect_centered};
-    /// use exedra_profile::ProfilePolicy;
+    /// use exedra_curves::profile::ProfilePolicy;
     ///
     /// let plate = rect_centered(80.0, 40.0)?.with_cutouts([circle(5.0)?])?;
-    /// let shared = plate.to_line_arc(&ProfilePolicy::new(1e-6))?;
+    /// let shared = plate.to_profile(&ProfilePolicy::new(1e-6))?;
     /// assert_eq!(shared.holes().len(), 1);
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// Returns [`LineArcError::Unsupported`] for the first cubic or
+    /// Returns [`ToProfileError::PolicyDefined`] for the first
     /// policy-defined segment, then any loop or arrangement error.
-    pub fn to_line_arc(
+    pub fn to_profile(
         &self,
-        policy: &exedra_profile::ProfilePolicy,
-    ) -> Result<exedra_profile::Profile, LineArcError> {
+        policy: &exedra_curves::profile::ProfilePolicy,
+    ) -> Result<exedra_curves::profile::Profile, ToProfileError> {
+        let (outer, holes) = self.to_loops()?;
+        exedra_curves::profile::Profile::new(outer, holes, policy).map_err(ToProfileError::Profile)
+    }
+
+    /// The shared outer loop and holes [`Self::to_profile`] validates,
+    /// not yet validated as a profile.
+    pub(crate) fn to_loops(
+        &self,
+    ) -> Result<
+        (
+            exedra_curves::profile::Loop,
+            Vec<exedra_curves::profile::Loop>,
+        ),
+        ToProfileError,
+    > {
+        use exedra_curves::profile::{Bezier, Segment};
         let convert = |loop_: &Loop2, hole: Option<usize>| {
             let segments = loop_
                 .segs()
@@ -679,11 +779,18 @@ impl Profile2 {
                 .enumerate()
                 .map(|(seg, s)| {
                     let to = [s.to.x, s.to.y];
-                    let segment = match s.kind {
-                        SegKind::Line => exedra_profile::Segment::line(to),
-                        SegKind::Arc { bulge } => exedra_profile::Segment::arc(to, bulge),
-                        SegKind::Cubic { .. } | SegKind::PolicyTo { .. } => {
-                            return Err(LineArcError::Unsupported { hole, seg });
+                    let segment = match s.kind.clone() {
+                        SegKind::Line => Segment::line(to),
+                        SegKind::Arc { bulge } => Segment::arc(to, bulge),
+                        SegKind::ArcCenter { center, clockwise } => {
+                            Segment::arc_centered(to, [center.x, center.y], clockwise)
+                        }
+                        SegKind::Cubic { c1, c2 } => Segment::bezier(
+                            to,
+                            Bezier::new(alloc::vec![[c1.x, c1.y], [c2.x, c2.y]], None),
+                        ),
+                        SegKind::PolicyTo { .. } => {
+                            return Err(ToProfileError::PolicyDefined { hole, seg });
                         }
                     };
                     Ok(match s.tag {
@@ -692,7 +799,7 @@ impl Profile2 {
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            exedra_profile::Loop::new(segments).map_err(LineArcError::Loop)
+            exedra_curves::profile::Loop::new(segments).map_err(ToProfileError::Loop)
         };
         let outer = convert(&self.outer, None)?;
         let holes = self
@@ -701,7 +808,82 @@ impl Profile2 {
             .enumerate()
             .map(|(hole, loop_)| convert(loop_, Some(hole)))
             .collect::<Result<Vec<_>, _>>()?;
-        exedra_profile::Profile::new(outer, holes, policy).map_err(LineArcError::Profile)
+        Ok((outer, holes))
+    }
+
+    /// The constructive form of a shared profile, as built by its shared
+    /// operations, such as corner treatments.
+    ///
+    /// Lines, arcs of either form and tags carry over unchanged; polynomial
+    /// Bezier segments become cubics, a quadratic raised exactly. A rational
+    /// segment, or a polynomial one beyond cubic, has no constructive form.
+    ///
+    /// ```
+    /// use exedra_constructive::{builders::rect_centered, profile::Profile2};
+    /// use exedra_curves::profile::ProfilePolicy;
+    ///
+    /// let shared = rect_centered(4.0, 2.0)?.to_profile(&ProfilePolicy::new(1e-9))?;
+    /// assert_eq!(Profile2::from_profile(&shared)?, rect_centered(4.0, 2.0)?);
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FromProfileError::Curve`] for the first segment without a
+    /// constructive form, then any loop or profile validation error.
+    pub fn from_profile(
+        profile: &exedra_curves::profile::Profile,
+    ) -> Result<Self, FromProfileError> {
+        use exedra_curves::profile::Curve;
+        let convert = |shared: &exedra_curves::profile::Loop, hole: Option<usize>| {
+            let segments = shared.segments();
+            let segs = segments
+                .iter()
+                .enumerate()
+                .map(|(seg, segment)| {
+                    let to = Point::new(segment.to[0], segment.to[1]);
+                    let from = segments[(seg + segments.len() - 1) % segments.len()].to;
+                    let point = |p: [f64; 2]| Point::new(p[0], p[1]);
+                    let converted = match &segment.curve {
+                        Curve::Line => Seg2::line(to),
+                        Curve::Arc { bulge } => Seg2::arc(to, *bulge),
+                        Curve::ArcCenter { center, clockwise } => {
+                            Seg2::arc_centered(to, point(*center), *clockwise)
+                        }
+                        Curve::Bezier(bezier) => {
+                            let polynomial = bezier
+                                .weights()
+                                .is_none_or(|weights| weights.iter().all(|w| *w == weights[0]));
+                            match (polynomial, bezier.interior()) {
+                                (true, []) => Seg2::line(to),
+                                (true, [c]) => {
+                                    // Degree elevation: the exact cubic.
+                                    let (from, c) = (point(from), point(*c));
+                                    let c1 = from + (c - from) * (2.0 / 3.0);
+                                    let c2 = to + (c - to) * (2.0 / 3.0);
+                                    Seg2::cubic(to, c1, c2)
+                                }
+                                (true, [c1, c2]) => Seg2::cubic(to, point(*c1), point(*c2)),
+                                _ => return Err(FromProfileError::Curve { hole, seg }),
+                            }
+                        }
+                    };
+                    Ok(Seg2 {
+                        tag: segment.tag,
+                        ..converted
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Loop2::new(segs).map_err(FromProfileError::Profile)
+        };
+        let outer = convert(profile.outer(), None)?;
+        let holes = profile
+            .holes()
+            .iter()
+            .enumerate()
+            .map(|(hole, shared)| convert(shared, Some(hole)))
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::new(outer, holes).map_err(FromProfileError::Profile)
     }
 
     /// The outer loop.
@@ -717,50 +899,50 @@ impl Profile2 {
     }
 }
 
-impl exedra_profile::IntoProfile for &Profile2 {
-    type Error = LineArcError;
+impl exedra_curves::profile::IntoProfile for &Profile2 {
+    type Error = ToProfileError;
 
     fn into_profile(
         self,
-        policy: &exedra_profile::ProfilePolicy,
-    ) -> Result<exedra_profile::Profile, Self::Error> {
-        self.to_line_arc(policy)
+        policy: &exedra_curves::profile::ProfilePolicy,
+    ) -> Result<exedra_curves::profile::Profile, Self::Error> {
+        self.to_profile(policy)
     }
 }
 
-impl exedra_profile::IntoProfile for Profile2 {
-    type Error = LineArcError;
+impl exedra_curves::profile::IntoProfile for Profile2 {
+    type Error = ToProfileError;
 
     fn into_profile(
         self,
-        policy: &exedra_profile::ProfilePolicy,
-    ) -> Result<exedra_profile::Profile, Self::Error> {
-        self.to_line_arc(policy)
+        policy: &exedra_curves::profile::ProfilePolicy,
+    ) -> Result<exedra_curves::profile::Profile, Self::Error> {
+        self.to_profile(policy)
     }
 }
 
-/// Why a [`Profile2`] has no line and arc form.
+/// Why a [`Profile2`] has no shared [`exedra_curves::profile::Profile`] form.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum LineArcError {
-    /// A cubic or policy-defined segment has no exact line or arc form.
-    Unsupported {
+pub enum ToProfileError {
+    /// A policy-defined segment, whose policy is local to its recipe.
+    PolicyDefined {
         /// Hole index, or `None` for the outer loop.
         hole: Option<usize>,
         /// Offending segment.
         seg: usize,
     },
     /// A loop failed the shared loop checks.
-    Loop(exedra_profile::LoopError),
+    Loop(exedra_curves::profile::LoopError),
     /// The loops failed the shared arrangement checks.
-    Profile(exedra_profile::ProfileError),
+    Profile(exedra_curves::profile::ProfileError),
 }
 
-impl core::fmt::Display for LineArcError {
+impl core::fmt::Display for ToProfileError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Unsupported { hole, seg } => {
-                write!(f, "{}: segment {seg} is not a line or arc", Loc(*hole))
+            Self::PolicyDefined { hole, seg } => {
+                write!(f, "{}: segment {seg} is policy-defined", Loc(*hole))
             }
             Self::Loop(error) => error.fmt(f),
             Self::Profile(error) => error.fmt(f),
@@ -768,11 +950,48 @@ impl core::fmt::Display for LineArcError {
     }
 }
 
-impl core::error::Error for LineArcError {
+impl core::error::Error for ToProfileError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
-            Self::Unsupported { .. } => None,
+            Self::PolicyDefined { .. } => None,
             Self::Loop(error) => Some(error),
+            Self::Profile(error) => Some(error),
+        }
+    }
+}
+
+/// Why a shared profile has no [`Profile2`] form.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum FromProfileError {
+    /// A rational Bezier segment, or a polynomial one beyond cubic.
+    Curve {
+        /// Hole index, or `None` for the outer loop.
+        hole: Option<usize>,
+        /// Offending segment.
+        seg: usize,
+    },
+    /// The converted loops failed constructive validation.
+    Profile(ProfileError),
+}
+
+impl core::fmt::Display for FromProfileError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Curve { hole, seg } => write!(
+                f,
+                "{}: segment {seg} is rational or beyond cubic",
+                Loc(*hole)
+            ),
+            Self::Profile(error) => error.fmt(f),
+        }
+    }
+}
+
+impl core::error::Error for FromProfileError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Curve { .. } => None,
             Self::Profile(error) => Some(error),
         }
     }
@@ -930,8 +1149,15 @@ pub enum ProfileError {
         /// Index of the offending segment.
         seg: usize,
     },
-    /// An arc bulge is zero, NaN, or infinite.
+    /// An arc bulge is zero, NaN, or infinite, or so slight or so near a
+    /// full turn for its chord that its circle overflows `f64`.
     InvalidBulge {
+        /// Index of the offending segment.
+        seg: usize,
+    },
+    /// An arc's center is not finite, or its ends lie at distances from it
+    /// that differ by more than their rounding.
+    InvalidArcCenter {
         /// Index of the offending segment.
         seg: usize,
     },
@@ -1091,7 +1317,16 @@ impl core::fmt::Display for ProfileError {
             Self::TooManySegments => write!(f, "segment count exceeds u32 budget"),
             Self::NonFinite { seg } => write!(f, "segment {seg} has a non-finite coordinate"),
             Self::InvalidBulge { seg } => {
-                write!(f, "segment {seg} has a zero or non-finite bulge")
+                write!(
+                    f,
+                    "segment {seg} has a zero or non-finite bulge, or one whose circle overflows"
+                )
+            }
+            Self::InvalidArcCenter { seg } => {
+                write!(
+                    f,
+                    "segment {seg} has a non-finite center, or ends at different distances from it"
+                )
             }
             Self::ZeroLengthChord { seg } => write!(f, "segment {seg} has zero length"),
             Self::WrongWinding { hole: None } => {
@@ -1251,6 +1486,11 @@ impl CanonBytes for Seg2 {
                 out.push(1);
                 put_f64(out, *bulge);
             }
+            SegKind::ArcCenter { center, clockwise } => {
+                out.push(4);
+                center.canon_bytes(out);
+                out.push(u8::from(*clockwise));
+            }
             SegKind::Cubic { c1, c2 } => {
                 out.push(2);
                 c1.canon_bytes(out);
@@ -1354,13 +1594,13 @@ mod tests {
     }
 
     #[test]
-    fn line_arc_form_keeps_geometry_and_tags_and_refuses_curves() {
+    fn shared_form_keeps_geometry_and_tags_and_refuses_policy_segments() {
         let plate = crate::builders::rounded_rect_centered(8.0, 4.0, 1.0)
             .unwrap()
             .with_cutouts([crate::builders::circle(0.5).unwrap()])
             .unwrap();
-        let policy = exedra_profile::ProfilePolicy::new(1e-9);
-        let shared = plate.to_line_arc(&policy).unwrap();
+        let policy = exedra_curves::profile::ProfilePolicy::new(1e-9);
+        let shared = plate.to_profile(&policy).unwrap();
         let source = plate.holes()[0].segs();
         let converted = shared.holes()[0].segments();
         assert_eq!(converted.len(), source.len());
@@ -1380,10 +1620,16 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        assert_eq!(
-            cubic.to_line_arc(&policy),
-            Err(LineArcError::Unsupported { hole: None, seg: 1 })
-        );
+        let shared = cubic.to_profile(&policy).unwrap();
+        let exedra_curves::profile::Curve::Bezier(bezier) = &shared.outer().segments()[1].curve
+        else {
+            panic!("cubics become Bezier segments");
+        };
+        assert_eq!(bezier.interior(), [[1.5, 1.0], [0.5, 1.0]]);
+        assert_eq!(bezier.weights(), None);
+        // Under y = 3t(1 - t), the integral of -y dx is 63/60.
+        assert!((shared.area() - 1.05).abs() < 1e-12);
+
         let policy_curve = Profile2::simple(
             Loop2::new(vec![
                 Seg2::line((2.0, 0.0)),
@@ -1397,8 +1643,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            policy_curve.to_line_arc(&policy),
-            Err(LineArcError::Unsupported { hole: None, seg: 1 })
+            policy_curve.to_profile(&policy),
+            Err(ToProfileError::PolicyDefined { hole: None, seg: 1 })
         );
     }
 
@@ -1682,5 +1928,127 @@ mod tests {
             1.0_f64.to_bits().to_le_bytes(),
             "x coordinate bits"
         );
+    }
+
+    #[test]
+    fn arcs_whose_circles_overflow_are_refused_and_tiny_ones_kept() {
+        // Nearly a full turn, and nearly flat, each too large to hold.
+        for (to, bulge) in [((8.0, 0.0), -1e308), ((1.0, 0.0), 1e-310)] {
+            let refused = Loop2::new(vec![
+                Seg2::arc(to, bulge),
+                Seg2::line((0.0, 1.0)),
+                Seg2::line((0.0, 0.0)),
+            ]);
+            assert_eq!(
+                refused.err(),
+                Some(ProfileError::InvalidBulge { seg: 0 }),
+                "{bulge}"
+            );
+        }
+        // A half turn on a chord of 1e-200 resolves, with its radius.
+        let tiny = 1e-200;
+        let half = Loop2::new(vec![Seg2::arc((tiny, 0.0), 1.0), Seg2::line((0.0, 0.0))]).unwrap();
+        let (start, seg) = half.iter_with_starts().next().unwrap();
+        let SegKind::Arc { bulge } = seg.kind else {
+            panic!("an arc");
+        };
+        let arc = bulge_arc(start, seg.to, bulge).unwrap();
+        assert!(
+            (arc.radius / (0.5 * tiny) - 1.0).abs() < 1e-15,
+            "{}",
+            arc.radius
+        );
+    }
+
+    #[test]
+    fn center_arcs_keep_their_centers() {
+        let disk = |center: (f64, f64), far: f64| {
+            Loop2::new(vec![
+                Seg2::arc_centered((center.0 - 1.0, center.1), center, false),
+                Seg2::arc_centered((center.0 + far, center.1), center, false),
+            ])
+        };
+        let unit = disk((0.0, 0.0), 1.0).unwrap();
+        assert!((unit.signed_area() - core::f64::consts::PI).abs() < 1e-6);
+        // Moving and reversing carry the center exactly.
+        let moved = unit.translated((2.0, 3.0)).unwrap();
+        let center_of = |kind: &SegKind| match *kind {
+            SegKind::ArcCenter { center, clockwise } => (center, clockwise),
+            _ => panic!("a center arc"),
+        };
+        assert_eq!(
+            center_of(&moved.segs()[0].kind),
+            (Point::new(2.0, 3.0), false)
+        );
+        assert!(center_of(&unit.reversed().segs()[0].kind).1);
+        // The shared profile keeps the center too.
+        let shared = Profile2::simple(unit)
+            .unwrap()
+            .to_profile(&exedra_curves::profile::ProfilePolicy::new(1e-9))
+            .unwrap();
+        assert!(shared.outer().segments().iter().all(|segment| matches!(
+            segment.curve,
+            exedra_curves::profile::Curve::ArcCenter {
+                center: [0.0, 0.0],
+                clockwise: false
+            }
+        )));
+        // Ends further from the center than rounding allows are refused.
+        assert_eq!(
+            disk((0.0, 0.0), 1.1).err(),
+            Some(ProfileError::InvalidArcCenter { seg: 0 })
+        );
+        assert_eq!(
+            disk((f64::NAN, 0.0), 1.0).err(),
+            Some(ProfileError::NonFinite { seg: 0 })
+        );
+    }
+
+    #[test]
+    fn shared_profiles_return_with_their_corners_treated() {
+        use exedra_curves::profile::{Bezier, CornerTreatment, Curve, ProfilePolicy, Segment};
+        let policy = ProfilePolicy::new(1e-9);
+        let plate = crate::builders::rect_centered(4.0, 2.0).unwrap();
+        let shared = plate.to_profile(&policy).unwrap();
+        let corners: Vec<_> = shared.corners().map(|corner| corner.segment).collect();
+        let rounded = shared
+            .with_corners(
+                corners,
+                CornerTreatment::fillet(0.5).tagged(SegTag(9)),
+                &policy,
+            )
+            .unwrap()
+            .profile;
+        let back = Profile2::from_profile(&rounded).unwrap();
+        // Four sides and four quarter turns, tagged.
+        let arcs = back
+            .outer()
+            .segs()
+            .iter()
+            .filter(|seg| matches!(seg.kind, SegKind::ArcCenter { .. } | SegKind::Arc { .. }))
+            .inspect(|seg| assert_eq!(seg.tag, Some(SegTag(9))))
+            .count();
+        assert_eq!(arcs, 4);
+        let area = 8.0 - (4.0 - core::f64::consts::PI) * 0.25;
+        assert!((crate::builders::profile_area(&back) - area).abs() < 1e-6);
+        // A weighted Bezier has no constructive form.
+        let lens = exedra_curves::profile::Profile::new(
+            exedra_curves::profile::Loop::new(alloc::vec![
+                Segment::line([2.0, 0.0]),
+                Segment::bezier(
+                    [0.0, 0.0],
+                    Bezier::new(alloc::vec![[1.0, 1.0]], Some(alloc::vec![1.0, 2.0, 1.0])),
+                ),
+            ])
+            .unwrap(),
+            alloc::vec![],
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(
+            Profile2::from_profile(&lens),
+            Err(FromProfileError::Curve { hole: None, seg: 1 })
+        );
+        assert!(matches!(lens.outer().segments()[1].curve, Curve::Bezier(_)));
     }
 }

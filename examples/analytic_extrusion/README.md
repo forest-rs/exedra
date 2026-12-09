@@ -1,7 +1,7 @@
 # Analytic extrusion
 
-One plate with a round hole, described by hand as an `exedra::profile::Profile`
-and through constructive builders with `Profile2::to_line_arc`. Both routes give
+One plate with a round hole, described by hand as an `exedra::curves::profile::Profile`
+and through constructive builders with `Profile2::to_profile`. Both routes give
 the same profile, so the same exact `Extrusion` and a bit-identical realized
 mesh. The demo:
 
@@ -110,8 +110,9 @@ solids use `Workplane::extrude_profile` directly. Bore tags become mesh regions
 and bind the dark wall material with the same feature identity.
 
 Every output mesh must be deeply valid and closed; native realization must meet
-its reported tolerance. A cubic input also exercises the typed native refusal,
-which retains the authored segment index. The rail uses `Sweep::from_profile`
+its reported tolerance. A cubic input extrudes into an exact ruled wall, and a
+policy-defined one exercises the typed native refusal, which retains the
+authored segment index. The rail uses `Sweep::from_profile`
 with that same authored path. Its native walls retain planes and cylinders,
 and its exact measures precede meshing. An embedded grid uses construction-aware
 sweep charts with a 20 mm repeat, making texture stretch through the bends visible.
@@ -136,7 +137,7 @@ An embedded grid uses exact source-curve construction distances with a 20 mm
 repeat. Geometry stays shared across texture seams. Every output must be deeply
 valid, closed and within its reported 0.04 mm tolerance. Console output includes
 exact native measures, face/triangle counts and geometric deviation. Native
-sweeping now accepts line/arc profiles; arcs requiring nonregular toroidal walls
+sweeping accepts line/arc profiles; arcs requiring nonregular toroidal walls
 and pieces touching a bend axis are source-indexed refusals. Spheres and poles
 remain outside this example's supported surface families.
 
@@ -233,3 +234,47 @@ chamfer. The three native revolutions compare a sharp shoulder, exact torus and
 exact cone. GLB and JSON report the native surfaces and integrals; no 3D edge blend
 or mesh Boolean is involved. `Profile::corner_at` refuses missing/ambiguous matches,
 and the treatment refuses overlapping trims under the explicit profile policy.
+
+### Weighted Bezier profile
+
+```sh
+cargo run -p analytic_extrusion --example spline_profile -- /tmp/spline-profile.step /tmp/spline-profile.glb
+```
+
+A tagged weighted cubic Bezier segment and a chord form the outer loop of a
+shared profile; a clockwise rectangle forms a hole. The profile proves its own
+arrangement, and `Extrusion::new` builds the crown's wall as an exact ruled
+surface between rational NURBS edges. Display realization requests boundary
+spacing 0.2 and shape ratio 2.5 independently of its 0.01 geometric tolerance.
+It prints the observed shape ratio and remaining bad triangles across the whole
+emitted mesh. Native compilation below uses its separate tolerance-only policy.
+The example checks native closure, realizes parameter UVs, exports exact
+rational STEP geometry, then compiles the same installed native source at two
+display tolerances. The optional second path writes the charted display mesh as
+GLB with a grid texture, suitable for shaded or wireframe inspection.
+
+## Shared native ruling subdivision
+
+```sh
+cargo run -p analytic_extrusion --example native_ruled_split -- /tmp/ruled-split
+```
+
+`native_ruled_split` partitions the weighted Bezier crown wall of the profile
+above, with its rectangular through-hole. It projects a synthetic model-space
+pick globally onto the native support, then inserts a ruling at the returned
+witness U and another at original native U `0.73`. The projection
+reports a distance bracket without claiming UV uniqueness. Both edits keep the
+original ruled support unchanged. Each split adds two vertices, three edges and
+one face; the operation report names both cap-rim replacements and child
+domains.
+
+`comparison.glb` places the source, first split and repeated split at model-unit
+translations `[0,0,0]`, `[6,0,0]` and `[12,0,0]`. The upper child is orange; the
+`topology.json` supplies the actual emitted edges and the new shared native
+ruling chains for wire rendering. Units are mm. `before.step`,
+`after.step` and `repeat.step` contain each native boundary. `report.json` records
+native/mesh counts, tolerance and whole-mesh triangle quality, correspondence,
+unchanged support equality and material probe points. Geometry and topology are
+checked before exporting; the local report does not claim global solid validity.
+Native body UVs retain the original supporting surface coordinates; no
+construction chart is inferred.

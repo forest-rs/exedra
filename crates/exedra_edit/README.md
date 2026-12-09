@@ -39,8 +39,6 @@ UVs, tagging, inspection and Boolean orchestration. They retain runtime reports
 while direct mesh-operation results retain geometric evidence.
 
 UV projection uses each corner's destination vertex, matching render extraction.
-Migration: regenerate mappings authored by the earlier projection operators,
-which shifted UVs by one corner around each face. Operator parameters are unchanged.
 
 `uv.box` shares its plane selection and projection with `exedra_mesh`
 (`dominant_box_plane`, `project_corner_box`), which render extraction also uses
@@ -50,15 +48,13 @@ default UV policy, yields the same render buffers as extracting the unmodified
 mesh under that policy. Where authored UVs exist the paths differ: extraction
 keeps them, while `uv.box` overwrites them unless `write_missing_only` is set.
 
-Migration: dominant-axis selection now normalizes the face normal before
-applying `normal_epsilon`, so it depends on orientation only. Very small or very
-large faces that used to fall back to the `+Z` plane now project on their true
-dominant plane. Regenerate box mappings on such meshes if the old output was
-relied upon.
+Dominant-axis selection normalizes the face normal before applying
+`normal_epsilon`, so it depends on orientation only: very small and very large
+faces project on their true dominant plane.
 
 ## Design
 
-See the [boundary and migration decision](../exedra_mesh_ops/docs/adr-0001-mesh-operation-boundary.md)
+See the [boundary decision](../exedra_mesh_ops/docs/adr-0001-mesh-operation-boundary.md)
 and the rustdoc manual for command authoring, selections and reporting.
 
 ## License

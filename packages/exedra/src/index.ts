@@ -6,7 +6,7 @@ export type LengthUnit = "mm" | "m";
 export type XY = readonly [number, number];
 export type XYZ = readonly [number, number, number];
 export type NativeFamily =
-  "extrusion" | "revolution" | "sweep" | "loft" | "boredPlate" | "body";
+  "extrusion" | "revolution" | "sweep" | "loft" | "body";
 /** Rigid placement intent: fixed-axis X, Y, Z rotations in radians, then translation. */
 export interface Placement {
   readonly translation: XYZ;
@@ -609,154 +609,6 @@ export interface LoftSection {
   readonly placement: Placement;
 }
 
-/** Exact row-major rigid axes and origin; geometry validation stays in Rust. */
-export type NativeFrame = readonly [
-  readonly [number, number, number, number],
-  readonly [number, number, number, number],
-  readonly [number, number, number, number],
-];
-/** Exact unbounded curve support; edge ranges select bounded portions. */
-export type NativeCurveDescription =
-  | { readonly kind: "line"; readonly origin: XYZ; readonly direction: XYZ }
-  | {
-      readonly kind: "circle";
-      readonly frame: NativeFrame;
-      readonly radius: number;
-    }
-  | {
-      readonly kind: "ellipse";
-      readonly frame: NativeFrame;
-      readonly semiMajor: number;
-      readonly semiMinor: number;
-    };
-/** Bounded traversal used by an exact ruled support. */
-export interface NativeCurveSpanDescription {
-  readonly curve: NativeCurveDescription;
-  readonly range: XY;
-  readonly reversed?: boolean;
-}
-/** Exact supporting geometry. Face loops retain the actual bounded domain. */
-export type NativeSurfaceDescription =
-  | { readonly kind: "plane"; readonly frame: NativeFrame }
-  | {
-      readonly kind: "cylinder" | "sphere";
-      readonly frame: NativeFrame;
-      readonly radius: number;
-    }
-  | {
-      readonly kind: "cone";
-      readonly frame: NativeFrame;
-      readonly radius: number;
-      readonly slope: number;
-    }
-  | {
-      readonly kind: "torus";
-      readonly frame: NativeFrame;
-      readonly majorRadius: number;
-      readonly minorRadius: number;
-    }
-  | {
-      readonly kind: "ruled";
-      readonly curves: readonly [
-        NativeCurveSpanDescription,
-        NativeCurveSpanDescription,
-      ];
-    };
-/** A shared edge or an explicit collapsed surface-pole boundary. IDs index tables. */
-export type NativeEdgeDescription =
-  | {
-      readonly kind: "curve";
-      readonly curve: NativeCurveDescription;
-      readonly range: XY;
-      readonly start: number;
-      readonly end: number;
-    }
-  | { readonly kind: "collapsed"; readonly vertex: number };
-/** One oriented occurrence of a shared native edge. */
-export interface NativeCoedgeDescription {
-  readonly edge: number;
-  readonly reversed?: boolean;
-}
-/** Trimmed supporting surface, with outer loop first and subsequent hole loops. */
-export interface NativeFaceDescription {
-  readonly surface: NativeSurfaceDescription;
-  readonly u: XY;
-  readonly v: XY;
-  readonly sense: "forward" | "reverse";
-  readonly loops: readonly number[];
-  readonly features?: readonly string[];
-}
-/** Face parameters following a shared edge's canonical start-to-end direction.
- * Coedge reversal changes traversal, not this parameter correspondence.
- * Values are origin + linear*t + cosine*cos(t) + sine*sin(t).
- */
-export type NativeTrimDescription =
-  | { readonly kind: "line"; readonly start: XY; readonly end: XY }
-  | {
-      readonly kind: "harmonic";
-      readonly origin: XY;
-      readonly linear: XY;
-      readonly cosine: XY;
-      readonly sine: XY;
-      readonly range: XY;
-    };
-/** Sparse per-loop face parameters, in coedge occurrence order. */
-export interface NativeLoopTrimsDescription {
-  readonly loop: number;
-  readonly curves: readonly NativeTrimDescription[];
-}
-/** Construction-independent authoritative f64 boundary tables.
- * Rust checks references, endpoint identity closure and exact support agreement.
- * Validation does not establish global self-intersection or shell containment.
- */
-export interface NativeBodyDescription {
-  readonly trims?: readonly NativeLoopTrimsDescription[];
-  readonly vertices: readonly XYZ[];
-  readonly edges: readonly NativeEdgeDescription[];
-  readonly loops: readonly (readonly NativeCoedgeDescription[])[];
-  readonly faces: readonly NativeFaceDescription[];
-}
-function snapshotBody(body: NativeBodyDescription): NativeBodyDescription {
-  let work =
-    body.vertices.length +
-    body.edges.length +
-    body.faces.length +
-    body.loops.length +
-    (body.trims?.length ?? 0);
-  for (const face of body.faces) {
-    work += face.loops.length + (face.features?.length ?? 0);
-    for (const id of face.loops) work += body.loops[id]?.length ?? 0;
-  }
-  for (const ring of body.loops) work += ring.length;
-  for (const trims of body.trims ?? []) work += trims.curves.length;
-  if (work > 8192)
-    fail(
-      "budget.nativeSegments",
-      "Boundary tables exceed the 8192 native work budget",
-    );
-  const freeze = (value: unknown): unknown => {
-    if (value && typeof value === "object") {
-      for (const child of Object.values(value)) freeze(child);
-      Object.freeze(value);
-    }
-    return value;
-  };
-  try {
-    const copy = JSON.parse(
-      JSON.stringify(body, (_key, value: unknown) => {
-        if (typeof value === "number") finite(value, "native body value");
-        return value;
-      }),
-    ) as NativeBodyDescription;
-    for (const face of copy.faces)
-      for (const feature of face.features ?? []) name(feature);
-    return freeze(copy) as NativeBodyDescription;
-  } catch (error) {
-    if (error instanceof ExedraError) throw error;
-    fail("input.body", "Expected finite acyclic native boundary tables");
-  }
-}
-
 type FaceSelector =
   { kind: "floor"; feature: string } | { kind: "cap"; end: End };
 type SolidNode =
@@ -784,7 +636,6 @@ type SolidNode =
       normal: XYZ;
       feature?: string;
     }
-  | { kind: "body"; body: NativeBodyDescription; placement: Placement }
   | {
       kind: "sphericalCap";
       radius: number;
@@ -874,21 +725,6 @@ export class Solid {
   private constructor(node: SolidNode) {
     solidNodes.set(this, Object.freeze(node));
     Object.freeze(this);
-  }
-  /** Installs exact boundary tables without reconstructing a constructor family.
-   * Inputs are copied immediately. Geometry is validated at document build time.
-   * Generic sources expose native selections, bounds and STEP support; construction
-   * charts and exact integral measurements are explicitly unavailable.
-   */
-  static body(
-    body: NativeBodyDescription,
-    options: { placement?: Placement } = {},
-  ): Solid {
-    return new Solid({
-      kind: "body",
-      body: snapshotBody(body),
-      placement: placement(options.placement),
-    });
   }
   static extrude(
     profile: Profile,
@@ -985,7 +821,8 @@ export class Solid {
       transition: name(transition),
     });
   }
-  /** Retained rectangular-plate bore constructor, with exact conic rim evidence. */
+  /** Cuts a circular through bore, reported with the machining evidence of
+   * {@link Solid.subtractThroughCylinder}; bore refusals keep `bore.*` codes. */
   throughBore(options: ThroughBoreOptions): Solid {
     return new Solid({
       kind: "throughBore",
@@ -1151,7 +988,6 @@ export class Solid {
     });
   }
 }
-export const nativeBody = Solid.body;
 export const extrude = Solid.extrude;
 export const revolve = Solid.revolve;
 export const sphericalCap = Solid.sphericalCap;
@@ -1377,25 +1213,6 @@ export interface StepReport {
     reversedFaces: readonly number[];
   };
 }
-/** Native conic rims and axis evidence. Axis inputs are construction-space; document values include placement. */
-export interface NativeBore {
-  readonly coordinateSpace: "construction";
-  readonly point: XYZ;
-  readonly direction: XYZ;
-  readonly radius: number;
-  readonly documentPoint: XYZ;
-  readonly documentDirection: XYZ;
-  readonly rims: readonly {
-    readonly edge: number;
-    readonly semiMajor: number;
-    readonly semiMinor: number;
-    readonly documentCenter: XYZ;
-  }[];
-  readonly wallFace: number;
-  readonly minimumClearance: number;
-  readonly maxNativeGap: number;
-  readonly axisDot: number;
-}
 /** Native chart units are surface parameters: cylinder U is radians, V is a length. */
 export interface BoundaryValidationOptions {
   readonly chartSeparation?: number;
@@ -1591,7 +1408,6 @@ function freezeEvidence<T>(value: T): T {
 interface PartMetadata {
   solidOperations?: NativeSolidOperations;
   machining?: NativeMachining;
-  bore: NativeBore | null;
   chartKind: ConstructionChart["kind"] | null;
   family: NativeFamily;
   name: string;
@@ -1729,7 +1545,6 @@ function graph(
     if (!source) fail("graph.solid", "Expected an Exedra Solid");
     let wire: unknown;
     switch (source.kind) {
-      case "body":
       case "sphericalCap":
         wire = source;
         break;
@@ -1986,7 +1801,6 @@ export class NativePart {
   readonly family: NativeFamily;
   /** Structural chart operation, or null when native chart realization is unavailable. */
   readonly chartKind: ConstructionChart["kind"] | null;
-  readonly bore: NativeBore | null;
   readonly machining: NativeMachining | null;
   readonly solidOperations: NativeSolidOperations | null;
   readonly name: string;
@@ -2022,20 +1836,6 @@ export class NativePart {
                   operation.faces.map((face) => Object.freeze({ ...face })),
                 ),
               }),
-            ),
-          ),
-        })
-      : null;
-    this.bore = metadata.bore
-      ? Object.freeze({
-          ...metadata.bore,
-          point: point3(metadata.bore.point),
-          direction: point3(metadata.bore.direction),
-          documentPoint: point3(metadata.bore.documentPoint),
-          documentDirection: point3(metadata.bore.documentDirection),
-          rims: Object.freeze(
-            metadata.bore.rims.map((r) =>
-              Object.freeze({ ...r, documentCenter: point3(r.documentCenter) }),
             ),
           ),
         })

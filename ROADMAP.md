@@ -11,19 +11,25 @@ The `exedra` crate is a leaf-only facade: it owns feature selection, curated
 namespaces, and entry documentation, but no geometry state or algorithms.
 `exedra_mesh` owns editable polygon topology, attributes, validation,
 deterministic extraction, and mesh-mutation invariants. Mesh ops owns direct
-modeling and queries. Exedra Edit owns
-deterministic mesh-operator planning, execution, diagnostics, selections, and
-explicit feature-gated adapters. Sibling heads own their native
-representations:
+modeling and queries. Exedra Edit owns deterministic mesh-operator planning,
+execution, diagnostics, selections, and explicit feature-gated adapters.
+Sibling heads own their native representations:
 
 - `exedra_constructive`: immutable fingerprinted recipes and deterministic
   tessellation;
+- `exedra_analytic`: retained exact boundaries over a bounded set of surface
+  and curve families, with specialized constructors and bounded operations;
 - `exedra_implicit`: implicit fields written once as formulas, with exact
   gradients, interval bounds, creases and regions; `exedra_isosurface` meshes
   them;
-- `exedra_analytic`: a narrow planar analytic head;
-- `exedra_assembly`: parts, stable instance paths, material-slot binding,
-  compilation, and flattening.
+- `exedra_curves`: curve evaluation, frames, sweeps and the line, arc and
+  rational Bezier profiles the constructive and analytic heads share.
+
+Above the heads, `exedra_compile` compiles recipes, analytic bodies and baked
+meshes into cached extraction buffers and retained queries; `exedra_assembly`
+adds parts, stable instance paths and material binding; `exedra_scene` hosts
+the same construction in caller-owned LayerStack stages; `exedra_gltf` and
+`exedra_step` export compiled meshes and retained analytic boundaries.
 
 The goal is inspectable geometry production: conversions, instances, regions,
 source references, diagnostics, bounded fallbacks, and measured work should be
@@ -41,24 +47,37 @@ The workspace currently provides:
    boundary faces, typed attributes, validation, edit scopes, change summaries,
    compaction, and deterministic render extraction.
 2. Corner UVs and normals, authored sharpness and seams, deterministic polygon
-   triangulation, and render-vertex splitting at shading and parameter seams.
-3. A staged mesh-Boolean pipeline with broad and narrow phases, splitting,
-   classification, stitching, provenance, through-holes, selected coplanar
-   contacts, seam cleanup, and typed diagnostics.
+   triangulation with constrained-Delaunay legalization and budgeted Steiner
+   refinement on exact `orient2d`/`incircle` predicates, and render-vertex
+   splitting at shading and parameter seams.
+3. Mesh Booleans with exact-sign decisions and measured near-linear scaling
+   on well-shaped meshes; operands checked where the cut reaches them and
+   created faces certified, so chains from valid solids stay valid; edge
+   contacts returned as touching shells, provenance and typed refusals; plus
+   junctions, edge finishing, sections and UV authoring.
 4. Exedra Edit mesh compile, preview, and apply lifecycles with stale-plan
-   rejection, reports, timings, bounded artifacts, diagnostics, selections, UV
-   projection, face and normal edits, and Boolean orchestration.
-5. Constructive profiles and recipes for extrusion, revolution, lofting,
-   polyline sweeps, grid surfaces, primitive and import leaves, exact and
-   mesh-backed stretch, transforms, mirrors, instances, groups, source maps,
+   rejection, reports, timings, diagnostics, selections, and Boolean
+   orchestration.
+5. Constructive recipes for extrusion, revolution, lofting, planar and curved
+   sweeps with section laws, grid surfaces, primitives, implicit leaves,
+   stretch, CSG, blind pockets, edge finishes, plane cuts, UV charts,
+   workplane attachments, transforms and instances, with source maps,
    regions, fidelity reports, interchange, and fingerprint-keyed caching.
-6. Assembly parts and named instances with stable paths, material binding,
-   cached part compilation, deterministic flattening, interchange, inspection
-   payloads, and glTF export.
-7. Implicit fields written once as formulas, combined sharply or blended,
-   with claims about distance and support, meshed by restricted Delaunay
-   refinement with protected creases and corners, manifold disks, and face
-   regions from tagged parts.
+6. Analytic bodies over plane, cylinder, cone, sphere, torus and ruled
+   surfaces with line, circle, ellipse and NURBS edges; extrusions and pockets
+   of line, arc and rational Bezier profiles (Bezier walls are exact ruled
+   surfaces), revolution, sweep, loft and bored-plate constructors;
+   rectilinear Booleans, convex half-space clips and cylinder machining;
+   certified realization, queries, and STEP export.
+7. Standalone compilation with retained queries, explicit lowering of recipes
+   to exact native bodies (leaves, pockets, attached solids, Booleans of
+   axis-aligned bodies and circular through-cuts) with typed lowering errors,
+   assemblies with stable paths and material binding, LayerStack scenes, and
+   glTF export.
+8. Implicit fields combined sharply or blended, meshed by restricted Delaunay
+   refinement over exact 3D tetrahedralization, with protected creases and
+   corners, manifold output, region labels, and a completeness report; Fidget
+   expressions plug in as fields.
 
 These capabilities are useful but not universal. Unsupported or ambiguous
 configurations must remain typed failures or explicitly counted fallbacks.
@@ -68,47 +87,59 @@ configurations must remain typed failures or explicitly counted fallbacks.
 1. Implementation crates depend directly on the native heads they use and
    never upward on the `exedra` facade. Applications may use the facade for a
    coherent namespace and common feature bundle without changing ownership.
-2. `exedra_mesh_ops` owns direct mesh modeling and geometric queries. Constructive
-   evaluation and `exedra_edit` command adapters call the same implementations.
-   The edit runner is mesh-specific and optional; native heads expose their own
-   operations and conversions.
+2. `exedra_mesh_ops` owns direct mesh modeling and geometric queries.
+   Constructive evaluation and `exedra_edit` command adapters call the same
+   implementations. The edit runner is mesh-specific and optional; native heads
+   expose their own operations and conversions.
 3. A heterogeneous procedural network belongs in a higher-level application
    toolkit. This geometry library does not prescribe its graph, scheduler or
    editor document model.
 4. Native heads keep their algorithms, identities, and provenance. CSG remains
    domain-native: recipes combine construction intent, meshes use polygonal
-   operations, and fields compose before extraction.
-5. Persistent implicit identity and a general surface/B-rep head are separate
-   earned capabilities. The current field and planar-shell crates do not yet
-   provide either one.
+   operations, analytic bodies use bounded exact operations, and fields compose
+   before extraction.
+5. Persistent implicit identity and a general B-rep kernel are separate
+   earned capabilities. The analytic head grows one certified family at a time
+   and does not yet provide either.
 
-## Active milestones
+## Active work
 
-### 1. Kernel correctness hardening
+### 1. Boolean rounding and parallelism
 
-Make the remaining topology failures explicit and non-mutating:
+On well-shaped meshes, measured Boolean time grows near-linearly with the
+operands plus the cut, and on the icosphere benchmark Exedra takes 1.16-1.41x
+as long as single-threaded Manifold but 8.5-11.5x as long as its parallel
+build from 300,000 triangles per operand up
+([measurements](benchmarks/exedra_boolean_bench/README.md#comparison-with-manifold));
+Exedra's pipeline is single-threaded. A cut through a vertex of very high
+valence, or across one face many times, still costs quadratically (the
+benchmark's `fan_bipyramid`). Every decision is exact, yet storing constructed
+points as `f32` can make a result cross itself by less than an ulp. Such
+results are refused by default (`RoundingCrossingPolicy`), as the benchmark's
+1.3-million-triangle difference is, and self-crossing results are the only
+skips left in the random CSG oracle. Open or untriangulable results are
+refused under either policy, and an accepted result is for display and export,
+since a later Boolean rechecks it only where its cut reaches. Remove that
+failure class with snap rounding or wider position storage, then parallelize
+the pipeline without giving up determinism.
 
-- remove the seam-cleanup and rounding panic (`exe-8kli`);
-- return a typed refusal for non-manifold Boolean contacts (`exe-n7vs`);
-- canonicalize coincident Boolean seam vertices (`exe-ot9t`).
+Exit: chained-Boolean oracles report no rounding refusals, and the Boolean
+benchmarks show measured multithreaded speedup with bit-identical output.
 
-Exit: the in-scope fixtures either succeed or fail deterministically with a
-typed result, and failed mutations leave the mesh unchanged.
+### 2. Implicit meshing completeness
 
-### 2. Constructive-to-assembly completion
+Restricted Delaunay meshing is complete across resolution sweeps of sharp
+solids such as the drilled box, and knife edges under 40 degrees stay whole.
+Still open: gyroid and other TPMS sheets can leave disk failures and report
+incomplete; edges sharper than about 20 degrees may keep cut tip segments,
+counted as unresolved creases; and crease spacing cascades toward the shortest
+step.
 
-Finish the calm path from immutable recipes to named assemblies:
+Exit: TPMS sheets mesh complete, knife tips follow their creases, crease
+spacing stays local, and deterministic topology and quality oracles cover each
+across resolutions with measured speed.
 
-- preserve constructive diagnostics during compilation (`ea-8tpb`);
-- add mirror-safe immutable recipe composition (`ec-b1gl`);
-- build mirror-safe named expansion on that recipe seam;
-- keep stable instance paths, material bindings, reports, cache counters, and
-  byte-stable flattening through parameter changes.
-
-Exit: a changed recipe yields a fully inspectable assembly and a clean rebuild
-matches the incremental result.
-
-### 3. Inspectable interchange and provenance
+### 3. Inspectable provenance
 
 Unify source maps, instance paths, regions, materials, diagnostics,
 fingerprints, viewer payloads, and glTF extras into one inspection story. The
@@ -119,49 +150,38 @@ concern.
 Exit: a consumer can identify every rendered body, instance, region, source
 feature, and bounded diagnostic without reading internal state.
 
-### 4. Field-extraction stabilization
-
-Hold restricted Delaunay meshing to its report: complete meshes are closed
-manifolds with sharp creases and corners, and anything left unmet is counted.
-Make features near a cell wide as dependable as larger ones before claiming
-them, and keep the oracle's seam checks exact.
-
-Exit: supported field classes, approximations, fallbacks, and rejections are
-documented and covered by deterministic topology and quality oracles.
-
-### 5. Triangulation quality
-
-Improve poor choices without changing the boundary vertex set: add an exact,
-deterministic incircle predicate (`et-jmpb`), then evaluate constrained-Delaunay
-edge legalization against the existing quality wind tunnel.
-
-Interior Steiner refinement remains a later, consumer-driven step because it
-changes provenance and face-replacement requirements.
-
-Exit: quality improvements are measured, deterministic across scale, and do
-not weaken `no_std`, dependency, or provenance contracts.
-
-### 6. Measured incremental workflows
+### 4. Measured incremental workflows
 
 Add deeper dirty extraction, revision-pinned lineage, feature-level diffs, or
 parameter deltas only for a named end-to-end consumer. Prefer one measured edit
-path over a generalized framework built in anticipation.
+path over a generalized framework built in anticipation; validated face
+replacement (`exe-ccxf`) is the next kernel-level step.
 
 Exit: an edit reuses unaffected work, reports that reuse, and produces output
 identical to a clean rebuild.
+
+## Long-horizon direction
+
+The analytic head's direction is toward broader exact modeling: freeform NURBS
+surfaces, general surface-surface intersection, STEP import, and 3D blends.
+This is direction, not a promise; each step must arrive as a bounded,
+certified capability with typed refusals, in the style of the existing head.
 
 ## Deferred, not dropped
 
 The following remain valid future work but are not in the active dependency
 chain:
 
-- constrained-Delaunay legalization, Steiner cap refinement, and guaranteed
-  minimum-angle meshing after the incircle predicate;
+- guaranteed minimum-angle triangulation;
 - subdivision operators;
-- curved planar sweeps and recipe-level profile fillets;
+- recipe-level profile fillets beyond line-line corners;
 - broad edit-lineage, feature-diff, and derived-normal patching facilities;
-- automatic glTF basis conversion;
-- protecting creases of features thinner than the minimum crease step.
+- protecting creases of features thinner than the minimum crease step;
+- Bezier profile segments in analytic revolution, sweep and loft, and
+  unevenly weighted cubics with a retracted handle (a control point on its
+  endpoint);
+- exact native lowering of Booleans beyond axis-aligned bodies and circular
+  through-cuts.
 
 Deferral means the capability has a plausible owner and motivation, but no
 active promise or dedicated ticket until a consumer pulls it into scope.
@@ -169,8 +189,9 @@ active promise or dedicated ticket until a consumer pulls it into scope.
 ## Separate research and showcase track
 
 The basilica ruin, the structural basilica laboratory, timber-joint specimens,
-and future structural graph experiments are valuable integration and
-inspection scenarios. They are not dependencies of the kernel.
+the `joiner` and `setout` construction layers, and future structural graph
+experiments are valuable integration and inspection scenarios. They are not
+dependencies of the kernel and are not published.
 
 The current structural lab demonstrates named contacts, geometric coherence,
 evidence labels, and load-path witnesses for a bounded roof-bay model. It does
@@ -181,7 +202,8 @@ detail should remain a separately reviewed research/showcase program.
 ## Completed plans
 
 The former v0.1 critical-path, implicit-surface branch plan, multi-domain
-architecture program, assembly foundation, constructive foundation, and first
-incremental-regeneration milestone have been absorbed into the current
-implementation. Their durable decisions remain in crate-local ADRs and commit
-history; their old phase numbering is no longer an active roadmap.
+architecture program, assembly foundation, constructive foundation, first
+incremental-regeneration milestone, kernel-correctness hardening,
+constructive-to-assembly completion, and triangulation-quality milestones have
+been absorbed into the current implementation. Their durable decisions remain
+in crate-local ADRs and commit history.

@@ -616,3 +616,85 @@ sharing immutable source validation across parallel tools, fixed exit/normal
 storage and one pattern reservation reduce the 31-hole cut's allocated traffic
 by 52.6%. Its original-role median falls from 1.500 to 0.836 ms. Rendering remains
 unchanged; the measured single nonparallel cut costs an additional 0.58 µs.
+
+### Native spline-wall bounds
+
+`native_spline_wall` measures complete body construction, ruled-surface regularity
+with owned span clones, and mesh realization separately. Three solids share a
+cubic spline closed by its chord: a polynomial prism, a rational prism and a
+rational tapered loft. Geometry remains retained and exact; tolerances govern
+only realization. The output includes per-face triangle counts, shared-edge
+sampling, deviation bounds and retained type sizes. Timings include output drop;
+validation and optional triangle JSON export run outside timing windows.
+
+```sh
+cargo run --release -p constructive_wind_tunnel --bin native_spline_wall -- 51 /tmp/spline-walls
+# Retain at least 102 samples on the curved boundaries for matched-error studies.
+EXEDRA_SPLINE_MIN_SEGMENTS=102 cargo run --release -p constructive_wind_tunnel --bin native_spline_wall -- 51 /tmp/spline-walls-fixed
+# Request triangle shape separately from geometric accuracy.
+EXEDRA_SPLINE_BOUNDARY_SPACING=0.1 cargo run --release -p constructive_wind_tunnel --bin native_spline_wall -- 51 /tmp/spline-walls-quality
+# Retain the same boundary/planar quality settings while disabling grid shape planning:
+EXEDRA_SPLINE_BOUNDARY_SPACING=0.1 EXEDRA_SPLINE_GRID_TRIANGLE_TESTS=0 cargo run --release -p constructive_wind_tunnel --bin native_spline_wall -- 51 /tmp/spline-walls-no-grid-quality
+# Prints a PID; repeats only the selected phase for macOS sample.
+cargo run --release -p constructive_wind_tunnel --bin native_spline_wall -- --profile proof 1000000
+EXEDRA_SPLINE_PHASE=proof python3 benchmarks/constructive_wind_tunnel/profile_authoring.py --workload native_spline_wall --output /tmp/spline-wall-heap
+```
+
+### Native ruled-patch projection
+
+The prepared query searches the complete native UV rectangle, including edges
+and corners, with an explicit global distance bracket. Fixtures include the
+weighted spline prism/taper, a plane and a reversed nonunit-domain wavy wall.
+Preparation and warmed query medians are separate; JSON includes native UVs,
+representative position allowance, distance bounds, termination, work counters
+and retained preparation/scratch payload. Distance accuracy does not establish
+a unique nearest UV. Line/NURBS sources are supported; conics are refused.
+
+```sh
+cargo run --release -p constructive_wind_tunnel --bin native_ruled_projection -- 31 1024 /tmp/ruled-projection
+EXEDRA_PROJECTION_METHOD=bounded-hint cargo run --release -p constructive_wind_tunnel --bin native_ruled_projection -- 31 1024 /tmp/ruled-projection-hint
+EXEDRA_PROJECTION_WORK=1000 cargo run --release -p constructive_wind_tunnel --bin native_ruled_projection -- 31 1024 /tmp/ruled-projection-limited
+EXEDRA_PROJECTION_METHOD=scan cargo run --release -p constructive_wind_tunnel --bin native_ruled_projection -- 31 1024 /tmp/ruled-projection-scan
+python3 benchmarks/constructive_wind_tunnel/profile_authoring.py --workload native_ruled_projection --output /tmp/ruled-projection-heap
+```
+
+`EXEDRA_PROJECTION_TOLERANCE` sets the absolute distance-gap tolerance (default
+`1e-6`); `EXEDRA_PROJECTION_WORK` sets the per-query work cap (default `100000`).
+The `scan` method samples 1025 U rulings by default and clamps V analytically.
+It supplies an explicitly uncertified candidate reference, without a global
+minimum or distance-gap guarantee; its accuracy is not matched to the bounded
+query merely because a timing row is available.
+
+`bounded-hint` supplies each authored native UV as a fully metered candidate.
+The two free target points use `[0.5,0.5]`. Hints never restrict global search;
+an on-patch hint can establish the distance gap directly against lower bound
+zero. JSON includes the hint and separate hint-evaluation work. Hinted and
+unhinted queries retain the same global distance guarantee.
+
+Allocation phases are `construct`, `proof` or `realize`. Source preparation,
+warmup and profiler setup are excluded. The `retained` and `released` checkpoints
+separate owned result storage from temporary allocation traffic. Minimum sample
+counts apply to curved boundaries; realization can add further samples when
+needed. These are accuracy-driven meshes. Triangle shape is a separate policy
+and should be compared per surface rather than through density-weighted whole
+mesh statistics.
+General ruled grids still use accuracy-driven scheduling. A requested shape
+ratio can remain unmet there; the optional `quality` report records the actual
+remaining violations instead of implying that denser sampling met the target.
+
+## Native ruling subdivision
+
+```sh
+cargo run --release -p constructive_wind_tunnel --bin native_ruled_split -- 101
+python3 benchmarks/constructive_wind_tunnel/profile_authoring.py --workload native_ruled_split --output /tmp/ruled-split-heap
+```
+
+The source is a retained weighted spline crown with a rectangular through-hole,
+including reversed native `[2,5]` rim spans. The measured operation borrows that
+body, inserts one ruling and returns cloned native tables plus correspondence.
+Input/output local boundary validation and cloning are included. Source creation,
+warmup, mesh realization, STEP, IO and result destruction are excluded from the
+release median. Source validation is a separate baseline workload, not an earlier
+implementation of the split. Before/after meshes are checked outside timing.
+The isolated allocation window retains one complete result, then releases it;
+source and warmup allocations are excluded.

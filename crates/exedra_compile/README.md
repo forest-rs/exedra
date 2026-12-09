@@ -65,8 +65,10 @@ of display tolerance. Cloning the source shares that installation.
 budgets. Compile the same prepared input at coarse and fine tolerances; each
 snapshot retains its mesh and `native_realization()` report/correspondence while
 `SnapshotBody::native()` exposes the original immutable constructor. Native area
-and volume queries avoid meshing; unsupported measures, currently ruled-loft
-area/volume, return a typed availability error. Use the original typed extrusion for tagged floor queries and generic-body CAD export.
+and volume queries avoid meshing. Unsupported measures return a typed
+availability error: area and volume of ruled lofts and of bodies installed
+without exact integrals (such as through `from_body`), and any
+extrusion measure that a Bezier segment would make an estimate. Use the original typed extrusion for tagged floor queries and generic-body CAD export.
 `NativeSource::face_tags(face)` yields distinct authored tags without allocation,
 including both source-section labels on loft walls.
 `NativeSource::planar_frame(face)` queries the oriented supporting plane across
@@ -91,20 +93,104 @@ from display buffers. Its boundary payload byte count excludes construction
 records, allocator overhead and spare capacity; it is not total heap residency.
 Held sources and snapshots can outlive cache eviction and remain usable.
 
-## Input identity migration
+## Native recipes
 
-Replace `PartInput { key, source }` literals with `PartInput::new(key, source)`.
-The constructor captures content identity once; its immutable borrow prevents
-source edits while the input exists. For repeated compilation, install a source
-in `PreparedSource::new(source)` and use `PartInput::prepared(key, &prepared)`.
+`NativeSource::from_recipe(&recipe, &NativeLoweringPolicy::new(profile_policy))`
+builds a constructive recipe's root natively, so its measures, selections and
+STEP export are exact. Lowering builds:
+
+- extrusions of profiles, with any `AxialFinish`es and `Pocket`s applied,
+  revolutions, constant-section sweeps and ruled lofts, under rigid
+  transforms, with segment tags carried to face tags, a finish's transition
+  tag to the faces it makes and a pocket's own tag to its floor and walls;
+- `OnWorkplane` attachments, placing the child on its native support's cap or
+  pocket floor, named as mesh evaluation names it, in the same frame, resolved
+  against the face's frame as `NativeSource::planar_frame` reports it, so that
+  a child authored on that frame's origin and X stands exactly on the face and
+  keeps its support's axes, wherever the support lies; selected faces are judged
+  one plane in the support's own coordinates; the support is not emitted;
+- `Csg` nodes where they are exact: unions, intersections and differences of
+  bodies whose axes agree exactly, each possibly reversed, by their exact
+  arrangement, and differences whose cutter is a circular
+  extrusion reaching past the base's
+  conservative bounds at both ends, by a through cut, with faces keeping their
+  operands' tags and the result measured exactly;
+- `Bore`s, by the exact stepped bore, and `Passages`, by the exact through cut
+  of one cylinder or the joint cut of several parallel ones, measured exactly,
+  their faces tagged with the node's tag, keeping the clearance the node asks
+  for in place of the policy's;
+- `PlaneCut`s of convex polyhedra, by the exact half-space cut, keeping the half
+  asked for, with the cap tagged with the cap's tag; the cut reports no
+  integrals, so the cut body's measures are unavailable.
+
+Every relation lowering needs, an operand into another's coordinates, a
+cutter's axis into the body it cuts, or a plane, bore or passage authored in a
+node's coordinates into its child's body, comes from the structure that placed
+them: the chain of placements from the node's coordinates down to each body,
+through every transform and every support's face. Placements two chains share
+are taken off both; the rest are applied exactly, in expansion arithmetic, and
+taken back by their exact inverses, a turn's adjugate over its determinant,
+never by its transpose. The result rounds once: correctly where every turn
+taken back is a signed permutation, and otherwise within a few units in the
+last place of the result itself. A plane is moved into the body as authored and
+only then made unit, so a non-unit normal far from the origin cuts where it
+says. Whatever two chains share cancels exactly, so a relation depends only on
+what differs between them, however far from the origin the bodies lie, and no
+relation is read off frames composed out to the world. Past what two chains
+share, a placement next to its `rigid_inverse`, the turn transposed and the
+translation turned back, either way round, is taken for the identity the pair
+stands for and cancels exactly, as it does in a body's reported frame: so an
+operation can be written in a placed solid's own coordinates, beneath its
+placements, over a node they place, with their inverses between, and siblings
+under one placement stay related through it. A relative
+turn whose axes match exactly, each possibly reversed, is that signed
+permutation exactly, and an arrangement takes nothing else; turns are compared
+as authored, so an exact quarter turn and the `f64` one, whose cosine is not
+quite zero, are different turns and are refused, unless both are composed into
+one placement beforehand, where they round together. Nothing is snapped. A
+chain longer than the policy's depth, as a node turned or stood on itself again
+and again makes, is refused as `Depth`. A recipe built far from the origin
+builds, in each body's own coordinates, exactly what it builds at it. The exact
+arithmetic holds for values between about `1e-307` and `1e300`.
+
+The lowered source takes the label of the node that produced its body, as mesh
+evaluation attributes it, so a snapshot resolves it by that label either way.
+`NativeSource::lower_recipe` returns the same source as a `LoweredRecipe`, with
+the origin of each cap, pocket floor, bore shoulder and floor and cut cap,
+followed through every later operation under the label of the node that
+generated it, and each `NativeOperation` that combined or cut the bodies it is
+built from, with its analytic report; an attachment's support is not emitted, so
+the operations that built it are not reported. A subtree several nodes share at
+one depth, as both operands of a union of a node with itself, or a solid that is
+both an operand and the support of a boss attached to it, is built once, so
+lowering does work polynomial in the recipe, not exponential in its depth.
+Attachments select by those origins, so a cap trimmed by a
+Boolean is still its node's cap; the selected faces must form one connected
+patch on one plane, as mesh evaluation requires. Where a Boolean merged surfaces
+of different origins into one native face, which keeps no boundary between them,
+the face stands for none of them: `LoweredRecipe::merged` lists such faces.
+
+Lowering is the caller's explicit choice. A caller that requires exact geometry
+propagates `NativeLoweringError`, which names the first node that has no native
+construction, asks for something native construction would not keep (a
+material, chart, issue, open caps, a varying sweep section, smooth loft
+interpolation, a region attachment, a merged surface or a cut cap's material),
+is a transform that, composed with those above it, scales or reflects, whose
+construction refuses its parameters, with that construction's own error, or
+whose exact result is empty; a caller that prefers exact geometry falls back
+to `PartSource::Recipe`, whose mesh evaluation covers every node. Booleans,
+attachments and cuts nest at most `NativeLoweringPolicy::max_depth` deep.
+
+## Input identity
+
+Build inputs with `PartInput::new(key, source)`. The constructor captures
+content identity once; its immutable borrow prevents source edits while the
+input exists. For repeated compilation, install a source in
+`PreparedSource::new(source)` and use `PartInput::prepared(key, &prepared)`.
 Prepared sources keep geometry and fingerprint together, so cache hits and
 validation do not scan baked attributes again. To edit, consume with
 `into_source`, then install a new prepared source. Assembly uses this same
 installation boundary for part registration and replacement.
-
-## License
-
-Apache-2.0 OR MIT
 
 Native measure results are positive and finite when available. Unsupported family queries
 return `NativeMeasureError::Unavailable`; a supported calculation failing to produce a positive finite result returns `NumericLimit`, naming the family and measure.
@@ -154,11 +240,16 @@ intact. Installation checks the rigid occurrence frame and captures content
 identity independently of installation/selection scope. `NativeGeometryRef::Body`
 provides the retained boundary directly. Face selections, conservative support
 bounds, display realization and native STEP export use the same paths as retained
-constructors. Generic bodies have no constructor caps or construction chart;
-exact volume and area explicitly report `NativeMeasureError::Unavailable`.
+constructors. Generic bodies have no constructor caps or construction chart. Their exact
+volume and area are available only when installation carried the integrals,
+as recipe lowering does; otherwise they report `NativeMeasureError::Unavailable`.
 
 `NativeSource::to_body()` and the borrowed `NativeGeometryRef::to_body()` copy
 boundary tables into the tagged generic representation. They retain all local
 IDs and sparse face-local trims; constructor roles become feature tags and edge
 metadata becomes unit metadata. Content identity includes the full ordered trim
 correspondence, including periodic chart copies, coefficients and ranges.
+
+## License
+
+Apache-2.0 OR MIT

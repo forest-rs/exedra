@@ -132,6 +132,134 @@ fn creases_and_corners_stay_sharp() {
     assert_eq!(sharp, result.creases.len());
 }
 
+/// Meshes the drilled box at `cells` across and checks that the mesh is a
+/// closed manifold with exactly its eight corners and no sliver.
+fn assert_drilled_box_whole(cells: u32) {
+    let drilled = Difference::new(
+        Cuboid::new([0.0; 3], [0.6; 3]).unwrap(),
+        Cylinder::new([0.0; 3], [0.0, 0.0, 1.0], 0.3, 1.0).unwrap(),
+    );
+    let result = mesh(&drilled, f64::from(cells));
+    assert!(result.report.is_complete(), "{cells}: {:?}", result.report);
+    assert_eq!(result.report.corners, 8, "{cells}: {:?}", result.report);
+    assert_eq!(
+        result.report.crease_lines, 14,
+        "{cells}: {:?}",
+        result.report
+    );
+    assert_closed(&result);
+    let mesh = result.mesh().unwrap();
+    assert!(mesh.validate_deep().is_empty(), "{cells}");
+    let angle = smallest_angle(&result);
+    assert!(angle > 12.0, "{cells}: smallest angle {angle}");
+}
+
+#[test]
+fn bore_rims_close_into_loops() {
+    // Each rim is traced round from one seed and stops short of it; at this
+    // resolution the gap left is wider than either end step.
+    assert_drilled_box_whole(24);
+}
+
+#[test]
+#[ignore = "dense; run with `cargo test --release -- --ignored`"]
+fn drilled_boxes_mesh_whole_at_every_resolution() {
+    // Mirror-image samples on the faces beside an edge make nearly flat
+    // tetrahedra, whose orthocenters must still be placed exactly.
+    for cells in (24..=192).step_by(8) {
+        assert_drilled_box_whole(cells);
+    }
+}
+
+/// A wedge whose edge at `x = -0.6` is a knife of `degrees`.
+struct Wedge {
+    degrees: f64,
+}
+
+impl exedra_implicit::Formula for Wedge {
+    fn eval<N: exedra_implicit::Number>(&self, [x, y, z]: [N; 3]) -> N {
+        let (sin, cos) = exedra_math::Real::sin_cos(0.5 * self.degrees.to_radians());
+        let x = x + 0.6;
+        let upper = x * -sin + y * cos;
+        let lower = x * -sin - y * cos;
+        upper.max(lower).max(x - 1.2).max(z.abs() - 0.5)
+    }
+
+    fn claims(&self) -> exedra_implicit::Claims {
+        exedra_implicit::Claims {
+            metric: exedra_implicit::Metric::Lipschitz(1.0),
+            support: exedra_implicit::Support::Unknown,
+        }
+    }
+}
+
+/// The number of pieces `result`'s triangles fall into.
+fn components(result: &DelaunayResult) -> usize {
+    let mut parent: Vec<u32> = (0..u32::try_from(result.positions.len()).unwrap()).collect();
+    fn root(parent: &mut [u32], mut v: u32) -> u32 {
+        while parent[v as usize] != v {
+            v = parent[v as usize];
+        }
+        v
+    }
+    for t in &result.triangles {
+        let a = root(&mut parent, t[0]);
+        for &other in &t[1..] {
+            let b = root(&mut parent, other);
+            parent[b as usize] = a;
+        }
+    }
+    let mut roots: Vec<u32> = result
+        .triangles
+        .iter()
+        .map(|t| root(&mut parent, t[0]))
+        .collect();
+    roots.sort_unstable();
+    roots.dedup();
+    roots.len()
+}
+
+#[test]
+fn knife_edges_stay_sharp_and_whole() {
+    // Where the sides meet at twenty degrees, the samples beside the edge
+    // must be close enough that the mesh follows it rather than cutting
+    // across.
+    let result = mesh(&Wedge { degrees: 20.0 }, 32.0);
+    assert!(result.report.is_complete(), "{:?}", result.report);
+    assert_eq!(result.report.unresolved_creases, 0, "{:?}", result.report);
+    assert_closed(&result);
+    assert_eq!(components(&result), 1);
+    // At ten degrees this resolution does not follow the edge everywhere,
+    // and the report says so; the mesh is still one piece, with no bubbles
+    // pinched off along the edge.
+    let result = mesh(&Wedge { degrees: 10.0 }, 32.0);
+    assert!(!result.report.is_complete());
+    assert!(result.report.unresolved_creases > 0);
+    assert_eq!(result.mesh().is_ok(), result.report.disk_failures == 0);
+    assert_eq!(components(&result), 1);
+}
+
+#[test]
+fn refinement_cut_short_is_not_complete() {
+    use super::{Settings, mesh_with};
+    // Along a knife edge, the last round of repair can leave faces it
+    // changed folded or unclosed; the report says so rather than judging
+    // the mesh before that round.
+    let bounds = Aabb::new([-1.0; 3], [1.0; 3]).unwrap();
+    let params = DelaunayParams::new(bounds, 2.0 / 32.0);
+    for rounds in [0, 2] {
+        let mut settings = Settings::new(&params).unwrap();
+        settings.max_disk_rounds = rounds;
+        let result = mesh_with(&Wedge { degrees: 20.0 }, &params, &settings).unwrap();
+        assert!(
+            result.report.hit_round_limit,
+            "{rounds}: {:?}",
+            result.report
+        );
+        assert!(!result.report.is_complete());
+    }
+}
+
 #[test]
 fn faces_take_the_region_of_their_part() {
     // A post with its ends cut flat: circular rims, each traced as a loop.
@@ -319,6 +447,23 @@ fn features_thinner_than_a_cell_are_found() {
         .map(|p| p[0].abs().max(p[1].abs()))
         .fold(0.0, f64::max);
     assert!(reach > 0.59, "plate reaches {reach}");
+}
+
+#[test]
+fn thin_shells_mesh_without_slivers() {
+    // A shell a third of a cell thick: most of its surface is found only by
+    // reseeding around vertices it lost, and seeds a sliver apart would
+    // leave needles behind.
+    let shell = Difference::new(
+        Sphere::new([0.0; 3], 0.71).unwrap(),
+        Sphere::new([0.0; 3], 0.69).unwrap(),
+    );
+    let result = mesh(&shell, 32.0);
+    assert!(result.report.is_complete(), "{:?}", result.report);
+    assert_closed(&result);
+    assert_eq!(components(&result), 2);
+    let angle = smallest_angle(&result);
+    assert!(angle > 25.0, "smallest angle {angle}");
 }
 
 #[test]

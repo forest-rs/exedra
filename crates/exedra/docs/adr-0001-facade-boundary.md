@@ -26,23 +26,26 @@ isosurface, and export crates remain independent owners of their APIs. No
 domain crate may depend on this facade.
 
 The always-present `mesh` namespace exposes the mesh kernel. Optional
-namespaces map one-to-one to their owners: `constructive`, `assembly`, `mesh_ops`, `edit`,
-`edit`, `analytic`, `isosurface`, `primitives`, and `gltf`. The root exposes only
-`Mesh`, plus `Recipe` with `constructive` and `Assembly` with `assembly`. Each
-namespace is a direct crate reexport, not a second manually mirrored API
-surface.
+namespaces map one-to-one to their owners: `constructive`, `compile`,
+`assembly`, `mesh_ops`, `edit`, `analytic`, `curves`, `implicit`, `isosurface`,
+`primitives`, `gltf`, `step`, and `scene`. The root exposes only `Mesh`, plus
+`Recipe` with `constructive` and `Assembly` with `assembly`. Each namespace is
+a direct crate reexport, not a second manually mirrored API surface.
 
-The default features are `std`, `assembly`, and `mesh_ops` because they describe
-the common host application. `assembly` selects `constructive`: assembly's
-public part source admits recipes, so making that relationship explicit avoids
-an incoherent feature surface. `edit`, `analytic`, `isosurface`, `primitives`, and
-`gltf` are opt-in; `gltf` selects `assembly` and `std`. `libm` is the
+The default features are `std`, `compile`, and `mesh_ops` because they describe
+the common host application. `compile` selects `constructive`, and `assembly`
+selects `compile`: structure is an adapter over the same geometry service, not
+a prerequisite for it. `edit`, `analytic`, `implicit`, `isosurface`,
+`primitives`, `gltf`, `step`, and `scene` are opt-in namespaces; `gltf` selects
+`compile` and `std`, and `step` selects `analytic`. Features gate namespaces,
+not every dependency: the compiler and constructive evaluation depend on the
+analytic, implicit, isosurface and primitive crates themselves. `libm` is the
 alternative backend for `no_std` consumers. Interchange remains behind
-`serde`, which selects `std` and the constructive and assembly serialization
-features. The runner is opt-in as `edit`; direct mesh operations use `mesh_ops`.
-Native-head adapters are removed: conversions and evaluation live in their
-owning crates. See the [consolidation decision](../../exedra_mesh_ops/docs/adr-0001-mesh-operation-boundary.md)
-for migration from the former `ops` feature and namespace.
+`serde`, which selects `std` and constructive serialization and forwards to
+assembly serialization when `assembly` is also selected. The runner is opt-in
+as `edit`; direct mesh operations use `mesh_ops`.
+Native-head conversions and evaluation live in their owning crates; see the
+[mesh-operation boundary decision](../../exedra_mesh_ops/docs/adr-0001-mesh-operation-boundary.md).
 
 ## Consequences
 

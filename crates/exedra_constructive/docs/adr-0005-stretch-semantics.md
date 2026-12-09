@@ -174,12 +174,9 @@ wrapper.
   than replaying the cold run's effort.
 - Frontends can express rigid/stretch/rigid furniture zones by nesting
   parallel stretches and can rely on their order.
-- `Feature` and evaluation counters gain additive stretch variants/fields.
-  `Feature` was already non-exhaustive; `EvalCounters` becomes non-exhaustive
-  with this change so future work counters remain additive. Downstream code
-  constructing `EvalCounters` with a struct literal must switch to
-  `EvalCounters::default()` plus field assignment. This ADR and the `ec-14f5`
-  close note are the migration record.
+- `Feature` and evaluation counters carry stretch variants/fields. Both are
+  non-exhaustive so future work counters remain additive; construct
+  `EvalCounters` from `EvalCounters::default()`.
 - Successful stretch evaluation changes unchanged recipes that previously
   produced `eval.unimplemented`, so `EVAL_SCHEMA_VERSION` advances from 4 to
   5.

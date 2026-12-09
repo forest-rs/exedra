@@ -1,4 +1,4 @@
-# Brief: `invalidation` (formerly `understory_dirty`) multi-channel dirtiness for Exedra Edit runtime caches
+# Brief: `invalidation` multi-channel dirtiness for Exedra Edit runtime caches
 
 ## Decision
 Exedra Edit uses `invalidation` to track **Exedra Edit runtime** cache invalidation with multiple channels (selection, adjacency, UV-derived, operator cache). Exedra remains the source of truth for mesh-derived invalidation.

@@ -34,10 +34,3 @@ do not certify an analytic surface, thickness, collision freedom, or the minimum
 motion required to repair a footprint. Work counts cover segment-pair and
 point/segment visits; temporary interval storage is bounded by authored vertex
 and checked patch-boundary counts. Exhaustion returns no partial result.
-
-## Migration
-
-Additive query, result, witness, policy and error types in `clearance`; existing
-circular queries are unchanged. Constructive reexports the common policy/error
-and binds the generic evidence types. Existing snapshot lifetime and stale-source
-checks remain unchanged. No dependency or serialization migration is required.

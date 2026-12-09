@@ -107,8 +107,10 @@ struct Refiner<'a> {
     unsplittable: BTreeSet<Edge>,
     bad: BTreeSet<(Reverse<u64>, u32)>,
     origins: Vec<SteinerOrigin>,
+    legalization_stack: Vec<u32>,
     ratio2_bound: f64,
     max_steiner: usize,
+    max_candidates: u32,
     split_boundary: bool,
     stats: RefineStats,
 }
@@ -126,8 +128,10 @@ impl<'a> Refiner<'a> {
             unsplittable: BTreeSet::new(),
             bad: BTreeSet::new(),
             origins: Vec::new(),
+            legalization_stack: Vec::new(),
             ratio2_bound: params.max_radius_edge_ratio * params.max_radius_edge_ratio,
             max_steiner: params.max_steiner_points as usize,
+            max_candidates: params.max_candidate_insertions,
             split_boundary: params.boundary_splits == BoundarySplits::Allowed,
             stats: RefineStats::default(),
         };
@@ -189,6 +193,7 @@ impl<'a> Refiner<'a> {
                     self.stats.budget_exhausted = true;
                     return;
                 }
+                self.stats.candidate_insertions += 1;
                 self.split_segment_midpoint(edge);
                 continue;
             }
@@ -205,6 +210,7 @@ impl<'a> Refiner<'a> {
                 self.stats.budget_exhausted = true;
                 return;
             }
+            self.stats.candidate_insertions += 1;
             self.insert_circumcenter(tri);
         }
     }
@@ -236,6 +242,10 @@ impl<'a> Refiner<'a> {
     }
 
     fn budget_exhausted(&self) -> bool {
+        if self.stats.candidate_insertions >= self.max_candidates {
+            return true;
+        }
+
         self.origins.len() >= self.max_steiner
             || !can_append_u32_ids(self.points.len(), 1)
             || !can_append_triangle_ids(self.tris.len(), 1)
@@ -561,7 +571,7 @@ impl<'a> Refiner<'a> {
         for created in [t0, t1, t2] {
             self.register(created);
         }
-        self.legalize(p, alloc::vec![t0, t1, t2]);
+        self.legalize(p, &[t0, t1, t2]);
     }
 
     /// Splits the interior edge opposite `slot` of `tri` and its neighbor
@@ -598,7 +608,7 @@ impl<'a> Refiner<'a> {
         for created in [ta, tb, tc, td] {
             self.register(created);
         }
-        self.legalize(p, alloc::vec![ta, tb, tc, td]);
+        self.legalize(p, &[ta, tb, tc, td]);
     }
 
     fn split_segment_midpoint(&mut self, edge: Edge) {
@@ -669,12 +679,17 @@ impl<'a> Refiner<'a> {
         );
         self.register(t1);
         self.register(t2);
-        self.legalize(m, alloc::vec![t1, t2]);
+        self.legalize(m, &[t1, t2]);
     }
 
     /// Lawson legalization of the edges opposite `p` in the given triangles,
     /// using the crate's cocircular tie rule.
-    fn legalize(&mut self, p: u32, mut stack: Vec<u32>) {
+    fn legalize(&mut self, p: u32, seeds: &[u32]) {
+        // Retain the largest local worklist across insertions, rather than
+        // allocating and growing a fresh tiny vector for every generated point.
+        let mut stack = core::mem::take(&mut self.legalization_stack);
+        stack.clear();
+        stack.extend_from_slice(seeds);
         while let Some(tri) = stack.pop() {
             let k = self.slot_of(tri, p);
             let neighbor = self.adj[tri as usize][k as usize];
@@ -719,6 +734,7 @@ impl<'a> Refiner<'a> {
             stack.push(tri);
             stack.push(neighbor);
         }
+        self.legalization_stack = stack;
     }
 }
 
@@ -1166,6 +1182,40 @@ mod tests {
         if let Ok(full_len) = usize::try_from(u64::from(u32::MAX) + 1) {
             assert!(can_append_u32_ids(full_len, 0));
             assert!(!can_append_u32_ids(full_len, 1));
+        }
+    }
+}
+
+#[cfg(test)]
+mod candidate_budget_tests {
+    use crate::{PolygonInput, RefineParams, refine};
+    #[test]
+    fn candidate_limit_bounds_attempts_independently_of_generated_vertices() {
+        let ring = [[0.0, 0.0], [20.0, 0.0], [20.0, 1.0], [0.0, 1.0]];
+        let input = PolygonInput {
+            outer: &ring,
+            holes: &[],
+        };
+        for limit in [0, 1, 2] {
+            let out = refine(
+                &input,
+                &RefineParams::new(1.5).with_max_candidate_insertions(limit),
+            )
+            .unwrap();
+            assert_eq!(out.stats.candidate_insertions, limit);
+            assert!(out.stats.budget_exhausted);
+            assert!(out.stats.remaining_bad_triangles > 0);
+            let area: f64 = out
+                .triangles
+                .iter()
+                .map(|t| {
+                    let [a, b, c] = t.map(|i| out.points[i as usize]);
+                    let twice = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                    assert!(twice > 0.0);
+                    twice * 0.5
+                })
+                .sum();
+            assert!((area - 20.0).abs() < 1e-12);
         }
     }
 }

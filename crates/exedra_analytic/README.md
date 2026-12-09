@@ -1,20 +1,25 @@
 # `exedra_analytic`
 
-Narrow analytic geometry head for Exedra. It retains exact boundary geometry
-until an explicit conversion into `exedra_mesh::Mesh`.
+Bounded analytic geometry head for Exedra. It retains exact boundary geometry
+until an explicit conversion into `exedra_mesh::Mesh`, and offers specialized
+constructors and certified, bounded Boolean and machining operations on it. It
+is not a general B-rep kernel; the scope is recorded in
+[ADR-0001](docs/adr-0001-analytic-head-scope.md).
 
-`geometry` provides checked f64 lines, circles, ellipses, planes, cylinders, regular
-cones, spheres and ring tori, with first and second derivatives in their native parameter units.
+`geometry` provides checked f64 lines, circles, ellipses and NURBS curves, and
+planes, cylinders, regular cones, spheres, ring tori and ruled patches, with
+first and second derivatives in their native parameter units.
 Rotational angles are radians; axial height and plane coordinates are model
 lengths. A cone uses `radius + slope * height` and excludes its apex and the
 nonpositive-radius nappe.
 Both torus parameters are radians; its major radius must exceed its positive
 minor radius. Horns and spindles are excluded. Sphere coordinate poles and cone
 apices use explicit collapsed boundaries; they have no fictitious 3D edge curve.
-`CurveSpan` supplies normalized traversal of a bounded line, circle or ellipse.
+`CurveSpan` supplies normalized traversal of a bounded span of any supported curve.
 `Surface::ruled` interpolates two spans exactly over a unit square and certifies
 local regularity using conservative interval bounds. It supplies all first and
-second partials; a closest-point inverse is not supplied. Other supporting
+second partials; `query::RuledProjection` supplies certified closest points on
+one rectangular ruled patch. Other supporting
 geometry is untrimmed within its regular region. Surface parameters, boundary trims and mesh
 texture coordinates are separate concepts.
 
@@ -72,12 +77,37 @@ budgets are independent; the report includes volume/area enclosures, arithmetic
 allowance and link/scratch bytes. Other support families remain outside this
 certificate, and unresolved local trim evidence cannot become a global claim.
 
+`split::split_ruled_face_at_u(&body, face, u, new_ruling_role, &policy)`
+inserts one shared native ruling and splits both generating rims in their planar
+neighbors. It returns a new body plus explicit source-to-child face/edge ranges,
+new vertex IDs and local boundary evidence. Each child retains the original
+`Surface::Ruled` value and partitions its original U domain; repeated splits use
+that same source coordinate system. Replaced face/rim slots are reused explicitly,
+so source selections must be resolved in the result's installation scope.
+Untouched IDs and metadata remain stable. Source-proof control/work limits are
+separate from topology limits; controls count cumulative preparation admissions,
+not unique geometry or peak scratch. The report separates metadata eligibility,
+preparation bounds and actual enclosure callback work. The complete immutable
+result still clones input-sized geometry and caller metadata. These source
+counters concern partial ruled-support proofs; general endpoint, elementary
+support and trim validation retain their own existing scope and input-size cost.
+Zero source work does not mean zero general geometry evaluation.
+
+The first subset requires four distinct boundary edges, full V `[0,1]`, retained
+nonclosed line/NURBS generating rims and planar rim neighbors. Unsupported trims,
+closed rims, insufficient endpoint separation and work budgets refuse before any
+partial result escapes. The caller supplies an already embedded, outward-oriented
+solid: local boundary validation does not establish global non-intersection or
+material containment. This is native subdivision, not surface intersection or a
+Boolean. Ruled realization accepts the resulting bounded U rectangles while
+retaining original support parameters, shared edge samples and smooth seam normals.
+
 The extrusion, revolution, sweep and loft constructors and planar shell builder
 own this shared model and expose it through `body()`. A cloned body can outlive
 its construction record. Legacy constructors may omit explicit trim records;
 that means support-only validation, never an inferred UV correspondence.
 `Body::realize` keeps bounded specialized paths for planar trims, cylindrical/conical
-strips, toroidal rectangles, complete ruled patches and supported pole patches.
+strips, toroidal rectangles, bounded ruled rectangles and supported pole patches.
 Monotone collinear line-edge chains on strip boundaries retain every native
 split vertex without refining the whole strip; only adjacent panels change.
 Other elementary curved faces with complete explicit trims use chart polygon
@@ -133,7 +163,7 @@ UVs are refused before any UV mutation.
 `sweep::Sweep` transports a checked line/arc section along a smooth open path
 of lines and circular arcs. It accepts the same borrowed curve path authored by
 constructive `PathCursor3`; shared mathematical descriptors live in
-`exedra_math::path`, without coupling either geometry head to the other.
+`exedra_curves::path`, without coupling either geometry head to the other.
 Section boundaries and rails are shared native edges. Planar, cylindrical and
 conical/toroidal walls retain path-span and profile-segment identity, feature tags,
 exact enclosed volume and surface area, independently of sampling density.
@@ -174,7 +204,7 @@ on walls and source `(x,y)` on caps. `SurfaceChart::Loft::map_loft_wall_triangle
 applies the authoring head's texture transform. Caps, profile seams, mapping
 refusals and occurrence placement follow the same contracts as other native heads.
 
-`extrusion::Extrusion` extrudes an `exedra_profile::Profile` of lines and
+`extrusion::Extrusion` extrudes an `exedra_curves::profile::Profile` of lines and
 circular arcs along local +Z under a checked rigid frame. The result is a closed
 solid with planar caps, planar and cylindrical walls, and shared edges used
 once in each direction by oriented coedges. Faces, edges and vertices record
@@ -228,7 +258,7 @@ tables are built once after validation. No mesh rounding or Boolean is involved.
 ```rust
 use exedra_analytic::extrusion::{Extrusion, TessellationPolicy};
 use exedra_math::Placement3;
-use exedra_profile::{Loop, Profile, ProfilePolicy, Segment};
+use exedra_curves::profile::{Loop, Profile, ProfilePolicy, Segment};
 
 let disk = Loop::new(vec![Segment::arc([-1.0, 0.0], 1.0), Segment::arc([1.0, 0.0], 1.0)])?;
 let profile = Profile::new(disk, vec![], &ProfilePolicy::new(1e-9))?;
@@ -277,11 +307,11 @@ the workspace root for license files.
 
 `Extrusion::from_profile(input, frame, length, &policy)` and
 `Workplane::extrude_profile(input, length, &policy)` accept any checked
-`exedra_profile::IntoProfile` input, including constructive `Profile2` values or
-references. Callers no longer need an explicit conversion helper. Profile
+`exedra_curves::profile::IntoProfile` input, including constructive `Profile2` values or
+references, without an explicit conversion helper. Profile
 conversion errors remain typed inside `ProfileExtrusionError::Profile`; native
-construction errors use its `Extrusion` variant. Cubics are refused rather than
-flattened. `Extrusion::new` still accepts an already checked shared profile
+construction errors use its `Extrusion` variant. Cubics become Bezier segments
+and so ruled walls, never flattened. `Extrusion::new` still accepts an already checked shared profile
 without repeating validation. The analytic crate does not depend on a profile
 authoring frontend.
 
@@ -397,3 +427,29 @@ oriented cavity shells. Local support/incidence/trim checks do not establish tha
 premise, and a successful point query is not a global validity certificate.
 No mesh, construction history, role metadata, scene or tessellation is involved.
 See `examples/geometry_queries` for retained valve-block probes and section exports.
+
+## Bezier profile extrusion
+
+Profiles may hold rational Bezier segments (`Segment::bezier`), which
+`Extrusion::new` builds exactly: each segment's two cap edges are the one-span
+rational NURBS curve with its controls and weights, and its wall is the ruled
+surface between them, parametrized by the curve parameter and the fraction of
+the way up. Caps, seams, tags and roles are as for lines and arcs, and pocket
+outlines take Bezier segments the same way. The profile's own validation,
+an outward-rounded enclosure proof (`Profile::new`), establishes simplicity,
+winding and hole containment; no segment is flattened or healed.
+
+Measures follow the profile's contracts: areas of polynomial segments are
+exact, while the areas of rational segments and the lengths of all Bezier
+segments are documented estimates. `Extrusion::tessellate` samples each Bezier
+segment at the fewest uniform parameter steps whose certified chord bound meets
+the tolerance, refines it on cap contacts like an arc, and reports that bound
+as deviation evidence. `Extrusion::realize_with_uvs` supplies cap and floor XY
+and wall `(u, z)`, where `u` runs along the segment by length, angle or curve
+parameter (not arc length) and `z` is the height. The body follows the existing
+realization, archive and STEP paths, and installs through
+`NativeSource::from(solid)` like any extrusion. See the executable
+[`spline_profile`](../../examples/analytic_extrusion/examples/spline_profile.rs)
+for a weighted crown, rectangular hole, construction UVs, STEP export and
+remeshing through the compiler.
+

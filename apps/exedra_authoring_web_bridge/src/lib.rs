@@ -3,6 +3,7 @@
 
 //! Browser-host adapter for typed profile authoring and retained native parts.
 //!
+//! Authoring requests are built as constructive recipes and lowered natively.
 //! Rust owns geometry, validation and content-addressed realizations. Hosts own
 //! units, document lifetimes, presentation, materials and display scheduling.
 #![no_std]
@@ -15,7 +16,6 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use exedra_compile::NativeGeometryRef;
 use exedra_compile::{
     CompilePolicy, NativeSource, PartCompiler, PartId, PartInput, PartSource, PreparedSource,
 };
@@ -23,7 +23,6 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 mod authoring;
-mod body;
 mod chart;
 mod inspect;
 mod validation;
@@ -225,6 +224,13 @@ struct InstalledPart {
     name: String,
     source: PreparedSource,
     machining: Option<authoring::MachiningEvidence>,
+    /// The origin of each face a selector can name, as lowering followed
+    /// it, and the faces that merge several.
+    surfaces: Vec<(
+        exedra_analytic::body::FaceId,
+        exedra_constructive::source_map::SurfaceOrigin,
+    )>,
+    merged: Vec<exedra_analytic::body::FaceId>,
 }
 impl InstalledPart {
     fn native(&self) -> &NativeSource {
@@ -270,15 +276,17 @@ impl Session {
                 "The native document ID space is exhausted",
             )
         })?;
-        let mut built = request.build()?;
+        let built = request.build()?;
         let document = Document {
             parts: built
-                .roots
+                .parts
                 .into_iter()
-                .map(|(name, source)| InstalledPart {
-                    machining: built.machining.remove(&name),
-                    name,
-                    source: PreparedSource::new(PartSource::Native(source)),
+                .map(|part| InstalledPart {
+                    machining: part.evidence,
+                    name: part.name,
+                    source: PreparedSource::new(PartSource::Native(part.source)),
+                    surfaces: part.surfaces,
+                    merged: part.merged,
                 })
                 .collect(),
             units: built.units,
@@ -516,23 +524,8 @@ impl Session {
             tolerance: options.tolerance.unwrap_or(doc.separation),
             ..exedra_step::StepOptions::default()
         };
-        let file = match native.geometry() {
-            NativeGeometryRef::Body { body, frame } => {
-                exedra_step::export_body(body, frame, &options)
-            }
-            NativeGeometryRef::Extrusion(v) => {
-                exedra_step::export_body(v.body(), v.frame(), &options)
-            }
-            NativeGeometryRef::Revolution(v) => {
-                exedra_step::export_body(v.body(), v.frame(), &options)
-            }
-            NativeGeometryRef::Sweep(v) => exedra_step::export_body(v.body(), v.frame(), &options),
-            NativeGeometryRef::Loft(v) => exedra_step::export_body(v.body(), v.frame(), &options),
-            NativeGeometryRef::BoredPlate(v) => {
-                exedra_step::export_body(v.body(), v.frame(), &options)
-            }
-        }
-        .map_err(|error| Error::step("part.exportStep", error))?;
+        let file = exedra_step::export_body(&native.to_body(), native.frame(), &options)
+            .map_err(|error| Error::step("part.exportStep", error))?;
         let report = serde_json::json!({"schema":file.report.schema,"units":doc.units,"declaredUncertainty":file.report.declared_uncertainty,
         "maxDeviation":file.report.max_deviation,"maxNativeSupportGap":file.report.max_native_support_gap,
         "frameRoundoffBound":file.report.frame_roundoff_bound,"parameterRoundoffBound":file.report.parameter_roundoff_bound,
@@ -611,18 +604,43 @@ fn solid_operation_metadata(operation: &authoring::AuthoredSolidOperation) -> se
             feature,
             report,
         } => {
+            use authoring::PassagesReport;
             use exedra_analytic::machining::FaceChangeKind;
-            serde_json::json!({"kind":"subtractParallelPassages","node":node,"base":base,"feature":feature,
-                "tools":tools.iter().map(|tool|serde_json::json!({"point":tool.point,"direction":tool.direction,"radius":tool.radius})).collect::<Vec<_>>(),
-                "trimmedFaces":report.trimmed_faces.map(|id|id.0),
-                "walls":report.walls.iter().map(|id|id.0).collect::<Vec<_>>(),"wallTools":report.wall_tools,
-                "openingComponents":report.opening_components,"pairTests":report.pair_tests,
-                "intersectionVertices":report.intersection_vertices,"removedSectionArea":report.removed_section_area,
-                "removedVolume":report.removed_volume,"surfaceAreaDelta":report.surface_area_delta,
-                "minimumClearance":report.min_clearance,"maxGap":report.max_gap,
-                "faces":report.faces.iter().map(|face|serde_json::json!({"source":face.source.0,"result":face.result.0,
-                    "change":match face.kind{FaceChangeKind::Retained=>"retained",FaceChangeKind::Trimmed=>"trimmed"}})).collect::<Vec<_>>()
-            })
+            let mut value = serde_json::json!({"kind":"subtractParallelPassages","node":node,"base":base,"feature":feature,
+                "tools":tools.iter().map(|tool|serde_json::json!({"point":tool.point,"direction":tool.direction,"radius":tool.radius})).collect::<Vec<_>>()});
+            let (faces, fields) = match report {
+                PassagesReport::Joint(report) => (
+                    &report.faces,
+                    serde_json::json!({
+                    "trimmedFaces":report.trimmed_faces.map(|id|id.0),
+                    "walls":report.walls.iter().map(|id|id.0).collect::<Vec<_>>(),"wallTools":report.wall_tools,
+                    "openingComponents":report.opening_components,"pairTests":report.pair_tests,
+                    "intersectionVertices":report.intersection_vertices,"removedSectionArea":report.removed_section_area,
+                    "removedVolume":report.removed_volume,"surfaceAreaDelta":report.surface_area_delta,
+                    "minimumClearance":report.min_clearance,"maxGap":report.max_gap}),
+                ),
+                // One passage cut through alone: one wall and one opening,
+                // its circle, and no pairs or junctions.
+                PassagesReport::Lone(report) => {
+                    let radius = tools[0].radius;
+                    (
+                        &report.faces,
+                        serde_json::json!({
+                        "trimmedFaces":report.trimmed_faces.map(|id|id.0),
+                        "walls":[report.wall.0],"wallTools":[0],
+                        "openingComponents":1,"pairTests":0,"intersectionVertices":0,
+                        "removedSectionArea":core::f64::consts::PI * radius * radius,
+                        "removedVolume":report.removed_volume,"surfaceAreaDelta":report.surface_area_delta,
+                        "minimumClearance":report.min_clearance,"maxGap":report.max_gap}),
+                    )
+                }
+            };
+            for (key, field) in fields.as_object().expect("an object") {
+                value[key] = field.clone();
+            }
+            value["faces"] = faces.iter().map(|face|serde_json::json!({"source":face.source.0,"result":face.result.0,
+                "change":match face.kind{FaceChangeKind::Retained=>"retained",FaceChangeKind::Trimmed=>"trimmed"}})).collect();
+            value
         }
         AuthoredSolidOperation::Bore {
             node,
@@ -695,7 +713,11 @@ impl Document {
     fn metadata(&self, id: u32) -> Result<String, Error> {
         let mut parts = Vec::with_capacity(self.parts.len());
         for (index, part) in self.parts.iter().enumerate() {
-            let mut value = inspect::metadata(part.native(), &self.names)?;
+            let origins = inspect::FaceOrigins {
+                surfaces: &part.surfaces,
+                merged: &part.merged,
+            };
+            let mut value = inspect::metadata(part.native(), &self.names, origins)?;
             if let Some(evidence) = &part.machining {
                 let operations:Vec<_>=evidence.reports.iter().map(|operation| {
                     let report=&operation.report;
@@ -725,15 +747,20 @@ impl Document {
                                     | authoring::AuthoredSolidOperation::Passages { .. }
                             )
                         });
-                    let basis = match (has_boolean, !has_machining) {
-                        (true, true) => "nativeBoolean",
-                        (true, false) => "nativeBooleanAndAnalyticMachining",
-                        (false, _) => "constructorAndAnalyticMachining",
+                    // What the part's own operations measured it by; a
+                    // part with neither is measured by its constructor.
+                    let basis = match (has_boolean, has_machining) {
+                        (true, false) => Some("nativeBoolean"),
+                        (true, true) => Some("nativeBooleanAndAnalyticMachining"),
+                        (false, true) => Some("constructorAndAnalyticMachining"),
+                        (false, false) => None,
                     };
-                    value["measurements"]["volume"] =
-                        serde_json::json!({"status":"available","value":volume,"basis":basis});
-                    value["measurements"]["surfaceArea"] =
-                        serde_json::json!({"status":"available","value":area,"basis":basis});
+                    if let Some(basis) = basis {
+                        value["measurements"]["volume"] =
+                            serde_json::json!({"status":"available","value":volume,"basis":basis});
+                        value["measurements"]["surfaceArea"] =
+                            serde_json::json!({"status":"available","value":area,"basis":basis});
+                    }
                 }
             }
             value["name"] = serde_json::json!(part.name);
@@ -898,6 +925,7 @@ impl NativeStepFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use exedra_compile::NativeGeometryRef;
     fn panel_request(width: f64, depth: f64) -> Request {
         decode(&json(&serde_json::json!({
             "units":"mm","separation":1e-6,
@@ -1355,7 +1383,7 @@ mod tests {
                     .unwrap(),
             );
             let part = &metadata["parts"][0];
-            assert_eq!(part["family"], "boredPlate");
+            assert_eq!(part["family"], "body");
             assert_eq!(part["stepSupport"]["status"], "supported");
             assert!(part["chartKind"].is_null());
             let expected_volume =
@@ -1364,33 +1392,18 @@ mod tests {
                 (part["measurements"]["volume"]["value"].as_f64().unwrap() - expected_volume).abs()
                     < 1e-8
             );
-            assert_eq!(part["bore"]["coordinateSpace"], "construction");
-            assert_eq!(part["bore"]["point"], serde_json::json!([0.0, 0.0, 10.0]));
-            for rim in part["bore"]["rims"].as_array().unwrap() {
-                assert!(
-                    (rim["semiMajor"].as_f64().unwrap() - 8.0 * core::f64::consts::SQRT_2).abs()
-                        < 1e-10
-                );
-                assert!((rim["semiMinor"].as_f64().unwrap() - 8.0).abs() < 1e-10);
-            }
-            let expected = if placed {
-                exedra_math::Placement3::euler_extrinsic_xyz_then_translate(
-                    0.2,
-                    0.3,
-                    0.4,
-                    [100.0, 200.0, 300.0],
-                )
-                .transform_point([0.0, 0.0, 10.0])
-            } else {
-                [0.0, 0.0, 10.0]
-            };
-            for (actual, expected) in part["bore"]["documentPoint"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .zip(expected)
-            {
-                assert!((actual.as_f64().unwrap() - expected).abs() < 1e-10);
+            // The cut is reported in the plate's construction coordinates,
+            // wherever the plate is placed.
+            let cut = &part["machining"]["operations"][0];
+            assert_eq!(part["machining"]["coordinateSpace"], "construction");
+            assert_eq!(cut["point"], serde_json::json!([0.0, 0.0, 10.0]));
+            assert_eq!(cut["feature"], "bore");
+            for (actual, expected) in cut["direction"].as_array().unwrap().iter().zip([
+                core::f64::consts::FRAC_1_SQRT_2,
+                0.0,
+                core::f64::consts::FRAC_1_SQRT_2,
+            ]) {
+                assert!((actual.as_f64().unwrap() - expected).abs() < 1e-12);
             }
             let mesh = session
                 .realize(
@@ -1406,7 +1419,7 @@ mod tests {
             assert_eq!(value(&mesh.report)["withinTolerance"], true);
             assert!(
                 mesh.native_faces
-                    .contains(&u32::try_from(part["bore"]["wallFace"].as_u64().unwrap()).unwrap())
+                    .contains(&u32::try_from(cut["wallFace"].as_u64().unwrap()).unwrap())
             );
             let file = session
                 .step(
@@ -1473,12 +1486,10 @@ mod tests {
         let native = session.documents[&1].parts[0].native();
         assert!(matches!(native.geometry(),NativeGeometryRef::Body{body,..} if body.is_closed()));
         assert!(native.to_body().is_closed());
+        let reported = part["measurements"]["volume"]["value"].as_f64().unwrap();
         assert!(
-            matches!(
-                native.volume(),
-                Err(exedra_compile::NativeMeasureError::Unavailable { .. })
-            ),
-            "generic body query must not claim a constructor integral"
+            (native.volume().unwrap() - reported).abs() < 1e-9 * reported,
+            "the native body carries the integral its operations report"
         );
         for feature in ["left mount", "right mount", "main passage", "service port"] {
             assert_eq!(

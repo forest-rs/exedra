@@ -77,6 +77,7 @@
 //! # Ok::<(), exedra_edit::OpError>(())
 //! ```
 //!
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 extern crate alloc;
 #[cfg(feature = "std")]

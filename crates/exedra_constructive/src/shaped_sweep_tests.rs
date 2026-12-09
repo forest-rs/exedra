@@ -759,9 +759,9 @@ fn laws_that_fold_a_controlled_wall_are_refused() {
 #[test]
 fn constant_sweep_fingerprints_are_unchanged() {
     let expected = [
-        0x7c89_59ab_abec_ce1f_75b5_a6e7_0e20_6f3e_u128,
-        0xcfdb_8e5b_d5fb_11ee_7d50_3570_f45c_877c,
-        0x48c4_7e23_22ec_0524_2b30_da1c_34ac_2c63,
+        0x765e_ad55_2e82_9a55_395f_5185_e883_b3d9_u128,
+        0x062f_daf6_ffcd_bfc0_49ff_ea0d_2b51_c377,
+        0xc402_05f9_241a_be72_f2d4_cdfb_ef8f_f6e4,
     ];
     let paths = [
         straight_polyline(),

@@ -76,8 +76,7 @@ typed failures. This does not certify the whole body's geometry.
 
 The conversion API is additive and its profiles use normal recipe serialization
 and fingerprints. The cap correction changes evaluation semantics: schema 36
-invalidates prior cache entries. Migration: reevaluate cached recipes and regenerate
-schema-stamped text. Retained plane cuts already use the shared geometry
+invalidates prior cache entries. Retained plane cuts already use the shared geometry
 implementation through `NodeKind::PlaneCut`.
 
 The `plane_cut` example exports an obliquely cut asymmetric loft, separated capped

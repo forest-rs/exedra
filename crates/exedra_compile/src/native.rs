@@ -6,6 +6,10 @@
 use crate::PartFingerprint;
 mod chart;
 mod inspect;
+mod lower;
+mod placement;
+#[cfg(test)]
+mod translated;
 use alloc::{boxed::Box, collections::BTreeSet, sync::Arc, vec::Vec};
 pub use chart::NativeChartError;
 use core::mem::{size_of, size_of_val};
@@ -21,16 +25,19 @@ use exedra_analytic::{
     revolve::Revolution,
     sweep::Sweep,
 };
-use exedra_math::{
-    Placement3,
-    path::{PathClosure, PathJoin, PathSegment3},
+use exedra_curves::path::{PathClosure, PathJoin, PathSegment3};
+use exedra_curves::profile::{Profile, SegTag};
+use exedra_math::Placement3;
+pub use lower::{
+    LoweredRecipe, NativeBooleanError, NativeLoweringError, NativeLoweringPolicy, NativeOperation,
+    UnkeptRequest,
 };
-use exedra_profile::{Profile, SegTag};
+pub use placement::rigid_inverse;
 
 /// Supported retained construction family, independent of display tolerance.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum NativeFamily {
-    /// Line/arc extrusion, including supported blind pockets and axial finishes.
+    /// Profile extrusion, including supported blind pockets and axial finishes.
     Extrusion,
     /// Line/arc profile revolution.
     Revolution,
@@ -54,6 +61,9 @@ enum Geometry {
     Body {
         body: Body<Vec<SegTag>>,
         frame: Placement3,
+        /// Exact volume and area, where the operations that made the body
+        /// carried them.
+        integrals: Option<[f64; 2]>,
     },
 }
 
@@ -92,8 +102,8 @@ pub enum NativeGeometryRef<'a> {
 /// use exedra_compile::{NativeSource, PartSource, PreparedSource, PartInput, PartCompiler, CompilePolicy, PartId};
 /// use exedra_constructive::builders;
 /// use exedra_math::Placement3;
-/// use exedra_profile::ProfilePolicy;
-/// let profile = builders::circle(5.0)?.to_line_arc(&ProfilePolicy::new(1e-9))?;
+/// use exedra_curves::profile::ProfilePolicy;
+/// let profile = builders::circle(5.0)?.to_profile(&ProfilePolicy::new(1e-9))?;
 /// let native = NativeSource::from(Extrusion::new(profile, Placement3::IDENTITY, 3.0)?);
 /// let prepared = PreparedSource::new(PartSource::Native(native.clone()));
 /// let snapshot = PartCompiler::new().compile_snapshot(
@@ -105,6 +115,8 @@ pub enum NativeGeometryRef<'a> {
 #[derive(Clone, Debug)]
 pub struct NativeSource {
     geometry: Arc<Geometry>,
+    /// The producing recipe node's label, for a source lowered from one.
+    label: Option<Arc<str>>,
     fingerprint: PartFingerprint,
 }
 
@@ -120,7 +132,9 @@ pub enum NativeMeasure {
 /// A native measure cannot be returned as a positive finite number.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum NativeMeasureError {
-    /// This construction family has no implementation for the requested measure.
+    /// This construction family has no implementation for the requested
+    /// measure, or this construction can only estimate it, as an extrusion
+    /// with Bezier segments estimates their lengths.
     Unavailable {
         /// Construction family.
         family: NativeFamily,
@@ -335,6 +349,16 @@ impl NativeSource {
         body: Body<Vec<SegTag>>,
         frame: Placement3,
     ) -> Result<Self, exedra_math::FrameError> {
+        Self::from_measured_body(body, frame, None)
+    }
+
+    /// [`Self::from_body`], with the exact volume and area of the operations
+    /// that made the body, which its measures then report.
+    pub(crate) fn from_measured_body(
+        body: Body<Vec<SegTag>>,
+        frame: Placement3,
+        integrals: Option<[f64; 2]>,
+    ) -> Result<Self, exedra_math::FrameError> {
         let column = |i| frame.rows.map(|r| r[i]);
         Placement3::try_from_orthonormal_axes(
             column(0),
@@ -353,14 +377,37 @@ impl NativeSource {
             },
             |()| (),
         );
-        Ok(Self::new(Geometry::Body { body, frame }))
+        Ok(Self::new(Geometry::Body {
+            body,
+            frame,
+            integrals,
+        }))
     }
     fn new(geometry: Geometry) -> Self {
         let fingerprint = source_fingerprint(&geometry);
         Self {
             geometry: Arc::new(geometry),
+            label: None,
             fingerprint,
         }
+    }
+    /// This source as the body a recipe node labelled `label` produced,
+    /// which a snapshot resolves by that label as it does a recipe's. The
+    /// label joins the content identity.
+    pub(crate) fn labelled(mut self, label: &str) -> Self {
+        let mut id = Identity(self.fingerprint.0);
+        id.bytes(b"label");
+        id.word(label.len() as u64);
+        id.bytes(label.as_bytes());
+        self.fingerprint = PartFingerprint(id.0);
+        self.label = Some(Arc::from(label));
+        self
+    }
+    /// The label of the recipe node this source was lowered from, when it
+    /// has one.
+    #[must_use]
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
     }
     /// Captured content identity; no geometry walk or hashing occurs on access.
     #[must_use]
@@ -384,7 +431,7 @@ impl NativeSource {
             Geometry::Sweep(v) => NativeGeometryRef::Sweep(v),
             Geometry::Loft(v) => NativeGeometryRef::Loft(v),
             Geometry::BoredPlate(v) => NativeGeometryRef::BoredPlate(v),
-            Geometry::Body { body, frame } => NativeGeometryRef::Body {
+            Geometry::Body { body, frame, .. } => NativeGeometryRef::Body {
                 body,
                 frame: *frame,
             },
@@ -477,7 +524,8 @@ impl NativeSource {
     /// Positive finite native boundary area in squared model units, without meshing.
     ///
     /// # Errors
-    /// Returns [`NativeMeasureError::Unavailable`] for ruled lofts, or
+    /// Returns [`NativeMeasureError::Unavailable`] for ruled lofts and bodies
+    /// installed without exact integrals, or
     /// [`NativeMeasureError::NumericLimit`] when the calculation exceeds numeric limits.
     pub fn surface_area(&self) -> Result<f64, NativeMeasureError> {
         self.measure(NativeMeasure::SurfaceArea)
@@ -487,7 +535,8 @@ impl NativeSource {
     /// their contracts.
     ///
     /// # Errors
-    /// Returns [`NativeMeasureError::Unavailable`] for ruled lofts, or
+    /// Returns [`NativeMeasureError::Unavailable`] for ruled lofts and bodies
+    /// installed without exact integrals, or
     /// [`NativeMeasureError::NumericLimit`] when the calculation exceeds numeric limits.
     pub fn volume(&self) -> Result<f64, NativeMeasureError> {
         self.measure(NativeMeasure::Volume)
@@ -495,15 +544,41 @@ impl NativeSource {
     fn measure(&self, measure: NativeMeasure) -> Result<f64, NativeMeasureError> {
         let family = self.family();
         let value = match (measure, self.geometry()) {
-            (NativeMeasure::SurfaceArea, NativeGeometryRef::Extrusion(v)) => v.surface_area(),
+            (NativeMeasure::SurfaceArea, NativeGeometryRef::Extrusion(v))
+                if v.surface_area_is_exact() =>
+            {
+                v.surface_area()
+            }
             (NativeMeasure::SurfaceArea, NativeGeometryRef::Revolution(v)) => v.surface_area(),
             (NativeMeasure::SurfaceArea, NativeGeometryRef::Sweep(v)) => v.surface_area(),
-            (NativeMeasure::Volume, NativeGeometryRef::Extrusion(v)) => v.volume(),
+            (NativeMeasure::Volume, NativeGeometryRef::Extrusion(v)) if v.volume_is_exact() => {
+                v.volume()
+            }
+            (_, NativeGeometryRef::Extrusion(_)) => {
+                return Err(NativeMeasureError::Unavailable { family, measure });
+            }
             (NativeMeasure::Volume, NativeGeometryRef::Revolution(v)) => v.volume(),
             (NativeMeasure::Volume, NativeGeometryRef::Sweep(v)) => v.volume(),
             (NativeMeasure::SurfaceArea, NativeGeometryRef::BoredPlate(v)) => v.surface_area(),
             (NativeMeasure::Volume, NativeGeometryRef::BoredPlate(v)) => v.volume(),
-            (_, NativeGeometryRef::Loft(_) | NativeGeometryRef::Body { .. }) => {
+            (_, NativeGeometryRef::Body { .. }) => match (&*self.geometry, measure) {
+                (
+                    Geometry::Body {
+                        integrals: Some([volume, _]),
+                        ..
+                    },
+                    NativeMeasure::Volume,
+                ) => *volume,
+                (
+                    Geometry::Body {
+                        integrals: Some([_, area]),
+                        ..
+                    },
+                    NativeMeasure::SurfaceArea,
+                ) => *area,
+                _ => return Err(NativeMeasureError::Unavailable { family, measure }),
+            },
+            (_, NativeGeometryRef::Loft(_)) => {
                 return Err(NativeMeasureError::Unavailable { family, measure });
             }
         };
@@ -899,18 +974,38 @@ impl Identity {
         for ring in core::iter::once(profile.outer()).chain(profile.holes()) {
             self.word(ring.segments().len() as u64);
             for segment in ring.segments() {
-                self.values(segment.to);
-                self.tag(segment.tag);
-                match segment.curve {
-                    exedra_profile::Curve::Line => self.word(0),
-                    exedra_profile::Curve::Arc { bulge } => {
+                self.segment(segment);
+            }
+        }
+    }
+    fn segment(&mut self, segment: &exedra_curves::profile::Segment) {
+        use exedra_curves::profile::Curve;
+        self.values(segment.to);
+        self.tag(segment.tag);
+        match &segment.curve {
+            Curve::Line => self.word(0),
+            Curve::Arc { bulge } => {
+                self.word(1);
+                self.values([*bulge]);
+            }
+            Curve::ArcCenter { center, clockwise } => {
+                self.word(2);
+                self.values(*center);
+                self.word(u64::from(*clockwise));
+            }
+            Curve::Bezier(bezier) => {
+                self.word(3);
+                self.word(bezier.interior().len() as u64);
+                for &control in bezier.interior() {
+                    self.values(control);
+                }
+                match bezier.weights() {
+                    None => self.word(0),
+                    Some(weights) => {
                         self.word(1);
-                        self.values([bulge]);
-                    }
-                    exedra_profile::Curve::ArcCenter { center, clockwise } => {
-                        self.word(2);
-                        self.values(center);
-                        self.word(u64::from(clockwise));
+                        for &weight in weights {
+                            self.values([weight]);
+                        }
                     }
                 }
             }
@@ -921,10 +1016,24 @@ fn source_fingerprint(geometry: &Geometry) -> PartFingerprint {
     let mut id = Identity(0x6c62272e07bb014262b821756295c58d);
     id.bytes(b"exedra-native-source-v1");
     match geometry {
-        Geometry::Body { body, frame } => {
+        Geometry::Body {
+            body,
+            frame,
+            integrals,
+        } => {
             id.word(5);
             id.frame(*frame);
             id.body(body);
+            // Measures are part of what the source reports, so a body
+            // with them is not the same source as one without, or with
+            // others.
+            match integrals {
+                None => id.word(0),
+                Some(integrals) => {
+                    id.word(1);
+                    id.values(*integrals);
+                }
+            }
         }
         Geometry::Extrusion(v) => {
             id.word(0);
@@ -938,20 +1047,7 @@ fn source_fingerprint(geometry: &Geometry) -> PartFingerprint {
                 id.tag(p.tag);
                 id.word(p.outline.segments().len() as u64);
                 for s in p.outline.segments() {
-                    id.values(s.to);
-                    id.tag(s.tag);
-                    match s.curve {
-                        exedra_profile::Curve::Line => id.word(0),
-                        exedra_profile::Curve::Arc { bulge } => {
-                            id.word(1);
-                            id.values([bulge]);
-                        }
-                        exedra_profile::Curve::ArcCenter { center, clockwise } => {
-                            id.word(2);
-                            id.values(center);
-                            id.word(u64::from(clockwise));
-                        }
-                    }
+                    id.segment(s);
                 }
             }
         }
@@ -1045,7 +1141,7 @@ fn source_fingerprint(geometry: &Geometry) -> PartFingerprint {
 mod centered_identity_tests {
     use super::*;
     use alloc::vec;
-    use exedra_profile::{Loop, ProfilePolicy, Segment};
+    use exedra_curves::profile::{Loop, ProfilePolicy, Segment};
     fn circle(center: [f64; 2], centered: bool) -> Profile {
         let segment = |to| {
             if centered {

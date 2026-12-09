@@ -31,7 +31,7 @@
 //! cut polylines. A touch is one geometric point, so its two reported
 //! endpoints weld into a single graph vertex with the sharper anchor per
 //! mesh. Coplanar pairs never reach this stage as segments — the coplanar
-//! contact stage ([`super::collect_coplanar_contacts`]) owns them.
+//! contact stage ([`super::coplanar::collect_coplanar_contacts`]) owns them.
 //!
 //! All output ordering is deterministic: graph vertices in first-contact
 //! order over the (already deterministic) segment stream, edges sorted by
@@ -43,14 +43,14 @@ use alloc::vec::Vec;
 use exedra_math::{cross, dot, lerp, narrow, promote, sub};
 use hashbrown::HashMap;
 
+use super::BooleanTriangleRef;
 use super::diag::{BooleanDiagnostic, BooleanDiagnostics, BooleanFailureKind};
 use super::narrow::{EndpointSource, IntersectionSegment, SegmentKind};
-use super::{BooleanScratch, BooleanTriangleRef};
 use exedra_mesh::{FaceId, FaceTriangulation, Mesh, VertexId};
 
 /// Mesh-level resolution of an endpoint's provenance on one mesh.
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
-pub enum MeshAnchor {
+pub(crate) enum MeshAnchor {
     /// The endpoint is exactly this mesh vertex.
     Vertex(VertexId),
     /// The endpoint lies on the span between two mesh vertices — a mesh
@@ -63,60 +63,60 @@ pub enum MeshAnchor {
 
 /// One welded graph vertex.
 #[derive(Clone, Debug, PartialEq)]
-pub struct GraphVertex {
+pub(crate) struct GraphVertex {
     /// Canonicalized position (f64, from the first contributing endpoint in
     /// deterministic order; vertex anchors and recoverable carrier
     /// intersections use their exact stored inputs).
-    pub position: [f64; 3],
+    pub(crate) position: [f64; 3],
     /// Mesh-level anchor on mesh A.
-    pub anchor_a: MeshAnchor,
+    pub(crate) anchor_a: MeshAnchor,
     /// Mesh-level anchor on mesh B.
-    pub anchor_b: MeshAnchor,
+    pub(crate) anchor_b: MeshAnchor,
     /// Faces of mesh A this vertex touches (sorted, deduplicated).
-    pub faces_a: Vec<FaceId>,
+    pub(crate) faces_a: Vec<FaceId>,
     /// Faces of mesh B this vertex touches (sorted, deduplicated).
-    pub faces_b: Vec<FaceId>,
+    pub(crate) faces_b: Vec<FaceId>,
 }
 
 /// One welded graph edge (a cut-curve subsegment).
 #[derive(Clone, Debug, PartialEq)]
-pub struct GraphEdge {
+pub(crate) struct GraphEdge {
     /// Endpoint graph-vertex indices, ascending.
-    pub vertices: [u32; 2],
+    pub(crate) vertices: [u32; 2],
     /// `(face of A, face of B)` crossings that produced this edge
     /// (sorted, deduplicated).
-    pub crossings: Vec<(FaceId, FaceId)>,
+    pub(crate) crossings: Vec<(FaceId, FaceId)>,
 }
 
 /// A traced intersection polyline.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Polyline {
+pub(crate) struct Polyline {
     /// Graph-vertex indices along the polyline. For closed loops the first
     /// vertex is not repeated at the end.
-    pub vertices: Vec<u32>,
+    pub(crate) vertices: Vec<u32>,
     /// True when the polyline closes on itself.
-    pub closed: bool,
+    pub(crate) closed: bool,
 }
 
 /// Deterministic graph-construction counters.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub struct IntersectionGraphStats {
+pub(crate) struct IntersectionGraphStats {
     /// Segment endpoints processed.
-    pub endpoints: u64,
+    pub(crate) endpoints: u64,
     /// Endpoints welded onto existing graph vertices.
-    pub welded_endpoints: u64,
+    pub(crate) welded_endpoints: u64,
     /// Graph vertices created.
-    pub vertices: u64,
+    pub(crate) vertices: u64,
     /// Graph edges created.
-    pub edges: u64,
+    pub(crate) edges: u64,
     /// Open polylines traced.
-    pub open_polylines: u64,
+    pub(crate) open_polylines: u64,
     /// Closed loops traced.
-    pub closed_loops: u64,
+    pub(crate) closed_loops: u64,
     /// Touch points recorded.
-    pub touch_points: u64,
+    pub(crate) touch_points: u64,
     /// Vertices with three or more incident edges (junctions).
-    pub junction_vertices: u64,
+    pub(crate) junction_vertices: u64,
 }
 
 /// The intersection graph: welded vertices, cut edges, and traced
@@ -125,18 +125,18 @@ pub struct IntersectionGraphStats {
 /// This is also the primary boolean debug artifact: polylines are directly
 /// exportable for inspection (positions plus per-vertex face attribution).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct IntersectionGraph {
+pub(crate) struct IntersectionGraph {
     /// Welded vertices in first-contact order.
-    pub vertices: Vec<GraphVertex>,
+    pub(crate) vertices: Vec<GraphVertex>,
     /// Cut edges, sorted by vertex indices.
-    pub edges: Vec<GraphEdge>,
+    pub(crate) edges: Vec<GraphEdge>,
     /// Traced polylines: open chains first, then closed loops, each
     /// starting from its lowest-index terminal.
-    pub polylines: Vec<Polyline>,
+    pub(crate) polylines: Vec<Polyline>,
     /// Isolated touch contacts (graph-vertex indices, ascending).
-    pub touch_points: Vec<u32>,
+    pub(crate) touch_points: Vec<u32>,
     /// Construction counters.
-    pub stats: IntersectionGraphStats,
+    pub(crate) stats: IntersectionGraphStats,
 }
 
 /// Welding key: provenance-first, with vertex anchors taking precedence so
@@ -237,25 +237,23 @@ struct WeldedEndpoint {
 ///
 /// `strategy` must match the strategy the segments were produced under
 /// (recorded in the broad-phase stats); triangle provenance is resolved to
-/// mesh level through [`Mesh::face_triangles_into`] using `scratch`'s
-/// reusable buffers.
+/// mesh level through [`Mesh::face_triangles`], once per face.
 ///
 /// Anomalies (transversal segments welding to a point, provenance that no
 /// longer resolves) are reported into `diagnostics` and skipped — never
 /// silently dropped, never a panic.
-pub fn build_intersection_graph(
+pub(crate) fn build_intersection_graph(
     mesh_a: &Mesh,
     mesh_b: &Mesh,
     segments: &[IntersectionSegment],
     strategy: FaceTriangulation,
-    scratch: &mut BooleanScratch,
     diagnostics: &mut BooleanDiagnostics,
 ) -> IntersectionGraph {
     let mut graph = IntersectionGraph::default();
     let mut weld_index = WeldIndex::default();
     let mut edge_index: HashMap<[u32; 2], u32> = HashMap::new();
 
-    let mut buffer = core::mem::take(&mut scratch.narrow_face_a);
+    let mut memo = TriangleMemo::default();
 
     for segment in segments {
         let mut anchors = [(
@@ -271,7 +269,7 @@ pub fn build_intersection_graph(
                 endpoint.source_a,
                 endpoint.position,
                 strategy,
-                &mut buffer,
+                &mut memo,
             );
             let anchor_b = resolve_anchor(
                 mesh_b,
@@ -279,7 +277,7 @@ pub fn build_intersection_graph(
                 endpoint.source_b,
                 endpoint.position,
                 strategy,
-                &mut buffer,
+                &mut memo,
             );
             let (Some(anchor_a), Some(anchor_b)) = (anchor_a, anchor_b) else {
                 diagnostics.push(BooleanDiagnostic {
@@ -308,7 +306,7 @@ pub fn build_intersection_graph(
                 segment.start.source_b,
                 segment.start.position,
                 strategy,
-                &mut buffer,
+                &mut memo,
             ),
             canonical_endpoint_position(
                 mesh_a,
@@ -321,7 +319,7 @@ pub fn build_intersection_graph(
                 segment.end.source_b,
                 segment.end.position,
                 strategy,
-                &mut buffer,
+                &mut memo,
             ),
         ];
 
@@ -423,8 +421,6 @@ pub fn build_intersection_graph(
         }
     }
 
-    scratch.narrow_face_a = buffer;
-
     reconcile_incidence_classes(mesh_a, mesh_b, &mut graph, &mut weld_index);
     compact_welded_graph(&mut graph, &weld_index);
 
@@ -473,6 +469,7 @@ pub fn build_intersection_graph(
     }
     graph.touch_points.sort_unstable();
     graph.touch_points.dedup();
+    drop_diagonal_crossings(mesh_a, mesh_b, &mut graph);
 
     graph.stats.vertices = graph.vertices.len() as u64;
     graph.stats.edges = graph.edges.len() as u64;
@@ -482,6 +479,204 @@ pub fn build_intersection_graph(
     graph
 }
 
+/// Removes seam vertices that exist only because a face was triangulated.
+///
+/// A graph vertex whose anchors are face interiors or triangulation diagonals
+/// on both meshes, between two edges crossing the same face pair, marks a
+/// diagonal crossing rather than a feature of either surface. On planar faces
+/// it lies exactly on the straight seam between its neighbours; on faces that
+/// are planar only up to stored-coordinate rounding it bends that seam by less
+/// than the stored mesh can resolve. Materializing it anyway puts a point
+/// within rounding of a straight cut, and refacing then has to triangulate
+/// around a needle corner. Such a vertex is spliced out when, on every axis,
+/// its offset from the chord joining its neighbours is at most one `f32` step
+/// at the two faces' corner coordinates on that axis; anything bent further is
+/// kept. Vertices on mesh
+/// edges, at junctions, or touching several face pairs are always kept.
+fn drop_diagonal_crossings(mesh_a: &Mesh, mesh_b: &Mesh, graph: &mut IntersectionGraph) {
+    let count = graph.vertices.len();
+    let mut incident: Vec<Vec<u32>> = alloc::vec![Vec::new(); count];
+    for (index, edge) in graph.edges.iter().enumerate() {
+        let index = u32::try_from(index).unwrap_or(u32::MAX);
+        for vertex in edge.vertices {
+            incident[vertex as usize].push(index);
+        }
+    }
+    let interior_of = |mesh: &Mesh, anchor: MeshAnchor, faces: &[FaceId]| match (anchor, faces) {
+        (MeshAnchor::FaceInterior(face), &[only]) if face == only => Some(face),
+        (MeshAnchor::EdgeSpan(a, b), &[face]) if !is_face_edge(mesh, face, a, b) => Some(face),
+        _ => None,
+    };
+    // Per face, the largest absolute corner coordinate on each axis: the
+    // scale at which that face's own stored corners are rounded.
+    let mut scales: [super::slot_table::SlotTable<[f32; 3]>; 2] = Default::default();
+    let mut face_scale = |side: usize, mesh: &Mesh, face: FaceId| {
+        scales[side].get_or_insert_with(face.index(), || {
+            let mut scale = [0.0_f32; 3];
+            for half_edge in mesh.face_loop(face) {
+                if let Some(position) = mesh
+                    .to_vertex(half_edge)
+                    .and_then(|vertex| mesh.vertex_position(vertex))
+                {
+                    for (axis, coordinate) in position.iter().enumerate() {
+                        scale[axis] = scale[axis].max(coordinate.abs());
+                    }
+                }
+            }
+            scale
+        })
+    };
+    let mut removed = alloc::vec![false; count];
+    let mut edge_removed = alloc::vec![false; graph.edges.len()];
+    for vertex in 0..count {
+        let [first, second] = incident[vertex][..] else {
+            continue;
+        };
+        let index = u32::try_from(vertex).unwrap_or(u32::MAX);
+        if graph.touch_points.binary_search(&index).is_ok() {
+            continue;
+        }
+        let record = &graph.vertices[vertex];
+        let (Some(face_a), Some(face_b)) = (
+            interior_of(mesh_a, record.anchor_a, &record.faces_a),
+            interior_of(mesh_b, record.anchor_b, &record.faces_b),
+        ) else {
+            continue;
+        };
+        let crossing = [(face_a, face_b)];
+        if graph.edges[first as usize].crossings != crossing
+            || graph.edges[second as usize].crossings != crossing
+        {
+            continue;
+        }
+        let left = other_end(&graph.edges[first as usize], index);
+        let right = other_end(&graph.edges[second as usize], index);
+        let [scale_a, scale_b] = [face_scale(0, mesh_a, face_a), face_scale(1, mesh_b, face_b)];
+        if left == right
+            || !within_storage_resolution(
+                graph.vertices[left as usize].position,
+                graph.vertices[right as usize].position,
+                graph.vertices[vertex].position,
+                core::array::from_fn(|axis| scale_a[axis].max(scale_b[axis])),
+            )
+            || incident[left as usize]
+                .iter()
+                .any(|&edge| other_end(&graph.edges[edge as usize], left) == right)
+        {
+            continue;
+        }
+        // Reuse the first edge for the spliced segment; drop the second.
+        graph.edges[first as usize].vertices = [left.min(right), left.max(right)];
+        edge_removed[second as usize] = true;
+        removed[vertex] = true;
+        for (end, from) in [(left, second), (right, second)] {
+            let list = &mut incident[end as usize];
+            if let Some(slot) = list.iter().position(|&edge| edge == from) {
+                list[slot] = first;
+            }
+        }
+        incident[vertex].clear();
+    }
+    if !removed.contains(&true) {
+        return;
+    }
+    let mut remap = alloc::vec![u32::MAX; count];
+    let mut vertices = Vec::with_capacity(count);
+    for (old, vertex) in core::mem::take(&mut graph.vertices).into_iter().enumerate() {
+        if !removed[old] {
+            remap[old] = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
+            vertices.push(vertex);
+        }
+    }
+    graph.vertices = vertices;
+    let mut edges: Vec<GraphEdge> = core::mem::take(&mut graph.edges)
+        .into_iter()
+        .zip(edge_removed)
+        .filter(|(_, removed)| !removed)
+        .map(|(mut edge, _)| {
+            let [p, q] = edge.vertices.map(|vertex| remap[vertex as usize]);
+            edge.vertices = [p.min(q), p.max(q)];
+            edge
+        })
+        .collect();
+    edges.sort_unstable_by_key(|edge| edge.vertices);
+    graph.edges = edges;
+    for point in &mut graph.touch_points {
+        *point = remap[*point as usize];
+    }
+}
+
+/// Whether `point` lies within storage rounding of the chord `from`-`to`:
+/// on every axis, its offset from the nearest chord point is at most the
+/// `f32` spacing at `scale`, the largest stored coordinate magnitude on that
+/// axis among the corners that bend the seam.
+///
+/// The point and both chord ends are stored separately, each coordinate
+/// moving by up to half that spacing, so storing them can shift the point
+/// against the chord by a whole spacing: a smaller bend may vanish or reverse
+/// in the stored seam, and splicing it moves the seam by no more than storing
+/// it would.
+///
+/// Rounding moves each coordinate independently, by an amount set by that
+/// coordinate's own magnitude, so a large coordinate on one axis cannot
+/// excuse a bend along another.
+fn within_storage_resolution(
+    from: [f64; 3],
+    to: [f64; 3],
+    point: [f64; 3],
+    scale: [f32; 3],
+) -> bool {
+    let chord = sub(to, from);
+    let length_squared = dot(chord, chord);
+    if length_squared == 0.0 || !length_squared.is_finite() {
+        return false;
+    }
+    // The point must also project inside the chord, or splicing would fold
+    // the seam back on itself.
+    let along = dot(chord, sub(point, from));
+    if !(along > 0.0 && along < length_squared) {
+        return false;
+    }
+    let t = along / length_squared;
+    (0..3).all(|axis| {
+        let foot = from[axis] + t * chord[axis];
+        (point[axis] - foot).abs() <= f32_spacing(scale[axis])
+    })
+}
+
+/// The gap between `value` and the next larger `f32`, which is the spacing of
+/// every `f32` in `value`'s binade; zero for zero or non-finite values.
+fn f32_spacing(value: f32) -> f64 {
+    let value = value.abs();
+    if value == 0.0 || !value.is_finite() {
+        return 0.0;
+    }
+    let next = value.next_up();
+    if next.is_finite() {
+        f64::from(next) - f64::from(value)
+    } else {
+        f64::from(value) - f64::from(value.next_down())
+    }
+}
+
+/// Whether `a` and `b` are consecutive corners of `face`, making their span
+/// a boundary edge of the face rather than a triangulation diagonal.
+fn is_face_edge(mesh: &Mesh, face: FaceId, a: VertexId, b: VertexId) -> bool {
+    let corners: Vec<VertexId> = mesh
+        .face_loop(face)
+        .filter_map(|half_edge| mesh.to_vertex(half_edge))
+        .collect();
+    (0..corners.len()).any(|index| {
+        let next = corners[(index + 1) % corners.len()];
+        (corners[index], next) == (a, b) || (corners[index], next) == (b, a)
+    })
+}
+
+fn other_end(edge: &GraphEdge, vertex: u32) -> u32 {
+    let [p, q] = edge.vertices;
+    if p == vertex { q } else { p }
+}
+
 /// Resolves triangle-level endpoint provenance to a mesh-level anchor.
 fn resolve_anchor(
     mesh: &Mesh,
@@ -489,19 +684,19 @@ fn resolve_anchor(
     source: EndpointSource,
     position: [f64; 3],
     strategy: FaceTriangulation,
-    buffer: &mut Vec<[exedra_mesh::CornerId; 3]>,
+    memo: &mut TriangleMemo,
 ) -> Option<MeshAnchor> {
     match source {
         EndpointSource::Interior => {
-            sharpen_interior_anchor(mesh, triangle, position, strategy, buffer)
+            sharpen_interior_anchor(mesh, triangle, position, strategy, memo)
         }
         EndpointSource::Vertex(k) => {
-            let corners = triangle_corners(mesh, triangle, strategy, buffer)?;
+            let corners = memo.corners(mesh, triangle, strategy)?;
             let vertex = mesh.to_vertex(corners[k as usize])?;
             Some(MeshAnchor::Vertex(vertex))
         }
         EndpointSource::Edge(k) => {
-            let corners = triangle_corners(mesh, triangle, strategy, buffer)?;
+            let corners = memo.corners(mesh, triangle, strategy)?;
             let i = k as usize;
             let j = (i + 1) % 3;
             let a = mesh.to_vertex(corners[i])?;
@@ -532,9 +727,9 @@ fn sharpen_interior_anchor(
     triangle: BooleanTriangleRef,
     position: [f64; 3],
     strategy: FaceTriangulation,
-    buffer: &mut Vec<[exedra_mesh::CornerId; 3]>,
+    memo: &mut TriangleMemo,
 ) -> Option<MeshAnchor> {
-    let corners = triangle_corners(mesh, triangle, strategy, buffer)?;
+    let corners = memo.corners(mesh, triangle, strategy)?;
     let vertices = [
         mesh.to_vertex(corners[0])?,
         mesh.to_vertex(corners[1])?,
@@ -578,14 +773,32 @@ fn projected_equal(left: [f32; 3], right: [f32; 3], dropped_axis: usize) -> bool
     (0..3).all(|axis| axis == dropped_axis || left[axis] == right[axis])
 }
 
-fn triangle_corners(
-    mesh: &Mesh,
-    triangle: BooleanTriangleRef,
-    strategy: FaceTriangulation,
-    buffer: &mut Vec<[exedra_mesh::CornerId; 3]>,
-) -> Option<[exedra_mesh::CornerId; 3]> {
-    let _ = mesh.face_triangles_into(triangle.face, strategy, buffer);
-    buffer.get(triangle.triangle_index as usize).copied()
+/// Face enumerations already computed during one graph build.
+///
+/// Endpoint resolution and canonical reconstruction look up the same few
+/// faces along the seam once per segment endpoint; enumerating a polygon face
+/// robustly is far costlier than the lookup. Entries are keyed by the
+/// address of the mesh they enumerate, which both stay borrowed, unmoved and
+/// unedited for the whole build.
+#[derive(Default)]
+struct TriangleMemo {
+    faces: HashMap<(usize, FaceId), Vec<[exedra_mesh::CornerId; 3]>>,
+}
+
+impl TriangleMemo {
+    fn corners(
+        &mut self,
+        mesh: &Mesh,
+        triangle: BooleanTriangleRef,
+        strategy: FaceTriangulation,
+    ) -> Option<[exedra_mesh::CornerId; 3]> {
+        let key = (core::ptr::from_ref(mesh) as usize, triangle.face);
+        self.faces
+            .entry(key)
+            .or_insert_with(|| mesh.face_triangles(triangle.face, strategy))
+            .get(triangle.triangle_index as usize)
+            .copied()
+    }
 }
 
 /// Canonicalizes a constructed endpoint against its sharpest source carrier.
@@ -613,7 +826,7 @@ fn canonical_endpoint_position(
     source_b: EndpointSource,
     fallback: [f64; 3],
     strategy: FaceTriangulation,
-    buffer: &mut Vec<[exedra_mesh::CornerId; 3]>,
+    memo: &mut TriangleMemo,
 ) -> [f64; 3] {
     if let MeshAnchor::Vertex(vertex) = anchor_a {
         return mesh_a
@@ -637,11 +850,11 @@ fn canonical_endpoint_position(
             MeshAnchor::EdgeSpan(c, d),
         ) => edge_edge_intersection(mesh_a, [a, b], mesh_b, [c, d]).unwrap_or(fallback),
         (EndpointSource::Edge(_), EndpointSource::Interior, MeshAnchor::EdgeSpan(a, b), _) => {
-            edge_plane_intersection(mesh_a, [a, b], mesh_b, triangle_b, strategy, buffer)
+            edge_plane_intersection(mesh_a, [a, b], mesh_b, triangle_b, strategy, memo)
                 .unwrap_or(fallback)
         }
         (EndpointSource::Interior, EndpointSource::Edge(_), _, MeshAnchor::EdgeSpan(a, b)) => {
-            edge_plane_intersection(mesh_b, [a, b], mesh_a, triangle_a, strategy, buffer)
+            edge_plane_intersection(mesh_b, [a, b], mesh_a, triangle_a, strategy, memo)
                 .unwrap_or(fallback)
         }
         _ => fallback,
@@ -671,10 +884,12 @@ fn source_face_plane(mesh: &Mesh, face: FaceId) -> Option<SourceFacePlane> {
     let c = *points
         .iter()
         .find(|&&p| cross(sub(b, a), sub(p, a)) != [0.0; 3])?;
-    // A non-planar polygon retains its per-triangle geometry.
+    // A non-planar polygon retains its per-triangle geometry. The defining
+    // corners are on the plane by construction; asking `orient3d` about them
+    // would only take its exact path to confirm a zero.
     if !points
         .iter()
-        .all(|&p| orient3d(a, b, c, p) == Orientation3d::Coplanar)
+        .all(|&p| p == a || p == b || p == c || orient3d(a, b, c, p) == Orientation3d::Coplanar)
     {
         return None;
     }
@@ -760,11 +975,11 @@ fn edge_plane_intersection(
     plane_mesh: &Mesh,
     plane_triangle: BooleanTriangleRef,
     strategy: FaceTriangulation,
-    buffer: &mut Vec<[exedra_mesh::CornerId; 3]>,
+    memo: &mut TriangleMemo,
 ) -> Option<[f64; 3]> {
     let edge_a = promote(*edge_mesh.vertex_position(edge[0])?);
     let edge_b = promote(*edge_mesh.vertex_position(edge[1])?);
-    let corners = triangle_corners(plane_mesh, plane_triangle, strategy, buffer)?;
+    let corners = memo.corners(plane_mesh, plane_triangle, strategy)?;
     let plane = [
         promote(*plane_mesh.vertex_position(plane_mesh.to_vertex(corners[0])?)?),
         promote(*plane_mesh.vertex_position(plane_mesh.to_vertex(corners[1])?)?),
@@ -1533,7 +1748,8 @@ fn trace_polylines(graph: &mut IntersectionGraph) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boolean::{BooleanBvh, BooleanScratch, narrow_phase};
+    use crate::boolean::narrow::narrow_phase;
+    use crate::boolean::{BooleanBvh, BooleanDiagnostics, BooleanScratch};
     use exedra_mesh::MeshBuilder;
 
     /// Builds a unit cube mesh with its minimum corner at `origin`.
@@ -1695,14 +1911,7 @@ mod tests {
             &mut segments,
             &mut diagnostics,
         );
-        let graph = build_intersection_graph(
-            mesh_a,
-            mesh_b,
-            &segments,
-            strategy,
-            &mut scratch,
-            &mut diagnostics,
-        );
+        let graph = build_intersection_graph(mesh_a, mesh_b, &segments, strategy, &mut diagnostics);
         (graph, diagnostics)
     }
 
@@ -2227,5 +2436,144 @@ mod tests {
         );
         let touch = graph.vertices[graph.touch_points[0] as usize].position;
         assert_eq!(touch, [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn diagonal_crossings_on_planar_faces_leave_the_seam() {
+        // A square prism turned about its axis pierces a slab. Both meshes are
+        // planar quads, so each cut loop is exactly the four places where a
+        // prism edge crosses a slab face; every crossing of a triangulation
+        // diagonal on either mesh lies on that straight seam and is spliced out.
+        let slab = exedra_testkit::box_at([4.0, 1.0, 4.0], [0.0; 3]);
+        let (sin, cos) = (0.5_f32, 0.866_025_4_f32);
+        let prism = exedra_testkit::map_positions(
+            &exedra_testkit::box_at([1.0, 3.0, 1.0], [0.0; 3]),
+            |[x, y, z]| [cos * x - sin * z, y, sin * x + cos * z],
+        );
+        let preview = crate::boolean::preview_intersections(
+            &slab,
+            &prism,
+            FaceTriangulation::Robust,
+            &mut BooleanScratch::new(),
+            &mut BooleanDiagnostics::default(),
+        );
+        assert_eq!(preview.curves.len(), 2);
+        for curve in &preview.curves {
+            assert_eq!(curve.len(), 4, "{curve:?}");
+        }
+    }
+
+    #[test]
+    fn storage_resolution_bounds_spliced_bends() {
+        let from = [0.0, 0.0, 0.0];
+        let to = [1.0, 0.0, 0.0];
+        let unit = [1.0; 3];
+        assert!(within_storage_resolution(
+            from,
+            to,
+            [0.5, 1.0e-9, 0.0],
+            unit
+        ));
+        assert!(!within_storage_resolution(
+            from,
+            to,
+            [0.5, 1.0e-6, 0.0],
+            unit
+        ));
+        // A point beyond the chord would fold the spliced seam back.
+        assert!(!within_storage_resolution(from, to, [1.5, 0.0, 0.0], unit));
+        // Rounding is per coordinate: a large coordinate on one axis does not
+        // hide a bend along another that `f32` resolves exactly.
+        let x = f64::from(1_u32 << 30);
+        let scale = [1_073_741_824.0, 2.0, 1.0];
+        assert!(!within_storage_resolution(
+            [x, 0.0, 0.0],
+            [x, 2.0, 0.0],
+            [x, 1.0, 1.0],
+            scale
+        ));
+        assert!(within_storage_resolution(
+            [x, 0.0, 0.0],
+            [x, 2.0, 0.0],
+            [x, 1.0, 1.0e-9],
+            scale
+        ));
+        // Along the large axis, its `f32` step (128 here) bounds the bend.
+        assert!(within_storage_resolution(
+            [x, 0.0, 0.0],
+            [x, 2.0, 0.0],
+            [x + 128.0, 1.0, 0.0],
+            scale
+        ));
+        assert!(!within_storage_resolution(
+            [x, 0.0, 0.0],
+            [x, 2.0, 0.0],
+            [x + 192.0, 1.0, 0.0],
+            scale
+        ));
+        // The bound is the spacing of the scale's binade, not a multiple of
+        // `EPSILON * scale`: at 1.5 and at 1.0 alike it is `EPSILON`.
+        let (from, to) = ([0.0; 3], [2.0, 0.0, 0.0]);
+        let step = f64::from(f32::EPSILON);
+        for scale in [[2.0, 1.0, 0.0], [2.0, 1.5, 0.0], [2.0, 1.75, 0.0]] {
+            assert!(within_storage_resolution(from, to, [1.0, step, 0.0], scale));
+            assert!(!within_storage_resolution(
+                from,
+                to,
+                [1.0, 1.25 * step, 0.0],
+                scale
+            ));
+        }
+    }
+
+    #[test]
+    fn f32_spacing_is_the_binade_gap() {
+        assert_eq!(f32_spacing(1.0), f64::from(f32::EPSILON));
+        assert_eq!(f32_spacing(1.5), f64::from(f32::EPSILON));
+        assert_eq!(f32_spacing(-3.0), 2.0 * f64::from(f32::EPSILON));
+        assert_eq!(f32_spacing(1_073_741_824.0), 128.0);
+        assert_eq!(
+            f32_spacing(f32::MAX),
+            f64::from(f32::MAX) - f64::from(f32::MAX.next_down())
+        );
+        assert_eq!(f32_spacing(0.0), 0.0);
+    }
+
+    #[test]
+    fn diagonal_crossing_bends_survive_translation() {
+        // A twisted quad pierces a planar rectangle at `x = offset`. Its
+        // triangulation diagonal crosses the plane one unit off the chord
+        // between the quad's edge crossings, a bend every `f32` coordinate
+        // here resolves exactly, wherever the pair sits along x.
+        let quad = |points: [[f32; 3]; 4]| {
+            let mut builder = MeshBuilder::new();
+            for point in points {
+                builder.push_vertex(point);
+            }
+            builder.add_face(&[0, 1, 2, 3]).expect("quad");
+            builder.build().expect("single face").mesh
+        };
+        for offset in [0.0, 1_073_741_824.0_f32] {
+            let twisted = quad([
+                [offset - 128.0, 0.0, -1.0],
+                [offset + 128.0, 0.0, 1.0],
+                [offset + 128.0, 2.0, -1.0],
+                [offset - 128.0, 2.0, 1.0],
+            ]);
+            let rectangle = quad([
+                [offset, -1.0, -3.0],
+                [offset, 3.0, -3.0],
+                [offset, 3.0, 10.0],
+                [offset, -1.0, 10.0],
+            ]);
+            let (graph, _) = build_graph(&twisted, &rectangle);
+            let bends: Vec<[f64; 3]> = graph
+                .vertices
+                .iter()
+                .map(|vertex| vertex.position)
+                .filter(|position| position[2].abs() == 1.0)
+                .collect();
+            assert_eq!(bends.len(), 1, "offset {offset}: {:?}", graph.vertices);
+        }
     }
 }

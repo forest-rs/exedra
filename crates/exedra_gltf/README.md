@@ -77,11 +77,11 @@ Export rejects error-level partial evaluations, retaining the complete
 `GeometryReport` in its error. Equal compiled content shares geometry buffers;
 different resolved materials can require separate glTF meshes.
 
-## Feature migration
+## Facade features
 
-Facade `gltf` now selects `compile,std`; `serde` selects `constructive,std`.
-Neither enables Assembly. Add `assembly` explicitly to existing structural
-callers. Serialization of recipes and export of caller-owned structure require
+Facade `gltf` selects `compile,std`; `serde` selects `constructive,std`.
+Neither enables Assembly; select `assembly` as well for the Assembly export
+adapter. Serialization of recipes and export of caller-owned structure require
 no Assembly.
 
 ## Main APIs
@@ -162,10 +162,6 @@ semantic, a body missing a lower set below a present higher one, and `u32`
 values the chosen `IntegerEncoding` cannot hold exactly are typed errors.
 `GltfStats` counts unmapped and missing streams. See
 [ADR-0002](docs/adr-0002-vertex-attribute-export.md).
-
-## License
-
-Apache-2.0 OR MIT
 
 ## Texture resources
 
@@ -299,5 +295,8 @@ impl MaterialResolver for Finish<'_> {
 }
 ```
 
-`GltfStats` now includes `images`, `textures`, and `image_bytes`. For hand-built
-stats values, initialize those counters or use `..GltfStats::default()`.
+`GltfStats` also counts `images`, `textures`, and `image_bytes`.
+
+## License
+
+Apache-2.0 OR MIT
