@@ -300,21 +300,31 @@ fn corner_angle(mesh: &Mesh, corner: CornerId, face_normal: [f32; 3]) -> Option<
     let center = mesh.vertex_position(vertex)?;
     let prev = mesh.vertex_position(prev_vertex)?;
     let next = mesh.vertex_position(next_vertex)?;
-    let a = sub(*prev, *center);
-    let b = sub(*next, *center);
-    let a_unit = normalize(a)?;
-    let b_unit = normalize(b)?;
-    // Unlike acos(dot), atan2 retains an acute angle when the rounded dot
-    // product is exactly one. That angle must still contribute its face.
-    let turn = cross(a_unit, b_unit);
-    let angle = norm(turn).atan2_ext(dot(a_unit, b_unit));
-    // With both rays pointing away from the corner, their cross follows
-    // the face normal at a reflex turn and opposes it at a convex turn.
-    Some(if dot(turn, face_normal) > 0.0 {
-        core::f32::consts::TAU - angle
+    let center = center.map(f64::from);
+    let prev = prev.map(f64::from);
+    let next = next.map(f64::from);
+    let a = sub(prev, center);
+    let b = sub(next, center);
+    if a == [0.0; 3] || b == [0.0; 3] {
+        return None;
+    }
+
+    // The 3D ray angle remains meaningful on a warped face. Its interior
+    // side follows the winding of the face's dominant projection.
+    let angle = norm(cross(a, b)).atan2_ext(dot(a, b));
+    let (u, v) = crate::mesh::oriented_projection_axes(face_normal.map(f64::from))?;
+    let project = |p: [f64; 3]| [p[u], p[v]];
+    let turn = exedra_math::predicates::orient2d(project(prev), project(center), project(next));
+    let interior = if turn == exedra_math::predicates::Orientation::Cw {
+        core::f64::consts::TAU - angle
     } else {
         angle
-    })
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "corner weights are stored in f32"
+    )]
+    Some(interior as f32)
 }
 
 #[cfg(test)]
@@ -379,6 +389,43 @@ mod tests {
                     (actual - expected).abs() < 1.0e-6,
                     "{weight_mode:?}: {actual} != {expected}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_convex_angles_keep_their_sign_before_rounding() {
+        // Each cap has a small negative determinant between its two outward
+        // rays at the origin. Independently normalizing the rays in f32
+        // reverses that sign. A perpendicular neighbor exposes the weight.
+        for (previous, next, extra, expected_z) in [
+            ([3998., 3999., 0.], [3999., 4000., 0.], None, 1.99044e-8),
+            (
+                [12288., 18598., 0.],
+                [12214., 18486., 0.],
+                Some([16000., 18000., 0.]),
+                5.15598e-9,
+            ),
+        ] {
+            for scale in [1., 1. / 4096.] {
+                let mut builder = MeshBuilder::new();
+                for p in [previous, [0.; 3], next, [0., 0., 1.]] {
+                    builder.push_vertex(p.map(|x| x * scale));
+                }
+                if let Some(p) = extra {
+                    builder.push_vertex(p.map(|x| x * scale));
+                    builder.add_face(&[0, 1, 2, 4]).unwrap();
+                } else {
+                    builder.add_face(&[0, 1, 2]).unwrap();
+                }
+                builder.add_face(&[1, 0, 3]).unwrap();
+                let built = builder.build().unwrap();
+                let normals = built.mesh.derive_corner_normals(&NormalParams {
+                    weight_mode: NormalWeightMode::Angle,
+                    ..NormalParams::default()
+                });
+                let z = normals.get(built.face_edge_ids[0][0]).unwrap()[2];
+                assert!((z - expected_z).abs() < expected_z * 0.001, "{z}");
             }
         }
     }

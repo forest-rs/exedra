@@ -2872,6 +2872,11 @@ fn dominant_projection(points: &[[f64; 3]]) -> Option<(usize, usize)> {
         normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
         normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
     }
+    oriented_projection_axes(normal)
+}
+
+/// Coordinate axes of the dominant projection, oriented with the face.
+pub(crate) fn oriented_projection_axes(normal: [f64; 3]) -> Option<(usize, usize)> {
     // Dominant axis: largest |component|, ties resolved by the lowest
     // axis index (deterministic, trig-free).
     let mut axis = 0;
