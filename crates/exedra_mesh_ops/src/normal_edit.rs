@@ -144,11 +144,7 @@ impl NormalEditPlan {
             NormalEdit::Face => {
                 for &face in &faces {
                     let corners: Vec<_> = mesh.face_loop(face).collect();
-                    let vertices: Vec<_> = corners
-                        .iter()
-                        .map(|&corner| mesh.to_vertex(corner).expect("captured corner has vertex"))
-                        .collect();
-                    let normal = crate::patch::geom::normalized_face_normal(mesh, &vertices)
+                    let normal = crate::patch::geom::normalized_face_normal(mesh, face)
                         .ok_or(NormalEditError::DegenerateFace { face })?;
                     writes.extend(corners.into_iter().map(|corner| (corner, Some(normal))));
                 }

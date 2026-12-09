@@ -90,8 +90,8 @@ impl DerivedCornerNormals {
 
 #[derive(Copy, Clone, Debug)]
 struct FaceNormalData {
-    unit: [f32; 3],
-    area_weight: f32,
+    unit: [f64; 3],
+    area_weight: f64,
 }
 
 impl Mesh {
@@ -124,7 +124,7 @@ impl Mesh {
                 if group.is_empty() {
                     continue;
                 }
-                let mut sum = [0.0_f32, 0.0, 0.0];
+                let mut sum = [0.0_f64, 0.0, 0.0];
                 for corner in &group {
                     let Some(face) = self.face(*corner) else {
                         continue;
@@ -141,7 +141,7 @@ impl Mesh {
                     continue;
                 };
                 for corner in group {
-                    out.set(corner, normal);
+                    out.set(corner, exedra_math::narrow(normal));
                 }
             }
         }
@@ -167,7 +167,7 @@ fn face_normal_data(face: FaceId, values: &[Option<FaceNormalData>]) -> Option<F
     values.get(face.index() as usize).copied().flatten()
 }
 
-fn face_normal(mesh: &Mesh, face: FaceId) -> Option<([f32; 3], f32)> {
+fn face_normal(mesh: &Mesh, face: FaceId) -> Option<([f64; 3], f64)> {
     let vector = crate::uvs::face_normal_sum(mesh, face)?;
     Some((normalize(vector)?, norm(vector)))
 }
@@ -262,9 +262,9 @@ fn edge_is_sharp_between(
     let Some(normal_b) = face_normal_data(face_b, face_normals) else {
         return true;
     };
-    let dot = dot(normal_a.unit, normal_b.unit).clamp(-1.0, 1.0);
-    let threshold_radians = threshold_degrees * core::f32::consts::PI / 180.0;
-    dot <= threshold_radians.cos_ext()
+    let sine = norm(cross(normal_a.unit, normal_b.unit));
+    let cosine = dot(normal_a.unit, normal_b.unit);
+    sine.atan2_ext(cosine) > f64::from(threshold_degrees).to_radians()
 }
 
 fn shared_vertex_edge(
@@ -290,7 +290,7 @@ fn corner_weight(
     corner: CornerId,
     face: FaceNormalData,
     mode: NormalWeightMode,
-) -> f32 {
+) -> f64 {
     let angle = || corner_angle(mesh, corner, face.unit).unwrap_or(1.0);
     match mode {
         NormalWeightMode::Angle => angle(),
@@ -299,7 +299,7 @@ fn corner_weight(
     }
 }
 
-fn corner_angle(mesh: &Mesh, corner: CornerId, face_normal: [f32; 3]) -> Option<f32> {
+fn corner_angle(mesh: &Mesh, corner: CornerId, face_normal: [f64; 3]) -> Option<f64> {
     let vertex = mesh.to_vertex(corner)?;
     let prev_vertex = mesh.from_vertex(corner)?;
     let next_vertex = mesh.next(corner).and_then(|next| mesh.to_vertex(next))?;
@@ -318,7 +318,7 @@ fn corner_angle(mesh: &Mesh, corner: CornerId, face_normal: [f32; 3]) -> Option<
     // The 3D ray angle remains meaningful on a warped face. Its interior
     // side follows the winding of the face's dominant projection.
     let angle = norm(cross(a, b)).atan2_ext(dot(a, b));
-    let (u, v) = crate::mesh::oriented_projection_axes(face_normal.map(f64::from))?;
+    let (u, v) = crate::mesh::oriented_projection_axes(face_normal)?;
     let project = |p: [f64; 3]| [p[u], p[v]];
     let turn = exedra_math::predicates::orient2d(project(prev), project(center), project(next));
     let interior = if turn == exedra_math::predicates::Orientation::Cw {
@@ -326,11 +326,7 @@ fn corner_angle(mesh: &Mesh, corner: CornerId, face_normal: [f32; 3]) -> Option<
     } else {
         angle
     };
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "corner weights are stored in f32"
-    )]
-    Some(interior as f32)
+    Some(interior)
 }
 
 #[cfg(test)]
@@ -430,6 +426,33 @@ mod tests {
         for corner in old_corners {
             assert_eq!(normals.get(corner), None);
             assert_eq!(old_normals.get(corner), Some([0., 0., 1.]));
+        }
+    }
+
+    #[test]
+    fn auto_sharp_splits_only_above_the_requested_angle() {
+        for (rise, threshold, split) in [
+            (0.00008726646, 0.01, false),
+            (0.00008726646, 0.001, true),
+            (1.0, 45.0, false),
+            (1.0, 44.999, true),
+        ] {
+            let mesh = Mesh::from_polygons(
+                &[[0.; 3], [1., 0., 0.], [0., 1., 0.], [0., -1., rise]],
+                &[&[0, 1, 2], &[1, 0, 3]],
+            )
+            .unwrap();
+            let normals = mesh.derive_corner_normals(&NormalParams {
+                auto_sharp_angle_degrees: Some(threshold),
+                ..Default::default()
+            });
+            let at_origin: Vec<_> = mesh
+                .faces()
+                .flat_map(|f| mesh.face_loop(f))
+                .filter(|&c| mesh.vertex_position(mesh.to_vertex(c).unwrap()) == Some(&[0.; 3]))
+                .map(|c| normals.get(c).unwrap())
+                .collect();
+            assert_eq!(at_origin[0] != at_origin[1], split);
         }
     }
 

@@ -297,11 +297,7 @@ fn rectangular_cut_refuses_nonplanar_source_even_with_aligned_frame_axes() {
     )
     .unwrap();
     let face = mesh.faces().next().unwrap();
-    let vertices: Vec<_> = mesh
-        .face_loop(face)
-        .map(|corner| mesh.to_vertex(corner).unwrap())
-        .collect();
-    let normal = normalized_face_normal(&mesh, &vertices).unwrap();
+    let normal = normalized_face_normal(&mesh, face).unwrap();
     let u = normalize(sub([1.0, 0.0, 0.0], scale(normal, normal[0]))).unwrap();
     let params = CutRectFaceParams {
         face,
