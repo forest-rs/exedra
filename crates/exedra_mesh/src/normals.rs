@@ -13,11 +13,11 @@ use exedra_math::{cross, dot, norm, normalize, sub};
 /// Weighting mode used for derived corner normals.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
 pub enum NormalWeightMode {
-    /// Weight each contributing face by the corner angle only.
+    /// Weight each contributing face by the interior corner angle only.
     Angle,
     /// Weight each contributing face by polygon area only.
     Area,
-    /// Weight each contributing face by angle * area.
+    /// Weight each contributing face by interior corner angle times area.
     #[default]
     AngleArea,
 }
@@ -126,8 +126,7 @@ impl Mesh {
                     let Some(face_data) = face_normal_data(face, &face_normals) else {
                         continue;
                     };
-                    let weight =
-                        corner_weight(self, *corner, face_data.area_weight, params.weight_mode);
+                    let weight = corner_weight(self, *corner, face_data, params.weight_mode);
                     sum[0] += face_data.unit[0] * weight;
                     sum[1] += face_data.unit[1] * weight;
                     sum[2] += face_data.unit[2] * weight;
@@ -280,16 +279,21 @@ fn shared_vertex_edge(
     incoming_neighbor.or(outgoing_neighbor)
 }
 
-fn corner_weight(mesh: &Mesh, corner: CornerId, area_weight: f32, mode: NormalWeightMode) -> f32 {
-    let angle = corner_angle(mesh, corner).unwrap_or(1.0);
+fn corner_weight(
+    mesh: &Mesh,
+    corner: CornerId,
+    face: FaceNormalData,
+    mode: NormalWeightMode,
+) -> f32 {
+    let angle = || corner_angle(mesh, corner, face.unit).unwrap_or(1.0);
     match mode {
-        NormalWeightMode::Angle => angle,
-        NormalWeightMode::Area => area_weight,
-        NormalWeightMode::AngleArea => angle * area_weight,
+        NormalWeightMode::Angle => angle(),
+        NormalWeightMode::Area => face.area_weight,
+        NormalWeightMode::AngleArea => angle() * face.area_weight,
     }
 }
 
-fn corner_angle(mesh: &Mesh, corner: CornerId) -> Option<f32> {
+fn corner_angle(mesh: &Mesh, corner: CornerId, face_normal: [f32; 3]) -> Option<f32> {
     let vertex = mesh.to_vertex(corner)?;
     let prev_vertex = mesh.from_vertex(corner)?;
     let next_vertex = mesh.next(corner).and_then(|next| mesh.to_vertex(next))?;
@@ -302,7 +306,15 @@ fn corner_angle(mesh: &Mesh, corner: CornerId) -> Option<f32> {
     let b_unit = normalize(b)?;
     // Unlike acos(dot), atan2 retains an acute angle when the rounded dot
     // product is exactly one. That angle must still contribute its face.
-    Some(norm(cross(a_unit, b_unit)).atan2_ext(dot(a_unit, b_unit)))
+    let turn = cross(a_unit, b_unit);
+    let angle = norm(turn).atan2_ext(dot(a_unit, b_unit));
+    // With both rays pointing away from the corner, their cross follows
+    // the face normal at a reflex turn and opposes it at a convex turn.
+    Some(if dot(turn, face_normal) > 0.0 {
+        core::f32::consts::TAU - angle
+    } else {
+        angle
+    })
 }
 
 #[cfg(test)]
@@ -325,6 +337,48 @@ mod tests {
         for face in mesh.faces() {
             for corner in mesh.face_loop(face) {
                 assert_eq!(normals.get(corner), Some([0.0, 0.0, 1.0]));
+            }
+        }
+    }
+
+    #[test]
+    fn angle_weighting_uses_reflex_interior_angles() {
+        let mut builder = MeshBuilder::new();
+        for point in [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [2.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ] {
+            builder.push_vertex(point);
+        }
+        // The L-shaped face contributes +Z with a 270 degree corner and
+        // area 3. The upright quad contributes -Y with a 90 degree corner
+        // and area 1. The shared edge ends at the reflex corner.
+        builder.add_face(&[0, 1, 2, 3, 4, 5]).unwrap();
+        builder.add_face(&[3, 2, 6, 7]).unwrap();
+        let built = builder.build().unwrap();
+        let corner = built.face_edge_ids[0][2];
+        for (weight_mode, z_weight) in [
+            (NormalWeightMode::Angle, 3.0),
+            (NormalWeightMode::AngleArea, 9.0),
+            (NormalWeightMode::Area, 3.0),
+        ] {
+            let normals = built.mesh.derive_corner_normals(&NormalParams {
+                weight_mode,
+                ..NormalParams::default()
+            });
+            let actual = normals.get(corner).unwrap();
+            let expected = exedra_math::normalize([0.0, -1.0, z_weight]).unwrap();
+            for (actual, expected) in actual.into_iter().zip(expected) {
+                assert!(
+                    (actual - expected).abs() < 1.0e-6,
+                    "{weight_mode:?}: {actual} != {expected}"
+                );
             }
         }
     }

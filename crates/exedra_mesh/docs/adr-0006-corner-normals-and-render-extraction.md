@@ -24,7 +24,9 @@ Exedra adopts the following normal model:
 
 1. **Derived normals are corner-domain data computed on demand.**
    `Mesh::derive_corner_normals(&NormalParams)` computes deterministic normals
-   per corner from mesh geometry and sharp-edge boundaries.
+   per corner from mesh geometry and sharp-edge boundaries. Angle weights
+   use the polygon's interior angle. The oriented face normal distinguishes
+   a reflex corner from its smaller unsigned angle.
 
 2. **Authored normals are explicit sparse corner overrides.**
    The built-in key `attr::CORNER_NORMAL_OVERRIDE` stores optional authored
