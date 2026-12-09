@@ -389,23 +389,7 @@ pub fn visit_uv_quality(
             return Err(UvQualityError::Mesh(UvError::InvalidFace { face }));
         }
         report.faces_examined += 1;
-        let mut corners = mesh.face_loop(face);
-        let triple = match (
-            corners.next(),
-            corners.next(),
-            corners.next(),
-            corners.next(),
-        ) {
-            (Some(a), Some(b), Some(c), None) => Some([a, b, c]),
-            _ => None,
-        };
-        scratch.triangles.clear();
-        let fallback = if let Some(triangle) = triple {
-            scratch.triangles.push(triangle);
-            false
-        } else {
-            mesh.face_triangles_into(face, params.triangulation, &mut scratch.triangles)
-        };
+        let fallback = mesh.face_triangles_into(face, params.triangulation, &mut scratch.triangles);
         if fallback {
             report.triangulation_fallback_faces += 1;
             report.issue(
