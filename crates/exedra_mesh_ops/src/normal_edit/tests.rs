@@ -94,3 +94,34 @@ fn prepared_normals_apply_to_equivalent_clone_and_leave_other_faces_alone() {
             .is_none()
     );
 }
+
+#[test]
+fn flat_and_derived_normals_agree_across_scale_and_translation() {
+    for (base, side) in [(0., 0.0005), (0., 1e-10), (0., 1e10), (8388608., 1.)] {
+        let mesh = Mesh::from_polygons(
+            &[
+                [base, base, 0.],
+                [base + side, base, 0.],
+                [base, base + side, 0.],
+            ],
+            &[&[0, 1, 2]],
+        )
+        .unwrap();
+        for mode in [
+            NormalEdit::Face,
+            NormalEdit::Derived(NormalParams::default()),
+        ] {
+            let plan = NormalEditPlan::prepare(
+                &mesh,
+                &NormalEditParams {
+                    faces: mesh.faces().collect(),
+                    mode,
+                },
+            )
+            .unwrap();
+            for (_, normal) in plan.writes() {
+                assert_eq!(*normal, Some([0., 0., 1.]));
+            }
+        }
+    }
+}

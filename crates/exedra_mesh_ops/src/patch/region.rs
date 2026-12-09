@@ -59,7 +59,7 @@ pub(crate) fn selected_face_region(
         }
 
         let normal = if require_normal {
-            normalized_face_normal(mesh, &vertices).ok_or(FaceEditError::DegenerateFace { face })?
+            normalized_face_normal(mesh, face).ok_or(FaceEditError::DegenerateFace { face })?
         } else {
             [0.0, 0.0, 0.0]
         };

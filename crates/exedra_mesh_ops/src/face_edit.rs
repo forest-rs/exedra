@@ -871,7 +871,7 @@ impl CutRectFacePlan {
         let outer_vertices: [VertexId; 4] = outer_vertices_vec
             .try_into()
             .expect("quad preflight must collect exactly four vertices");
-        let normal = normalized_face_normal(mesh, &outer_vertices)
+        let normal = normalized_face_normal(mesh, params.face)
             .ok_or(FaceEditError::DegenerateFace { face: params.face })?;
         let plane_distance = |point| dot(normal, sub(point, outer_positions[0]));
         if outer_positions.iter().any(|&point| {

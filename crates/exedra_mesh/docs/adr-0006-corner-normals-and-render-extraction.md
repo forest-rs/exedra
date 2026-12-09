@@ -296,3 +296,10 @@ position layer explicitly through `Mesh::attrs`.
 Opening an edit scope invalidates the revision as a render cache key.
 Until the next revision advance, extraction always rebuilds, including
 after a dropped edit. Finishing restores reuse for that revision.
+
+## Face and crease precision
+
+Flat baking and derived shading use the same promoted signed area vector.
+Weights accumulate in f64 and the final unit normal narrows to f32. Creases
+split only when the dihedral exceeds the threshold, measured with atan2.
+Regenerate stored render buffers when migrating to these shading semantics.

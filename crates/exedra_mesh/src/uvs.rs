@@ -15,8 +15,6 @@
 //! them, while the operator overwrites them unless `write_missing_only` is
 //! set.
 
-use alloc::vec::Vec;
-
 use exedra_math::{add, cross, normalize, sub};
 
 use crate::{CornerId, FaceId, Mesh};
@@ -123,7 +121,7 @@ pub fn project_corner_box(
 /// to [`BoxPlane::PosZ`], and the second value reports that fallback.
 #[must_use]
 pub fn dominant_box_plane(mesh: &Mesh, face: FaceId, epsilon: f32) -> (BoxPlane, bool) {
-    let Some(normal) = face_normal_sum_f64(mesh, face).and_then(normalize) else {
+    let Some(normal) = face_normal_sum(mesh, face).and_then(normalize) else {
         return (BoxPlane::PosZ, true);
     };
     select_box_plane(normal, epsilon)
@@ -182,34 +180,8 @@ fn select_box_plane([nx, ny, nz]: [f64; 3], epsilon: f32) -> (BoxPlane, bool) {
     )
 }
 
-/// Unnormalized face normal: the signed fan sum of the face loop relative to
-/// its first corner. `None` for faces with fewer than three corners or any
-/// corner without a positioned destination vertex.
-pub(crate) fn face_normal_sum(mesh: &Mesh, face: FaceId) -> Option<[f32; 3]> {
-    let corners = mesh.face_loop(face).collect::<Vec<_>>();
-    if corners.len() < 3 {
-        return None;
-    }
-    // The signed fan sum also handles concave polygons. Taking all products
-    // relative to a face vertex avoids cancellation from its world offset.
-    let origin = corner_position(mesh, corners[0])?;
-    let mut vector = [0.0_f32; 3];
-    for pair in corners[1..].windows(2) {
-        let current = sub(corner_position(mesh, pair[0])?, origin);
-        let next = sub(corner_position(mesh, pair[1])?, origin);
-        vector = add(vector, cross(current, next));
-    }
-    Some(vector)
-}
-
-/// [`face_normal_sum`] evaluated in `f64` after promoting each position.
-///
-/// Plane selection only needs the direction of the normal, and `f32`
-/// accumulation would overflow the squared length for large finite faces
-/// (a square with side `1e10` is valid `f32` geometry whose `f32` normal
-/// length squared is not). Derived shading normals keep the `f32` path so
-/// their bytes are unchanged.
-fn face_normal_sum_f64(mesh: &Mesh, face: FaceId) -> Option<[f64; 3]> {
+/// Twice the oriented polygon area, accumulated relative to a face vertex.
+pub(crate) fn face_normal_sum(mesh: &Mesh, face: FaceId) -> Option<[f64; 3]> {
     let mut corners = mesh.face_loop(face);
     let promote = |corner: CornerId| corner_position(mesh, corner).map(|p| p.map(f64::from));
     let origin = promote(corners.next()?)?;
@@ -227,7 +199,7 @@ fn face_normal_sum_f64(mesh: &Mesh, face: FaceId) -> Option<[f64; 3]> {
 /// Returns `None` for missing positions, nonfinite geometry or zero area.
 #[must_use]
 pub fn geometric_face_normal(mesh: &Mesh, face: FaceId) -> Option<[f64; 3]> {
-    face_normal_sum_f64(mesh, face).and_then(normalize)
+    face_normal_sum(mesh, face).and_then(normalize)
 }
 
 /// Position of the destination vertex of `corner`, when both are live.
