@@ -5,6 +5,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::num::NonZeroU32;
 
 use crate::math::FloatExt;
 use crate::{CornerId, FaceId, HalfEdgeId, Mesh};
@@ -58,7 +59,7 @@ pub enum NormalsSource {
 /// Deterministic corner-normal buffer indexed by [`CornerId`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DerivedCornerNormals {
-    values: Vec<Option<[f32; 3]>>,
+    values: Vec<Option<(NonZeroU32, [f32; 3])>>,
 }
 
 impl DerivedCornerNormals {
@@ -71,14 +72,19 @@ impl DerivedCornerNormals {
     pub(crate) fn set(&mut self, corner: CornerId, normal: [f32; 3]) {
         let index = corner.index() as usize;
         if index < self.values.len() {
-            self.values[index] = Some(normal);
+            self.values[index] = Some((corner.generation(), normal));
         }
     }
 
     /// Returns the derived normal for `corner`, when present.
     #[must_use]
     pub fn get(&self, corner: CornerId) -> Option<[f32; 3]> {
-        self.values.get(corner.index() as usize).copied().flatten()
+        let (generation, normal) = self
+            .values
+            .get(corner.index() as usize)
+            .copied()
+            .flatten()?;
+        (generation == corner.generation()).then_some(normal)
     }
 }
 
@@ -390,6 +396,40 @@ mod tests {
                     "{weight_mode:?}: {actual} != {expected}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn recycled_ids_cannot_edit_or_sample_their_replacements() {
+        let mut mesh =
+            Mesh::from_polygons(&[[0.; 3], [1., 0., 0.], [0., 1., 0.]], &[&[0, 1, 2]]).unwrap();
+        let old_face = mesh.faces().next().unwrap();
+        let old_vertices: Vec<_> = mesh.vertices().collect();
+        let old_corners: Vec<_> = mesh.face_loop(old_face).collect();
+        let old_normals = mesh.derive_corner_normals(&NormalParams::default());
+        let mut edit = mesh.edit();
+        op::delete_faces(&mut edit, &[old_face], crate::DeletePolicy::CleanupIsolated).unwrap();
+        let vertices = [[0.; 3], [0., 1., 0.], [1., 0., 0.]].map(|p| op::add_vertex(&mut edit, p));
+        let face = op::add_face(&mut edit, &vertices).unwrap();
+        let _: () = edit.finish();
+        assert_eq!(old_face.index(), face.index());
+        let mut edit = mesh.edit_with(ChangeSetBuilder::new());
+        for vertex in old_vertices {
+            assert!(vertices.iter().any(|v| v.index() == vertex.index()));
+            assert!(edit.mesh().vertex_position(vertex).is_none());
+            assert!(op::set_vertex_position(&mut edit, vertex, [9.; 3]).is_err());
+        }
+        assert!(op::set_face_region(&mut edit, old_face, 91).is_err());
+        let dirty = edit.finish().dirty;
+        assert!(!dirty.has_dirty_vertices() && !dirty.has_dirty_faces());
+        let normals = mesh.derive_corner_normals(&NormalParams::default());
+        for corner in mesh.face_loop(face) {
+            assert_eq!(normals.get(corner), Some([0., 0., -1.]));
+            assert_eq!(old_normals.get(corner), None);
+        }
+        for corner in old_corners {
+            assert_eq!(normals.get(corner), None);
+            assert_eq!(old_normals.get(corner), Some([0., 0., 1.]));
         }
     }
 

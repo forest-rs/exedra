@@ -283,3 +283,10 @@ a carried `[f32; 2]` stream, such as `attr::CORNER_UV1`.
   joins `policy_fingerprint` (prefix `assembly-compile-v4`).
   `CompileCounters` sums `tangent_fallbacks` and `missing_tangent_uv_sets`
   over cache-miss compilations, beside the attribute counters.
+
+## Generational lookup
+
+Normal snapshots retain the generation of each sampled corner. Position reads
+and position and region writes validate the full live handle. Callers that
+previously used a retired vertex to inspect dense storage can read the
+position layer explicitly through `Mesh::attrs`.

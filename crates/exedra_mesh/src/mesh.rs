@@ -1123,13 +1123,12 @@ impl Mesh {
         id
     }
 
-    /// Returns the required position for a vertex.
-    ///
-    /// This reads the dense position layer by slot index, so it also answers
-    /// for a deleted vertex whose slot has not been reused. It is not a
-    /// liveness probe: use [`Self::vertices`] or [`Self::vertex_out`] for that.
+    /// Returns the position of a live vertex, or `None` for a retired handle.
     #[must_use]
     pub fn vertex_position(&self, vertex: VertexId) -> Option<&[f32; 3]> {
+        if !self.vertices.contains(vertex.as_id()) {
+            return None;
+        }
         self.attrs
             .dense(attr::VERTEX_POSITION)
             .and_then(|layer| layer.get(vertex.as_id()))
@@ -1137,8 +1136,11 @@ impl Mesh {
 
     /// Sets the required position for a vertex.
     ///
-    /// Returns `true` if the vertex slot exists in the position layer.
+    /// Returns `true` if the vertex is live.
     pub(crate) fn set_vertex_position(&mut self, vertex: VertexId, position: [f32; 3]) -> bool {
+        if !self.vertices.contains(vertex.as_id()) {
+            return false;
+        }
         self.attrs
             .dense_mut(attr::VERTEX_POSITION)
             .is_some_and(|layer| layer.set(vertex.as_id(), position))
@@ -1151,7 +1153,9 @@ impl Mesh {
     /// edge sharpness.
     #[must_use]
     pub fn vertex_sharpness(&self, vertex: VertexId) -> Option<f32> {
-        let _ = self.vertices.get(vertex.as_id())?;
+        if !self.vertices.contains(vertex.as_id()) {
+            return None;
+        }
         self.attrs
             .sparse(attr::VERTEX_SHARPNESS)
             .and_then(|layer| layer.get(vertex.as_id()).copied())
@@ -1161,7 +1165,7 @@ impl Mesh {
     ///
     /// Returns `true` when `vertex` is live and writable.
     pub(crate) fn set_vertex_sharpness(&mut self, vertex: VertexId, sharpness: f32) -> bool {
-        if self.vertices.get(vertex.as_id()).is_none() {
+        if !self.vertices.contains(vertex.as_id()) {
             return false;
         }
         if self.attrs.sparse(attr::VERTEX_SHARPNESS).is_none() {

@@ -85,6 +85,9 @@ impl<S: ChangeSink> EditSession<'_, S> {
     }
 
     pub(crate) fn set_face_region_impl(&mut self, face: FaceId, region: u32) -> bool {
+        if !self.mesh.faces.contains(face.as_id()) {
+            return false;
+        }
         let updated = self
             .mesh
             .attrs_mut()

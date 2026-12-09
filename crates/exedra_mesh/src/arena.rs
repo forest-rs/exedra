@@ -107,6 +107,11 @@ impl<T> Arena<T> {
         Id::new(index, generation)
     }
 
+    /// Whether this exact generation still occupies its slot.
+    pub(crate) fn contains(&self, id: Id) -> bool {
+        self.get(id).is_some()
+    }
+
     /// Returns an immutable reference for a live ID, or `None` for stale/dead IDs.
     #[must_use]
     pub fn get(&self, id: Id) -> Option<&T> {
