@@ -303,3 +303,7 @@ Flat baking and derived shading use the same promoted signed area vector.
 Weights accumulate in f64 and the final unit normal narrows to f32. Creases
 split only when the dihedral exceeds the threshold, measured with atan2.
 Regenerate stored render buffers when migrating to these shading semantics.
+
+Triangle degeneracy for tangent grouping follows coincident positions, even
+when their UVs differ. Tangent projection uses the unit direction of each
+finite nonzero authored normal; the normal stream retains the authored value.

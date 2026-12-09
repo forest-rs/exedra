@@ -121,14 +121,24 @@ pub(super) fn corner_tangents(
     let corners = indices.len();
     let triangles = corners / 3;
     let position = |c: usize| positions[indices[c] as usize];
-    let normal = |c: usize| normals[indices[c] as usize];
+    // Authored overrides are stored verbatim. Project gradients with their
+    // unit direction, including when their stored magnitude is tiny or huge.
+    let unit_normals: Vec<_> = normals
+        .iter()
+        .map(|&n| {
+            exedra_math::normalize(exedra_math::promote(n))
+                .map(exedra_math::narrow)
+                .unwrap_or([0.; 3])
+        })
+        .collect();
+    let normal = |c: usize| unit_normals[indices[c] as usize];
     let uv = |c: usize| uvs[indices[c] as usize];
 
     // 1. Weld corners by position, normal and texture coordinate.
     let mut weld: HashMap<[u32; 8], u32> = HashMap::new();
     let welded: Vec<u32> = (0..corners)
         .map(|c| {
-            let (p, n, t) = (position(c), normal(c), uv(c));
+            let (p, n, t) = (position(c), normals[indices[c] as usize], uv(c));
             let key = [
                 weld_bits(p[0]),
                 weld_bits(p[1]),
@@ -147,10 +157,11 @@ pub(super) fn corner_tangents(
     // 2. Per-triangle gradients, orientation and degeneracy.
     let mut tris = vec![TriInfo::default(); triangles];
     for (f, info) in tris.iter_mut().enumerate() {
-        let [i0, i1, i2] = [welded[3 * f], welded[3 * f + 1], welded[3 * f + 2]];
-        info.degenerate = i0 == i1 || i0 == i2 || i1 == i2;
-        info.group_with_any = true;
         let (v1, v2, v3) = (position(3 * f), position(3 * f + 1), position(3 * f + 2));
+        // MikkTSpace tests geometry here. Distinct UVs or normals at a
+        // coincident endpoint cannot give the triangle a usable gradient.
+        info.degenerate = v1 == v2 || v1 == v3 || v2 == v3;
+        info.group_with_any = true;
         let (t1, t2, t3) = (uv(3 * f), uv(3 * f + 1), uv(3 * f + 2));
         let t21 = [t2[0] - t1[0], t2[1] - t1[1]];
         let t31 = [t3[0] - t1[0], t3[1] - t1[1]];
