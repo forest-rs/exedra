@@ -60,18 +60,6 @@ struct EdgeAttrs {
     sharpness: Option<f32>,
 }
 
-#[derive(Copy, Clone, Debug, Default)]
-struct CornerAttrs {
-    uv: Option<[f32; 2]>,
-    normal: Option<[f32; 3]>,
-}
-
-#[derive(Clone, Debug)]
-struct FaceAttrs {
-    edges: Vec<EdgeAttrs>,
-    corners: Vec<CornerAttrs>,
-}
-
 /// Places a mesh under an affine placement.
 ///
 /// Positions transform in `f64` and narrow once to `f32`; authored corner
@@ -193,7 +181,7 @@ fn placed_normals(
     // scale.
     let inverse = inverse_linear(placement);
     let mut normals = Vec::new();
-    for corner in source.faces().flat_map(|face| source.face_loop(face)) {
+    for corner in source.half_edges() {
         if let Some(normal) = layer.get(corner.into()) {
             let inverse = inverse.ok_or(TransformError::NonFiniteGeometry)?;
             normals.push((corner, transform_normal(*normal, inverse)?));
@@ -258,7 +246,6 @@ fn transform_reflecting(source: &Mesh, placement: &Placement3) -> Result<Mesh, T
             .iter()
             .map(|vertex| vertex_indices[vertex])
             .collect::<Vec<_>>();
-        let corner_by_vertex = collect_corner_attrs(source, &source_loop, uvs, normals, inverse)?;
         let source_corner_by_vertex: BTreeMap<u32, HalfEdgeId> = source_loop
             .iter()
             .map(|&corner| {
@@ -273,7 +260,6 @@ fn transform_reflecting(source: &Mesh, placement: &Placement3) -> Result<Mesh, T
             .collect();
         let mut source_corners = Vec::with_capacity(source_vertices.len());
         let mut output_edges = Vec::with_capacity(source_vertices.len());
-        let mut output_corners = Vec::with_capacity(source_vertices.len());
         for index in 0..source_vertices.len() {
             let from = source_vertices[index];
             let to = source_vertices[(index + 1) % source_vertices.len()];
@@ -286,12 +272,6 @@ fn transform_reflecting(source: &Mesh, placement: &Placement3) -> Result<Mesh, T
             // Corner attributes live on a half-edge's destination vertex.
             // Looking them up by face-local vertex keeps them attached to the
             // same geometric corner after reversing the directed face loop.
-            output_corners.push(
-                corner_by_vertex
-                    .get(&to)
-                    .copied()
-                    .expect("a rebuilt corner comes from one source corner"),
-            );
             source_corners.push(source_corner_by_vertex[&to]);
         }
 
@@ -303,24 +283,38 @@ fn transform_reflecting(source: &Mesh, placement: &Placement3) -> Result<Mesh, T
                 edge_sharpness: None,
             },
         )?;
-        face_attrs.push(FaceAttrs {
-            edges: output_edges,
-            corners: output_corners,
-        });
+        face_attrs.push(output_edges);
         layer_sources.push((face, source_corners));
     }
 
     let mut built = builder.build()?;
+    let mut face_corners = Vec::with_capacity(layer_sources.len());
+    for (output_edges, (face, source_corners)) in built.face_edge_ids.iter().zip(layer_sources) {
+        let mut corner_pairs = Vec::with_capacity(source_corners.len());
+        for (&output, original) in output_edges.iter().zip(source_corners) {
+            corner_pairs.push((output, original));
+            let twin = built.mesh.twin(output).expect("built edge has a twin");
+            if built.mesh.face(twin) == Some(exedra_mesh::FaceId::OUTSIDE) {
+                // The reversed outside loop ends this corner at the original
+                // edge's opposite endpoint. Follow that same outside loop back
+                // one step so even distinct boundary fans keep their own data.
+                let outside = source
+                    .next(original)
+                    .and_then(|e| source.twin(e))
+                    .and_then(|e| source.prev(e))
+                    .expect("validated boundary has a predecessor");
+                corner_pairs.push((twin, outside));
+            }
+        }
+        face_corners.push((face, corner_pairs));
+    }
     let has_authored_attrs = vertex_sharpness.iter().any(Option::is_some)
-        || face_attrs.iter().any(|face| {
-            face.edges
-                .iter()
-                .any(|edge| edge.seam.is_some() || edge.sharpness.is_some())
-                || face
-                    .corners
-                    .iter()
-                    .any(|corner| corner.uv.is_some() || corner.normal.is_some())
-        });
+        || face_attrs
+            .iter()
+            .flatten()
+            .any(|e| e.seam.is_some() || e.sharpness.is_some())
+        || uvs.is_some_and(|l| l.entries().len() != 0)
+        || normals.is_some_and(|l| l.entries().len() != 0);
     if has_authored_attrs {
         let mut edit = built.mesh.edit();
         for (vertex, sharpness) in built.vertex_ids.iter().zip(vertex_sharpness) {
@@ -330,9 +324,7 @@ fn transform_reflecting(source: &Mesh, placement: &Placement3) -> Result<Mesh, T
             }
         }
         for (output_edges, attrs) in built.face_edge_ids.iter().zip(&face_attrs) {
-            for ((edge, edge_attrs), corner_attrs) in
-                output_edges.iter().zip(&attrs.edges).zip(&attrs.corners)
-            {
+            for (edge, edge_attrs) in output_edges.iter().zip(attrs) {
                 if let Some(seam) = edge_attrs.seam {
                     exedra_mesh::op::set_edge_seam(&mut edit, *edge, seam)
                         .expect("builder provenance names one live edge");
@@ -341,14 +333,17 @@ fn transform_reflecting(source: &Mesh, placement: &Placement3) -> Result<Mesh, T
                     exedra_mesh::op::set_edge_sharpness(&mut edit, *edge, sharpness)
                         .expect("builder provenance names one live edge");
                 }
-                if let Some(uv) = corner_attrs.uv {
-                    exedra_mesh::op::set_corner_uv(&mut edit, *edge, uv)
-                        .expect("builder provenance names one live corner");
-                }
-                if let Some(normal) = corner_attrs.normal {
-                    exedra_mesh::op::set_corner_normal_override(&mut edit, *edge, Some(normal))
-                        .expect("builder provenance names one live corner");
-                }
+            }
+        }
+        for &(output, original) in face_corners.iter().flat_map(|(_, pairs)| pairs) {
+            if let Some(&uv) = uvs.and_then(|layer| layer.get(original.into())) {
+                exedra_mesh::op::set_corner_uv(&mut edit, output, uv).expect("live corner");
+            }
+            if let Some(&normal) = normals.and_then(|layer| layer.get(original.into())) {
+                let normal =
+                    transform_normal(normal, inverse.ok_or(TransformError::NonFiniteGeometry)?)?;
+                exedra_mesh::op::set_corner_normal_override(&mut edit, output, Some(normal))
+                    .expect("live corner");
             }
         }
         #[expect(unused_must_use, reason = "discard sink output")]
@@ -357,19 +352,13 @@ fn transform_reflecting(source: &Mesh, placement: &Placement3) -> Result<Mesh, T
         }
     }
     if let Some(mut transfer) = Transfer::verbatim(source) {
-        for ((&output, edges), (face, corners)) in built
-            .face_ids
-            .iter()
-            .zip(&built.face_edge_ids)
-            .zip(layer_sources)
-        {
+        for (&output, (face, pairs)) in built.face_ids.iter().zip(face_corners) {
             transfer.face(
                 output,
                 face,
-                edges
-                    .iter()
-                    .copied()
-                    .zip(corners.into_iter().map(CornerSample::Corner))
+                pairs
+                    .into_iter()
+                    .map(|(to, from)| (to, CornerSample::Corner(from)))
                     .collect(),
             );
         }
@@ -412,37 +401,6 @@ fn collect_edge_attrs(
         }
     }
     attributes
-}
-
-fn collect_corner_attrs(
-    source: &Mesh,
-    face_loop: &[HalfEdgeId],
-    uvs: Option<&exedra_mesh::attributes::SparseLayer<[f32; 2]>>,
-    normals: Option<&exedra_mesh::attributes::SparseLayer<[f32; 3]>>,
-    inverse: Option<[[f64; 3]; 3]>,
-) -> Result<BTreeMap<u32, CornerAttrs>, TransformError> {
-    let mut attributes = BTreeMap::new();
-    for edge in face_loop {
-        let vertex = source
-            .to_vertex(*edge)
-            .expect("a validated face edge has a destination");
-        let normal = normals
-            .and_then(|layer| layer.get((*edge).into()).copied())
-            .map(|normal| {
-                inverse
-                    .ok_or(TransformError::NonFiniteGeometry)
-                    .and_then(|inverse| transform_normal(normal, inverse))
-            })
-            .transpose()?;
-        attributes.insert(
-            vertex.index(),
-            CornerAttrs {
-                uv: uvs.and_then(|layer| layer.get((*edge).into()).copied()),
-                normal,
-            },
-        );
-    }
-    Ok(attributes)
 }
 
 fn transform_normal(normal: [f32; 3], inverse: [[f64; 3]; 3]) -> Result<[f32; 3], TransformError> {
@@ -514,6 +472,57 @@ fn ordered_edge(a: u32, b: u32) -> (u32, u32) {
 mod tests {
     use super::*;
     use exedra_mesh::{attr, op};
+
+    #[test]
+    fn boundary_corners_keep_their_uvs_and_transport_their_normals() {
+        let mut mesh =
+            Mesh::from_polygons(&[[0.; 3], [2., 0., 0.], [0., 2., 0.]], &[&[0, 1, 2]]).unwrap();
+        let outside = mesh
+            .half_edges()
+            .find(|&e| mesh.face(e) == Some(exedra_mesh::FaceId::OUTSIDE))
+            .unwrap();
+        let original_vertex = mesh.to_vertex(outside).unwrap();
+        let mut edit = mesh.edit();
+        op::set_corner_uv(&mut edit, outside, [7., 11.]).unwrap();
+        op::set_corner_normal_override(&mut edit, outside, Some([1., 0., 0.])).unwrap();
+        op::set_attribute(&mut edit, attr::CORNER_UV1, outside, [2., 3.]).unwrap();
+        let _: () = edit.finish();
+        for sy in [-1., 1.] {
+            let placed = transform(
+                &mesh,
+                &Placement3 {
+                    rows: [[-1., 0., 0., 0.], [0., sy, 0., 0.], [0., 0., 1., 0.]],
+                },
+            )
+            .unwrap();
+            let mapped = mesh
+                .vertices()
+                .zip(placed.vertices())
+                .find(|(v, _)| *v == original_vertex)
+                .unwrap()
+                .1;
+            let corner = placed
+                .half_edges()
+                .find(|&e| {
+                    placed.face(e) == Some(exedra_mesh::FaceId::OUTSIDE)
+                        && placed.to_vertex(e) == Some(mapped)
+                })
+                .unwrap();
+            for (key, want) in [(attr::CORNER_UV, [7., 11.]), (attr::CORNER_UV1, [2., 3.])] {
+                let layer = placed.attrs().sparse(key).unwrap();
+                assert_eq!(layer.entries().len(), 1);
+                assert_eq!(layer.get(corner.into()), Some(&want));
+            }
+            assert_eq!(
+                placed
+                    .attrs()
+                    .sparse(attr::CORNER_NORMAL_OVERRIDE)
+                    .unwrap()
+                    .get(corner.into()),
+                Some(&[-1., 0., 0.])
+            );
+        }
+    }
 
     #[test]
     fn reflection_transports_corner_data_and_retains_source_order() {
