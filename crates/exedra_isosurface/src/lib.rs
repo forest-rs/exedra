@@ -8,6 +8,7 @@
 //! refinement: near-isotropic triangles close to the surface, sharp along
 //! its creases and corners, and closed into a manifold around every vertex,
 //! optionally labelled with the regions of the parts they lie on.
+//! For direct access to the underlying 3D triangulation, see [`tetrahedralize`].
 //!
 //! # Example
 //!
@@ -39,6 +40,7 @@ extern crate std;
 compile_error!("exedra_isosurface requires either the `std` or `libm` feature");
 
 pub mod delaunay;
+pub mod tetrahedralize;
 
 pub use delaunay::{
     CreaseParams, DelaunayError, DelaunayParams, DelaunayReport, DelaunayResult, FieldWork,

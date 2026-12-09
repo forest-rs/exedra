@@ -39,7 +39,7 @@ and the creases a formula's `min`, `max` and `abs` mark.
    becomes a weighted vertex protected by a ball that overlaps its
    neighbors, spaced so no ball reaches another crease.
 3. **Refinement.** In the regular tetrahedralization of crease samples and
-   seeds (`exedra_tetrahedralize`), each tetrahedron takes the field's sign
+   seeds, each tetrahedron takes the field's sign
    at its orthocenter; faces between inside and outside tetrahedra are the
    restricted Delaunay surface. Faces too large, too badly shaped, too far
    from the surface or folded are refined where their dual edge meets the
@@ -68,6 +68,9 @@ ones still mesh as one closed piece, but the surface may cut across the edge
 between samples, which the report counts as unresolved creases, and at
 coarse cells may leave vertices whose faces do not close, which makes the
 report incomplete.
+
+The [tetrahedralization guide](docs/tetrahedralization.md) covers direct use
+of the `tetrahedralize` module for unweighted and weighted 3D points.
 
 The default `std` feature uses native math. For `no_std`, disable defaults and
 enable `libm`.

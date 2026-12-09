@@ -1,22 +1,20 @@
-# exedra_tetrahedralize
+# Tetrahedralization
 
 Deterministic incremental 3D Delaunay tetrahedralization with exact predicates.
 
-This crate owns Delaunay tetrahedralizations of points in a box: build one from
+Use `exedra_isosurface::tetrahedralize` to build a tetrahedralization from
 a rectilinear grid, insert points, and read back tetrahedra with explicit
 adjacency. Every decision uses the exact-sign `orient3d` and `insphere`
 predicates in `exedra_math::predicates`, so the result is a valid Delaunay
 tetrahedralization for any finite input, and identical input bits produce
 identical tetrahedra on every platform.
 
-It knows nothing about meshes, fields, or tolerances. Consumers decide what the
-tetrahedra mean: an isosurface extractor labels each tetrahedron inside or
-outside a field and keeps the faces between the two; remeshing and volume meshing are
-other natural uses. The crate is `no_std` + `alloc` and depends only on
-`exedra_math`.
+The module accepts point coordinates and exposes tetrahedron adjacency.
+The isosurface mesher labels each tetrahedron inside or outside a field and
+keeps the faces between the two.
 
 ```rust
-use exedra_tetrahedralize::Tetrahedralization;
+use exedra_isosurface::tetrahedralize::Tetrahedralization;
 
 let axis = [0.0, 0.5, 1.0];
 let mut tets = Tetrahedralization::grid(&axis, &axis, &axis).expect("valid grid");
@@ -104,13 +102,3 @@ crowding, per tetrahedralization and without global counters.
 face (weighted when weights are present), and every vertex's recorded
 tetrahedron or hidden state; it is linear in the size of the
 tetrahedralization and meant for tests and debugging.
-
-[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_tetrahedralize/CHANGELOG.md)
-
-## Minimum supported Rust version (MSRV)
-
-This crate requires Rust 1.89 or later.
-
-## License
-
-Apache-2.0 OR MIT

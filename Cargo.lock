@@ -489,7 +489,6 @@ dependencies = [
  "exedra_implicit",
  "exedra_math",
  "exedra_mesh",
- "exedra_tetrahedralize",
  "hashbrown",
 ]
 
@@ -606,13 +605,6 @@ dependencies = [
  "exedra_edit",
  "exedra_mesh",
  "exedra_primitives",
-]
-
-[[package]]
-name = "exedra_tetrahedralize"
-version = "0.1.0"
-dependencies = [
- "exedra_math",
 ]
 
 [[package]]

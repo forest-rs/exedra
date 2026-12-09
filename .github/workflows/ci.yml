@@ -33,7 +33,6 @@ env:
     -p exedra_scene
     -p exedra_step
     -p exedra_testkit
-    -p exedra_tetrahedralize
     -p exedra_triangulate
   # Foundational packages whose `no_std` contract is checked directly. Keep
   # this positive list in sync with crate-level `#![no_std]` declarations.
@@ -55,7 +54,6 @@ env:
     -p exedra_scene
     -p exedra_step
     -p exedra_testkit
-    -p exedra_tetrahedralize
     -p exedra_triangulate
   # Host auxiliary targets exclude the Wasm-only bridge.
   RUST_AUX_EXCLUDES:

@@ -115,9 +115,8 @@ Implicit surface crates:
   placement.
 - **[exedra_isosurface](crates/exedra_isosurface/)** - Surface meshes from
   implicit fields by restricted Delaunay refinement, with sharp creases and
-  corners and a report of anything left unmet.
-- **[exedra_tetrahedralize](crates/exedra_tetrahedralize/)** - Incremental,
-  exact 3D Delaunay and regular tetrahedralization.
+  corners and a report of anything left unmet. Its `tetrahedralize` module
+  provides incremental 3D Delaunay and regular tetrahedralization.
 - **[exedra_fidget](crates/exedra_fidget/)** - Adapter from Fidget expression
   shapes to `exedra_implicit` fields.
 
