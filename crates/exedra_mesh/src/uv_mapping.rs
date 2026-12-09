@@ -38,7 +38,8 @@ pub enum UvSeamPolicy {
     /// Keep every defined angular coordinate in `[0, 1)`.
     Preserve,
     /// Cut at the largest angular gap, minimizing each face's span. Values
-    /// may leave `[0, 1]`; use a repeating sampler. Topology is never split.
+    /// that cross zero are centered around that seam before the UV transform.
+    /// Coordinates may be negative. Use a repeating sampler.
     #[default]
     Continuous,
 }
@@ -628,7 +629,7 @@ impl UvMapping {
                     let z = dot(p, cross(frame.u, frame.v));
                     let radial = hypot(x, y);
                     sample.undefined[0] = radial == 0.0;
-                    let u = turn(y, x);
+                    let u = signed_turn(y, x);
                     let v = match self.projection {
                         UvProjection::Cylindrical(_) => z,
                         UvProjection::Spherical(_) => {
@@ -639,7 +640,7 @@ impl UvMapping {
                         }
                         UvProjection::Toroidal { major_radius, .. } => {
                             sample.undefined[1] = radial == major_radius && z == 0.0;
-                            turn(z, radial - major_radius)
+                            signed_turn(z, radial - major_radius)
                         }
                         _ => unreachable!("angular projection"),
                     };
@@ -782,11 +783,16 @@ impl UvMapping {
     /// for seam correction and pole recovery.
     pub fn map(&self, input: &UvInput) -> Result<[f32; 2], UvMappingError> {
         self.validate()?;
-        let sample = self.sample(input)?;
+        let mut sample = self.sample(input)?;
         if let Some(axis) = sample.undefined.iter().position(|&x| x) {
             return Err(UvMappingError::UndefinedAngle {
                 axis: if axis == 0 { UvAxis::U } else { UvAxis::V },
             });
+        }
+        for (angle, periodic) in sample.uv.iter_mut().zip(self.projection.periodic_axes()) {
+            if periodic {
+                *angle = unsigned_turn(*angle);
+            }
         }
         self.transform.apply(sample.uv)
     }
@@ -871,7 +877,7 @@ impl UvMapping {
             scratch.angles.clear();
             for sample in &scratch.samples {
                 if !sample.undefined[axis] {
-                    scratch.angles.push(sample.uv[axis]);
+                    scratch.angles.push(unsigned_turn(sample.uv[axis]));
                 }
             }
             let undefined = scratch
@@ -888,11 +894,10 @@ impl UvMapping {
                     },
                 });
             }
-            let mut shift = 0.0;
-            let mut cut = 0.0;
+            let mut wrap_from = None;
             if seams == UvSeamPolicy::Continuous && !scratch.angles.is_empty() {
-                let first = scratch.angles[0];
                 scratch.angles.sort_unstable_by(f64::total_cmp);
+                let mut cut = scratch.angles[0];
                 let mut gap = -1.0;
                 for i in 0..scratch.angles.len() {
                     let next = (i + 1) % scratch.angles.len();
@@ -903,27 +908,36 @@ impl UvMapping {
                         cut = scratch.angles[next];
                     }
                 }
-                if first < cut {
-                    shift = 1.0;
+                if cut > scratch.angles[0] {
+                    wrap_from = Some(cut);
                 }
             }
-            let mut sum = 0.0;
+            scratch.angles.clear();
             let mut min = f64::INFINITY;
             let mut max = f64::NEG_INFINITY;
             for sample in &mut scratch.samples {
                 if sample.undefined[axis] {
                     continue;
                 }
-                let old = sample.uv[axis];
-                sample.uv[axis] += if old < cut { 1.0 } else { 0.0 } - shift;
-                sample.seam |= sample.uv[axis] != old;
-                sum += sample.uv[axis];
+                let signed = sample.uv[axis];
+                let raw = unsigned_turn(signed);
+                sample.uv[axis] = if wrap_from.is_some_and(|cut| raw >= cut) {
+                    sample.seam = true;
+                    // A small negative angle loses its low bits in (1 + angle) - 1.
+                    if signed < 0.0 { signed } else { signed - 1.0 }
+                } else {
+                    raw
+                };
+                if undefined.is_some() {
+                    scratch.angles.push(sample.uv[axis]);
+                }
                 min = min.min(sample.uv[axis]);
                 max = max.max(sample.uv[axis]);
             }
             output.wide_periodic_axes[axis] = max - min > 0.5 + 1.0e-12;
             if undefined.is_some() {
-                let mean = sum / scratch.angles.len() as f64;
+                scratch.angles.sort_unstable_by(f64::total_cmp);
+                let mean = scratch.angles.iter().sum::<f64>() / scratch.angles.len() as f64;
                 for sample in &mut scratch.samples {
                     if sample.undefined[axis] {
                         sample.uv[axis] = mean;
@@ -959,8 +973,10 @@ fn hypot(x: f64, y: f64) -> f64 {
         scale * Real::sqrt((x / scale) * (x / scale) + (y / scale) * (y / scale))
     }
 }
-fn turn(y: f64, x: f64) -> f64 {
-    let t = atan2(y, x) / core::f64::consts::TAU;
+fn signed_turn(y: f64, x: f64) -> f64 {
+    atan2(y, x) / core::f64::consts::TAU
+}
+fn unsigned_turn(t: f64) -> f64 {
     if t < 0.0 { t + 1.0 } else { t }
 }
 fn atan2(y: f64, x: f64) -> f64 {
