@@ -307,3 +307,15 @@ Regenerate stored render buffers when migrating to these shading semantics.
 Triangle degeneracy for tangent grouping follows coincident positions, even
 when their UVs differ. Tangent projection uses the unit direction of each
 finite nonzero authored normal; the normal stream retains the authored value.
+
+## Angular UV seams
+
+Continuous cylindrical, spherical and toroidal mappings place a face that
+crosses a whole-turn seam around zero before applying its UV transform.
+Choosing a different first corner preserves the UV at each vertex. Keep the
+original signed angle on the negative side so narrow faces retain their width
+when the result is stored in f32.
+
+Previously a crossing face could land one turn higher depending on its first
+corner. Assets that depend on that tile offset can add it explicitly before
+scaling their UVs, or keep their previously authored coordinates.

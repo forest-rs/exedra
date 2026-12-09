@@ -356,3 +356,27 @@ fn missing_only_angular_mapping_retains_neighbors_for_pole_recovery() {
     assert_eq!(output.corners_skipped_existing, 3);
     assert_eq!(output.pole_corners_repaired, 0);
 }
+
+#[test]
+fn narrow_cylinder_seams_keep_the_same_uv_at_each_vertex() {
+    let parameters = params(UvProjection::Cylindrical(UvFrame::XY));
+    for width in [1.0e-7_f32, 1.0e-20] {
+        let points = [[1.0, -width, 0.0], [1.0, width, 0.0], [1.0, -width, 1.0]];
+        for mut order in [[0, 1, 2], [2, 1, 0]] {
+            for _ in 0..3 {
+                let mut mesh = Mesh::from_polygons(&points, &[&order]).unwrap();
+                map_uvs(&mut mesh.edit(), &parameters).unwrap();
+                for corner in mesh.face_loop(mesh.faces().next().unwrap()) {
+                    let p = mesh
+                        .vertex_position(mesh.to_vertex(corner).unwrap())
+                        .unwrap();
+                    let [u, v] = corner_uv(&mesh, UvSet::Primary, corner).unwrap();
+                    let expected = p[1] / core::f32::consts::TAU;
+                    assert!((u - expected).abs() <= expected.abs() * 1e-6);
+                    assert_eq!(v, p[2]);
+                }
+                order.rotate_left(1);
+            }
+        }
+    }
+}
