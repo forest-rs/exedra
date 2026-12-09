@@ -268,7 +268,12 @@ impl AttributeBuffer {
     }
 
     /// Returns the values at `sources`, in order.
-    pub(super) fn gather(&self, sources: &[u32]) -> Self {
+    ///
+    /// # Panics
+    ///
+    /// Panics if any source index is outside the buffer.
+    #[must_use]
+    pub fn gather(&self, sources: &[u32]) -> Self {
         fn pick<T: Copy>(values: &[T], sources: &[u32]) -> Vec<T> {
             sources.iter().map(|&s| values[s as usize]).collect()
         }

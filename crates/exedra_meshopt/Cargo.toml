@@ -1,0 +1,18 @@
+[package]
+name = "exedra_meshopt"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Generate display levels of detail for Exedra triangle meshes"
+readme = "README.md"
+keywords = ["mesh", "lod", "simplification", "meshoptimizer"]
+categories = ["graphics", "algorithms"]
+
+[dependencies]
+exedra_mesh = { features = ["std"], workspace = true }
+meshopt = "0.7.0"
+
+[lints]
+workspace = true

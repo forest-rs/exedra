@@ -29,6 +29,7 @@ members = [
     "crates/exedra_measurements",
     "crates/exedra_mesh",
     "crates/exedra_mesh_ops",
+    "crates/exedra_meshopt",
     "crates/exedra_primitives",
     "crates/exedra_scene",
     "crates/exedra_step",

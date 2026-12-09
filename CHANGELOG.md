@@ -30,6 +30,9 @@ and report unsupported cases as typed refusals rather than repaired output.
   rounding, sections, workplanes, clearance, stretch, measurement, normal
   edits and UV authoring with quality inspection, all with source
   correspondence.
+- `exedra_meshopt` generates display LODs for extracted triangle meshes. The
+  native adapter carries authored vertex streams and per-triangle region IDs
+  through simplification and reports the achieved triangle count.
 - `exedra_edit`: optional mesh command execution: compile, preview-on-clone
   and apply, stale-plan rejection, diagnostics, timings, change reports and
   Boolean orchestration.
