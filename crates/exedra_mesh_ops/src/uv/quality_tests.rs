@@ -209,6 +209,41 @@ fn robust_fallback_is_an_explicit_face_refusal() {
 }
 
 #[test]
+fn triangle_visitors_follow_the_selected_mesh_triangulation() {
+    for positions in [P, [[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]] {
+        let mesh = Mesh::from_polygons(&positions, &[&[0, 1, 2]]).unwrap();
+        let face = mesh.faces().next().unwrap();
+        for triangulation in [FaceTriangulation::Fan, FaceTriangulation::Robust] {
+            let (triangles, fallback) = mesh.face_triangles_counted(face, triangulation);
+            let params = UvQualityParams {
+                triangulation,
+                ..UvQualityParams::default()
+            };
+            let mut visited = Vec::new();
+            let report = visit_uv_quality(
+                &mesh,
+                &params,
+                &mut UvQualityScratch::default(),
+                |triangle| {
+                    visited.push(triangle.corners);
+                },
+            )
+            .unwrap();
+            assert_eq!(report.triangulation_fallback_faces, u64::from(fallback));
+            if fallback {
+                assert!(visited.is_empty());
+                assert_eq!(
+                    report.witnesses[0].issue,
+                    UvQualityIssue::TriangulationFallback
+                );
+            } else {
+                assert_eq!(visited, triangles);
+            }
+        }
+    }
+}
+
+#[test]
 fn threshold_area_is_weighted_by_surface_coverage_not_triangle_count() {
     let mut mesh = Mesh::from_polygons(
         &[
