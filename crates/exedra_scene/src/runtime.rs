@@ -21,10 +21,10 @@ use exedra_constructive::{
 use layerstack::{Address, PropertyKind, PropertySpec, PropertyType};
 use layerstack::{
     ChangeCursor, EditTarget, LayerStore, LiveStage, Path, PathId, PrimSpec, PropertyPath,
-    StoreIdentity, Transaction, TypedArray, Value,
+    StoreIdentity, Time, Transaction, TypedArray, Value,
 };
 use layerstack_schemas::{
-    Scene, Time,
+    Scene,
     procedural::{Procedural, ProceduralError, ProceduralEvaluator, ProceduralWork},
 };
 

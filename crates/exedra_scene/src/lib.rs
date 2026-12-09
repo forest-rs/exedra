@@ -57,10 +57,10 @@ pub use exedra_compile as compile;
 
 /// Native layers, composition, paths, transactions and change reports.
 pub use layerstack as composition;
-pub use layerstack::{LiveStage, Stage};
+pub use layerstack::{LiveStage, Stage, Time};
 /// Native geometry, procedural and shading schemas, views, edit handles and queries.
 pub use layerstack_schemas as schemas;
-pub use layerstack_schemas::{Scene, Time};
+pub use layerstack_schemas::Scene;
 
 #[cfg(test)]
 mod tests;
