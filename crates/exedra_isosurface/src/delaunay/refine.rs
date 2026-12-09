@@ -15,15 +15,14 @@
 use alloc::collections::BinaryHeap;
 use alloc::vec::Vec;
 
-use hashbrown::{HashMap, HashSet};
-
 use exedra_math::{cross, dot, sub};
-use exedra_tetrahedralize::{TetId, Tetrahedralization, VertexId};
+use hashbrown::{HashMap, HashSet};
 
 use super::center::orthocenter;
 use super::crease::{BallId, Creases, Protection};
 use super::sample::{Sampler, add, circumcenter, distance, norm, unit};
 use super::{Refinements, Settings};
+use crate::tetrahedralize::{Location, TetId, Tetrahedralization, VertexId};
 
 /// The cosine of the smallest angle between the normals of a knife edge's
 /// sides: sides meeting under forty degrees face more than 140 degrees
@@ -299,11 +298,9 @@ impl Scaffold<'_> {
     /// `radius` of it.
     fn crowded(&self, p: [f64; 3], radius: f64) -> bool {
         match self.tets.locate(p) {
-            exedra_tetrahedralize::Location::Tetrahedron(t) => {
-                self.tets.vertices(t).iter().any(|&v| {
-                    self.sides[v.index()] == Side::On && distance(self.tets.point(v), p) < radius
-                })
-            }
+            Location::Tetrahedron(t) => self.tets.vertices(t).iter().any(|&v| {
+                self.sides[v.index()] == Side::On && distance(self.tets.point(v), p) < radius
+            }),
             _ => true,
         }
     }
@@ -763,7 +760,7 @@ impl Scaffold<'_> {
             // Spare seeds lie a cell apart at most; two of them a sliver
             // apart, as beside a grid vertex the surface nearly passes
             // through, would leave a needle no refinement could remove.
-            let exedra_tetrahedralize::Location::Tetrahedron(t) = self.tets.locate(p) else {
+            let Location::Tetrahedron(t) = self.tets.locate(p) else {
                 continue;
             };
             let from = self.tets.vertices(t)[0];

@@ -26,5 +26,4 @@ first release.
 - [exedra_primitives](crates/exedra_primitives/CHANGELOG.md)
 - [exedra_scene](crates/exedra_scene/CHANGELOG.md)
 - [exedra_step](crates/exedra_step/CHANGELOG.md)
-- [exedra_tetrahedralize](crates/exedra_tetrahedralize/CHANGELOG.md)
 - [exedra_triangulate](crates/exedra_triangulate/CHANGELOG.md)

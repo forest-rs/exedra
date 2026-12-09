@@ -20,7 +20,6 @@ targets = []
 exedra_implicit.workspace = true
 exedra_math.workspace = true
 exedra_mesh.workspace = true
-exedra_tetrahedralize.workspace = true
 hashbrown.workspace = true
 
 [features]
@@ -29,13 +28,11 @@ libm = [
     "exedra_implicit/libm",
     "exedra_math/libm",
     "exedra_mesh/libm",
-    "exedra_tetrahedralize/libm",
 ]
 std = [
     "exedra_implicit/std",
     "exedra_math/std",
     "exedra_mesh/std",
-    "exedra_tetrahedralize/std",
 ]
 
 [lints]

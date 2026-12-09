@@ -10,8 +10,7 @@
 //! tetrahedralization for any finite input, and identical input bits produce
 //! identical tetrahedra on every platform.
 //!
-//! The crate knows nothing about meshes, fields, or tolerances. Inputs are
-//! coordinates; outputs are [`VertexId`]s in insertion order and
+//! Point insertion returns [`VertexId`]s in insertion order. Read back
 //! [`TetId`]s with explicit adjacency.
 //!
 //! ## Construction
@@ -52,7 +51,7 @@
 //! # Example
 //!
 //! ```
-//! use exedra_tetrahedralize::Tetrahedralization;
+//! use exedra_isosurface::tetrahedralize::Tetrahedralization;
 //!
 //! let axis = [0.0, 1.0];
 //! let mut tets = Tetrahedralization::grid(&axis, &axis, &axis).expect("valid grid");
@@ -62,10 +61,6 @@
 //! assert_eq!(tets.point(center), [0.5, 0.5, 0.5]);
 //! assert!(tets.validate().is_ok());
 //! ```
-
-#![cfg_attr(docsrs, feature(doc_cfg))]
-#![no_std]
-extern crate alloc;
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
