@@ -144,8 +144,8 @@ joiner = { default-features = false, path = "crates/joiner" }
 joiner_timber = { default-features = false, path = "crates/joiner_timber" }
 joto_constants = "0.2.0"
 joto_parse = "0.2.0"
-layerstack = { default-features = false, git = "https://github.com/forest-rs/layerstack", rev = "f3b5232c81e4fb45aaba0ddf0959d7d961de48fc" }
-layerstack_schemas = { default-features = false, features = ["usd-geom", "usd-proc", "usd-shade"], git = "https://github.com/forest-rs/layerstack", rev = "f3b5232c81e4fb45aaba0ddf0959d7d961de48fc" }
+layerstack = { default-features = false, git = "https://github.com/forest-rs/layerstack", rev = "f3b5232c81e4fb45aaba0ddf0959d7d961de48fc", version = "0.1.0" }
+layerstack_schemas = { default-features = false, features = ["usd-geom", "usd-proc", "usd-shade"], git = "https://github.com/forest-rs/layerstack", rev = "f3b5232c81e4fb45aaba0ddf0959d7d961de48fc", version = "0.1.0" }
 layerstack_usda = { default-features = false, git = "https://github.com/forest-rs/layerstack", rev = "f3b5232c81e4fb45aaba0ddf0959d7d961de48fc" }
 layerstack_wasm = { git = "https://github.com/forest-rs/layerstack", rev = "f3b5232c81e4fb45aaba0ddf0959d7d961de48fc" }
 # kurbo is a public dependency of `exedra_constructive` and takes an ordinary
