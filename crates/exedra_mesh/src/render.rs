@@ -423,12 +423,22 @@ impl Mesh {
     /// [`ExtractStats::incremental_fallbacks`] (except on the very first,
     /// unprimed use, which is an ordinary rebuild).
     ///
+    /// While an eager edit is open, extraction rebuilds and clears the cache.
+    /// Dropping an unfinished edit leaves its writes visible; reuse resumes
+    /// when the next revision advances.
+    ///
     /// See [`TrimeshCache`] for the single-mesh binding contract.
     pub fn to_trimesh_cached(
         &self,
         params: &ExtractParams,
         cache: &mut TrimeshCache,
     ) -> (TriMesh, ExtractStats) {
+        if !self.revision_is_current {
+            let (mesh, mut stats) = self.extract_full(params);
+            stats.incremental_fallbacks = 1;
+            cache.clear();
+            return (mesh, stats);
+        }
         let revision = self.revision();
         if let Some(entry) = &cache.entry
             && entry.revision == revision
@@ -1179,6 +1189,33 @@ mod tests {
         let (full, full_stats) = built.mesh.to_trimesh(&ExtractParams::default());
         assert_eq!(full_stats.incremental_fallbacks, 0);
         assert_eq!(tri, full, "the fallback is an ordinary full rebuild");
+    }
+
+    #[test]
+    fn cached_extraction_follows_unfinished_eager_writes() {
+        let mut mesh =
+            Mesh::from_polygons(&[[0.; 3], [1., 0., 0.], [0., 1., 0.]], &[&[0, 1, 2]]).unwrap();
+        let vertex = mesh.vertices().last().unwrap();
+        let params = ExtractParams::default();
+        let mut cache = crate::TrimeshCache::new();
+        let _ = mesh.to_trimesh_cached(&params, &mut cache);
+        {
+            let mut edit = mesh.edit();
+            for position in [[0., 0., 1.], [0., 1., 1.]] {
+                op::set_vertex_position(&mut edit, vertex, position).unwrap();
+                let (actual, stats) = edit.mesh().to_trimesh_cached(&params, &mut cache);
+                assert_eq!(actual, edit.mesh().to_trimesh(&params).0);
+                assert_eq!(stats.full_reuses, 0);
+                assert!(!cache.is_primed());
+            }
+        }
+        assert_eq!(
+            mesh.to_trimesh_cached(&params, &mut cache).0,
+            mesh.to_trimesh(&params).0
+        );
+        let _: () = mesh.edit().finish();
+        let _ = mesh.to_trimesh_cached(&params, &mut cache);
+        assert_eq!(mesh.to_trimesh_cached(&params, &mut cache).1.full_reuses, 1);
     }
 
     #[test]

@@ -763,6 +763,7 @@ pub struct Mesh {
     pub(crate) faces: Arena<Face>,
     pub(crate) attrs: Attributes,
     pub(crate) revision: u64,
+    pub(crate) revision_is_current: bool,
 }
 
 impl Default for Mesh {
@@ -781,6 +782,7 @@ impl Mesh {
             faces: Arena::new(),
             attrs: Attributes::new(),
             revision: 0,
+            revision_is_current: true,
         }
     }
 
@@ -807,6 +809,7 @@ impl Mesh {
             faces: Arena::new(),
             attrs: Attributes::new(),
             revision: self.revision,
+            revision_is_current: self.revision_is_current,
         };
         let mut remap = Remap {
             vertices: vec![None; self.vertices.slot_count()],
@@ -1098,7 +1101,8 @@ impl Mesh {
         Ok(adopted)
     }
 
-    fn advance_revision(&mut self) {
+    pub(crate) fn advance_revision(&mut self) {
+        self.revision_is_current = true;
         self.revision = self
             .revision
             .checked_add(1)

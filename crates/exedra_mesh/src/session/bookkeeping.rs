@@ -127,10 +127,7 @@ impl<S: ChangeSink> EditSession<'_, S> {
             outgoing_index_valid: _,
             sink,
         } = self;
-        mesh.revision = mesh
-            .revision
-            .checked_add(1)
-            .expect("mesh revision overflowed u64");
+        mesh.advance_revision();
         sink.finish()
     }
 }

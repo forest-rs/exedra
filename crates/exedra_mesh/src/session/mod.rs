@@ -865,13 +865,7 @@ impl Mesh {
     /// Call [`EditSession::finish`] to finalize the scope and bump
     /// [`Mesh::revision`].
     pub fn edit(&mut self) -> EditSession<'_> {
-        EditSession {
-            mesh: self,
-            outgoing_index: OutgoingBuckets::default(),
-            boundary_index: Vec::new(),
-            outgoing_index_valid: false,
-            sink: DiscardChanges,
-        }
+        self.edit_with(DiscardChanges)
     }
 
     /// Begins a new eager edit scope with explicit change recording.
@@ -879,6 +873,7 @@ impl Mesh {
     /// Use [`ChangeSetBuilder`] when you need a deterministic Exedra
     /// [`ChangeSet`] at the end of the scope.
     pub fn edit_with<S: ChangeSink>(&mut self, sink: S) -> EditSession<'_, S> {
+        self.revision_is_current = false;
         EditSession {
             mesh: self,
             outgoing_index: OutgoingBuckets::default(),

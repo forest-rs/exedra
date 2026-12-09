@@ -290,3 +290,9 @@ Normal snapshots retain the generation of each sampled corner. Position reads
 and position and region writes validate the full live handle. Callers that
 previously used a retired vertex to inspect dense storage can read the
 position layer explicitly through `Mesh::attrs`.
+
+## Eager writes and cache reuse
+
+Opening an edit scope invalidates the revision as a render cache key.
+Until the next revision advance, extraction always rebuilds, including
+after a dropped edit. Finishing restores reuse for that revision.
