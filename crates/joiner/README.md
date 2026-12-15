@@ -60,9 +60,18 @@ document-shaped parameter boundary.
   (`Observed`, `DocumentedReconstruction`, `RegionalAnalogy`,
   `ModernEngineeringInference`). Validation checks that the source exists and
   that the classes agree.
-- **The element is the dirty-tracking unit**, through the `invalidation`
-  crate, on three channels: geometry, contact, load path. Moving one window
-  marks one wall and nothing else.
+- **The element is the dirty-tracking unit.** Each element has three
+  independent `DirtyChannel` values for geometry, contact and load path.
+  Moving one window marks one wall and nothing else.
+
+### Migrating dirty queries
+
+`Construction::is_dirty`, `dirty_count` and `take_dirty` now accept
+`joiner::DirtyChannel`. Replace `invalidation::Channel::new(0)`, `new(1)`
+and `new(2)` with `DirtyChannel::Geometry`, `DirtyChannel::Contact` and
+`DirtyChannel::LoadPath`, respectively. Calls using `joiner::channel`
+constants continue to work. Update explicit type annotations to
+`joiner::DirtyChannel` and remove any dependency used only for those queries.
 
 ## What validation claims
 

@@ -79,6 +79,15 @@ identity contract, output uses them throughout, and `Construction::apply`
 resolves them. `ElementId` exists only because dirty tracking needs a dense
 `Copy` key, and is documented as a handle.
 
+### Construction owns its dirty channels
+
+`DirtyChannel` names the three kinds of work a consumer can refresh for an
+element. `channel::ALL` lists geometry, contact and load path in that order.
+Draining one channel preserves the others and returns keys in registration
+order. Only the implementation maps these values to `invalidation` slots.
+This keeps dependency versions out of caller signatures and rules out queries
+for channels that no construction can mark.
+
 ### Generated parts are elements
 
 A generated sill is not a lesser kind of thing than an authored wall: it can
