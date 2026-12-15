@@ -27,6 +27,7 @@
 //! Common entry points:
 //! - Attributes and domains: [`attributes`]
 //! - Built-in attribute keys: [`attr`]
+//! - Before construction: [`weld_positions`], [`prepare_polygons`]
 //! - Mesh construction/traversal: [`Mesh`], [`MeshBuilder`]
 //! - Explicit compaction: [`Mesh::compact`], [`Remap`]
 //! - Kernel mutation surface: [`op`]
@@ -122,6 +123,7 @@ mod session;
 mod topology;
 pub mod uv_mapping;
 mod uvs;
+mod weld;
 
 pub use arena::Arena;
 pub use id::{CornerId, FaceId, HalfEdgeId, Id, VertexId};
@@ -152,6 +154,7 @@ pub use uvs::{
     BoxPlane, DEFAULT_BOX_NORMAL_EPSILON, UvSource, box_plane_from_normal, dominant_box_plane,
     geometric_face_normal, project_box_position, project_corner_box,
 };
+pub use weld::{WeldError, WeldedPositions, weld_positions};
 
 #[cfg(test)]
 mod tests {

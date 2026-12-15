@@ -13,6 +13,17 @@ You can find its changes [documented below](#010-2026-12-10).
 
 ## [Unreleased]
 
+### Added
+
+- `weld_positions` returns both directions of the vertex correspondence and
+  iterates canonical positions on demand.
+
+### Fixed
+
+- Triangle welding compares exact coordinates at zero tolerance and uses
+  `f64` distance arithmetic otherwise. Marginal matches and extreme scales
+  may produce different topology than the old `f32` comparison.
+
 ## [0.1.0][] (2026-12-10)
 
 This release has an [MSRV][] of 1.89.
