@@ -17,8 +17,9 @@ You can find its changes [documented below](#010-2026-12-10).
 
 - `weld_positions` returns both directions of the vertex correspondence and
   iterates canonical positions on demand.
-- `partition_faces` groups original face offsets by shared edges using source
-  or remapped vertex indices, including on non-manifold inputs.
+- `partition_faces` accepts borrowed `i32` and `u32` loops and groups original
+  face offsets by shared edges using source or remapped vertex indices,
+  including on non-manifold inputs.
 
 ### Fixed
 

@@ -24,8 +24,8 @@ pub struct PartitionError {
     pub face: usize,
     /// Local offset within the original face loop.
     pub corner: usize,
-    /// Offending source vertex index, before any remapping.
-    pub index: u32,
+    /// Original source index, preserving negative values and the full `u32` range.
+    pub index: i64,
     /// Number of available source vertices or remap entries.
     pub vertex_count: usize,
 }
@@ -34,7 +34,7 @@ impl core::fmt::Display for PartitionError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
-            "face {} corner {} references vertex {} with only {} vertices",
+            "face {} corner {} has invalid vertex index {} ({} source vertices)",
             self.face, self.corner, self.index, self.vertex_count
         )
     }
@@ -64,6 +64,11 @@ impl FacePartition {
 /// the closing edge. Accepts borrowed triangles, polygon slices or an iterator
 /// of loops. Face offsets refer to input iteration order.
 ///
+/// Borrow `i32` or `u32` loops directly from existing geometry buffers. Formats
+/// such as `OpenUSD` store vertex indices as signed integers. No converted copy
+/// of the index buffer is needed. The storage type does not affect connectivity,
+/// component order or source correspondence.
+///
 /// A shared vertex alone never connects faces. All faces on the same edge
 /// connect regardless of winding or multiplicity. After optional remapping,
 /// a face with fewer than three distinct indices forms its own component.
@@ -71,8 +76,11 @@ impl FacePartition {
 /// This is purely combinatorial. Collinearity, crossings and other geometric
 /// degeneracies are not tested.
 ///
-/// Every source corner is bounds checked, even on isolated faces. The first
-/// invalid reference returns [`PartitionError`] without a partial result.
+/// Before remapping, every source index must be non-negative, fit in `u32`
+/// and be less than the source vertex count, even on isolated faces.
+/// [`PartitionError`] reports the first invalid index with its original value,
+/// face offset and local corner offset. No partial result is returned.
+///
 /// Temporary storage scales with faces and distinct edges. No adjacency lists
 /// or per-component meshes are built.
 ///
@@ -84,7 +92,7 @@ impl FacePartition {
 ///
 /// let points = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.],
 ///               [1., 0., 0.], [0., 0.001, 0.], [1., -1., 0.]];
-/// let triangles: &[[u32; 3]] = &[[0, 1, 2], [3, 4, 5]];
+/// let triangles: &[[i32; 3]] = &[[0, 1, 2], [3, 4, 5]];
 /// let original = partition_faces(triangles, PartitionIndices::Original(points.len()))?;
 /// assert_eq!(original.components().len(), 2);
 ///
@@ -98,17 +106,22 @@ impl FacePartition {
 /// assert_eq!((triangles[face][0], uv_indices[face][0]), (3, 7));
 /// # Ok::<(), Box<dyn core::error::Error>>(())
 /// ```
-pub fn partition_faces(
-    face_loops: impl IntoIterator<Item = impl AsRef<[u32]>>,
+pub fn partition_faces<I: Copy + Into<i64>>(
+    face_loops: impl IntoIterator<Item = impl AsRef<[I]>>,
     indices: PartitionIndices<'_>,
 ) -> Result<FacePartition, PartitionError> {
     let vertex_count = match indices {
         PartitionIndices::Original(count) => count,
         PartitionIndices::Remapped(map) => map.len(),
     };
-    let label = |&index: &u32| match indices {
-        PartitionIndices::Original(_) => index,
-        PartitionIndices::Remapped(map) => map[index as usize],
+    // Wider source types must still fit the internal u32 edge labels.
+    let limit = u32::try_from(vertex_count).map_or(i64::from(u32::MAX) + 1, i64::from);
+    let label = |&raw: &I| {
+        let index = u32::try_from(raw.into()).expect("validated source index");
+        match indices {
+            PartitionIndices::Original(_) => index,
+            PartitionIndices::Remapped(map) => map[index as usize],
+        }
     };
 
     let loops = face_loops.into_iter();
@@ -116,11 +129,17 @@ pub fn partition_faces(
     let mut edges = HashMap::new();
     for (face, input) in loops.enumerate() {
         let corners = input.as_ref();
-        if let Some(corner) = corners.iter().position(|&i| i as usize >= vertex_count) {
+        if let Some((corner, index)) = corners
+            .iter()
+            .copied()
+            .map(Into::into)
+            .enumerate()
+            .find(|&(_, index)| !(0..limit).contains(&index))
+        {
             return Err(PartitionError {
                 face,
                 corner,
-                index: corners[corner],
+                index,
                 vertex_count,
             });
         }
@@ -200,6 +219,65 @@ fn group_faces(mut parents: Vec<usize>) -> FacePartition {
 mod tests {
     use super::*;
     use crate::weld_positions;
+
+    #[test]
+    fn signed_and_unsigned_polygon_loops_have_identical_partitions() {
+        let signed: &[&[i32]] = &[&[0, 1, 2, 3], &[4, 5, 6], &[3, 2, 7, 8, 9]];
+        let unsigned: &[&[u32]] = &[&[0, 1, 2, 3], &[4, 5, 6], &[3, 2, 7, 8, 9]];
+        let remap = [0, 1, 2, 3, 1, 0, 4, 5, 6, u32::MAX];
+        for (indices, expected) in [
+            (PartitionIndices::Original(10), 2),
+            (PartitionIndices::Remapped(&remap), 1),
+        ] {
+            let partition = partition_faces(signed, indices).unwrap();
+            assert_eq!(partition.components().len(), expected);
+            assert_eq!(partition, partition_faces(unsigned, indices).unwrap());
+        }
+    }
+
+    #[test]
+    fn negative_indices_keep_their_value_and_source_corner() {
+        use alloc::string::ToString;
+
+        for invalid in [-1, i32::MIN] {
+            let loops: &[&[i32]] = &[&[0, 1, 2], &[2, 1, invalid, 0]];
+            for indices in [
+                PartitionIndices::Original(3),
+                PartitionIndices::Remapped(&[0, 0, 1]),
+            ] {
+                let error = partition_faces(loops, indices).unwrap_err();
+                assert_eq!(
+                    error,
+                    PartitionError {
+                        face: 1,
+                        corner: 2,
+                        index: i64::from(invalid),
+                        vertex_count: 3,
+                    }
+                );
+                assert!(
+                    error.to_string().contains(&invalid.to_string()),
+                    "diagnostics must preserve the sign"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn indices_never_wrap_into_the_vertex_range() {
+        let indices = PartitionIndices::Original(3);
+        let high = partition_faces([[0, 1, u32::MAX]], indices).unwrap_err();
+        assert_eq!(high.index, i64::from(u32::MAX));
+        let wide = i64::from(u32::MAX) + 1;
+        let error =
+            partition_faces([[0, 1, wide]], PartitionIndices::Original(usize::MAX)).unwrap_err();
+        assert_eq!(error.index, wide);
+        if usize::BITS > 32 {
+            let faces = [[0, 1, u32::MAX], [1, u32::MAX, 2]];
+            let partition = partition_faces(faces, PartitionIndices::Original(usize::MAX)).unwrap();
+            assert_eq!(partition.components().len(), 1);
+        }
+    }
 
     #[test]
     fn welded_edge_preserves_original_face_and_corner_data() {
