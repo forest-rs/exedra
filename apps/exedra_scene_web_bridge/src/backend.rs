@@ -111,6 +111,7 @@ impl State {
             document.storage_mut().supply(name, b"#usda 1.0\n".to_vec());
         }
         document.load_requested_assets()?;
+        // Replace this scan with loaded_layer_id(name) once Layerstack exposes it.
         let layer_ids = document.store().layer_ids();
         let find = |name| {
             layer_ids
