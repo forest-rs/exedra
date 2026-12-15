@@ -23,7 +23,7 @@ primitives.
 This is added as a workspace dependency:
 
 ```toml
-invalidation = "0.2.0"
+invalidation = "0.3.1"
 ```
 
 Exedra's `DirtySet` and `ChangeSet` types are built on top of
