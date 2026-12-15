@@ -52,19 +52,40 @@ use crate::rule::{
     TransferEdge, TransferTarget,
 };
 
-/// The invalidation channels a construction marks on.
+/// Work that can become stale for an element in a [`Construction`].
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum DirtyChannel {
+    /// Recompile the element's part after a recipe or extent change.
+    Geometry,
+    /// Measure contacts touching the element again.
+    Contact,
+    /// Trace routes through the element again after a transfer change.
+    LoadPath,
+}
+
+impl DirtyChannel {
+    const fn raw(self) -> Channel {
+        match self {
+            Self::Geometry => Channel::new(0),
+            Self::Contact => Channel::new(1),
+            Self::LoadPath => Channel::new(2),
+        }
+    }
+}
+
+/// Named [`DirtyChannel`] values for construction queries and drains.
 pub mod channel {
-    use invalidation::Channel;
+    use super::DirtyChannel;
 
-    /// The element's own geometry changed: recompile its part.
-    pub const GEOMETRY: Channel = Channel::new(0);
-    /// A contact touching the element changed: re-measure its contacts.
-    pub const CONTACT: Channel = Channel::new(1);
-    /// A transfer touching the element changed: re-trace its load path.
-    pub const LOAD_PATH: Channel = Channel::new(2);
+    /// The element's own geometry.
+    pub const GEOMETRY: DirtyChannel = DirtyChannel::Geometry;
+    /// Contacts touching the element.
+    pub const CONTACT: DirtyChannel = DirtyChannel::Contact;
+    /// Load paths through the element.
+    pub const LOAD_PATH: DirtyChannel = DirtyChannel::LoadPath;
 
-    /// All three, in channel order.
-    pub const ALL: [Channel; 3] = [GEOMETRY, CONTACT, LOAD_PATH];
+    /// All channels in geometry, contact, load-path order.
+    pub const ALL: [DirtyChannel; 3] = [GEOMETRY, CONTACT, LOAD_PATH];
 }
 
 /// Index of an element within a [`Construction`].
@@ -408,7 +429,7 @@ impl Construction {
         }
         let id = self.element_keys[&support.element];
         self.supports.push(support);
-        self.dirty.mark(id, channel::LOAD_PATH);
+        self.mark_dirty(id, channel::LOAD_PATH);
         Ok(())
     }
 
@@ -432,8 +453,8 @@ impl Construction {
             self.element_keys[&contact.carried.element],
             self.element_keys[&contact.carrier.element],
         ] {
-            self.dirty.mark(id, channel::CONTACT);
-            self.dirty.mark(id, channel::LOAD_PATH);
+            self.mark_dirty(id, channel::CONTACT);
+            self.mark_dirty(id, channel::LOAD_PATH);
         }
         self.contacts.push(contact);
         Ok(())
@@ -468,10 +489,10 @@ impl Construction {
         }
         self.transfer_keys.insert(transfer.key.clone());
         if let Some(target) = target {
-            self.dirty.mark(target, channel::LOAD_PATH);
+            self.mark_dirty(target, channel::LOAD_PATH);
         }
         let from = self.element_keys[&transfer.from];
-        self.dirty.mark(from, channel::LOAD_PATH);
+        self.mark_dirty(from, channel::LOAD_PATH);
         self.transfers.push(transfer);
         Ok(())
     }
@@ -522,7 +543,7 @@ impl Construction {
         }
         for edit in output.part_edits {
             let id = self.element_keys[&edit.target];
-            self.dirty.mark(id, channel::GEOMETRY);
+            self.mark_dirty(id, channel::GEOMETRY);
             self.part_edits.push(edit);
         }
         for contact in output.contacts {
@@ -727,15 +748,15 @@ impl Construction {
 
     /// Whether an element is marked dirty on `channel`.
     #[must_use]
-    pub fn is_dirty(&self, key: &str, channel: Channel) -> bool {
+    pub fn is_dirty(&self, key: &str, channel: DirtyChannel) -> bool {
         self.element_id(key)
-            .is_some_and(|id| self.dirty.is_invalidated(id, channel))
+            .is_some_and(|id| self.dirty.is_invalidated(id, channel.raw()))
     }
 
     /// How many elements are marked dirty on `channel`.
     #[must_use]
-    pub fn dirty_count(&self, channel: Channel) -> usize {
-        self.dirty.len(channel)
+    pub fn dirty_count(&self, channel: DirtyChannel) -> usize {
+        self.dirty.len(channel.raw())
     }
 
     /// Drains `channel`, returning the dirty elements' keys in registration
@@ -744,8 +765,8 @@ impl Construction {
     /// Deterministic by construction: the handles are sorted before they are
     /// turned back into keys, so two runs of the same edits drain the same
     /// list.
-    pub fn take_dirty(&mut self, channel: Channel) -> Vec<String> {
-        let mut ids: Vec<ElementId> = self.dirty.drain(channel).collect();
+    pub fn take_dirty(&mut self, channel: DirtyChannel) -> Vec<String> {
+        let mut ids: Vec<ElementId> = self.dirty.drain(channel.raw()).collect();
         ids.sort_unstable();
         ids.into_iter()
             .filter_map(|id| self.elements.get(id.0 as usize))
@@ -759,9 +780,13 @@ impl Construction {
         self.dirty.clear_all();
     }
 
+    fn mark_dirty(&mut self, id: ElementId, channel: DirtyChannel) {
+        self.dirty.mark(id, channel.raw());
+    }
+
     fn mark_all(&mut self, id: ElementId) {
         for channel in channel::ALL {
-            self.dirty.mark(id, channel);
+            self.mark_dirty(id, channel);
         }
     }
 
@@ -1301,6 +1326,20 @@ mod tests {
         assert_eq!(construction.applications().len(), 1);
         assert_eq!(construction.contacts().len(), 1);
         assert!(construction.is_dirty("wall", channel::CONTACT));
+    }
+
+    #[test]
+    fn named_channels_drain_independently() {
+        use crate::DirtyChannel::{Contact, Geometry, LoadPath};
+
+        let mut construction = seeded();
+        assert_eq!(channel::ALL, [Geometry, Contact, LoadPath]);
+        for channel in channel::ALL {
+            assert_eq!(construction.dirty_count(channel), 2);
+            assert!(construction.is_dirty("wall", channel));
+            assert_eq!(construction.take_dirty(channel), ["wall", "lintel"]);
+            assert!(!construction.is_dirty("wall", channel));
+        }
     }
 
     #[test]

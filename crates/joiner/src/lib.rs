@@ -62,8 +62,8 @@
 //!
 //! ## Invalidation
 //!
-//! The element is the dirty-tracking unit, through the `invalidation` crate,
-//! on three channels: [`channel::GEOMETRY`], [`channel::CONTACT`],
+//! A [`Construction`] tracks each element on three [`DirtyChannel`]s:
+//! [`channel::GEOMETRY`], [`channel::CONTACT`],
 //! [`channel::LOAD_PATH`]. Moving one window marks one wall and nothing else.
 //!
 //! ## Example
@@ -181,7 +181,9 @@ pub mod validate;
 #[cfg(test)]
 mod seeds;
 
-pub use construction::{ApplyRuleError, Construction, ConstructionError, ElementId, channel};
+pub use construction::{
+    ApplyRuleError, Construction, ConstructionError, DirtyChannel, ElementId, channel,
+};
 pub use contact_geometry::{
     ContactGeometryError, ContactGeometryMeasurement, measure_contact_geometry,
 };
