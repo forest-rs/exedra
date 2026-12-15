@@ -41,6 +41,16 @@ rows. Zero means exact equality including signed zeros. Positive tolerances use
 errors. Triangle construction shares the distance and ordering rules and
 continues to keep non-finite rows distinct.
 
+`partition_faces(&loops, PartitionIndices::Original(positions.len()))` groups
+faces by shared undirected edges. Use `PartitionIndices::Remapped(weld.remap())`
+to compare welded endpoints without rewriting any corners. Each slice from
+`components()` lists source face offsets in order, so per-face assignments and
+all corner channels still index the original loops. Components are ordered by
+first face. Point contacts stay separate. All incidences of an edge connect
+regardless of winding. Loops with fewer than three distinct mapped indices
+stay isolated. Other loops contribute every non-self edge. For geometric
+validation such as collinearity, use `prepare_polygons` separately.
+
 `prepare_polygons` checks indexed polygon soup before topology construction.
 It triangulates simple concave faces and returns original face/local corner
 offsets for remapping UVs, normals, and material subsets. Distinct collinear
