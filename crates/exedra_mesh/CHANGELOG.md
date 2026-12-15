@@ -8,12 +8,21 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 # Changelog
 
-The latest published Exedra Mesh release is [0.1.1](#011-2026-12-15), released on 2026-12-15.
-You can find its changes [documented below](#011-2026-12-15).
+The latest Exedra Mesh release is [0.1.2](#012-2026-12-15).
 
 ## [Unreleased]
 
+## [0.1.2][] (2026-12-15)
+
+This release has an [MSRV][] of 1.89.
+
+This release replaces [0.1.1](#011-2026-12-15) with identical Rust source.
+Users upgrading from 0.1.0 get the welding and face partitioning changes
+described below.
+
 ## [0.1.1][] (2026-12-15)
+
+**Yanked.** Use 0.1.2 instead. No code changes are required.
 
 This release has an [MSRV][] of 1.89.
 
@@ -51,8 +60,9 @@ This is the initial release.
   normals and optional tangents. Robust triangulation handles concave faces
   and reports fallbacks.
 
-[Unreleased]: https://github.com/forest-rs/exedra/compare/exedra_mesh-v0.1.1...HEAD
-[0.1.1]: https://github.com/forest-rs/exedra/releases/tag/exedra_mesh-v0.1.1
+[Unreleased]: https://github.com/forest-rs/exedra/compare/exedra_mesh-v0.1.2...HEAD
+[0.1.2]: https://github.com/forest-rs/exedra/releases/tag/exedra_mesh-v0.1.2
+[0.1.1]: https://github.com/forest-rs/exedra/tree/exedra_mesh-v0.1.1
 [0.1.0]: https://github.com/forest-rs/exedra/releases/tag/exedra_mesh-v0.1.0
 
 [MSRV]: README.md#minimum-supported-rust-version-msrv

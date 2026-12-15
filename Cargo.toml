@@ -130,7 +130,7 @@ exedra_implicit = { default-features = false, path = "crates/exedra_implicit", v
 exedra_isosurface = { default-features = false, path = "crates/exedra_isosurface", version = "0.1.0" }
 exedra_math = { default-features = false, path = "crates/exedra_math", version = "0.1.0" }
 exedra_measurements = { default-features = false, path = "crates/exedra_measurements", version = "0.1.0" }
-exedra_mesh = { default-features = false, path = "crates/exedra_mesh", version = "0.1.1" }
+exedra_mesh = { default-features = false, path = "crates/exedra_mesh", version = "0.1.2" }
 exedra_mesh_ops = { default-features = false, path = "crates/exedra_mesh_ops", version = "0.1.0" }
 exedra_primitives = { default-features = false, path = "crates/exedra_primitives", version = "0.1.0" }
 exedra_scene = { default-features = false, path = "crates/exedra_scene", version = "0.1.0" }
