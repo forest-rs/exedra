@@ -16,7 +16,6 @@ use core::num::NonZeroU32;
 
 use exedra_math::predicates::{Orientation, orient2d};
 use exedra_triangulate::{PolygonInput, TriParams, triangulate_preserving_boundary};
-use hashbrown::HashMap;
 
 use crate::{
     Arena, CornerId, Face, FaceId, HalfEdge, HalfEdgeId, Id, Vertex, VertexId, attr,
@@ -31,7 +30,10 @@ pub struct BuildParams {
     /// When `None`, input positions are kept as-is. When `Some(t)`, vertices
     /// within distance `t` are deterministically welded to the earliest match.
     ///
-    /// `t` must be finite and non-negative.
+    /// `t` must be finite and non-negative. See [`crate::weld_positions`] for
+    /// exact zero, distance and ordering rules. Unused positions participate.
+    /// The constructor retains non-finite positions as distinct vertices.
+    /// Use [`crate::weld_positions`] to reject them before construction.
     pub weld_tolerance: Option<f32>,
 }
 
@@ -2007,25 +2009,26 @@ impl Mesh {
         }
         let welded = params
             .weld_tolerance
-            .map(|tol| weld_positions(positions, Some(tol)));
-        let canonical_positions = welded.as_ref().map_or(positions, |(p, _)| p.as_slice());
+            .map(|tol| crate::weld::weld_validated(positions, tol));
+        let vertex_count = welded
+            .as_ref()
+            .map_or(positions.len(), |w| w.representatives().len());
         let remap_index = |index: u32, triangle: usize| {
             if index as usize >= positions.len() {
                 return Err(BuildError::IndexOutOfBounds { triangle, index });
             }
-            Ok(welded
-                .as_ref()
-                .map_or(index, |(_, remap)| remap[index as usize]))
+            Ok(welded.as_ref().map_or(index, |w| w.remap()[index as usize]))
         };
 
         let mut mesh = Self::new();
-        mesh.vertices.reserve_slots(canonical_positions.len());
+        mesh.vertices.reserve_slots(vertex_count);
         mesh.faces.reserve_slots(indices.len());
         mesh.half_edges.reserve_slots(indices.len() * 3);
-        let mut vertex_ids = Vec::with_capacity(canonical_positions.len());
-        for position in canonical_positions {
-            vertex_ids.push(mesh.add_vertex(*position));
-        }
+        let vertex_ids: Vec<_> = if let Some(weld) = &welded {
+            weld.positions().map(|p| mesh.add_vertex(p)).collect()
+        } else {
+            positions.iter().map(|&p| mesh.add_vertex(p)).collect()
+        };
 
         // Build the sortable incidence table directly. Keeping an intermediate
         // directed-edge table duplicates every edge until the mesh is complete.
@@ -2964,142 +2967,6 @@ fn near_collinear_triangle([a, b, c]: [[f64; 2]; 3]) -> bool {
         .max(length_squared(bc));
     let area2 = (ab[0] * ac[1] - ab[1] * ac[0]).abs();
     area2 <= f64::from(f32::EPSILON) * longest
-}
-
-/// Welds positions within `tolerance` to the earliest earlier canonical
-/// position.
-///
-/// Canonical positions are bucketed on a uniform grid whose cells are at
-/// least twice the tolerance, so every match lies in one of the 27 cells
-/// around a query. Among those candidates the lowest canonical index that
-/// passes the exact distance predicate wins, which is the same answer as a
-/// linear scan in canonical order.
-fn weld_positions(positions: &[[f32; 3]], tolerance: Option<f32>) -> (Vec<[f32; 3]>, Vec<u32>) {
-    let (canonical, remap, _) = weld_positions_counted(positions, tolerance);
-    (canonical, remap)
-}
-
-/// Cell coordinates below this many cells in magnitude index the grid;
-/// larger coordinates are keyed by their bits.
-///
-/// Two distinct `f32` values at or beyond `2^26` cells differ by at least
-/// one unit in the last place, over `2^26 / 2^24 = 4` cells (at least eight
-/// tolerances, or far above the zero-tolerance underflow scale), and so do a
-/// value below the bound and one at or beyond it. Such a coordinate
-/// therefore matches only its own bit pattern, whatever the other positions'
-/// magnitudes, and far outliers never collapse the grid into one cell.
-const WELD_GRID_LIMIT: f64 = (1_u32 << 26) as f64;
-
-/// [`weld_positions`], also returning how many canonical candidates the grid
-/// visited, so tests can bound the work without timing it.
-fn weld_positions_counted(
-    positions: &[[f32; 3]],
-    tolerance: Option<f32>,
-) -> (Vec<[f32; 3]>, Vec<u32>, usize) {
-    let Some(tol) = tolerance else {
-        let mut remap = Vec::with_capacity(positions.len());
-        for index in 0..positions.len() {
-            remap.push(index_to_u32(index));
-        }
-        return (positions.to_vec(), remap, 0);
-    };
-
-    let tol_sq = tol * tol;
-    let within = |a: &[f32; 3], b: &[f32; 3]| {
-        let dx = a[0] - b[0];
-        let dy = a[1] - b[1];
-        let dz = a[2] - b[2];
-        dx * dx + dy * dy + dz * dz <= tol_sq
-    };
-    let mut canonical = Vec::<[f32; 3]>::new();
-    let mut remap = Vec::<u32>::with_capacity(positions.len());
-    let mut visits = 0_usize;
-
-    if !tol_sq.is_finite() {
-        // The squared tolerance overflowed, so any two finite positions
-        // match; no grid can bound that, and the scan stops at index zero
-        // for finite inputs anyway.
-        for position in positions {
-            if let Some(index) = canonical.iter().position(|c| within(position, c)) {
-                visits += index + 1;
-                remap.push(index_to_u32(index));
-            } else {
-                visits += canonical.len();
-                remap.push(index_to_u32(canonical.len()));
-                canonical.push(*position);
-            }
-        }
-        return (canonical, remap, visits);
-    }
-
-    // Cells are at least twice the tolerance, so matches (including f32
-    // rounding in the predicate) span at most one cell per axis, and at
-    // least 1e-20, above the squared-distance underflow scale that lets a
-    // zero tolerance match distinct subnormal-close positions.
-    let cell = (2.0 * f64::from(tol)).max(1.0e-20);
-    let limit = cell * WELD_GRID_LIMIT;
-    // Per axis: a grid cell when the coordinate is within the limit, else a
-    // key derived from its bits outside the grid range (NaN and infinities
-    // included; they never pass the predicate). Truncation is monotone and
-    // every preimage is at least one cell wide, so positions within one cell
-    // size land in the same or adjacent cells. Distinct outliers may share a
-    // key; that only adds candidates.
-    let key = |position: &[f32; 3]| {
-        position.map(|axis| {
-            let value = f64::from(axis);
-            if value.abs() < limit {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "the quotient is below 2^26 in magnitude"
-                )]
-                let cell_index = (value / cell) as i32;
-                (cell_index, true)
-            } else {
-                let bits = i32::try_from(axis.to_bits() & 0x3fff_ffff).expect("30 bits fit");
-                (0x0800_0000 + bits, false)
-            }
-        })
-    };
-
-    // Intrusive per-cell lists: `heads` maps a cell to its newest canonical
-    // index and `links` chains older entries.
-    let mut heads = HashMap::<[i32; 3], u32>::new();
-    let mut links = Vec::<u32>::new();
-    for position in positions {
-        let keys = key(position);
-        let span = |axis: usize| {
-            let (k, grid) = keys[axis];
-            if grid { k - 1..=k + 1 } else { k..=k }
-        };
-        let mut found: Option<u32> = None;
-        for x in span(0) {
-            for y in span(1) {
-                for z in span(2) {
-                    let mut cursor = heads.get(&[x, y, z]).copied();
-                    while let Some(index) = cursor {
-                        visits += 1;
-                        if found.is_none_or(|best| index < best)
-                            && within(position, &canonical[index as usize])
-                        {
-                            found = Some(index);
-                        }
-                        let link = links[index as usize];
-                        cursor = (link != u32::MAX).then_some(link);
-                    }
-                }
-            }
-        }
-        if let Some(index) = found {
-            remap.push(index);
-        } else {
-            let index = index_to_u32(canonical.len());
-            canonical.push(*position);
-            let cell_key = keys.map(|(k, _)| k);
-            links.push(heads.insert(cell_key, index).unwrap_or(u32::MAX));
-            remap.push(index);
-        }
-    }
-    (canonical, remap, visits)
 }
 
 /// Links every OUTSIDE half-edge to the unique OUTSIDE half-edge leaving its
@@ -5406,131 +5273,6 @@ mod tests {
                 candidates: 2,
             })
         );
-    }
-
-    /// Original first-match linear weld, kept as the oracle for the grid.
-    fn weld_positions_linear(positions: &[[f32; 3]], tol: f32) -> (Vec<[f32; 3]>, Vec<u32>) {
-        let tol_sq = tol * tol;
-        let mut canonical = Vec::<[f32; 3]>::new();
-        let mut remap = Vec::new();
-        for position in positions {
-            let found = canonical.iter().position(|candidate| {
-                let dx = position[0] - candidate[0];
-                let dy = position[1] - candidate[1];
-                let dz = position[2] - candidate[2];
-                dx * dx + dy * dy + dz * dz <= tol_sq
-            });
-            if let Some(index) = found {
-                remap.push(u32::try_from(index).expect("fits"));
-            } else {
-                remap.push(u32::try_from(canonical.len()).expect("fits"));
-                canonical.push(*position);
-            }
-        }
-        (canonical, remap)
-    }
-
-    #[test]
-    fn a_far_outlier_does_not_collapse_the_weld_grid() {
-        // A dense lattice plus one far vertex: the grid must still visit a
-        // bounded number of candidates per query.
-        let mut positions = Vec::new();
-        for x in 0..20 {
-            for y in 0..20 {
-                for z in 0..20 {
-                    positions.push([x as f32 * 0.01, y as f32 * 0.01, z as f32 * 0.01]);
-                }
-            }
-        }
-        positions.push([1.0e30, 0.0, 0.0]);
-        positions.push([1.0e30, 0.0, 0.0]);
-        for tol in [0.0, 1.0e-6, 0.004] {
-            let (canonical, remap, visits) = super::weld_positions_counted(&positions, Some(tol));
-            assert_eq!(canonical.len(), positions.len() - 1, "tolerance {tol}");
-            assert_eq!(remap[positions.len() - 1], remap[positions.len() - 2]);
-            // At most one lattice point per cell here, so each query visits
-            // at most its 27 neighbouring cells; a collapsed grid would visit
-            // every earlier point (tens of millions).
-            assert!(
-                visits <= 27 * positions.len(),
-                "tolerance {tol}: {visits} candidate visits"
-            );
-            let (linear_canonical, linear_remap) = weld_positions_linear(&positions, tol);
-            assert_eq!(remap, linear_remap);
-            assert_eq!(canonical.len(), linear_canonical.len());
-        }
-    }
-
-    #[test]
-    fn grid_weld_matches_linear_first_match_weld() {
-        let mut state = 0x2545_f491_u32;
-        let mut next = move || {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            state
-        };
-        let specials = [
-            0.0,
-            -0.0,
-            f32::MIN_POSITIVE,
-            1.0e-40,
-            -1.0e-40,
-            f32::NAN,
-            f32::INFINITY,
-            f32::NEG_INFINITY,
-            1.0e30,
-            -3.5,
-            3.0e38,
-            -1.0e20,
-            16_777_216.0,
-            16_777_218.0,
-        ];
-        for tol in [0.0, 1.0e-30, 1.0e-6, 0.05, 0.3, 1.0, 1.0e20, 1.0e25] {
-            let mut positions = Vec::new();
-            for _ in 0..600 {
-                let mut position = [0.0_f32; 3];
-                for axis in &mut position {
-                    let bits = next();
-                    *axis = match bits % 8 {
-                        0 => specials[(bits >> 8) as usize % specials.len()],
-                        // Coarse lattice values sit exactly on cell and
-                        // tolerance boundaries.
-                        1..=3 => ((bits >> 8) % 7) as f32 * 0.05 - 0.15,
-                        // Values straddling the grid limit, where keys
-                        // switch from cells to bits.
-                        4 => {
-                            let limit = (2.0_f32 * tol).max(1.0e-20) * 67_108_864.0;
-                            let ulps = ((bits >> 8) % 9) as f32 - 4.0;
-                            limit * (1.0 + ulps * f32::EPSILON)
-                        }
-                        _ => ((bits >> 8) % 4096) as f32 / 4096.0 - 0.5,
-                    };
-                }
-                positions.push(position);
-                // Re-emit a nearby copy to force matches.
-                if next() % 3 == 0 {
-                    let jitter = tol * 0.5 * ((next() % 3) as f32 - 1.0);
-                    positions.push(position.map(|axis| axis + jitter));
-                }
-            }
-            let (grid_canonical, grid_remap) = super::weld_positions(&positions, Some(tol));
-            let (linear_canonical, linear_remap) = weld_positions_linear(&positions, tol);
-            assert_eq!(grid_remap, linear_remap, "tolerance {tol}");
-            assert_eq!(
-                grid_canonical
-                    .iter()
-                    .flatten()
-                    .map(|a| a.to_bits())
-                    .collect::<Vec<_>>(),
-                linear_canonical
-                    .iter()
-                    .flatten()
-                    .map(|a| a.to_bits())
-                    .collect::<Vec<_>>(),
-                "tolerance {tol}"
-            );
-        }
     }
 
     #[test]

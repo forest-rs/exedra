@@ -19,6 +19,8 @@ Most callers should use the crate root re-exports:
 - `Mesh`, `MeshBuilder`, `MeshBuildResult`, `BuildParams`, and
   `FaceBuildAttrs` for construction and mesh ownership.
 - `Remap` for translating source IDs after explicit `Mesh::compact` calls.
+- `weld_positions` and `WeldedPositions` for checked position welding and
+  source correspondence before topology construction.
 - `prepare_polygons`, `PrepareParams`, and `PreparedPolygons` for checked
   polygon-soup preparation with explicit cleanup policy and source face/corner
   offsets, before topology construction.

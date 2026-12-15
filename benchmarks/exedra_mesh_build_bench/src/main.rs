@@ -16,7 +16,9 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use exedra_mesh::{BuildParams, Mesh, MeshBuilder};
+use exedra_mesh::{BuildParams, Mesh, MeshBuilder, weld_positions};
+
+mod weld;
 
 fn main() {
     let mut counts = std::env::args()
@@ -33,7 +35,7 @@ fn main() {
     }
 
     println!("scenario                         faces  boundary_edges      time");
-    for faces in counts {
+    for &faces in &counts {
         let quads = faces / 2;
         let leaves = Leaves::new(quads);
         let boundary_edges = quads as usize * 4;
@@ -72,6 +74,46 @@ fn main() {
             },
         );
     }
+
+    println!("operation        workload     inputs    outputs     median");
+    for count in counts {
+        weld::cases(count, |case, points, tolerance| {
+            measure(
+                "weld",
+                case,
+                points.len(),
+                || {
+                    weld_positions(black_box(points), tolerance)
+                        .expect("finite benchmark positions")
+                },
+                |w| w.positions().len(),
+            );
+        });
+    }
+}
+
+// One warmup followed by eleven timed calls, excluding input generation,
+// result inspection and destruction. Check stable output sizes at every run.
+fn measure<T>(
+    operation: &str,
+    case: &str,
+    inputs: usize,
+    run: impl Fn() -> T,
+    size: impl Fn(&T) -> usize,
+) {
+    let outputs = size(&run());
+    let mut samples = [Duration::ZERO; 11];
+    for sample in &mut samples {
+        let start = Instant::now();
+        let result = black_box(run());
+        *sample = start.elapsed();
+        assert_eq!(size(&result), outputs, "{operation} {case} output count");
+    }
+    samples.sort_unstable();
+    println!(
+        "{operation:<16} {case:<10} {inputs:>8} {outputs:>10} {:>10}",
+        format_duration(samples[5])
+    );
 }
 
 fn report(label: &str, faces: usize, boundary_edges: usize, build: impl Fn() -> Mesh) {

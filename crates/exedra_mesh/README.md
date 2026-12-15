@@ -31,6 +31,16 @@ Existing layer rules and unmentioned values survive. `SparseLayer::entries`
 provides allocation-free ordered inspection. Higher-level selection, preview,
 coverage inspection and no-op detection live in `exedra_mesh_ops::uv`.
 
+`weld_positions(&positions, tolerance)` computes connectivity without building
+a mesh. Use `remap()[source]` for a canonical index and `representatives()[id]`
+for its original row. Iterate `positions()` only when coordinates are needed.
+All input rows participate, including unused ones. Each row joins the first
+representative within the inclusive radius. A merged row cannot attract later
+rows. Zero means exact equality including signed zeros. Positive tolerances use
+`f64` distance arithmetic. Non-finite coordinates and invalid tolerances return
+errors. Triangle construction shares the distance and ordering rules and
+continues to keep non-finite rows distinct.
+
 `prepare_polygons` checks indexed polygon soup before topology construction.
 It triangulates simple concave faces and returns original face/local corner
 offsets for remapping UVs, normals, and material subsets. Distinct collinear
