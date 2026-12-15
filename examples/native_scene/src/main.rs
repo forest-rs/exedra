@@ -626,7 +626,7 @@ fn run(output: &std::path::Path, instances: u32) -> Result<(), Box<dyn Error>> {
         (AUTHORED, "authored.usda"),
         (GENERATED, "generated.usda"),
     ] {
-        let text = layerstack_usda::save::save_usda(
+        let text = layerstack_io::usda::save_usda(
             store.layer(layer).unwrap(),
             store.tokens(),
             store.paths(),
@@ -634,7 +634,7 @@ fn run(output: &std::path::Path, instances: u32) -> Result<(), Box<dyn Error>> {
         assert!(parses_usda(&text), "saved USDA must parse");
         std::fs::write(output.join(name), text)?;
     }
-    let summary = serde_json::json!({"units":"mm","metersPerUnit":0.001,"upAxis":"Z","instances":instances,"layerstackRevision":"f3b5232c81e4fb45aaba0ddf0959d7d961de48fc","generatorRevision":fine.sources[0].generator.revision,"operations":evidence,"stageEdits":stage_edits,
+    let summary = serde_json::json!({"units":"mm","metersPerUnit":0.001,"upAxis":"Z","instances":instances,"layerstackRevision":"bc1afa195067009deeaf2243aff870734ca6b000","generatorRevision":fine.sources[0].generator.revision,"operations":evidence,"stageEdits":stage_edits,
         "nativeVolume":fine.sources[0].native().unwrap().volume()?,"nativeArea":fine.sources[0].native().unwrap().surface_area()?,"nativeBounds":fine.sources[0].native().unwrap().conservative_bounds()?,"publishedSource":fine.sources[0].source,
         "pickingScope":"retained generated asset polygons, not composed partner overrides","nativeFaceProperty":exedra_scene::NATIVE_FACE,"encodingPayloadBytesBeforeClear":encoding_payload_bytes,"heldSnapshotAfterEviction":true});
     std::fs::write(
@@ -650,7 +650,7 @@ fn run(output: &std::path::Path, instances: u32) -> Result<(), Box<dyn Error>> {
 
 fn parses_usda(text: &str) -> bool {
     let store = InMemoryStore::default();
-    layerstack_usda::read_usda(text, ROOT, store.tokens(), store.paths(), &mut NoAssets)
+    layerstack_io::usda::read_usda(text, ROOT, store.tokens(), store.paths(), &mut NoAssets)
         .parse_diagnostics
         .is_empty()
 }

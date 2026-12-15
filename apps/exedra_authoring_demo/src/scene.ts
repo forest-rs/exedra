@@ -8,7 +8,6 @@ import {
   type Stage,
   type Layer,
   type EditReceipt,
-  type Edit,
 } from "@forest-rs/layerstack";
 import { updateInstanceBounds } from "./scene-bounds";
 import "./scene.css";
@@ -58,12 +57,7 @@ export async function mountScene({
   const wasm =
     await import("../../../packages/exedra/dist/scene_wasm/exedra_scene_web_bridge.js");
   const initialized = await wasm.default();
-  const layerstack = new Layerstack({
-    Stage: wasm.Stage,
-    EditBatch: wasm.EditBatch,
-    nativeVersion: wasm.nativeVersion,
-    memory: initialized.memory,
-  });
+  const layerstack = new Layerstack({ ...wasm, memory: initialized.memory });
   container.innerHTML = `<section class="native-scene">
     <aside class="scene-controls"><h2>Native stage</h2>
       <label>Instances <select data-field="count"><option>1</option><option>16</option><option selected>100</option><option>1000</option></select></label>
@@ -451,32 +445,21 @@ export async function mountScene({
       if (sourcePending && !disposed) invalidate();
     }
   }
-  const attribute = (
-    path: string,
-    name: string,
-    raw:
-      | { type: "double"; value: number }
-      | { type: "double3"; value: [number, number, number] },
-  ): Edit => ({ type: "setValue", path: `${path}.${name}`, value: raw });
   async function updateSource() {
     if (busy || disposed) return;
     sourcePending = false;
     await action("Source parameters", async () => {
-      const receipt = stageCall(() =>
-        stage.apply(
-          [
-            attribute("/World/PanelAsset", "primvars:example:width", {
-              type: "double",
-              value: Number(field<HTMLInputElement>("width").value),
-            }),
-            attribute("/World/PanelAsset", "primvars:example:depth", {
-              type: "double",
-              value: Number(field<HTMLInputElement>("depth").value),
-            }),
-          ],
-          overrides,
-        ),
-      );
+      const receipt = stageCall(() => {
+        using edit = stage.edit(overrides);
+        const panel = edit.prim("/World/PanelAsset");
+        for (const name of ["width", "depth"]) {
+          panel.set(`primvars:example:${name}`, {
+            type: "double",
+            value: Number(field<HTMLInputElement>(name).value),
+          });
+        }
+        return edit.commit();
+      });
       retain(receipt);
     });
   }
@@ -560,20 +543,17 @@ export async function mountScene({
           void action("Instance translation", async () => {
             const path = paths[Number(field("instance").value)];
             if (!path) throw new Error("Select a current native instance");
-            const raw = ["x", "y", "z"].map((axis) =>
-              Number(field(axis).value),
-            ) as [number, number, number];
-            const receipt = stageCall(() =>
-              stage.apply(
-                [
-                  attribute(path, "xformOp:translate", {
-                    type: "double3",
-                    value: raw,
-                  }),
-                ],
-                overrides,
-              ),
-            );
+            const receipt = stageCall(() => {
+              using edit = stage.edit(overrides);
+              edit
+                .prim(path)
+                .translate(
+                  Number(field("x").value),
+                  Number(field("y").value),
+                  Number(field("z").value),
+                );
+              return edit.commit();
+            });
             retain(receipt);
           });
           break;

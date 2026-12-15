@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 exedra_compile = { features = ["std"], workspace = true }
 exedra_scene = { features = ["std"], workspace = true }
+layerstack_io.workspace = true
 layerstack_wasm.workspace = true
 native_scene = { path = "../../examples/native_scene" }
 serde_json.workspace = true

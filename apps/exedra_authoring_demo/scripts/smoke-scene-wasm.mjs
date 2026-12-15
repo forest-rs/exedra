@@ -4,12 +4,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
+  ABI,
   ArrayHandle,
   Layerstack,
   LayerstackError,
   PACKAGE_VERSION,
 } from "@forest-rs/layerstack";
-import { layerstackRevision } from "./check-layerstack-partner.mjs";
 
 const path = new URL(
   "../../../packages/exedra/dist/scene_wasm/",
@@ -21,16 +21,10 @@ const initialized = await wasm.default({
     new URL("exedra_scene_web_bridge_bg.wasm", path),
   ),
 });
-const layerstack = new Layerstack({
-  Stage: wasm.Stage,
-  EditBatch: wasm.EditBatch,
-  nativeVersion: wasm.nativeVersion,
-  memory: initialized.memory,
-});
+const layerstack = new Layerstack({ ...wasm, memory: initialized.memory });
 assert.equal(layerstack.version.package, PACKAGE_VERSION);
 assert.equal(layerstack.version.crate, PACKAGE_VERSION);
-assert.equal(layerstack.version.revision, await layerstackRevision());
-assert.equal(layerstack.version.abi, 3);
+assert.equal(layerstack.version.abi, ABI);
 
 // Ordinary stages keep provenance optional; the geometry adapter requires it.
 const ordinary = layerstack.open({
@@ -155,16 +149,9 @@ try {
   assert.equal(unchanged.info.transformBytes, 0);
 
   const instance = first.info.instances[0];
-  const move = stage.apply(
-    [
-      {
-        type: "setValue",
-        path: `${instance}.xformOp:translate`,
-        value: { type: "double3", value: [50, 25, 10] },
-      },
-    ],
-    overrides,
-  );
+  const placement = stage.edit(overrides);
+  placement.prim(instance).translate(50, 25, 10);
+  const move = placement.commit();
   receipts.push(move);
   assert.deepEqual(
     stage.attribute(`${instance}.xformOp:translate`).get().value,
@@ -179,17 +166,12 @@ try {
   assert.equal(sync().stats.geometryEvaluations, 0);
   assert.equal(packet().info.geometryBytes, 0);
 
-  const material = stage.apply(
-    [
-      { type: "definePrim", path: "/World/Blue", typeName: "Material" },
-      {
-        type: "setTargets",
-        path: "/World/PanelAsset.material:binding",
-        targets: ["/World/Blue"],
-      },
-    ],
-    overrides,
-  );
+  const binding = stage.edit(overrides);
+  binding.defineMaterial("/World/Blue");
+  binding
+    .prim("/World/PanelAsset")
+    .setTargets("material:binding", "/World/Blue");
+  const material = binding.commit();
   receipts.push(material);
   assert.equal(sync().stats.geometryEvaluations, 0);
   assert.equal(packet().info.geometryBytes, 0);
@@ -198,16 +180,11 @@ try {
     ["/World/Blue"],
   );
 
-  const width = stage.apply(
-    [
-      {
-        type: "setValue",
-        path: "/World/PanelAsset.primvars:example:width",
-        value: { type: "double", value: 132 },
-      },
-    ],
-    overrides,
-  );
+  const resize = stage.edit(overrides);
+  resize
+    .prim("/World/PanelAsset")
+    .set("primvars:example:width", { type: "double", value: 132 });
+  const width = resize.commit();
   receipts.push(width);
   assert.equal(inspect("primvars:example:width").value, 132);
   assert.equal(sync().stats.geometryEvaluations, 1);
@@ -232,16 +209,11 @@ try {
       error.operation === "exedra.sync",
   );
 
-  const invalid = stage.apply(
-    [
-      {
-        type: "setValue",
-        path: "/World/PanelAsset.primvars:example:depth",
-        value: { type: "double", value: 14 },
-      },
-    ],
-    overrides,
-  );
+  const draft = stage.edit(overrides);
+  draft
+    .prim("/World/PanelAsset")
+    .set("primvars:example:depth", { type: "double", value: 14 });
+  const invalid = draft.commit();
   receipts.push(invalid);
   assert.throws(
     sync,

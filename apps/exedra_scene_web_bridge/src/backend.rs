@@ -3,6 +3,7 @@
 
 use exedra_compile::{CompilePolicy, PartCompiler};
 use exedra_scene::{SceneEvaluator, SceneSnapshot, composition::*, schemas};
+use layerstack_io::{SourceVersion, Storage};
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
@@ -92,7 +93,12 @@ impl State {
             ));
         }
         let document = stage.document_mut();
-        if document.storage().bytes(ROOT_NAME) != Some(ROOT_BYTES)
+        // HostStorage releases source bytes after reading a layer, but retains
+        // the content version it computed when the host supplied them.
+        let root = document.root_layer_id();
+        if document.identifier(root) != Some(ROOT_NAME)
+            || document.storage().version(ROOT_NAME)? != Some(SourceVersion::of_bytes(ROOT_BYTES))
+            || document.is_dirty(root)
             || document.store().layer_ids().len() != 1
         {
             return Err(crate::error::refusal(
@@ -113,7 +119,7 @@ impl State {
                 .ok_or("missing named scene layer")
         };
         let layers = Layers {
-            root: document.root_layer(),
+            root,
             base: find("base.usda")?,
             generated: find("generated.usda")?,
         };
@@ -300,17 +306,25 @@ fn refresh_placements(
             return;
         }
     }
-    let transform_info = changed.changed_info_only.iter().filter(|&&path| {
-        changed.properties_for(path).is_none_or(|fields| {
-            fields
-                .iter()
-                .any(|field| schemas::is_transform_property(store.tokens().resolve(field.name)))
+    // Layerstack reports property edits separately from prim metadata. A new
+    // override can resync a property without resyncing its prim.
+    let transforms = changed
+        .changed_properties
+        .iter()
+        .map(|change| change.property)
+        .chain(changed.resynced_properties.iter().copied())
+        .filter(|property| {
+            schemas::is_transform_property(store.tokens().resolve(property.property()))
         })
-    });
-    for &path in transform_info
+        .map(|property| property.prim_path());
+    for path in changed
+        .changed_info_only
+        .iter()
         .chain(&changed.resynced)
         .chain(&changed.created)
         .chain(&changed.removed)
+        .copied()
+        .chain(transforms)
     {
         if b.placement_set.contains(&path) {
             if !b.pending_placements.contains(&path) {
