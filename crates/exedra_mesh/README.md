@@ -42,7 +42,9 @@ errors. Triangle construction shares the distance and ordering rules and
 continues to keep non-finite rows distinct.
 
 `partition_faces(&loops, PartitionIndices::Original(positions.len()))` groups
-faces by shared undirected edges. Use `PartitionIndices::Remapped(weld.remap())`
+faces by shared undirected edges. Borrow `i32` or `u32` loops without copying
+the index buffer. Errors preserve the original index, including its sign,
+along with the face and local corner. Use `PartitionIndices::Remapped(weld.remap())`
 to compare welded endpoints without rewriting any corners. Each slice from
 `components()` lists source face offsets in order, so per-face assignments and
 all corner channels still index the original loops. Components are ordered by
