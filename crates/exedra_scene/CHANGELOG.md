@@ -12,6 +12,11 @@ Exedra Scene has not had a published release yet.
 
 ## [Unreleased]
 
+### Changed
+
+- Workspace builds use Layerstack 0.1 from crates.io. Git consumers should
+  switch their direct Layerstack dependencies to the same registry release.
+
 ### Added
 
 - Added procedural schemas and host generators for native LayerStack stages.

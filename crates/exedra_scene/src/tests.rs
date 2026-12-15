@@ -1333,7 +1333,7 @@ fn mapped_publication_retires_samples_in_authored_layer_time() {
         .find(|(_, node)| node.arc_kind() == ArcKind::References)
         .unwrap()
         .0;
-    let target = EditTarget::for_node(fixture.live.stage(), source, node).unwrap();
+    let target = EditTarget::for_node(fixture.live.stage(), &fixture.store, source, node).unwrap();
     assert_eq!(target.layer(), BASE);
     assert_eq!(target.map_to_spec_time(14.0), 2.0);
     let mut evaluator = SceneEvaluator::new(&fixture.store, source, target.clone());

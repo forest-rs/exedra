@@ -243,7 +243,7 @@ fn run(output: &Path) -> Result<(), Box<dyn Error>> {
         live.apply(&mut store, &tx)?;
         support_archives.push((name, NativeArchive::capture(&native, &limits)?));
     }
-    let text = layerstack_usda::save::save_usda(
+    let text = layerstack_io::usda::save_usda(
         store.layer(root).expect("authored layer"),
         store.tokens(),
         store.paths(),
@@ -255,7 +255,7 @@ fn run(output: &Path) -> Result<(), Box<dyn Error>> {
     drop(store);
     let text = std::fs::read_to_string(&file)?;
     let mut fresh = InMemoryStore::default();
-    let loaded = layerstack_usda::read_usda(
+    let loaded = layerstack_io::usda::read_usda(
         &text,
         LayerId(77),
         fresh.tokens(),

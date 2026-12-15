@@ -9,13 +9,19 @@ const REALM: &str = "test-native-scene-realm-a";
 const FIRST: &str = "/World/Placements/P0000";
 
 fn fresh() -> OfficialStage {
+    open_root(scene_root())
+}
+
+fn open_root(bytes: Vec<u8>) -> OfficialStage {
     OfficialStage::open_with_provenance(
         backend::ROOT_NAME,
-        scene_root(),
+        bytes,
         false,
-        false,
+        layerstack_wasm::SessionLayer::None,
         layerstack_wasm::BROWSER_LIMITS,
         true,
+        &[],
+        &[],
     )
     .unwrap()
 }
@@ -176,6 +182,23 @@ fn official_edits_undo_and_native_publication_preserve_incremental_contracts() {
 }
 
 #[test]
+fn editing_an_existing_transform_override_updates_only_its_instance() {
+    let (mut stage, mut kernel) = kernel(3);
+    sync(&mut stage, &mut kernel);
+    packet(&mut stage, &mut kernel);
+    let layer = overrides(&stage);
+    let path = format!("{FIRST}.xformOp:translate");
+    // The first edit adds a property spec. The second changes its value.
+    for x in [200.0, 250.0] {
+        let _edit = number_edit(&mut stage, layer, &path, "double3", vec![x, 0.0, 0.0]);
+        sync(&mut stage, &mut kernel);
+        let mut moved = packet(&mut stage, &mut kernel);
+        assert_eq!(meta(&moved)["instances"], json!([FIRST]));
+        assert_eq!(moved.take_matrices()[12], x);
+    }
+}
+
+#[test]
 fn official_save_observes_native_publication_and_reopens_all_named_layers() {
     let (mut stage, mut kernel) = kernel(3);
     sync(&mut stage, &mut kernel);
@@ -192,20 +215,12 @@ fn official_save_observes_native_publication_and_reopens_all_named_layers() {
     );
     let current = sync(&mut stage, &mut kernel);
     assert!(stage.document().is_dirty(overrides));
-    stage.document_mut().save();
+    stage.document_mut().save().unwrap();
     for id in [layers.root, layers.base, overrides, layers.generated] {
         assert!(!stage.document().is_dirty(id));
     }
     let storage = stage.document().storage();
-    let mut reopened = OfficialStage::open_with_provenance(
-        backend::ROOT_NAME,
-        storage.bytes(backend::ROOT_NAME).unwrap().to_vec(),
-        false,
-        false,
-        layerstack_wasm::BROWSER_LIMITS,
-        true,
-    )
-    .unwrap();
+    let mut reopened = open_root(storage.bytes(backend::ROOT_NAME).unwrap().to_vec());
     for name in ["base.usda", "overrides.usda", "generated.usda"] {
         reopened
             .document_mut()
@@ -244,6 +259,15 @@ fn official_save_observes_native_publication_and_reopens_all_named_layers() {
         kernel.state.borrow(&mut reopened).is_err(),
         "reopened stores require a new geometry evaluator identity"
     );
+}
+
+#[test]
+fn released_root_bytes_still_identify_the_required_seed() {
+    let mut stage = open_root(b"#usda 1.0\n".to_vec());
+    assert!(stage.document().storage().is_released(backend::ROOT_NAME));
+    let error = SceneKernel::new_inner(&mut stage, 1, REALM.into()).unwrap_err();
+    assert_eq!(error::native(error).code, "scene.seed");
+    assert_eq!(stage.document().store().layer_ids().len(), 1);
 }
 
 #[test]
@@ -388,6 +412,7 @@ fn add_other_panel(stage: &mut OfficialStage, kernel: &SceneKernel, width: f64, 
         "backOfPrepend".into(),
         0.0,
         1.0,
+        None,
     );
     stage.apply(overrides(stage).0, &mut batch).unwrap();
 }
@@ -437,7 +462,6 @@ fn stronger_reference_cannot_borrow_another_native_sources_identity() {
 
 #[test]
 fn native_error_records_preserve_extension_codes_and_path_context() {
-    assert_eq!(layerstack_wasm::ABI, 3);
     let original = layerstack_wasm::Error::new("scene.stale_pick", "extract again").at_path(FIRST);
     assert_eq!(error::native(Box::new(original.clone())), original);
     let generic = error::native("missing source".into());

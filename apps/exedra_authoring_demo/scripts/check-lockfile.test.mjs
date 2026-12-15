@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkLockfile } from "./check-lockfile.mjs";
 
-test("public packages and the explicit authored SDK/native stage links remain portable", () => {
+test("public packages and the local authoring SDK link remain portable", () => {
   const packages = {
     "node_modules/three": {
       resolved: "https://registry.npmjs.org/three/-/three-0.179.1.tgz",
@@ -16,8 +16,9 @@ test("public packages and the explicit authored SDK/native stage links remain po
       link: true,
     },
     "node_modules/@forest-rs/layerstack": {
-      resolved: "../../.local/partners/layerstack/packages/layerstack",
-      link: true,
+      resolved:
+        "https://registry.npmjs.org/@forest-rs/layerstack/-/layerstack-0.1.2.tgz",
+      integrity: "sha512-fixture",
     },
   };
   assert.deepEqual(checkLockfile({ packages }), []);

@@ -183,8 +183,9 @@ material opinions remain native stage data.
 The adapter is `no_std` with `alloc`. Direct geometry, standalone compilation and
 Assembly do not depend on Layerstack. Broader authored construction vocabularies,
 sampled mesh publication and renderer resources remain separate host concerns.
-The workspace pins one exact Layerstack revision; cooperating libraries must use
-matching native types.
+The adapter uses Layerstack 0.1 from crates.io. Applications that used the Git
+revision should switch to the registry release or import the adapter's
+`composition` and `schemas` re-exports to share the same native types.
 
 ## Native boundary archive
 

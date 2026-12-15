@@ -15,12 +15,6 @@ export function checkLockfile(lock) {
       entry.resolved === "../../packages/exedra"
     )
       continue;
-    if (
-      name === "node_modules/@forest-rs/layerstack" &&
-      entry.link === true &&
-      entry.resolved === "../../.local/partners/layerstack/packages/layerstack"
-    )
-      continue;
     let url;
     try {
       url = new URL(entry.resolved);

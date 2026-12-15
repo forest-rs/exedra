@@ -14,9 +14,6 @@ From this directory, with Node.js 22.18+ (or 24+), Rust's
 `wasm32-unknown-unknown` target, and `wasm-pack` installed:
 
 ```sh
-git clone https://github.com/forest-rs/layerstack ../../.local/partners/layerstack
-git -C ../../.local/partners/layerstack checkout --detach "$(node scripts/check-layerstack-partner.mjs --revision)"
-npm --prefix ../../.local/partners/layerstack/packages/layerstack ci
 npm run check:lockfile
 npm ci
 npm run dev
@@ -80,10 +77,10 @@ Select **View → Scene** in the gallery to open the native Layerstack scene app
 binary loads only when this view is mounted. The official `@forest-rs/layerstack` binding and Exedra extensions share the same
 application-owned Stage and combined Wasm module. Typed edits, layer inspection,
 change listeners and native geometry operate on that Stage through Layerstack’s
-public API. No handles cross the geometry-only and scene Wasm memories. Rust,
-TypeScript source and the runtime version report use the same checked Layerstack
-revision, including clean CI checkout. The package build uses the combined
-module’s actual generated glue; it does not initialize a second Layerstack Wasm.
+public API. No handles cross the geometry-only and scene Wasm memories. The
+npm binding receives the initialized combined module. The scene smoke test
+checks that the npm and Rust releases match and use the same ABI.
+It logs the source revision when available.
 The Stage opts into provenance for native correspondence. Public layer muting
 and typed edit receipts use the official binding; generated geometry stays in
 its own layer, so undo changes authored inputs and the next sync republishes the

@@ -88,8 +88,7 @@ Construction, compilation and structure crates:
 - **[exedra_scene](crates/exedra_scene/)** - Optional native LayerStack
   stages: procedural schemas and host generators evaluated through
   `exedra_compile` and published as polygon meshes, plus a native boundary
-  archive. Depends on LayerStack by git revision until LayerStack is
-  published.
+  archive. Uses Layerstack 0.1 from crates.io.
 
 Analytic geometry and exchange crates:
 
