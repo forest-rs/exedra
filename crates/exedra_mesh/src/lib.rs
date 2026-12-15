@@ -27,7 +27,7 @@
 //! Common entry points:
 //! - Attributes and domains: [`attributes`]
 //! - Built-in attribute keys: [`attr`]
-//! - Before construction: [`weld_positions`], [`prepare_polygons`]
+//! - Before construction: [`weld_positions`], [`partition_faces`], [`prepare_polygons`]
 //! - Mesh construction/traversal: [`Mesh`], [`MeshBuilder`]
 //! - Explicit compaction: [`Mesh::compact`], [`Remap`]
 //! - Kernel mutation surface: [`op`]
@@ -116,6 +116,7 @@ pub mod mesh;
 mod normals;
 mod numeric;
 pub mod op;
+mod partition;
 mod polygon_area;
 pub mod prepare;
 mod render;
@@ -135,6 +136,7 @@ pub use mesh::{
 };
 pub use normals::{DerivedCornerNormals, NormalParams, NormalWeightMode, NormalsSource};
 pub use numeric::NumericPolicy;
+pub use partition::{FacePartition, PartitionError, PartitionIndices, partition_faces};
 pub use prepare::{
     CoincidentCornerPolicy, DegenerateFacePolicy, PrepareError, PrepareErrorKind, PrepareParams,
     PreparedPolygons, PreparedTriangle, SourceCorner, WarpedFacePolicy, prepare_polygons,

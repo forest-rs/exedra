@@ -16,7 +16,9 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use exedra_mesh::{BuildParams, Mesh, MeshBuilder, weld_positions};
+use exedra_mesh::{
+    BuildParams, Mesh, MeshBuilder, PartitionIndices, partition_faces, weld_positions,
+};
 
 mod weld;
 
@@ -77,6 +79,7 @@ fn main() {
 
     println!("operation        workload     inputs    outputs     median");
     for count in counts {
+        partition_cases(count);
         weld::cases(count, |case, points, tolerance| {
             measure(
                 "weld",
@@ -90,6 +93,43 @@ fn main() {
             );
         });
     }
+}
+
+fn partition_cases(count: u32) {
+    let leaves = Leaves::new(count / 2);
+    let weld = weld_positions(&leaves.unwelded_positions, 1.0e-5).expect("finite positions");
+    let islands = leaves.triangles.len() / 2;
+    let bench = |case: &str, faces: &[[u32; 3]], indices, expected| {
+        measure(
+            "partition",
+            case,
+            faces.len(),
+            || partition_faces(black_box(faces), indices).expect("valid loops"),
+            |p| {
+                let count = p.components().len();
+                assert_eq!(count, expected, "{case} component count");
+                count
+            },
+        );
+    };
+    bench(
+        "islands",
+        &leaves.triangles,
+        PartitionIndices::Original(leaves.positions.len()),
+        islands,
+    );
+    bench(
+        "remapped",
+        &leaves.unwelded_triangles,
+        PartitionIndices::Remapped(weld.remap()),
+        islands,
+    );
+    let mut triangles: Vec<_> = (0..count).map(|i| [i, i + 1, i + 2]).collect();
+    let indices = PartitionIndices::Original(count as usize + 2);
+    let connected = usize::from(count > 0);
+    bench("strip", &triangles, indices, connected);
+    triangles.fill([0, 1, 2]);
+    bench("repeated", &triangles, indices, connected);
 }
 
 // One warmup followed by eleven timed calls, excluding input generation,
