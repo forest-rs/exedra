@@ -43,6 +43,7 @@ pub(crate) struct SourceSummary {
 #[derive(Debug)]
 pub(crate) struct State {
     identity: StoreIdentity,
+    placement_root: PathId,
     pub(crate) layers: Layers,
     pub(crate) cursor: ChangeCursor,
     pub(crate) evaluator: SceneEvaluator,
@@ -99,7 +100,7 @@ impl State {
         if document.identifier(root) != Some(ROOT_NAME)
             || document.storage().version(ROOT_NAME)? != Some(SourceVersion::of_bytes(ROOT_BYTES))
             || document.is_dirty(root)
-            || document.store().layer_ids().len() != 1
+            || document.store().layer_count() != 1
         {
             return Err(crate::error::refusal(
                 "scene.seed",
@@ -110,11 +111,11 @@ impl State {
             document.storage_mut().supply(name, b"#usda 1.0\n".to_vec());
         }
         document.load_requested_assets()?;
+        let layer_ids = document.store().layer_ids();
         let find = |name| {
-            document
-                .store()
-                .layer_ids()
-                .into_iter()
+            layer_ids
+                .iter()
+                .copied()
                 .find(|&id| document.identifier(id) == Some(name))
                 .ok_or("missing named scene layer")
         };
@@ -205,6 +206,7 @@ impl State {
         policy.native.tolerance = 0.2;
         Ok(Self {
             identity: store.identity(),
+            placement_root,
             layers,
             cursor: live.change_cursor(),
             evaluator,
@@ -283,23 +285,15 @@ fn refresh_placements(
     membership: bool,
 ) {
     if membership {
-        let before = std::mem::take(&mut b.placements);
         // Discover actual native instance roots under the caller's placement namespace.
-        if let Ok(root) = Path::parse_absolute("/World/Placements", store.tokens())
-            && let Some(root) = store.paths().lookup(&root)
-        {
-            b.placements = live
-                .stage()
-                .traverse(root)
-                .filter(|&p| {
-                    live.stage()
-                        .view(store)
-                        .prim(p)
-                        .is_some_and(|p| p.is_instance())
-                })
-                .collect();
-        }
-        if before != b.placements {
+        let view = live.stage().view(store);
+        let placements: Vec<_> = live
+            .stage()
+            .traverse(b.placement_root)
+            .filter(|&path| view.prim(path).is_some_and(|prim| prim.is_instance()))
+            .collect();
+        if placements != b.placements {
+            b.placements = placements;
             b.placement_set = b.placements.iter().copied().collect();
             b.pending_placements.clone_from(&b.placements);
             b.reset_instances = true;
@@ -332,17 +326,16 @@ fn refresh_placements(
             }
             continue;
         }
-        let parent = store.paths().display(path, store.tokens());
-        // Edits outside the placement namespace cannot alter its transforms.
-        if parent != "/" && parent != "/World" && !parent.starts_with("/World/Placements") {
+        let paths = store.paths();
+        let parent = paths.resolve(path);
+        let root = paths.resolve(b.placement_root);
+        // An ancestor of the placement root affects every instance.
+        let covers_root = parent.is_prefix_of(root);
+        if !covers_root && !root.is_prefix_of(parent) {
             continue;
         }
         for &placement in &b.placements {
-            let spelling = store.paths().display(placement, store.tokens());
-            if (parent == "/"
-                || spelling
-                    .strip_prefix(&parent)
-                    .is_some_and(|rest| rest.starts_with('/')))
+            if (covers_root || parent.is_prefix_of(paths.resolve(placement)))
                 && !b.pending_placements.contains(&placement)
             {
                 b.pending_placements.push(placement);

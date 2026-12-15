@@ -182,6 +182,57 @@ fn official_edits_undo_and_native_publication_preserve_incremental_contracts() {
 }
 
 #[test]
+fn similarly_named_paths_do_not_queue_placement_transforms() {
+    let (mut stage, mut kernel) = kernel(3);
+    sync(&mut stage, &mut kernel);
+    packet(&mut stage, &mut kernel);
+
+    // Neither a sibling of the placement root nor a prefix of P0000 is an ancestor.
+    for path in ["/World/Placements2", "/World/Placements/P000"] {
+        let mut batch = EditBatch::new();
+        batch.define_prim(path.into(), "def".into(), Some("Xform".into()));
+        stage.apply(kernel.state.layers.base.0, &mut batch).unwrap();
+        sync(&mut stage, &mut kernel);
+        let update = meta(&packet(&mut stage, &mut kernel));
+        assert_eq!(update["transformQueries"], 0, "{path}");
+        assert_eq!(update["resetInstances"], false, "{path}");
+    }
+}
+
+#[test]
+fn moving_a_nested_group_only_queues_its_descendants() {
+    let (mut stage, mut kernel) = kernel(3);
+    let base = kernel.state.layers.base.0;
+    let group = "/World/Placements/P000";
+    let child = "/World/Placements/P000/Panel";
+    let mut batch = EditBatch::new();
+    batch.define_prim(group.into(), "def".into(), Some("Xform".into()));
+    batch.define_prim(child.into(), "def".into(), None);
+    batch.set_instanceable(child.into(), true);
+    batch.add_arc(
+        false,
+        child.into(),
+        None,
+        Some("/World/PanelAsset".into()),
+        "backOfPrepend".into(),
+        0.0,
+        1.0,
+        None,
+    );
+    stage.apply(base, &mut batch).unwrap();
+    sync(&mut stage, &mut kernel);
+    assert_eq!(meta(&packet(&mut stage, &mut kernel))["instanceCount"], 4);
+
+    let mut edit = EditBatch::new();
+    edit.set_translate_op(group.into(), None, vec![10.0, 0.0, 0.0]);
+    stage.apply(base, &mut edit).unwrap();
+    sync(&mut stage, &mut kernel);
+    let update = meta(&packet(&mut stage, &mut kernel));
+    assert_eq!(update["transformQueries"], 1);
+    assert_eq!(update["instances"], json!([child]));
+}
+
+#[test]
 fn editing_an_existing_transform_override_updates_only_its_instance() {
     let (mut stage, mut kernel) = kernel(3);
     sync(&mut stage, &mut kernel);
@@ -267,7 +318,7 @@ fn released_root_bytes_still_identify_the_required_seed() {
     assert!(stage.document().storage().is_released(backend::ROOT_NAME));
     let error = SceneKernel::new_inner(&mut stage, 1, REALM.into()).unwrap_err();
     assert_eq!(error::native(error).code, "scene.seed");
-    assert_eq!(stage.document().store().layer_ids().len(), 1);
+    assert_eq!(stage.document().store().layer_count(), 1);
 }
 
 #[test]
