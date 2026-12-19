@@ -83,6 +83,36 @@ assert_eq!(compiled.part(part).unwrap().triangle_count(), 12);
 assert_eq!(render_list.triangle_count(), 24);
 ```
 
+## Clearance candidates
+
+Use `render_list.clearance_candidates(distance, limits)` or query
+`snapshot.render()` directly. For the boxes above, a threshold of one
+world unit includes the pair at exactly that gap.
+
+```rust
+let limits = exedra_assembly::ClearanceLimits {
+    max_placed_bodies: 100,
+    max_pair_tests: 500,
+    max_candidates: 50,
+};
+let report = render_list.clearance_candidates(1.0, limits).unwrap();
+assert_eq!(report.candidates[0].distance_lower_bound, 1.0);
+```
+
+The query groups nonempty base-level world boxes by instance path or set
+path and placement index. It uses the Euclidean distance between each
+occurrence's combined box and its neighbor's box. This lower bound applies
+to the enclosed render geometry within floating-point precision. Zero can
+mean touching, penetration or simply overlap of loose boxes. Use a separate
+geometry test for actual contact and include any desired tolerance in the
+finite, nonnegative threshold.
+
+Before testing pairs the query counts nearby intervals along each axis and
+sweeps the cheapest axis. The report counts placed bodies (including empty
+bodies and all emitted levels), nonempty occurrences and pair tests.
+Exceeding any limit returns an error without a partial list. Successful
+pairs borrow their paths and are ordered by path and placement index.
+
 ## Main types
 
 - `Assembly` owns part definitions, the instance tree, stable paths, material
