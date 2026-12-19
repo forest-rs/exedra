@@ -32,6 +32,7 @@
 //! - Geometric measurements on source polygons: [`indexed_face_quality`].
 //! - Topology measurements: [`indexed_mesh_facts`].
 //! - Repeated polygons: [`duplicate_faces`] and [`DuplicateFace`].
+//! - Removing selected faces while keeping point indices: [`FaceRemoval`].
 //! - Source edge diagnostics: [`inspect_indexed_edges`], [`IndexedEdges::winding_patches`]
 //! - Extracting indexed faces and source rows: [`FaceCompactor`]
 //! - Boundary loops and chains: [`IndexedEdges::boundary_paths`]
@@ -142,7 +143,7 @@ mod winding;
 
 pub use arena::Arena;
 pub use duplicates::{DuplicateFace, duplicate_faces};
-pub use face_compaction::{CompactedFaces, FaceCompactionError, FaceCompactor};
+pub use face_compaction::{CompactedFaces, FaceCompactionError, FaceCompactor, FaceRemoval};
 pub use id::{CornerId, FaceId, HalfEdgeId, Id, VertexId};
 pub use incidence::{
     BoundaryEndpoint, FanSplit, FanSplitError, IndexedBoundaryPath, IndexedBoundaryPaths,
