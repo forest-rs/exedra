@@ -101,6 +101,7 @@ fn main() {
         partition_cases(count);
         normals::cases(count);
         winding_cases(count);
+        boundary_cases(count);
         weld::cases(count, |case, points, tolerance| {
             measure(
                 "weld",
@@ -124,6 +125,47 @@ fn quad_sheet(side: u32) -> Vec<[u32; 4]> {
             [v, v + 1, v + stride + 1, v + stride]
         })
         .collect()
+}
+
+fn boundary_cases(count: u32) {
+    let side = count.isqrt();
+    if side == 0 {
+        return;
+    }
+    let measure_walks = |case, input: &[[u32; 4]], vertices, expected, degree| {
+        let report = inspect_indexed_edges(input, PartitionIndices::Original(vertices))
+            .expect("valid indices");
+        let edges = report.counts().boundary;
+        measure(
+            "boundary_paths",
+            case,
+            input.len(),
+            || report.boundary_paths(),
+            |result| {
+                assert_eq!(result.paths().len(), expected, "{case} path count");
+                let mut total = 0;
+                for path in result.paths() {
+                    assert_eq!(path.start.degree, degree, "{case} start degree");
+                    assert_eq!(path.end.degree, degree, "{case} end degree");
+                    total += path.uses.len();
+                }
+                assert_eq!(total, edges, "{case} edge coverage");
+                expected
+            },
+        );
+    };
+    let mut faces = quad_sheet(side);
+    measure_walks("sheet", &faces, ((side + 1) * (side + 1)) as usize, 1, 2);
+    for (i, face) in faces.iter_mut().enumerate() {
+        let i = 4 * u32::try_from(i).expect("quad index fits u32");
+        *face = [i, i + 1, i + 2, i + 3];
+    }
+    let vertices = 4 * faces.len();
+    measure_walks("islands", &faces, vertices, faces.len(), 2);
+    for face in &mut faces {
+        face[0] = 0;
+    }
+    measure_walks("point", &faces, vertices, faces.len(), 2 * faces.len());
 }
 
 fn winding_cases(count: u32) {
