@@ -16,6 +16,7 @@
 //!
 //! Pass face counts to override the default `10000 100000` sweep, e.g.
 //! `cargo run --release -p exedra_mesh_build_bench -- 1000 10000`.
+//! Pass `--extract` before the counts to benchmark component extraction alone.
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -25,12 +26,14 @@ use exedra_mesh::{
     partition_faces, prepare_indexed_polygons, repair_indexed_winding, weld_positions,
 };
 
+mod extraction;
 mod normals;
 mod weld;
 
 fn main() {
-    let mut counts = std::env::args()
-        .skip(1)
+    let mut args = std::env::args().skip(1).peekable();
+    let extraction_only = args.next_if(|arg| arg == "--extract").is_some();
+    let mut counts = args
         .map(|arg| {
             arg.parse::<u32>().unwrap_or_else(|_| {
                 eprintln!("face counts must be positive integers, got {arg}");
@@ -40,6 +43,10 @@ fn main() {
         .collect::<Vec<_>>();
     if counts.is_empty() {
         counts = vec![10_000, 100_000];
+    }
+    if extraction_only {
+        extraction::cases(&counts);
+        return;
     }
 
     println!("scenario                         faces  boundary_edges      time");
