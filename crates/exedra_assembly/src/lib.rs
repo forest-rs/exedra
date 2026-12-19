@@ -37,7 +37,7 @@
 //! request through [`BoundsPolicy`]):
 //!
 //! ```
-//! use exedra_assembly::{Assembly, CompilePolicy, PartCompiler, flatten};
+//! use exedra_assembly::{Assembly, ClearanceLimits, CompilePolicy, PartCompiler, flatten};
 //! use exedra_constructive::{
 //!     ir::{NodeKind, Placement3, PrimitiveSpec, RecipeBuilder},
 //! };
@@ -67,6 +67,18 @@
 //!
 //! assert_eq!(compiled.part(part).unwrap().triangle_count(), 12);
 //! assert_eq!(render_list.triangle_count(), 24);
+//!
+//! let limits = ClearanceLimits {
+//!     max_placed_bodies: 100,
+//!     max_pair_tests: 500,
+//!     max_candidates: 50,
+//! };
+//! let report = render_list.clearance_candidates(1.0, limits).unwrap();
+//! assert_eq!(report.candidates.len(), 1);
+//! let pair = report.candidates[0];
+//! assert_eq!(pair.first.to_string(), "left");
+//! assert_eq!(pair.second.to_string(), "right");
+//! assert_eq!(pair.distance_lower_bound, 1.0);
 //! ```
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -76,6 +88,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod assembly;
+pub mod clearance;
 pub mod compile;
 pub mod flatten;
 pub mod interchange;
@@ -84,6 +97,9 @@ pub mod pattern;
 pub use assembly::{
     AppendMap, Assembly, AssemblyError, Instance, InstanceId, InstancePath, LodLevel, Occurrence,
     PartDef, PartId, PartSource, PlacementPath, PlacementSet, PlacementSetId, SlotIndex,
+};
+pub use clearance::{
+    ClearanceCandidate, ClearanceError, ClearanceLimits, ClearanceOccurrence, ClearanceReport,
 };
 pub use compile::assembly_fingerprint;
 pub use compile::{

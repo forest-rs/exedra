@@ -14,6 +14,9 @@ Exedra Assembly has not had a published release yet.
 
 ### Added
 
+- Added `RenderList::clearance_candidates` to find nearby instance and
+  placement-set pairs using world bounds, explicit work limits and an
+  inclusive distance threshold. Existing flattening and snapshot APIs are unchanged.
 - Added reusable part definitions, instance trees with stable paths and
   material-slot bindings. Instances share compiled parts and can be
   flattened into a single mesh in a deterministic order.
