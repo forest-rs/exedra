@@ -76,3 +76,11 @@ and 8.5-11.5x as long as the parallel build from level 7 up. At level 8 it
 refuses the difference: storing the cut's points as `f32` tilts a created
 face through its neighbour, which `RoundingCrossingPolicy::Refuse`
 withholds; the time shown is the whole pipeline up to that refusal.
+
+## Triangle surface queries
+
+Run `cargo run --release -p exedra_boolean_bench -- --surface` for median
+build, distance and self-intersection times over seven runs. The two
+256-row cases compare witnesses against exhaustive search. Spaced patches
+permit pruning while identical boxes exercise the quadratic case. The
+connected grid checks that shared edges never count as overlaps.
