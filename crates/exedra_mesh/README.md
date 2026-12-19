@@ -59,6 +59,15 @@ even when many faces match. Use the detailed queries below to locate every
 occurrence. An invalid index returns an error, never a report of zero defects.
 Counts describe connectivity and do not by themselves justify a repair.
 
+A closed tetrahedron with one backward face has three same-direction edges
+and one suggested reversal. `facts.has_closed_topology()` stays true.
+`facts.winding_flips` counts the suggested faces across consistent patches.
+Inspect `first_winding_conflict` when `conflicting_patches` is nonzero.
+A contradiction in one patch leaves other suggestions available. For the
+full selection, inspect `winding_patches()` on the edge survey. For a strict
+edit on original indices, use `repair_indexed_winding`. Neither the closure
+check nor agreement between neighbors establishes a solid or an outside.
+
 Use `duplicate_faces` to find rotated and reversed copies before interpreting
 edge counts. Two opposite copies of a triangle can look closed in an edge
 survey. Each match identifies the first face and its corner aligned with the

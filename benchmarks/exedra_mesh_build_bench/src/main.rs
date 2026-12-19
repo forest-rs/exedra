@@ -305,6 +305,12 @@ fn winding_cases(count: u32) {
                 .unwrap()
             },
             |facts| {
+                assert_eq!(
+                    facts.winding_flips,
+                    if copies == 0 { expected } else { 0 },
+                    "{case} winding flips"
+                );
+                assert_eq!(facts.conflicting_patches, 0, "{case} winding conflicts");
                 assert_eq!(facts.duplicate_faces, copies, "{case} full duplicate count");
                 assert_eq!(
                     facts.split_vertices,
