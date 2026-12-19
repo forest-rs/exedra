@@ -313,10 +313,25 @@ pub fn prepare_indexed_polygons<I: Copy + Into<i64>>(
     params: &PrepareParams,
 ) -> Result<PreparedPolygons, IndexedPrepareError> {
     let mut result = PreparedPolygons::default();
+    let mut scratch = FaceScratch::default();
     for (face, indices) in face_loops.into_iter().enumerate() {
-        prepare_face(positions, indices.as_ref(), face, params, &mut result)?;
+        prepare_face(
+            positions,
+            indices.as_ref(),
+            face,
+            params,
+            &mut result,
+            &mut scratch,
+        )?;
     }
     Ok(result)
+}
+
+#[derive(Default)]
+struct FaceScratch {
+    points: Vec<[f64; 3]>,
+    corners: Vec<usize>,
+    projected: Vec<[f64; 2]>,
 }
 
 fn prepare_face<I: Copy + Into<i64>>(
@@ -325,13 +340,19 @@ fn prepare_face<I: Copy + Into<i64>>(
     face: usize,
     params: &PrepareParams,
     result: &mut PreparedPolygons,
+    scratch: &mut FaceScratch,
 ) -> Result<(), IndexedPrepareError> {
     let failure = |kind| IndexedPrepareError::Prepare(PrepareError { face, kind });
     if indices.len() > params.max_corners_per_face || u32::try_from(indices.len()).is_err() {
         return Err(failure(PrepareErrorKind::CornerLimit));
     }
-    let mut points = Vec::<[f64; 3]>::with_capacity(indices.len());
-    let mut corners = Vec::with_capacity(indices.len());
+    let FaceScratch {
+        points,
+        corners,
+        projected,
+    } = scratch;
+    points.clear();
+    corners.clear();
     for (corner, &index) in indices.iter().enumerate() {
         let index = index.into();
         let p = u32::try_from(index)
@@ -374,7 +395,7 @@ fn prepare_face<I: Copy + Into<i64>>(
         points.pop();
         corners.pop();
     }
-    triangulate_face(&points, &corners, face, params, result).map_err(failure)
+    triangulate_face(points, corners, face, params, result, projected).map_err(failure)
 }
 
 fn triangulate_face(
@@ -383,6 +404,7 @@ fn triangulate_face(
     face: usize,
     params: &PrepareParams,
     result: &mut PreparedPolygons,
+    projected: &mut Vec<[f64; 2]>,
 ) -> Result<(), PrepareErrorKind> {
     let plane = if points.len() >= 3 {
         (2..points.len()).find(|&i| !collinear(points[0], points[1], points[i]))
@@ -408,7 +430,9 @@ fn triangulate_face(
         });
         return Ok(());
     }
-    if points
+    // The defining triple and any earlier samples on its first line are
+    // already known to be coplanar by the exact collinearity tests above.
+    if points[apex + 1..]
         .iter()
         .any(|&p| orient3d(points[0], points[1], points[apex], p) != Orientation3d::Coplanar)
     {
@@ -440,13 +464,30 @@ fn triangulate_face(
     } else {
         ((axis + 2) % 3, (axis + 1) % 3)
     };
-    let projected: Vec<_> = points.iter().map(|p| [p[u], p[v]]).collect();
-    if !simple_projection(&projected) {
+    projected.clear();
+    projected.extend(points.iter().map(|p| [p[u], p[v]]));
+    // Four strictly positive turns prove a simple, convex CCW quad. Clip
+    // the lowest numbered ear first, matching the general clipper exactly.
+    if let &[a, b, c, d] = projected.as_slice()
+        && orient2d(d, a, b) == Orientation::Ccw
+        && orient2d(a, b, c) == Orientation::Ccw
+        && orient2d(b, c, d) == Orientation::Ccw
+        && orient2d(c, d, a) == Orientation::Ccw
+    {
+        for triangle in [[3, 0, 1], [3, 1, 2]] {
+            result.triangles.push(PreparedTriangle {
+                face,
+                corners: triangle.map(|i| corners[i]),
+            });
+        }
+        return Ok(());
+    }
+    if !simple_projection(projected) {
         return Err(PrepareErrorKind::NonSimpleProjection);
     }
     let cover = triangulate_preserving_boundary(
         &PolygonInput {
-            outer: &projected,
+            outer: projected,
             holes: &[],
         },
         &TriParams::ear_clip(),

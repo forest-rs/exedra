@@ -489,3 +489,37 @@ fn indexed_preparation_keeps_first_failure_order() {
         first_face_error(PrepareErrorKind::CornerLimit)
     );
 }
+
+#[test]
+fn convex_quads_match_the_general_clipper_after_corner_cleanup() {
+    let params = PrepareParams {
+        coincident_corners: CoincidentCornerPolicy::DropConsecutive,
+        ..PrepareParams::default()
+    };
+    let loops = [[0, 1, 4, 2, 3], [3, 2, 1, 4, 0]];
+    let prepared = prepare_indexed_polygons(&SQUARE, loops, &params).unwrap();
+    assert_eq!(prepared.triangles.len(), 4);
+    for (face, corners) in [[0, 1, 3, 4], [0, 1, 2, 4]].into_iter().enumerate() {
+        let outer = corners.map(|corner| {
+            let [x, y, _] = SQUARE[loops[face][corner] as usize].map(f64::from);
+            if face == 0 { [x, y] } else { [y, x] }
+        });
+        let reference = triangulate_preserving_boundary(
+            &PolygonInput {
+                outer: &outer,
+                holes: &[],
+            },
+            &TriParams::ear_clip(),
+        )
+        .unwrap();
+        for (i, indices) in reference.triangles.iter().enumerate() {
+            assert_eq!(
+                prepared.triangles[2 * face + i],
+                PreparedTriangle {
+                    face,
+                    corners: indices.map(|index| corners[index as usize])
+                }
+            );
+        }
+    }
+}
