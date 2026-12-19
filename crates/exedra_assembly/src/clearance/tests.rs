@@ -68,21 +68,22 @@ fn lower_bound_is_conservative_at_integer_diagonals_and_inexact_subtractions() {
             for z in 0..40 {
                 let p = point([x, y, z].map(f64::from));
                 let squared = f64::from(x * x + y * y + z * z);
-                let bound = nearby_distance(origin, p, 100.0).unwrap();
+                let bound = nearby_distance(&origin, &p, 100.0).unwrap();
                 assert!(bound * bound <= squared, "{p:?} gave {bound}");
                 assert!(squared - bound * bound < 1e-10);
             }
         }
     }
-    assert!(nearby_distance(origin, point([2.0, 2.0, 1.0]), 3.0).is_some());
+    assert!(nearby_distance(&origin, &point([2.0, 2.0, 1.0]), 3.0).is_some());
     let small = 0.75 * f64::EPSILON;
     for (a, b) in [(-1.0, small), (-small, 1.0)] {
         let x = point([a, 0.0, 0.0]);
         let y = point([b, 0.0, 0.0]);
-        assert_eq!(nearby_distance(x, y, 2.0), Some(1.0));
+        assert_eq!(nearby_distance(&x, &y, 2.0), Some(1.0));
     }
     let far = point([f64::MAX; 3]);
-    assert_eq!(nearby_distance(far, point([f64::MIN; 3]), f64::MAX), None);
+    assert_eq!(nearby_distance(&far, &origin, f64::MAX), None);
+    assert_eq!(nearby_distance(&far, &point([f64::MIN; 3]), f64::MAX), None);
 }
 
 #[test]
@@ -307,11 +308,26 @@ fn empty_and_sparse_lists_need_no_pair_budget() {
 
 #[test]
 fn sweep_matches_exhaustive_squared_distance_in_any_input_order() {
+    for clearance in [0.0, 1.0, 2.5, 3.0, 5.0, 7.5] {
+        for seed in 0..8 {
+            compare_sweep(clearance, seed);
+        }
+    }
+}
+
+fn compare_sweep(clearance: f64, seed: u32) {
     let mut list = RenderList {
         items: (0..96)
             .map(|i| {
-                let min = [i * 17 % 19, i * 23 % 29, i * 31 % 37].map(f64::from);
-                let max = min.map(|x| x + f64::from(i % 5));
+                let min = [
+                    i * (17 + seed) % 19,
+                    i * (23 + seed) % 29,
+                    i * (31 + seed) % 37,
+                ]
+                .map(|v| f64::from(v) - 15.0);
+                let max = core::array::from_fn(|axis| {
+                    min[axis] + f64::from((i + seed) % [7, 6, 5][axis])
+                });
                 item(i, min, max)
             })
             .collect(),
@@ -328,15 +344,22 @@ fn sweep_matches_exhaustive_squared_distance_in_any_input_order() {
                 let gap = closest - closest.clamp(a.min[axis], a.max[axis]);
                 squared += gap * gap;
             }
-            if squared <= 25.0 {
+            if squared <= clearance * clearance {
                 expected.push((left.path.clone(), right.path.clone(), squared));
             }
         }
     }
-    assert!(!expected.is_empty());
     for _ in 0..2 {
         list.items.reverse();
-        let report = list.clearance_candidates(5.0, LIMITS).unwrap();
+        let report = list
+            .clearance_candidates(
+                clearance,
+                ClearanceLimits {
+                    max_candidates: expected.len(),
+                    ..LIMITS
+                },
+            )
+            .unwrap();
         assert_eq!(report.candidates.len(), expected.len());
         for (pair, (a, b, squared)) in report.candidates.iter().zip(&expected) {
             assert_eq!((pair.first.path, pair.second.path), (a, b));

@@ -29,13 +29,19 @@ use exedra_constructive::ir::Placement3;
 use exedra_mesh::Mesh;
 use exedra_primitives::{IcosphereParams, icosphere};
 
+mod clearance;
+
 fn main() {
     let placements = if std::env::args().any(|arg| arg == "--stress") {
         100_000
     } else {
         10_000
     };
-    run_as1(placements);
+    if std::env::args().any(|arg| arg == "--clearance") {
+        clearance::run(placements);
+    } else {
+        run_as1(placements);
+    }
 }
 
 /// A deterministic scatter: a square grid with keyed yaw.
