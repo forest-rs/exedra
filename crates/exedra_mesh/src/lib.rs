@@ -29,6 +29,7 @@
 //! - Built-in attribute keys: [`attr`]
 //! - Before construction: [`weld_positions`], [`partition_faces`], [`prepare_polygons`],
 //!   [`prepare_indexed_polygons`], [`repair_indexed_winding`]
+//! - Repeated polygons: [`duplicate_faces`] and [`DuplicateFace`].
 //! - Source edge diagnostics: [`inspect_indexed_edges`], [`IndexedEdges::winding_patches`]
 //! - Extracting indexed faces and source rows: [`FaceCompactor`]
 //! - Boundary loops and chains: [`IndexedEdges::boundary_paths`]
@@ -114,6 +115,7 @@ compile_error!("exedra_mesh requires either the `std` or `libm` feature");
 mod arena;
 pub mod attr;
 pub mod attributes;
+mod duplicates;
 mod face_compaction;
 mod id;
 mod incidence;
@@ -136,6 +138,7 @@ mod weld;
 mod winding;
 
 pub use arena::Arena;
+pub use duplicates::{DuplicateFace, duplicate_faces};
 pub use face_compaction::{CompactedFaces, FaceCompactionError, FaceCompactor};
 pub use id::{CornerId, FaceId, HalfEdgeId, Id, VertexId};
 pub use incidence::{

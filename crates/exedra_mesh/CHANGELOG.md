@@ -14,6 +14,8 @@ The latest Exedra Mesh release is [0.1.2](#012-2026-12-15).
 
 ### Added
 
+- `duplicate_faces` identifies repeated polygons, including rotated and
+  reversed loops. Existing callers require no changes.
 - `IndexedEdges::split_vertex_fans` separates point contacts and reports
   the original vertex rows to duplicate, with unchanged face and corner order.
 - `IndexedEdges::boundary_paths` traces boundary loops and chains, preserving

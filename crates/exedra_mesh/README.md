@@ -53,6 +53,13 @@ regardless of winding. Loops with fewer than three distinct mapped indices
 stay isolated. Other loops contribute every non-self edge. For geometric
 validation such as collinearity, use `prepare_polygons` separately.
 
+Use `duplicate_faces` to find rotated and reversed copies before interpreting
+edge counts. Two opposite copies of a triangle can look closed in an edge
+survey. Each match identifies the first face and its corner aligned with the
+later face's first corner. Check material and corner attributes before removing
+a copy. Faces with repeated labels, including weld collapses, need separate
+inspection.
+
 Use `inspect_indexed_edges` with the same loops and `PartitionIndices` for a
 read-only survey. Call `counts()` for distinct label pairs by incidence, then
 filter `edges()` for complete or bounded selections of source corners. Short
