@@ -145,16 +145,10 @@ pub fn indexed_corner_normals<I: Copy + Into<i64>>(
     }
 
     let mut loops = face_loops.into_iter().peekable();
-    // Reserve for common uniform triangle and quad buffers. A large first
-    // polygon must not multiply its full width by the remaining face count.
-    let count = match loops.size_hint() {
-        (lower, Some(_)) => lower,
-        _ => 0,
-    };
-    let width = loops.peek().map_or(0, |face| face.as_ref().len().min(4));
+    let (count, corners) = crate::partition::loop_capacities(&mut loops);
     let mut faces = Vec::with_capacity(count);
-    let mut edges = Vec::with_capacity(count * width);
-    let mut sums = Vec::with_capacity(count * width);
+    let mut edges = Vec::with_capacity(corners);
+    let mut sums = Vec::with_capacity(corners);
     let mut points = Vec::new();
     let mut partials = Vec::new();
     for (face, input) in loops.enumerate() {
