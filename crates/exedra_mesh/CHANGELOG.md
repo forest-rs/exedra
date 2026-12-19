@@ -14,6 +14,8 @@ The latest Exedra Mesh release is [0.1.2](#012-2026-12-15).
 
 ### Added
 
+- `IndexedEdges::vertex_fans` identifies separate groups of corners around
+  each original vertex or remapped label, even within one face component.
 - `IndexedEdges::winding_patches` groups faces across unambiguous pairs and
   reports minimum reversals or a conflicting edge for each patch.
 - `inspect_indexed_edges` groups source corners by original or remapped edge,
