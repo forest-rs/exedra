@@ -72,6 +72,18 @@ and filter `vertices()` by `v.fans().len() > 1`. Each fan identifies its
 original corners. An ambiguous edge can also split a fan. Check the incident
 edge uses before deciding whether the vertex should be split.
 
+To separate point contacts in the original topology, use
+`report.split_vertex_fans()`. The result keeps every existing vertex row,
+replaces the packed indices and lists the original vertex to copy for
+each appended row. Gather vertex attributes with those same copies.
+Face and corner attributes keep their order. Apply the result only to
+the inspected revision. Reinspect without welding to verify the split.
+
+Splitting refuses remapped surveys and ambiguous edge pairings. Use
+`PartitionIndices::Original` with the full vertex count, including
+unreferenced rows. A remapped survey remains useful for connectivity
+analysis. It cannot identify the original vertex row behind a label.
+
 For a damaged input, use `report.winding_patches()` to preview reversals
 across edges used exactly once by each of two faces. Iterate `patches()`
 and inspect each patch's `faces` and `flipped_faces`. A contradiction gives

@@ -8,8 +8,10 @@ use alloc::vec::Vec;
 
 mod boundary;
 mod fans;
+mod split;
 pub use boundary::{BoundaryEndpoint, IndexedBoundaryPath, IndexedBoundaryPaths};
 pub use fans::{IndexedVertexFans, VertexFans};
+pub use split::{FanSplit, FanSplitError};
 
 /// One directed use of an edge. Endpoints are labels after optional remapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,11 +151,14 @@ pub struct IndexedEdgeCounts {
 
 /// Source occurrences grouped by undirected endpoint labels.
 /// Use [`Self::counts`] for a summary and [`Self::edges`] to select witnesses.
+/// Equality includes the original vertex count for original-index reports.
+/// Remapped reports identify connectivity only and cannot be split directly.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexedEdges {
     occurrences: Vec<IndexedEdgeUse>,
     faces: usize,
     short: Vec<usize>,
+    original_vertex_count: Option<usize>,
 }
 
 impl IndexedEdges {
@@ -272,6 +277,10 @@ pub fn inspect_indexed_edges<I: Copy + Into<i64>>(
         occurrences,
         faces,
         short,
+        original_vertex_count: match indices {
+            PartitionIndices::Original(count) => Some(count),
+            PartitionIndices::Remapped(_) => None,
+        },
     })
 }
 
