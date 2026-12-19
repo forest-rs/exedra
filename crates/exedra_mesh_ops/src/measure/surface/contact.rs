@@ -1,0 +1,154 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Contact topology uses only signs on input points. Rounded witness points
+//! never decide whether a triangle touches, crosses or overlaps another.
+
+use exedra_math::predicates::{Orientation, Orientation3d, orient2d, orient3d};
+
+use super::{Point, Triangle, TriangleRelation, TriangleSupport as Support, normal};
+
+fn sign2(axis: usize, a: Point, b: Point, c: Point) -> i8 {
+    let project = |p: Point| [p[(axis + 1) % 3], p[(axis + 2) % 3]];
+    match orient2d(project(a), project(b), project(c)) {
+        Orientation::Ccw => 1,
+        Orientation::Collinear => 0,
+        Orientation::Cw => -1,
+    }
+}
+
+fn sign3(a: Point, b: Point, c: Point, d: Point) -> i8 {
+    match orient3d(a, b, c, d) {
+        Orientation3d::Above => 1,
+        Orientation3d::Coplanar => 0,
+        Orientation3d::Below => -1,
+    }
+}
+
+fn projection(t: &Triangle) -> usize {
+    let [x, y, z] = normal(t).map(f64::abs);
+    if x >= y && x >= z {
+        0
+    } else if y >= z {
+        1
+    } else {
+        2
+    }
+}
+
+fn straddles(signs: [i8; 3]) -> bool {
+    signs.contains(&1) && signs.contains(&-1)
+}
+
+// Signs against the three directed edges, evaluated either in the
+// supporting plane or with the piercing line as the viewing direction.
+fn inside(signs: [i8; 3]) -> Option<Support> {
+    if straddles(signs) {
+        return None;
+    }
+    for i in 0..3 {
+        if signs[i] == 0 && signs[(i + 2) % 3] == 0 {
+            return Some(Support::Vertex(i));
+        }
+    }
+    Some(
+        signs
+            .iter()
+            .position(|s| *s == 0)
+            .map_or(Support::Face, Support::Edge),
+    )
+}
+
+#[derive(Default)]
+struct Hits {
+    first: Option<(Support, Support)>,
+    distinct: bool,
+}
+
+impl Hits {
+    fn record(&mut self, a: Support, b: Support, swapped: bool) {
+        let pair = if swapped { (b, a) } else { (a, b) };
+        // A straddling edge meets the other plane at most once, so a
+        // support pair identifies one endpoint, even for coincident cuts.
+        self.distinct |= *self.first.get_or_insert(pair) != pair;
+    }
+}
+
+pub(super) fn classify(a: &Triangle, b: &Triangle) -> Option<(Support, Support, TriangleRelation)> {
+    if !crate::triangle::bounds_overlap(a, b) {
+        return None;
+    }
+    let sides = |t: &Triangle, p: &Triangle| t.map(|v| sign3(p[0], p[1], p[2], v));
+    let sa = sides(a, b);
+    if !sa.contains(&0) && !straddles(sa) {
+        return None;
+    }
+    let sb = sides(b, a);
+    if !sb.contains(&0) && !straddles(sb) {
+        return None;
+    }
+    let mut hits = Hits::default();
+    for (t, other, signs, swapped) in [(a, b, sa, false), (b, a, sb, true)] {
+        let axis = projection(other);
+        for i in 0..3 {
+            let p = t[i];
+            if signs[i] == 0 {
+                let edges = core::array::from_fn(|k| sign2(axis, other[k], other[(k + 1) % 3], p));
+                if let Some(s) = inside(edges) {
+                    hits.record(Support::Vertex(i), s, swapped);
+                }
+            }
+            let j = (i + 1) % 3;
+            if signs[i] * signs[j] < 0 {
+                let edges = core::array::from_fn(|k| sign3(p, t[j], other[k], other[(k + 1) % 3]));
+                if let Some(s) = inside(edges) {
+                    hits.record(Support::Edge(i), s, swapped);
+                }
+            }
+        }
+    }
+
+    let relation = if sa == [0; 3] {
+        let axis = projection(a);
+        if hits.first.is_none() {
+            // No contained vertex. Only proper edge crossings remain.
+            let (i, j) = coplanar_crossing(a, b, axis)?;
+            hits.record(Support::Edge(i), Support::Edge(j), false);
+        }
+        if interior_overlap(a, b, axis) && interior_overlap(b, a, axis) {
+            TriangleRelation::CoplanarOverlap
+        } else {
+            TriangleRelation::Touching
+        }
+    } else if hits.distinct && straddles(sa) && straddles(sb) {
+        TriangleRelation::Crossing
+    } else {
+        TriangleRelation::Touching
+    };
+    let (x, y) = hits.first?;
+    Some((x, y, relation))
+}
+
+// Coplanar convex polygons have positive overlap iff no supporting edge
+// separates their open interiors. Check the edges of both operands.
+fn interior_overlap(a: &Triangle, b: &Triangle, axis: usize) -> bool {
+    let winding = sign2(axis, a[0], a[1], a[2]);
+    (0..3).all(|i| {
+        b.iter()
+            .any(|&p| sign2(axis, a[i], a[(i + 1) % 3], p) == winding)
+    })
+}
+
+fn coplanar_crossing(a: &Triangle, b: &Triangle, axis: usize) -> Option<(usize, usize)> {
+    let opposite = |x, y, p, q| sign2(axis, x, y, p) * sign2(axis, x, y, q) < 0;
+    for i in 0..3 {
+        for j in 0..3 {
+            let (p, q) = (a[i], a[(i + 1) % 3]);
+            let (r, s) = (b[j], b[(j + 1) % 3]);
+            if opposite(p, q, r, s) && opposite(r, s, p, q) {
+                return Some((i, j));
+            }
+        }
+    }
+    None
+}

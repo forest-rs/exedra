@@ -2,6 +2,19 @@
 
 Run the existing compiled-surface example with `cargo run -p geometry_queries --bin geometry_queries`.
 
+The surface witness example measures two unit boxes separated by one
+millionth of a model unit. It checks an insufficient pair budget, retries
+all 144 pairs, reconstructs the witness points and moves one box flush.
+
+```sh
+cargo run --release -p geometry_queries --bin surface_witnesses -- --timing
+```
+
+The optional timing reports the median of 11 batches of 100 complete
+queries on prepared triangle arrays. Add `--sample` for a ten-second
+profiling loop. Input construction and witness verification are outside
+the timed interval.
+
 The native mesh sample compares 80 × 40 × 6 plates with zero, one and four R2
 holes, a blind cylindrical pocket and a tall cylinder. It times native body
 construction and `Body::realize` separately, then writes shape/accuracy/closure

@@ -12,6 +12,7 @@
 use exedra_math::predicates::{Orientation, Orientation3d, orient2d, orient3d};
 
 use super::{cross, sub};
+use crate::triangle::{bounds_overlap, collinear};
 
 /// True when the triangles meet other than along the vertices and edges they
 /// share. Vertex identity is given by `ia` and `ib`.
@@ -90,14 +91,6 @@ pub(super) fn triangles_intersect<V: Copy + Eq>(
 /// orientation of an axis-aligned projection.
 fn degenerate(t: &[[f64; 3]; 3]) -> bool {
     collinear(t[0], t[1], t[2])
-}
-
-fn collinear(p: [f64; 3], q: [f64; 3], r: [f64; 3]) -> bool {
-    (0..3).all(|axis| {
-        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-        let project = |x: [f64; 3]| [x[u], x[v]];
-        orient2d(project(p), project(q), project(r)) == Orientation::Collinear
-    })
 }
 
 /// Closed segment `pq` (vertex ids `ids`) against triangle `b` (ids `ib`),
@@ -202,14 +195,6 @@ fn closed_segments_meet(p: [f64; 3], q: [f64; 3], a: [f64; 3], b: [f64; 3]) -> b
     let plane = [points[i], points[j], points[k]];
     let project = projector(&plane);
     segments_meet(project(p), project(q), project(a), project(b))
-}
-
-fn bounds_overlap(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> bool {
-    (0..3).all(|axis| {
-        let low = |t: &[[f64; 3]; 3]| t.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
-        let high = |t: &[[f64; 3]; 3]| t.iter().map(|p| p[axis]).fold(f64::NEG_INFINITY, f64::max);
-        low(a) <= high(b) && low(b) <= high(a)
-    })
 }
 
 fn opposite(a: Orientation3d, b: Orientation3d) -> bool {
