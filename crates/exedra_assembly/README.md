@@ -100,9 +100,11 @@ assert_eq!(report.candidates[0].distance_lower_bound, 1.0);
 ```
 
 The query groups nonempty base-level world boxes by instance path or set
-path and placement index. It uses the Euclidean distance between each
-occurrence's combined box and its neighbor's box. This lower bound applies
-to the enclosed render geometry within floating-point precision. Zero can
+path and placement index. A body with draw ranges must have bounds.
+The query conservatively rounds down the Euclidean distance between each
+occurrence's combined box and its neighbor's box, so a diagonal just outside
+the threshold may be included. The bound covers geometry enclosed by the
+stored boxes, subject to rounding when capturing placements. Zero can
 mean touching, penetration or simply overlap of loose boxes. Use a separate
 geometry test for actual contact and include any desired tolerance in the
 finite, nonnegative threshold.

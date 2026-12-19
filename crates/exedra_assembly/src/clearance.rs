@@ -49,9 +49,8 @@ pub struct ClearanceCandidate<'a> {
     pub first: ClearanceOccurrence<'a>,
     /// Lexicographically later occurrence.
     pub second: ClearanceOccurrence<'a>,
-    /// Euclidean separation of the two world boxes in model units, a lower
-    /// bound on the separation of enclosed geometry up to floating-point
-    /// rounding. Zero covers both touching and overlapping boxes.
+    /// Conservative lower bound on Euclidean separation of the stored world
+    /// boxes in model units. Zero covers touching and overlapping boxes.
     pub distance_lower_bound: f64,
 }
 
@@ -110,13 +109,15 @@ impl RenderList {
     /// Finds occurrence pairs whose world boxes are at most `clearance` apart.
     ///
     /// Supply a nonnegative, finite distance in world model units. The test
-    /// includes equality with no implicit epsilon. Pass a larger threshold
-    /// to allow for modeling or numerical tolerance. At zero, even a single
-    /// shared corner qualifies.
+    /// includes equality. Arithmetic rounds conservatively, so a diagonal
+    /// separation a few rounding steps above the threshold may qualify.
+    /// At zero, even a single shared corner qualifies. Include any modeling
+    /// tolerance in the requested distance.
     ///
     /// Uses the list's captured [`crate::BoundsPolicy`] results. Each instance
     /// or set placement contributes the union of its nonempty base-level body
-    /// boxes. Coarser LODs are ignored. As with [`crate::flatten()`], paths must
+    /// boxes. Missing bounds are valid only for bodies without draw ranges.
+    /// Coarser LODs are ignored. As with [`crate::flatten()`], paths must
     /// identify occurrences uniquely and bounds must match the placements.
     /// The query cannot recover geometry missing from the list.
     ///
@@ -157,8 +158,7 @@ impl RenderList {
                 if right.min[axis] - left.max[axis] > clearance {
                     break;
                 }
-                let distance_lower_bound = box_distance(left, right);
-                if distance_lower_bound <= clearance {
+                if let Some(distance_lower_bound) = nearby_distance(left, right, clearance) {
                     if candidates.len() == limits.max_candidates {
                         return Err(ClearanceError::CandidateLimit);
                     }
@@ -192,7 +192,10 @@ impl RenderList {
             if item.lod.is_some_and(|lod| lod.level != 0) {
                 continue;
             }
-            if !item.world.is_finite() || item.world_bounds.is_some_and(invalid_bounds) {
+            if !item.world.is_finite()
+                || item.world_bounds.is_some_and(invalid_bounds)
+                || (item.world_bounds.is_none() && !item.regions.is_empty())
+            {
                 return Err(ClearanceError::InvalidItem(i));
             }
             if let Some(bounds) = item.world_bounds {
@@ -214,7 +217,8 @@ impl RenderList {
             if batch.lod.is_some_and(|lod| lod.level != 0) {
                 continue;
             }
-            if (!batch.world_bounds.is_empty() && batch.world_bounds.len() != batch.len())
+            if (batch.world_bounds.is_empty() && !batch.regions.is_empty())
+                || (!batch.world_bounds.is_empty() && batch.world_bounds.len() != batch.len())
                 || batch.world.iter().any(|world| !world.is_finite())
             {
                 return Err(ClearanceError::InvalidBatch(i));
@@ -269,18 +273,46 @@ fn sweep_axis(boxes: &mut [PlacedBox<'_>], clearance: f64) -> (usize, u128) {
     best
 }
 
-fn box_distance(a: Aabb3, b: Aabb3) -> f64 {
-    let gap = |i: usize| (a.min[i] - b.max[i]).max(b.min[i] - a.max[i]).max(0.0);
-    let [x, y, z] = [gap(0), gap(1), gap(2)];
+fn nearby_distance(a: Aabb3, b: Aabb3, clearance: f64) -> Option<f64> {
+    let mut gaps = [0.0; 3];
+    let mut separated_axes = 0;
+    for (i, gap) in gaps.iter_mut().enumerate() {
+        let lo = a.min[i].max(b.min[i]);
+        let hi = a.max[i].min(b.max[i]);
+        let d = lo - hi;
+        // Rounding is monotone: this also safely rejects overflowing gaps.
+        if d > clearance {
+            return None;
+        }
+        if d > 0.0 {
+            separated_axes += 1;
+            // Recover the subtraction residual with the larger magnitude
+            // first (FastTwoSum). Preserve an exactly representable gap.
+            let residual = if lo.abs() >= hi.abs() {
+                -hi - (d - lo)
+            } else {
+                lo - (d + hi)
+            };
+            *gap = if residual < 0.0 { d.next_down() } else { d };
+        }
+    }
+    let [x, y, z] = gaps;
     let scale = x.max(y).max(z);
-    if scale == 0.0 || !scale.is_finite() {
-        // An overflowing subtraction already exceeds any finite clearance.
-        return scale;
+    if separated_axes <= 1 {
+        return Some(scale);
     }
     // Keep the largest component at one before squaring, even for very
     // large or tiny distances. Vec2 provides a no_std hypotenuse.
     let xy = Vec2::new(x / scale, y / scale).hypot();
-    scale * Vec2::new(xy, z / scale).hypot()
+    // Bound rounding from normalization and two nested hypotenuses.
+    // Each hypotenuse rounds squares, a sum and a root. Allow one epsilon
+    // per stage, plus one spare. Round down after rescaling to cover
+    // subnormal output, keeping the strongest individual axis bound.
+    let norm = Vec2::new(xy, z / scale).hypot();
+    let bound = (scale * (norm * (1.0 - 8.0 * f64::EPSILON)))
+        .next_down()
+        .max(scale);
+    (bound <= clearance).then_some(bound)
 }
 
 #[cfg(test)]

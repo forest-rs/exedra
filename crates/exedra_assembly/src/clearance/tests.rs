@@ -59,6 +59,33 @@ fn touching_overlap_and_small_positive_gap() {
 }
 
 #[test]
+fn lower_bound_is_conservative_at_integer_diagonals_and_inexact_subtractions() {
+    let point = |p| Aabb3 { min: p, max: p };
+    let origin = point([0.0; 3]);
+    // Includes (2, 2, 1) where two rounded hypotenuses overshoot three.
+    for x in 0..40 {
+        for y in 0..40 {
+            for z in 0..40 {
+                let p = point([x, y, z].map(f64::from));
+                let squared = f64::from(x * x + y * y + z * z);
+                let bound = nearby_distance(origin, p, 100.0).unwrap();
+                assert!(bound * bound <= squared, "{p:?} gave {bound}");
+                assert!(squared - bound * bound < 1e-10);
+            }
+        }
+    }
+    assert!(nearby_distance(origin, point([2.0, 2.0, 1.0]), 3.0).is_some());
+    let small = 0.75 * f64::EPSILON;
+    for (a, b) in [(-1.0, small), (-small, 1.0)] {
+        let x = point([a, 0.0, 0.0]);
+        let y = point([b, 0.0, 0.0]);
+        assert_eq!(nearby_distance(x, y, 2.0), Some(1.0));
+    }
+    let far = point([f64::MAX; 3]);
+    assert_eq!(nearby_distance(far, point([f64::MIN; 3]), f64::MAX), None);
+}
+
+#[test]
 fn diagonal_gaps_survive_extreme_scales() {
     for unit in [1e-200, 1e200] {
         for delta in [
@@ -184,6 +211,11 @@ fn invalid_query_and_malformed_render_data_are_refused() {
         Err(ClearanceError::InvalidBatch(0))
     );
     list.batches[0].world_bounds.clear();
+    assert_eq!(
+        list.clearance_candidates(0.0, LIMITS),
+        Err(ClearanceError::InvalidBatch(0))
+    );
+    list.batches[0].regions.clear();
     for bad in [f64::NAN, f64::INFINITY, 100.0] {
         list.items[0].world_bounds.as_mut().unwrap().min[0] = bad;
         assert_eq!(
@@ -192,6 +224,11 @@ fn invalid_query_and_malformed_render_data_are_refused() {
         );
     }
     list.items[0].world_bounds = None;
+    assert_eq!(
+        list.clearance_candidates(0.0, LIMITS),
+        Err(ClearanceError::InvalidItem(0))
+    );
+    list.items[0].regions.clear();
     assert_eq!(
         list.clearance_candidates(0.0, LIMITS).unwrap().occurrences,
         0
