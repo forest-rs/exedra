@@ -199,3 +199,12 @@ fn a_large_sparse_selection_and_thousands_of_islands_reuse_the_same_scratch() {
         assert_eq!(one.into_indices(), [0, 1, 2]);
     }
 }
+
+#[test]
+fn a_large_count_hint_cannot_hide_a_malformed_first_face() {
+    let counts = core::iter::repeat_n(-1, usize::MAX);
+    assert_eq!(
+        FaceCompactor::new(&[0, 1, 2], counts, 3).unwrap_err(),
+        FaceCompactionError::InvalidCornerCount { face: 0 }
+    );
+}
