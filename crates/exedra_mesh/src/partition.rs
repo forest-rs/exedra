@@ -5,7 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use hashbrown::HashMap;
 
-/// How [`partition_faces`] interprets source vertex indices for edge comparisons.
+/// How [`partition_faces`] and [`crate::inspect_indexed_edges`] compare source vertices.
 #[derive(Clone, Copy, Debug)]
 pub enum PartitionIndices<'a> {
     /// Match original indices. Supply the number of source vertices for bounds checking.
@@ -17,7 +17,7 @@ pub enum PartitionIndices<'a> {
     Remapped(&'a [u32]),
 }
 
-/// First out-of-bounds corner encountered by [`partition_faces`] in source order.
+/// First invalid source vertex index encountered during partitioning or edge inspection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartitionError {
     /// Original face offset.
@@ -176,6 +176,11 @@ pub(crate) fn loop_capacities<I>(
         return (0, 0);
     };
     let width = loops.peek().map_or(0, |face| face.as_ref().len().min(4));
+    // A finite iterator can still advertise more edges than fit in a Vec.
+    // Skip the estimate so an early validation error can still be reported.
+    if count > isize::MAX as usize / size_of::<crate::IndexedEdgeUse>() / width.max(1) {
+        return (0, 0);
+    }
     (count, count * width)
 }
 

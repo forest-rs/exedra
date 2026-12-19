@@ -21,6 +21,7 @@ Most callers should use the crate root re-exports:
 - `Remap` for translating source IDs after explicit `Mesh::compact` calls.
 - `weld_positions` and `WeldedPositions` for checked position welding and
   source correspondence before topology construction.
+- `inspect_indexed_edges` and `IndexedEdges` for edge counts and source uses.
 - `partition_faces`, `PartitionIndices`, and `FacePartition` for grouping original
   face offsets by shared edges before topology construction.
 - `prepare_polygons`, `prepare_indexed_polygons`, `PrepareParams`, and

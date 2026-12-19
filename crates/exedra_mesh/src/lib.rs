@@ -29,6 +29,7 @@
 //! - Built-in attribute keys: [`attr`]
 //! - Before construction: [`weld_positions`], [`partition_faces`], [`prepare_polygons`],
 //!   [`prepare_indexed_polygons`], [`repair_indexed_winding`]
+//! - Source edge diagnostics: [`inspect_indexed_edges`]
 //! - Source polygon normals: [`indexed_corner_normals`]
 //! - Mesh construction/traversal: [`Mesh`], [`MeshBuilder`]
 //! - Explicit compaction: [`Mesh::compact`], [`Remap`]
@@ -132,6 +133,10 @@ mod winding;
 
 pub use arena::Arena;
 pub use id::{CornerId, FaceId, HalfEdgeId, Id, VertexId};
+pub use incidence::{
+    IndexedEdge, IndexedEdgeCounts, IndexedEdgeKind, IndexedEdgeUse, IndexedEdges,
+    inspect_indexed_edges,
+};
 pub use mesh::{
     BoundaryLoopError, BuildError, BuildParams, ConnectedFaceRegionError, FaceAttrErrorKind,
     FaceBuildAttrs, FaceLoopErrorKind, FaceTriangulation, Mesh, MeshBuildResult, MeshBuilder,

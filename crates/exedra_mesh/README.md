@@ -53,6 +53,13 @@ regardless of winding. Loops with fewer than three distinct mapped indices
 stay isolated. Other loops contribute every non-self edge. For geometric
 validation such as collinearity, use `prepare_polygons` separately.
 
+Use `inspect_indexed_edges` with the same loops and `PartitionIndices` for a
+read-only survey. Call `counts()` for distinct label pairs by incidence, then
+filter `edges()` for complete or bounded selections of source corners. Short
+loops and collapsed edges remain visible. Boundary edges can be intentional.
+An all-opposite result alone cannot establish a valid solid. This additive
+operation leaves existing partition and winding behavior unchanged.
+
 `indexed_corner_normals(&positions, &loops, &IndexedNormalParams::default())`
 returns one unit normal per source corner in flattened loop order, without
 building a mesh. It shares `NormalParams` with `Mesh::derive_corner_normals`.
