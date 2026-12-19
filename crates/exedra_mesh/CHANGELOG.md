@@ -14,6 +14,9 @@ The latest Exedra Mesh release is [0.1.2](#012-2026-12-15).
 
 ### Added
 
+- `FaceRemoval` maps retained faces and corners after an explicit selection
+  of faces to remove. Existing callers require no changes.
+
 - `indexed_face_quality` measures vector area, edge lengths, compactness
   and plane span on source loops. Existing callers need no changes.
 

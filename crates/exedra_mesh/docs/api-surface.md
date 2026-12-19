@@ -28,6 +28,8 @@ Most callers should use the crate root re-exports:
 - `inspect_indexed_edges` and `IndexedEdges` for edge counts and source uses.
 - `partition_faces`, `PartitionIndices`, and `FacePartition` for grouping original
   face offsets by shared edges before topology construction.
+- `FaceRemoval` for removing reviewed source faces and remapping face subsets
+  while preserving point indices and corner order.
 - `FaceCompactor` and `CompactedFaces` for extracting compact indexed selections
   with original vertex rows, face offsets, and corner ranges.
 - `prepare_polygons`, `prepare_indexed_polygons`, `PrepareParams`, and

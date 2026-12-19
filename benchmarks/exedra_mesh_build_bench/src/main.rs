@@ -22,7 +22,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use exedra_mesh::{
-    BuildParams, Mesh, MeshBuilder, PartitionIndices, PrepareParams, duplicate_faces,
+    BuildParams, FaceRemoval, Mesh, MeshBuilder, PartitionIndices, PrepareParams, duplicate_faces,
     indexed_face_quality, indexed_mesh_facts, inspect_indexed_edges, partition_faces,
     prepare_indexed_polygons, repair_indexed_winding, weld_positions,
 };
@@ -102,6 +102,7 @@ fn main() {
         partition_cases(count);
         normals::cases(count);
         quality_cases(count);
+        removal_cases(count as usize);
         winding_cases(count);
         contact_cases(count);
         weld::cases(count, |case, points, tolerance| {
@@ -209,6 +210,25 @@ fn contact_cases(count: u32) {
         2 * faces.len(),
         faces.len() - 1,
     );
+}
+
+fn removal_cases(count: usize) {
+    let counts = vec![3_i32; count];
+    for (case, step) in [("sparse", 1_000), ("alternate", 2), ("all", 1)] {
+        let removed = (0..count).step_by(step);
+        measure(
+            "face_removal",
+            case,
+            count,
+            || FaceRemoval::new(black_box(&counts), count * 3, removed.clone()).unwrap(),
+            |plan| {
+                let retained = count - removed.len();
+                assert_eq!(plan.face_count(), retained, "{case} retained faces");
+                assert_eq!(plan.corner_count(), retained * 3, "{case} retained corners");
+                plan.retained_ranges().len()
+            },
+        );
+    }
 }
 
 fn quality_cases(count: u32) {

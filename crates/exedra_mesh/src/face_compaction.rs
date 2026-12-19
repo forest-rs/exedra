@@ -8,6 +8,9 @@ use hashbrown::{HashMap, hash_map::Entry};
 
 use crate::SourceCorner;
 
+mod removal;
+pub use removal::FaceRemoval;
+
 /// Reusable scratch for extracting selections from packed indexed face loops.
 ///
 /// Create this once for the source topology and call [`Self::compact`] for each
@@ -112,7 +115,7 @@ impl<'a> CompactedFaces<'a> {
     }
 }
 
-/// Input or selection failure from [`FaceCompactor`].
+/// Input or selection failure from [`FaceCompactor`] or [`FaceRemoval`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FaceCompactionError {
@@ -169,6 +172,38 @@ impl core::fmt::Display for FaceCompactionError {
 
 impl core::error::Error for FaceCompactionError {}
 
+// Validate every packed loop, including faces the caller wants to drop.
+fn visit_faces<C: TryInto<usize>>(
+    counts: impl Iterator<Item = C>,
+    index_count: usize,
+    mut visit: impl FnMut(usize, Range<usize>),
+) -> Result<(), FaceCompactionError> {
+    let mut start = 0_usize;
+    for (face, count) in counts.enumerate() {
+        let corner_count = count
+            .try_into()
+            .map_err(|_| FaceCompactionError::InvalidCornerCount { face })?;
+        let end = start
+            .checked_add(corner_count)
+            .filter(|&end| end <= index_count)
+            .ok_or(FaceCompactionError::FaceOutsideIndexBuffer {
+                face,
+                start,
+                corner_count,
+                index_count,
+            })?;
+        visit(face, start..end);
+        start = end;
+    }
+    if start != index_count {
+        return Err(FaceCompactionError::UnusedIndices {
+            used: start,
+            index_count,
+        });
+    }
+    Ok(())
+}
+
 impl<'a, I: Copy + Into<i64>> FaceCompactor<'a, I> {
     /// Borrows signed or unsigned source indices and validates the packed layout.
     ///
@@ -194,29 +229,10 @@ impl<'a, I: Copy + Into<i64>> FaceCompactor<'a, I> {
             let estimate = n.min(indices.len()).saturating_add(1);
             let _ = offsets.try_reserve_exact(estimate);
         }
-        let mut end = 0_usize;
-        offsets.push(end);
-        for (face, count) in counts.enumerate() {
-            let corner_count = count
-                .try_into()
-                .map_err(|_| FaceCompactionError::InvalidCornerCount { face })?;
-            end = end
-                .checked_add(corner_count)
-                .filter(|&end| end <= indices.len())
-                .ok_or(FaceCompactionError::FaceOutsideIndexBuffer {
-                    face,
-                    start: end,
-                    corner_count,
-                    index_count: indices.len(),
-                })?;
-            offsets.push(end);
-        }
-        if end != indices.len() {
-            return Err(FaceCompactionError::UnusedIndices {
-                used: end,
-                index_count: indices.len(),
-            });
-        }
+        offsets.push(0);
+        visit_faces(counts, indices.len(), |_, corners| {
+            offsets.push(corners.end);
+        })?;
         // Bound the dense table by actual source storage. Sparse input may
         // use large source indices with only a few referenced vertices.
         let local = if vertex_count <= indices.len() && u32::try_from(vertex_count).is_ok() {

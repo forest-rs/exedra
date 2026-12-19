@@ -84,6 +84,15 @@ later face's first corner. Check material and corner attributes before removing
 a copy. Faces with repeated labels, including weld collapses, need separate
 inspection.
 
+After review, pass the exact source face offsets to
+`FaceRemoval::new(&counts, indices.len(), remove)`. Its `retained_ranges()`
+pairs source face and corner ranges in output order. Copy counts and
+per-face data with the face ranges, and copy packed indices and per-corner
+data with the corner ranges. For indexed attributes, gather the indices
+and keep the value table. Update face subsets with `output_face`.
+Point indices stay stable even if a point loses its last reference.
+Recheck the output because removing a face can open a boundary.
+
 Use `inspect_indexed_edges` with the same loops and `PartitionIndices` for a
 read-only survey. Call `counts()` for distinct label pairs by incidence, then
 filter `edges()` for complete or bounded selections of source corners. Short
