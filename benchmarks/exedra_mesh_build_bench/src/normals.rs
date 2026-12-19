@@ -21,12 +21,7 @@ pub(super) fn cases(count: u32) {
             [x as f32, y as f32, z]
         })
         .collect();
-    let faces: Vec<_> = (0..side * side)
-        .map(|i| {
-            let v = i + i / side;
-            [v, v + 1, v + stride + 1, v + stride]
-        })
-        .collect();
+    let faces = super::quad_sheet(side);
     compare("sheet", &positions, &faces);
 }
 

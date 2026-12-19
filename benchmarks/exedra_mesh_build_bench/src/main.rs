@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use exedra_mesh::{
     BuildParams, Mesh, MeshBuilder, PartitionIndices, PrepareParams, partition_faces,
-    prepare_indexed_polygons, weld_positions,
+    prepare_indexed_polygons, repair_indexed_winding, weld_positions,
 };
 
 mod normals;
@@ -88,6 +88,7 @@ fn main() {
         preparation_cases(count);
         partition_cases(count);
         normals::cases(count);
+        winding_cases(count);
         weld::cases(count, |case, points, tolerance| {
             measure(
                 "weld",
@@ -101,6 +102,40 @@ fn main() {
             );
         });
     }
+}
+
+fn quad_sheet(side: u32) -> Vec<[u32; 4]> {
+    let stride = side + 1;
+    (0..side * side)
+        .map(|i| {
+            let v = i + i / side;
+            [v, v + 1, v + stride + 1, v + stride]
+        })
+        .collect()
+}
+
+fn winding_cases(count: u32) {
+    let side = count.isqrt();
+    let stride = side + 1;
+    let mut faces = quad_sheet(side);
+    let bench = |case: &str, faces: &[[u32; 4]], expected| {
+        measure(
+            "winding",
+            case,
+            faces.len(),
+            || repair_indexed_winding(faces, (stride * stride) as usize).expect("orientable sheet"),
+            |result| {
+                let flips = result.flipped_faces().len();
+                assert_eq!(flips, expected, "{case} winding correction");
+                flips
+            },
+        );
+    };
+    bench("sheet", &faces, 0);
+    for face in faces.iter_mut().skip(1).step_by(3) {
+        face[1..].reverse();
+    }
+    bench("mixed", &faces, (faces.len() + 1) / 3);
 }
 
 fn preparation_cases(count: u32) {
