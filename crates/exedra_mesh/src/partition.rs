@@ -209,22 +209,26 @@ pub(crate) fn union(parents: &mut [usize], a: usize, b: usize) {
 }
 
 fn group_faces(mut parents: Vec<usize>) -> FacePartition {
-    // Union always links to an earlier face. By the time we visit a child,
-    // its parent's slot already holds the dense component index.
-    let mut offsets = Vec::new();
-    for face in 0..parents.len() {
-        let parent = parents[face];
-        let component = if parent == face {
-            offsets.push(0);
-            offsets.len() - 1
+    let sizes = label_components(&mut parents);
+    scatter_faces(sizes, parents.into_iter())
+}
+
+/// Replace links from [`union`] with dense IDs in first-use order, returning
+/// each component's size. Parents always precede their children.
+pub(crate) fn label_components(parents: &mut [usize]) -> Vec<usize> {
+    let mut sizes = Vec::new();
+    for i in 0..parents.len() {
+        let parent = parents[i];
+        let component = if parent == i {
+            sizes.push(0);
+            sizes.len() - 1
         } else {
             parents[parent]
         };
-        parents[face] = component;
-        offsets[component] += 1;
+        parents[i] = component;
+        sizes[component] += 1;
     }
-
-    scatter_faces(offsets, parents.into_iter())
+    sizes
 }
 
 /// Group dense component IDs in source order using the size of each component.
