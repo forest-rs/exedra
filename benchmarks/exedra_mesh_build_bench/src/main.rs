@@ -172,7 +172,7 @@ fn winding_cases(count: u32) {
     let expected = (faces.len() + 1) / 3;
     bench("mixed", &faces, expected);
     let indices = PartitionIndices::Original((stride * stride) as usize);
-    let patches = |case, input: &[[u32; 4]], groups, flips| {
+    let analyze = |case, input: &[[u32; 4]], groups, flips, expected_splits| {
         // Measure reuse separately from collecting and sorting the survey.
         let report = inspect_indexed_edges(input, indices).expect("valid indices");
         measure(
@@ -190,11 +190,28 @@ fn winding_cases(count: u32) {
                 groups
             },
         );
+        measure(
+            "vertex_fans",
+            case,
+            input.len(),
+            || report.vertex_fans(),
+            |result| {
+                let mut split = 0;
+                let mut corners = 0;
+                for vertex in result.vertices() {
+                    split += usize::from(vertex.fans().len() > 1);
+                    corners += vertex.fans().map(<[_]>::len).sum::<usize>();
+                }
+                assert_eq!(corners, 4 * input.len(), "{case} corner coverage");
+                assert_eq!(split, expected_splits, "{case} split labels");
+                split
+            },
+        );
     };
-    patches("mixed", &faces, 1, expected);
+    analyze("mixed", &faces, 1, expected, 0);
     if faces.len() >= 3 {
         faces.fill([0, 1, 2, 3]);
-        patches("stacked", &faces, faces.len(), 0);
+        analyze("stacked", &faces, faces.len(), 0, 4);
     }
     measure(
         "edge_survey",
