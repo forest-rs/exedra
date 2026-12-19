@@ -5,7 +5,8 @@
 
 use alloc::vec::Vec;
 
-use crate::SourceCorner;
+use crate::incidence::{IndexedEdgeUse, groups, repeated, sort_edges, visit_loop};
+use crate::{PartitionIndices, SourceCorner};
 
 /// Face reversals that make the input winding consistent across shared edges.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,35 +153,29 @@ pub fn repair_indexed_winding<I: Copy + Into<i64>>(
                 corner_count: corners.len(),
             });
         }
-        let index = |corner: usize| {
-            let index = corners[corner].into();
-            u32::try_from(index)
-                .ok()
-                .filter(|&i| usize::try_from(i).is_ok_and(|i| i < vertex_count))
-                .ok_or(IndexedWindingError::InvalidIndex {
-                    source: SourceCorner { face, corner },
-                    index,
-                    vertex_count,
-                })
-        };
-        let first = index(0)?;
-        let mut from = first;
-        for corner in 0..corners.len() {
-            let to = if corner + 1 == corners.len() {
-                first
-            } else {
-                index(corner + 1)?
-            };
-            let source = SourceCorner { face, corner };
-            if from == to {
-                return Err(IndexedWindingError::SelfEdge {
-                    source,
-                    index: from,
-                });
-            }
-            edges.push(EdgeUse { from, to, source });
-            from = to;
-        }
+        visit_loop(
+            corners,
+            face,
+            PartitionIndices::Original(vertex_count),
+            |e| IndexedWindingError::InvalidIndex {
+                source: SourceCorner {
+                    face: e.face,
+                    corner: e.corner,
+                },
+                index: e.index,
+                vertex_count: e.vertex_count,
+            },
+            |edge| {
+                if edge.from == edge.to {
+                    return Err(IndexedWindingError::SelfEdge {
+                        source: edge.source,
+                        index: edge.from,
+                    });
+                }
+                edges.push(edge);
+                Ok(())
+            },
+        )?;
         faces.push(Face::new(face));
     }
 
@@ -191,31 +186,18 @@ pub fn repair_indexed_winding<I: Copy + Into<i64>>(
     })
 }
 
-#[derive(Clone, Copy)]
-struct EdgeUse {
-    from: u32,
-    to: u32,
-    source: SourceCorner,
-}
-
-impl EdgeUse {
-    fn endpoints(&self) -> [u32; 2] {
-        [self.from.min(self.to), self.from.max(self.to)]
-    }
-}
-
-fn constrain_faces(edges: &mut [EdgeUse], faces: &mut [Face]) -> Result<(), IndexedWindingError> {
-    edges.sort_unstable_by_key(|edge| (edge.endpoints(), edge.source.face, edge.source.corner));
-    for uses in edges.chunk_by(|a, b| a.endpoints() == b.endpoints()) {
+fn constrain_faces(
+    edges: &mut [IndexedEdgeUse],
+    faces: &mut [Face],
+) -> Result<(), IndexedWindingError> {
+    sort_edges(edges);
+    for uses in groups(edges) {
         let [first, second, ..] = uses else { continue };
         let endpoints = first.endpoints();
-        if let Some(pair) = uses
-            .windows(2)
-            .find(|pair| pair[0].source.face == pair[1].source.face)
-        {
+        if let Some(pair) = repeated(uses) {
             return Err(IndexedWindingError::RepeatedEdge {
                 endpoints,
-                uses: [pair[0].source, pair[1].source],
+                uses: pair,
             });
         }
         if let Some(third) = uses.get(2) {
