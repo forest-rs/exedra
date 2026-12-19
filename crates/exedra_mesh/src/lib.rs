@@ -29,7 +29,7 @@
 //! - Built-in attribute keys: [`attr`]
 //! - Before construction: [`weld_positions`], [`partition_faces`], [`prepare_polygons`],
 //!   [`prepare_indexed_polygons`], [`repair_indexed_winding`]
-//! - Source edge diagnostics: [`inspect_indexed_edges`]
+//! - Source edge diagnostics: [`inspect_indexed_edges`], [`IndexedEdges::winding_patches`]
 //! - Extracting indexed faces and source rows: [`FaceCompactor`]
 //! - Source polygon normals: [`indexed_corner_normals`]
 //! - Mesh construction/traversal: [`Mesh`], [`MeshBuilder`]
@@ -173,7 +173,10 @@ pub use uvs::{
     geometric_face_normal, project_box_position, project_corner_box,
 };
 pub use weld::{WeldError, WeldedPositions, weld_positions};
-pub use winding::{IndexedWinding, IndexedWindingError, repair_indexed_winding};
+pub use winding::{
+    IndexedWinding, IndexedWindingError, WindingConflict, WindingPatch, WindingPatches,
+    repair_indexed_winding,
+};
 
 #[cfg(test)]
 mod tests {
