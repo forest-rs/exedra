@@ -215,3 +215,31 @@ fn long_strip_uses_source_offsets_and_keeps_the_majority_winding() {
             .eq((0..count as usize).step_by(3))
     );
 }
+
+#[test]
+fn repair_preserves_corner_and_outgoing_edge_correspondence_for_normals() {
+    use crate::{IndexedNormalParams, indexed_corner_normals};
+    let positions = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let mut faces = [[0, 1, 2], [0, 1, 3]];
+    let mut flags = [[false; 3], [true, false, false]];
+    let repair = repair_indexed_winding(faces.iter(), positions.len()).unwrap();
+    for &face in repair.flipped_faces() {
+        faces[face][1..].reverse();
+        flags[face].reverse();
+    }
+    let smooth =
+        indexed_corner_normals(&positions, faces.iter(), &IndexedNormalParams::default()).unwrap();
+    assert_eq!(smooth[0], smooth[3]);
+    assert_eq!(smooth[1], smooth[5]);
+    let sharp = indexed_corner_normals(
+        &positions,
+        faces.iter(),
+        &IndexedNormalParams {
+            sharp_edges: Some(flags.as_flattened()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(sharp[0], [0., 0., 1.]);
+    assert_eq!(sharp[3], [0., 1., 0.]);
+}
