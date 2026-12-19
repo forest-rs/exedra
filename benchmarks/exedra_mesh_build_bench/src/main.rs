@@ -22,8 +22,9 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use exedra_mesh::{
-    BuildParams, Mesh, MeshBuilder, PartitionIndices, PrepareParams, inspect_indexed_edges,
-    partition_faces, prepare_indexed_polygons, repair_indexed_winding, weld_positions,
+    BuildParams, Mesh, MeshBuilder, PartitionIndices, PrepareParams, duplicate_faces,
+    inspect_indexed_edges, partition_faces, prepare_indexed_polygons, repair_indexed_winding,
+    weld_positions,
 };
 
 mod extraction;
@@ -291,10 +292,49 @@ fn winding_cases(count: u32) {
             },
         );
     };
+    let duplicates = |case: &str, input: &[[u32; 4]], copies| {
+        measure(
+            "duplicate_faces",
+            case,
+            input.len(),
+            || {
+                duplicate_faces(
+                    input,
+                    PartitionIndices::Original((stride * stride) as usize),
+                )
+                .unwrap()
+            },
+            |found| {
+                assert_eq!(found.len(), copies, "{case} duplicate count");
+                for hit in found {
+                    assert_eq!(hit.first.face, 0, "{case} duplicate first face");
+                    assert_eq!(
+                        hit.first.corner,
+                        hit.face % 4,
+                        "{case} duplicate corner alignment"
+                    );
+                    assert_eq!(
+                        hit.reversed,
+                        hit.face % 2 == 1,
+                        "{case} duplicate direction"
+                    );
+                }
+                found.len()
+            },
+        );
+    };
+    duplicates("mixed", &faces, 0);
     analyze("mixed", &faces, 1, expected, 0);
     if faces.len() >= 3 {
         faces.fill([0, 1, 2, 3]);
         analyze("stacked", &faces, faces.len(), 0, 4);
+        for (i, face) in faces.iter_mut().enumerate() {
+            face.rotate_left(i % 4);
+            if i % 2 == 1 {
+                face[1..].reverse();
+            }
+        }
+        duplicates("stacked", &faces, faces.len() - 1);
     }
     measure(
         "edge_survey",
