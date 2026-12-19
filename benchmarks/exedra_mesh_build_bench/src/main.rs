@@ -65,17 +65,22 @@ fn main() {
             }
             builder.build().expect("leaf quads build").mesh
         });
-        report("indexed_triangles", faces as usize, boundary_edges, || {
-            Mesh::from_indexed_triangles(
-                &leaves.positions,
-                &leaves.triangles,
-                &BuildParams::default(),
-            )
-            .expect("leaf triangles build")
-        });
+        report(
+            "indexed_triangles",
+            leaves.triangles.len(),
+            boundary_edges,
+            || {
+                Mesh::from_indexed_triangles(
+                    &leaves.positions,
+                    &leaves.triangles,
+                    &BuildParams::default(),
+                )
+                .expect("leaf triangles build")
+            },
+        );
         report(
             "indexed_triangles_welded",
-            faces as usize,
+            leaves.unwelded_triangles.len(),
             boundary_edges,
             || {
                 Mesh::from_indexed_triangles(
