@@ -243,3 +243,52 @@ fn repair_preserves_corner_and_outgoing_edge_correspondence_for_normals() {
     assert_eq!(sharp[0], [0., 0., 1.]);
     assert_eq!(sharp[3], [0., 1., 0.]);
 }
+
+#[test]
+fn mirrored_halves_need_a_shared_seam_to_propagate_orientation() {
+    // Two open half-boxes. Reflection preserves the copied index order but
+    // turns the second half inside out. Each half has its own seam vertices.
+    let ring = |x| {
+        [
+            [x, -1., -0.25],
+            [x, 1., -0.25],
+            [x, 1., 0.25],
+            [x, -1., 0.25],
+        ]
+    };
+    let positions = [ring(0.), ring(1.), ring(-0.), ring(-1.)];
+    let positions = positions.as_flattened();
+    let half = [
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 6],
+        [3, 0, 4, 7],
+        [4, 5, 6, 7],
+    ];
+    let mut split: Vec<[u32; 4]> = half
+        .into_iter()
+        .chain(half.map(|face| face.map(|i| i + 8)))
+        .collect();
+    assert!(
+        repair_indexed_winding(&split, positions.len())
+            .unwrap()
+            .flipped_faces()
+            .is_empty()
+    );
+
+    // Match the seam for connectivity only. Keep source rows for attributes.
+    let weld = crate::weld_positions(positions, 0.0).unwrap();
+    let analyze = |faces: &[[u32; 4]]| {
+        let joined = faces
+            .iter()
+            .map(|face| face.map(|i| weld.remap()[i as usize]));
+        repair_indexed_winding(joined, weld.representatives().len()).unwrap()
+    };
+    let repair = analyze(&split);
+    assert_eq!(repair.flipped_faces(), [5, 6, 7, 8, 9]);
+    for &face in repair.flipped_faces() {
+        split[face][1..].reverse();
+    }
+    assert!(analyze(&split).flipped_faces().is_empty());
+    assert_eq!(split[9], [12, 15, 14, 13]);
+}

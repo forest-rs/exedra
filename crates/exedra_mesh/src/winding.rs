@@ -99,7 +99,14 @@ impl core::error::Error for IndexedWindingError {}
 /// component. When the two choices tie, the component's first face keeps its
 /// original winding. Isolated faces keep their winding. This uses connectivity
 /// alone. Determining outward orientation or validating face geometry and
-/// vertex fans requires additional checks.
+/// vertex fans requires additional checks. If the first face of a tied
+/// component points inward, the whole repaired component will point inward.
+///
+/// Mirrored halves need shared edges along the seam. Where the seam has
+/// separate indices for coincident positions, callers can first use [`crate::weld_positions`]
+/// and pass loops of canonical indices for analysis. Apply the resulting
+/// reversals to the original face and attribute buffers. Choose the seam
+/// deliberately, since coincident surfaces may also be independent parts.
 ///
 /// Temporary storage is linear in faces and corners. The edge scan sorts in
 /// place and needs neither a mesh nor a converted copy of the index buffer.
