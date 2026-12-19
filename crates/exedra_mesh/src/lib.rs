@@ -28,7 +28,7 @@
 //! - Attributes and domains: [`attributes`]
 //! - Built-in attribute keys: [`attr`]
 //! - Before construction: [`weld_positions`], [`partition_faces`], [`prepare_polygons`],
-//!   [`prepare_indexed_polygons`]
+//!   [`prepare_indexed_polygons`], [`repair_indexed_winding`]
 //! - Source polygon normals: [`indexed_corner_normals`]
 //! - Mesh construction/traversal: [`Mesh`], [`MeshBuilder`]
 //! - Explicit compaction: [`Mesh::compact`], [`Remap`]
@@ -127,6 +127,7 @@ mod topology;
 pub mod uv_mapping;
 mod uvs;
 mod weld;
+mod winding;
 
 pub use arena::Arena;
 pub use id::{CornerId, FaceId, HalfEdgeId, Id, VertexId};
@@ -163,6 +164,7 @@ pub use uvs::{
     geometric_face_normal, project_box_position, project_corner_box,
 };
 pub use weld::{WeldError, WeldedPositions, weld_positions};
+pub use winding::{IndexedWinding, IndexedWindingError, repair_indexed_winding};
 
 #[cfg(test)]
 mod tests {

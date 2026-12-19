@@ -20,6 +20,10 @@ The latest Exedra Mesh release is [0.1.2](#012-2026-12-15).
 - `indexed_corner_normals` derives source-order corner normals from borrowed
   signed or unsigned polygon loops. Optional sharp-edge flags and vertex labels
   control smoothing without constructing a mesh.
+- `repair_indexed_winding` computes the fewest face reversals needed for
+  consistent shared-edge winding on borrowed polygon loops. The result keeps
+  original face offsets so callers can reverse the same corners in index and
+  attribute buffers together before topology construction.
 
 ## [0.1.2][] (2026-12-15)
 

@@ -28,6 +28,8 @@ Most callers should use the crate root re-exports:
   policy and source face/corner offsets, before topology construction.
 - `indexed_corner_normals`, `IndexedNormalParams`, and `IndexedNormalError` for
   deriving normals in source corner order before topology construction.
+- `repair_indexed_winding`, `IndexedWinding`, and `IndexedWindingError` for
+  consistent shared-edge winding and source edge diagnostics before construction.
 - `VertexId`, `HalfEdgeId`, `CornerId`, `FaceId`, and `Id` for stable handles.
 - `EditSession`, `ChangeSet`, `ChangeSetBuilder`, `ChangeSink`,
   `DiscardChanges`, `DirtySet`, `DeletePolicy`, and `PropagatePolicy` for
