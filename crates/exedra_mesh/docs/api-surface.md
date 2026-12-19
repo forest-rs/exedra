@@ -23,9 +23,9 @@ Most callers should use the crate root re-exports:
   source correspondence before topology construction.
 - `partition_faces`, `PartitionIndices`, and `FacePartition` for grouping original
   face offsets by shared edges before topology construction.
-- `prepare_polygons`, `PrepareParams`, and `PreparedPolygons` for checked
-  polygon-soup preparation with explicit cleanup policy and source face/corner
-  offsets, before topology construction.
+- `prepare_polygons`, `prepare_indexed_polygons`, `PrepareParams`, and
+  `PreparedPolygons` for checked polygon-soup preparation with explicit cleanup
+  policy and source face/corner offsets, before topology construction.
 - `VertexId`, `HalfEdgeId`, `CornerId`, `FaceId`, and `Id` for stable handles.
 - `EditSession`, `ChangeSet`, `ChangeSetBuilder`, `ChangeSink`,
   `DiscardChanges`, `DirtySet`, `DeletePolicy`, and `PropagatePolicy` for

@@ -376,3 +376,116 @@ fn budgets_and_referenced_position_errors_are_checked_before_geometry() {
         PreparedPolygons::default()
     );
 }
+
+#[test]
+fn borrowed_signed_and_unsigned_loops_keep_preparation_and_provenance() {
+    let mut points = SQUARE;
+    points[2][2] = 0.25;
+    let signed = [0_i32, 1, 4, 2, 3, 0, 0, 1, 3];
+    let unsigned = [0_u32, 1, 4, 2, 3, 0, 0, 1, 3];
+    let ranges = [0..6, 6..6, 6..9];
+    let unsigned_loops = ranges.clone().map(|range| &unsigned[range]);
+    let params = PrepareParams {
+        coincident_corners: CoincidentCornerPolicy::DropConsecutive,
+        warped_faces: WarpedFacePolicy::Project,
+        degenerate_faces: DegenerateFacePolicy::Drop,
+        ..PrepareParams::default()
+    };
+    let expected = prepare_polygons(&points, &unsigned_loops, &params).unwrap();
+    let signed_loops = ranges.into_iter().map(|range| &signed[range]);
+    let result = prepare_indexed_polygons(&points, signed_loops, &params).unwrap();
+    assert_eq!(result, expected);
+    assert_eq!(
+        prepare_indexed_polygons(&points, unsigned_loops, &params).unwrap(),
+        expected
+    );
+    assert_eq!(result.projected_faces, [0]);
+    assert_eq!(result.dropped_faces, [1]);
+    assert_eq!(
+        result.discarded_corners,
+        [
+            SourceCorner { face: 0, corner: 2 },
+            SourceCorner { face: 0, corner: 5 },
+        ]
+    );
+    assert_eq!(
+        result.triangles[2],
+        PreparedTriangle {
+            face: 2,
+            corners: [2, 0, 1],
+        }
+    );
+}
+
+#[test]
+fn invalid_indices_keep_their_original_value_and_offsets() {
+    let params = PrepareParams::default();
+    let invalid_at_second_face = |index| IndexedPrepareError::InvalidPositionIndex {
+        face: 1,
+        corner: 2,
+        index,
+        position_count: SQUARE.len(),
+    };
+    for index in [-1, i32::MIN, 5] {
+        assert_eq!(
+            prepare_indexed_polygons(&SQUARE, [[0, 1, 2], [0, 1, index]], &params),
+            Err(invalid_at_second_face(i64::from(index)))
+        );
+    }
+    assert_eq!(
+        prepare_indexed_polygons(&SQUARE, [[0, 1, 2], [0, 1, u32::MAX]], &params),
+        Err(invalid_at_second_face(i64::from(u32::MAX)))
+    );
+    assert_eq!(
+        prepare_polygons(&SQUARE, &[&[0, 1, 2], &[0, 1, u32::MAX]], &params),
+        Err(PrepareError {
+            face: 1,
+            kind: PrepareErrorKind::MissingPosition {
+                corner: 2,
+                index: u32::MAX,
+            },
+        })
+    );
+    let wide = i64::from(u32::MAX) + 3;
+    assert_eq!(
+        prepare_indexed_polygons(&SQUARE, [[0, 1, 2], [0, 1, wide]], &params),
+        Err(invalid_at_second_face(wide))
+    );
+}
+
+#[test]
+fn indexed_preparation_keeps_first_failure_order() {
+    let mut points = SQUARE;
+    points[4][0] = f32::NAN;
+    let params = PrepareParams::default();
+    let first_face_error = |kind| Err(IndexedPrepareError::Prepare(PrepareError { face: 0, kind }));
+    assert_eq!(
+        prepare_indexed_polygons(&points, [[0, 4, -1]], &params),
+        first_face_error(PrepareErrorKind::NonFinitePosition { corner: 1 })
+    );
+    assert_eq!(
+        prepare_indexed_polygons(&points, [[0, 0, -1]], &params),
+        first_face_error(PrepareErrorKind::CoincidentCorners {
+            first: 0,
+            second: 1,
+        })
+    );
+    assert_eq!(
+        prepare_indexed_polygons(&points, [[0, 1, 0], [0, 1, -1]], &params),
+        first_face_error(PrepareErrorKind::CoincidentCorners {
+            first: 0,
+            second: 2,
+        })
+    );
+    let loops = core::iter::once([-1, 0, 1]).chain(core::iter::from_fn(|| {
+        panic!("read past first failing face")
+    }));
+    let small_budget = PrepareParams {
+        max_corners_per_face: 2,
+        ..params
+    };
+    assert_eq!(
+        prepare_indexed_polygons(&points, loops, &small_budget),
+        first_face_error(PrepareErrorKind::CornerLimit)
+    );
+}

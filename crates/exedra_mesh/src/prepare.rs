@@ -83,7 +83,7 @@ impl Default for PrepareParams {
 /// Offset into the original polygon soup, independent of topology IDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceCorner {
-    /// Offset into the `face_loops` slice.
+    /// Offset in the source face-loop order.
     pub face: usize,
     /// Local offset into that original face loop, before cleanup.
     pub corner: usize,
@@ -92,7 +92,7 @@ pub struct SourceCorner {
 /// Triangle provenance suitable for remapping corner attributes and face subsets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreparedTriangle {
-    /// Offset into the original `face_loops` slice.
+    /// Offset in the source face-loop order.
     pub face: usize,
     /// Local offsets into that original face loop, in its authored winding.
     ///
@@ -167,6 +167,50 @@ impl core::fmt::Display for PrepareError {
 
 impl core::error::Error for PrepareError {}
 
+/// Failure from [`prepare_indexed_polygons`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexedPrepareError {
+    /// A source index is negative, exceeds the `u32` range, or references a missing position.
+    InvalidPositionIndex {
+        /// Offset in the source face-loop order.
+        face: usize,
+        /// Local offset in that face, before cleanup.
+        corner: usize,
+        /// Original source index, including its sign.
+        index: i64,
+        /// Number of available positions.
+        position_count: usize,
+    },
+    /// A corner-limit violation, nonfinite position, or geometry failure.
+    Prepare(PrepareError),
+}
+
+impl core::fmt::Display for IndexedPrepareError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidPositionIndex {
+                face,
+                corner,
+                index,
+                position_count,
+            } => write!(
+                f,
+                "polygon {face} corner {corner} has invalid position index {index} ({position_count} positions)"
+            ),
+            Self::Prepare(error) => error.fmt(f),
+        }
+    }
+}
+
+impl core::error::Error for IndexedPrepareError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::InvalidPositionIndex { .. } => None,
+            Self::Prepare(error) => Some(error),
+        }
+    }
+}
+
 /// Checks and triangulates indexed polygon soup with explicit geometric policy.
 ///
 /// Reuses the shared exact-sign planar triangulator, retaining distinct
@@ -187,6 +231,7 @@ impl core::error::Error for PrepareError {}
 /// Work and temporary memory are bounded by `max_corners_per_face` per face;
 /// total output scales with the input. No tolerance or near-equality cleanup
 /// is implicit. Callers choose how to transfer attributes at discarded corners.
+/// Use [`prepare_indexed_polygons`] to pass signed indices or an iterator of loops.
 ///
 /// # Example
 ///
@@ -213,32 +258,94 @@ pub fn prepare_polygons(
     face_loops: &[&[u32]],
     params: &PrepareParams,
 ) -> Result<PreparedPolygons, PrepareError> {
+    prepare_indexed_polygons(positions, face_loops, params).map_err(|error| match error {
+        IndexedPrepareError::InvalidPositionIndex {
+            face,
+            corner,
+            index,
+            ..
+        } => PrepareError {
+            face,
+            kind: PrepareErrorKind::MissingPosition {
+                corner,
+                index: u32::try_from(index).expect("source index came from a u32 slice"),
+            },
+        },
+        IndexedPrepareError::Prepare(error) => error,
+    })
+}
+
+/// Checks and triangulates polygon loops from an iterator using the policies of
+/// [`prepare_polygons`].
+///
+/// Pass borrowed `i32` or `u32` loops directly from an existing index buffer.
+/// Each loop is read once, without building a converted index buffer. Output
+/// face and corner offsets refer to the iteration order and the original
+/// corners within each loop, respectively.
+///
+/// ```
+/// use exedra_mesh::{PrepareParams, prepare_indexed_polygons};
+///
+/// let points = [
+///     [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+///     [2.0, 0.0, 0.0],
+/// ];
+/// let indices = [0_i32, 1, 2, 3, 1, 4, 2];
+/// let ranges = [0..4, 4..7];
+/// let loops = ranges.iter().map(|range| &indices[range.clone()]);
+/// let prepared = prepare_indexed_polygons(&points, loops, &PrepareParams::default())?;
+/// assert_eq!(prepared.triangles.len(), 3);
+/// let triangle = prepared.triangles[2];
+/// let start = ranges[triangle.face].start;
+/// assert_eq!(triangle.corners.map(|c| indices[start + c]), [2, 1, 4]);
+/// # Ok::<(), exedra_mesh::IndexedPrepareError>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns the first failing face in iteration order. Within a face, the corner
+/// limit is checked first, followed by index, finite-position, and consecutive
+/// coincidence checks as each corner is visited. An invalid index retains its
+/// original value and source offsets. Preparation returns no partial result.
+pub fn prepare_indexed_polygons<I: Copy + Into<i64>>(
+    positions: &[[f32; 3]],
+    face_loops: impl IntoIterator<Item = impl AsRef<[I]>>,
+    params: &PrepareParams,
+) -> Result<PreparedPolygons, IndexedPrepareError> {
     let mut result = PreparedPolygons::default();
-    for (face, indices) in face_loops.iter().enumerate() {
-        prepare_face(positions, indices, face, params, &mut result)
-            .map_err(|kind| PrepareError { face, kind })?;
+    for (face, indices) in face_loops.into_iter().enumerate() {
+        prepare_face(positions, indices.as_ref(), face, params, &mut result)?;
     }
     Ok(result)
 }
 
-fn prepare_face(
+fn prepare_face<I: Copy + Into<i64>>(
     positions: &[[f32; 3]],
-    indices: &[u32],
+    indices: &[I],
     face: usize,
     params: &PrepareParams,
     result: &mut PreparedPolygons,
-) -> Result<(), PrepareErrorKind> {
+) -> Result<(), IndexedPrepareError> {
+    let failure = |kind| IndexedPrepareError::Prepare(PrepareError { face, kind });
     if indices.len() > params.max_corners_per_face || u32::try_from(indices.len()).is_err() {
-        return Err(PrepareErrorKind::CornerLimit);
+        return Err(failure(PrepareErrorKind::CornerLimit));
     }
     let mut points = Vec::<[f64; 3]>::with_capacity(indices.len());
     let mut corners = Vec::with_capacity(indices.len());
     for (corner, &index) in indices.iter().enumerate() {
-        let p = positions
-            .get(index as usize)
-            .ok_or(PrepareErrorKind::MissingPosition { corner, index })?;
+        let index = index.into();
+        let p = u32::try_from(index)
+            .ok()
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| positions.get(index))
+            .ok_or(IndexedPrepareError::InvalidPositionIndex {
+                face,
+                corner,
+                index,
+                position_count: positions.len(),
+            })?;
         if !p.iter().all(|v| v.is_finite()) {
-            return Err(PrepareErrorKind::NonFinitePosition { corner });
+            return Err(failure(PrepareErrorKind::NonFinitePosition { corner }));
         }
         let p = p.map(f64::from);
         if points.last() == Some(&p) {
@@ -248,7 +355,8 @@ fn prepare_face(
                 face,
                 params,
                 result,
-            )?;
+            )
+            .map_err(failure)?;
         } else {
             points.push(p);
             corners.push(corner);
@@ -261,10 +369,21 @@ fn prepare_face(
             face,
             params,
             result,
-        )?;
+        )
+        .map_err(failure)?;
         points.pop();
         corners.pop();
     }
+    triangulate_face(&points, &corners, face, params, result).map_err(failure)
+}
+
+fn triangulate_face(
+    points: &[[f64; 3]],
+    corners: &[usize],
+    face: usize,
+    params: &PrepareParams,
+    result: &mut PreparedPolygons,
+) -> Result<(), PrepareErrorKind> {
     let plane = if points.len() >= 3 {
         (2..points.len()).find(|&i| !collinear(points[0], points[1], points[i]))
     } else {
