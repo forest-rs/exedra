@@ -21,8 +21,8 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use exedra_mesh::{
-    BuildParams, Mesh, MeshBuilder, PartitionIndices, PrepareParams, partition_faces,
-    prepare_indexed_polygons, repair_indexed_winding, weld_positions,
+    BuildParams, Mesh, MeshBuilder, PartitionIndices, PrepareParams, inspect_indexed_edges,
+    partition_faces, prepare_indexed_polygons, repair_indexed_winding, weld_positions,
 };
 
 mod normals;
@@ -131,11 +131,54 @@ fn winding_cases(count: u32) {
             },
         );
     };
+    measure(
+        "edge_survey",
+        "sheet",
+        faces.len(),
+        || {
+            inspect_indexed_edges(
+                &faces,
+                PartitionIndices::Original((stride * stride) as usize),
+            )
+            .expect("valid sheet")
+            .counts()
+        },
+        |counts| {
+            assert_eq!(counts.boundary, 4 * side as usize, "sheet perimeter");
+            assert_eq!(
+                counts.opposite + counts.boundary,
+                (2 * side * stride) as usize,
+                "sheet edge count"
+            );
+            counts.boundary
+        },
+    );
     bench("sheet", &faces, 0);
     for face in faces.iter_mut().skip(1).step_by(3) {
         face[1..].reverse();
     }
     bench("mixed", &faces, (faces.len() + 1) / 3);
+    measure(
+        "edge_survey",
+        "repeated",
+        faces.len(),
+        || {
+            inspect_indexed_edges(
+                core::iter::repeat_n([0_i32, 1, 2, 3], faces.len()),
+                PartitionIndices::Original(4),
+            )
+            .expect("valid labels")
+            .counts()
+        },
+        |counts| {
+            assert_eq!(
+                counts.non_manifold,
+                if faces.len() > 2 { 4 } else { 0 },
+                "four shared edges on stacked quads"
+            );
+            counts.non_manifold
+        },
+    );
 }
 
 fn preparation_cases(count: u32) {
