@@ -11,4 +11,4 @@ publish = false
 workspace = true
 
 [dependencies]
-exedra = { features = ["analytic", "compile", "std"], workspace = true }
+exedra = { features = ["analytic", "compile", "mesh_ops", "std"], workspace = true }

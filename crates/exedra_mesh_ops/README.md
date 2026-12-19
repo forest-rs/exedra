@@ -63,6 +63,7 @@ fell back to a fan during robust extraction.
 | Boolean solids or finish selected edges | `boolean`, `round` |
 | Section or split a mesh with capped halves | `section` |
 | Resolve an authored planar frame or measure clearance | `workplane`, `clearance` |
+| Measure the gap and locate closest features on two triangle surfaces | `measure::surface_distance` |
 | Transform or stretch a mesh | `transform`, `stretch`, `stretch::stretch_vertices` |
 | Project a mesh loop, measure boundaries, inspect bounds | `planar`, `measure`, `inspect` |
 | Select regions, author normals or UVs | `region`, `normal_edit`, `uv` |
@@ -76,6 +77,33 @@ Each operation documents its supported inputs and failure semantics. Kernel
 edit sessions are eager; use a clone when an application needs transactional
 behavior. Geometric source IDs are transient evidence, not persistent feature
 selectors. The crate-level rustdoc includes a direct edit example.
+
+## Closest surface witnesses
+
+Use `measure::surface_distance(&[a], &[b], 1)` for a single pair of
+`[[f64; 3]; 3]` triangles. For small patches, pass two borrowed slices and
+an explicit maximum number of pairs. Put both surfaces in one frame and
+unit first. Open surfaces and either winding work. The operation scans
+every pair without allocating, includes shared features and changes no
+geometry.
+
+The result preserves the unsigned Euclidean gap in model units. Each
+witness identifies a triangle row, a local vertex, edge or face interior,
+a point and barycentric weights in input order. Retain the original rows
+and their placement and revision to reconstruct a highlight. The selected
+triangle pair may be separated, touching, crossing or overlapping in one
+plane. Exact orientation signs decide contact. Positive distances and
+witness coordinates are rounded. A crossing may have a witness on an
+endpoint of the crossing segment. Zero gives no penetration depth, and
+separated surfaces can still belong to nested solids.
+
+On `SurfaceDistanceError::PairLimit`, inspect `required` before retrying.
+Invalid and degenerate triangle errors locate the affected input and row.
+`Unresolved` identifies the pair that defeated numerical checks. Recenter
+or rescale source coordinates if appropriate. No refusal supplies a usable
+partial minimum. See the function rustdoc for precision limits and tie
+ordering, and the [two-box example](../../examples/geometry_queries/src/bin/surface_witnesses.rs)
+for budget recovery and witness reconstruction.
 
 ## Booleans
 

@@ -7,6 +7,12 @@
 //! subtract area and first moments while adding boundary length. No analytic
 //! curves or tessellation error bound are inferred.
 
+mod surface;
+pub use surface::{
+    SurfaceDistance, SurfaceDistanceError, SurfaceSide, SurfaceWitness, TriangleRelation,
+    TriangleSupport, surface_distance,
+};
+
 mod volume;
 pub use volume::{SignedVolume, VolumeError, signed_volume};
 

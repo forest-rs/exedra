@@ -73,6 +73,7 @@ pub mod section;
 pub mod selection;
 pub mod stretch;
 pub mod transform;
+mod triangle;
 pub mod uv;
 pub mod workplane;
 
