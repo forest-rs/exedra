@@ -14,6 +14,9 @@ The latest Exedra Mesh release is [0.1.2](#012-2026-12-15).
 
 ### Added
 
+- `indexed_face_quality` measures vector area, edge lengths, compactness
+  and plane span on source loops. Existing callers need no changes.
+
 - `IndexedMeshFacts` reports relative winding corrections, conflicting
   patches and closure under the supplied labels. No caller changes are required.
 - `indexed_mesh_facts` summarizes edge uses, disconnected fans, repeated

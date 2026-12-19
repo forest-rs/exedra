@@ -53,6 +53,15 @@ regardless of winding. Loops with fewer than three distinct mapped indices
 stay isolated. Other loops contribute every non-self edge. For geometric
 validation such as collinearity, use `prepare_polygons` separately.
 
+For a position-based check, iterate `indexed_face_quality(&points, &loops)`.
+Each source face yields measurements or a local error. Filter on
+`quality.compactness()` for a scale-independent selection, then pass the
+selected `quality.face` offsets to `FaceCompactor::compact`. Compare
+`plane_span` to a fraction of the perimeter to inspect warped polygons.
+Both distances use the supplied coordinate system. The span is unavailable
+when the area normal vanishes. Zero vector area can also indicate a
+self-crossing polygon, so inspect the loop before removing it.
+
 Start a read-only topology check with `indexed_mesh_facts(&loops, indices)`.
 It returns counts for the whole input and the first duplicate and split vertex,
 even when many faces match. Use the detailed queries below to locate every
