@@ -169,7 +169,33 @@ fn winding_cases(count: u32) {
     for face in faces.iter_mut().skip(1).step_by(3) {
         face[1..].reverse();
     }
-    bench("mixed", &faces, (faces.len() + 1) / 3);
+    let expected = (faces.len() + 1) / 3;
+    bench("mixed", &faces, expected);
+    let indices = PartitionIndices::Original((stride * stride) as usize);
+    let patches = |case, input: &[[u32; 4]], groups, flips| {
+        // Measure reuse separately from collecting and sorting the survey.
+        let report = inspect_indexed_edges(input, indices).expect("valid indices");
+        measure(
+            "patches",
+            case,
+            input.len(),
+            || report.winding_patches(),
+            |result| {
+                assert_eq!(result.patches().len(), groups, "{case} patch count");
+                let found: usize = result
+                    .patches()
+                    .map(|p| p.flipped_faces.expect("consistent patch").len())
+                    .sum();
+                assert_eq!(found, flips, "{case} patch reversals");
+                groups
+            },
+        );
+    };
+    patches("mixed", &faces, 1, expected);
+    if faces.len() >= 3 {
+        faces.fill([0, 1, 2, 3]);
+        patches("stacked", &faces, faces.len(), 0);
+    }
     measure(
         "edge_survey",
         "repeated",
