@@ -240,6 +240,26 @@ impl<'a, I: Copy + Into<i64>> FaceCompactor<'a, I> {
     /// row to this output. Shared vertices can contribute to multiple outputs
     /// when compacting separate components. Scratch is reused across calls.
     ///
+    /// To preview a winding disagreement found by [`crate::inspect_indexed_edges`],
+    /// gather the incident faces using the original indices. Even if the shared
+    /// edge exists only under remapping, both sides keep their own vertex rows.
+    ///
+    /// ```
+    /// use exedra_mesh::{FaceCompactor, IndexedEdgeKind, PartitionIndices, inspect_indexed_edges};
+    ///
+    /// let faces = [[0_i32, 1, 2], [2, 6, 7], [3, 4, 5]];
+    /// let labels = [0, 1, 2, 0, 1, 3, 4, 5];
+    /// let report = inspect_indexed_edges(&faces, PartitionIndices::Remapped(&labels))?;
+    /// let edge = report.edges().find(|e| e.kind == IndexedEdgeKind::SameDirection).unwrap();
+    /// let selection: Vec<_> = edge.uses.iter().map(|u| u.source.face).collect();
+    /// let mut compactor = FaceCompactor::new(faces.as_flattened(), [3; 3], labels.len())?;
+    /// let preview = compactor.compact(&selection)?;
+    /// assert_eq!(preview.source_faces(), &[0, 2]);
+    /// assert_eq!(preview.source_vertices(), &[0, 1, 2, 3, 4, 5]);
+    /// assert!(preview.source_corner_ranges().eq([0..3, 6..9]));
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// Checks selection bounds and the output corner limit before visiting
