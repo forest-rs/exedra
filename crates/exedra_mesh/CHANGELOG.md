@@ -17,6 +17,9 @@ The latest Exedra Mesh release is [0.1.2](#012-2026-12-15).
 - `prepare_indexed_polygons` checks and triangulates borrowed `i32` and `u32`
   face loops without converting the index buffer. Errors retain the original
   invalid index and its face and corner offsets.
+- `indexed_corner_normals` derives source-order corner normals from borrowed
+  signed or unsigned polygon loops. Optional sharp-edge flags and vertex labels
+  control smoothing without constructing a mesh.
 
 ## [0.1.2][] (2026-12-15)
 

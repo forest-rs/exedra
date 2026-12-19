@@ -29,6 +29,7 @@
 //! - Built-in attribute keys: [`attr`]
 //! - Before construction: [`weld_positions`], [`partition_faces`], [`prepare_polygons`],
 //!   [`prepare_indexed_polygons`]
+//! - Source polygon normals: [`indexed_corner_normals`]
 //! - Mesh construction/traversal: [`Mesh`], [`MeshBuilder`]
 //! - Explicit compaction: [`Mesh::compact`], [`Remap`]
 //! - Kernel mutation surface: [`op`]
@@ -135,7 +136,10 @@ pub use mesh::{
     MeshRevision, Remap, SelectedFaceBoundaryError, SelectedFacePatchEdge, SelectedFacePatchError,
     SelectedFacePatchSharedEdge, SelectedFacePatchTopology, ValidationError,
 };
-pub use normals::{DerivedCornerNormals, NormalParams, NormalWeightMode, NormalsSource};
+pub use normals::{
+    DerivedCornerNormals, IndexedNormalError, IndexedNormalParams, NormalParams, NormalWeightMode,
+    NormalsSource, indexed_corner_normals,
+};
 pub use numeric::NumericPolicy;
 pub use partition::{FacePartition, PartitionError, PartitionIndices, partition_faces};
 pub use prepare::{

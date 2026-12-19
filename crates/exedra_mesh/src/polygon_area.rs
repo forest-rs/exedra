@@ -11,6 +11,17 @@ pub(crate) fn area_vector<I>(points: impl Fn() -> I) -> Option<[f64; 3]>
 where
     I: Iterator<Item = Option<[f32; 3]>>,
 {
+    area_vector_with_scratch(points, &mut Vec::new())
+}
+
+/// Reuse expansion storage across faces with uncertain area signs.
+pub(crate) fn area_vector_with_scratch<I>(
+    points: impl Fn() -> I,
+    partials: &mut Vec<f64>,
+) -> Option<[f64; 3]>
+where
+    I: Iterator<Item = Option<[f32; 3]>>,
+{
     let mut vertices = points();
     let first = vertices.next()??;
     let origin = first.map(f64::from);
@@ -40,12 +51,12 @@ where
         let error = magnitude[k] * (triangles + 8) as f64 * f64::EPSILON;
         if magnitude[k] > 0.0 && area[k].abs() <= error {
             let (u, v) = ((k + 1) % 3, (k + 2) % 3);
-            let mut partials = Vec::new();
+            partials.clear();
             let mut a = origin;
             for vertex in points().skip(1).chain(core::iter::once(Some(first))) {
                 let b = vertex?.map(f64::from);
-                add_exact(&mut partials, a[u] * b[v]);
-                add_exact(&mut partials, -(a[v] * b[u]));
+                add_exact(partials, a[u] * b[v]);
+                add_exact(partials, -(a[v] * b[u]));
                 a = b;
             }
             area[k] = partials.iter().sum();
