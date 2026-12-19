@@ -192,3 +192,190 @@ fn invalid_or_unresolved_pairs_never_publish_a_partial_answer() {
         })
     );
 }
+
+fn compare_indexes(a: &[Triangle], b: &[Triangle]) {
+    let left = SurfaceIndex::new(a).unwrap();
+    let right = SurfaceIndex::new(b).unwrap();
+    let mut reference = surface_distance(a, b, usize::MAX).unwrap();
+    let result = left.distance(&right, usize::MAX).unwrap();
+    let count = result.pairs_examined;
+    assert!(count <= reference.pairs_examined);
+    reference.pairs_examined = count;
+    assert_eq!(result, reference);
+    assert_eq!(left.distance(&right, count).unwrap(), reference);
+    assert_eq!(
+        left.distance(&right, count - 1),
+        Err(Error::SearchLimit {
+            examined: count - 1
+        })
+    );
+    let back = right.distance(&left, count).unwrap();
+    assert_eq!(
+        (back.first, back.second),
+        (reference.second, reference.first)
+    );
+}
+
+#[test]
+fn spatial_order_preserves_ties_and_witnesses() {
+    let sheet = |height| {
+        (0..59)
+            .map(|i| {
+                let offset = f64::from(i * 31 % 59) * 8.;
+                FLAT.map(|[x, y, _]| [x + offset, y, height])
+            })
+            .collect::<alloc::vec::Vec<_>>()
+    };
+    let a = sheet(0.);
+    let mut b = sheet(0.5);
+    b.reverse();
+    compare_indexes(&a, &b);
+    let left = SurfaceIndex::new(&a).unwrap();
+    let right = SurfaceIndex::new(&b).unwrap();
+    assert!(left.distance(&right, 2 * a.len()).is_ok());
+    b[36] = a[0];
+    b[24] = a[0];
+    b[3] = [[1., 1., -1.], [1., 1., 1.], [1., 2., 1.]];
+    compare_indexes(&a, &b);
+    compare_indexes(&[FLAT; 11], &[FLAT; 12]);
+}
+
+#[test]
+fn index_checks_all_rows_and_refuses_uncertain_gaps() {
+    assert_eq!(
+        SurfaceIndex::new(&[]).unwrap_err(),
+        Error::Empty(SurfaceSide::First)
+    );
+    assert_eq!(
+        SurfaceIndex::new(&[FLAT, [[1.; 3]; 3]]).unwrap_err(),
+        Error::Degenerate {
+            side: SurfaceSide::First,
+            triangle: 1
+        }
+    );
+    let far = FLAT.map(|[x, y, z]| [x + 100., y, z]);
+    let almost = FLAT.map(|[x, y, _]| [x, y, 1e-200]);
+    let a = [FLAT];
+    let b = [far, almost];
+    let x = SurfaceIndex::new(&a).unwrap();
+    let y = SurfaceIndex::new(&b).unwrap();
+    assert_eq!(
+        y.distance(&x, 2),
+        Err(Error::Unresolved {
+            first: 1,
+            second: 0
+        })
+    );
+    assert_eq!(
+        SurfaceIndex::new(&[FLAT, almost])
+            .unwrap()
+            .interior_intersections(0, 0)
+            .unwrap()
+            .pairs_examined,
+        0
+    );
+}
+
+#[test]
+fn interior_pairs_match_exhaustive_classification_and_bound_only_evidence() {
+    let rows = [
+        FLAT,
+        [[4., 0., 0.], [4., 4., 0.], [0., 4., 0.]], // shared edge
+        [[0., 0., 0.], [-1., 0., 0.], [0., -1., 0.]], // shared point
+        [[1., 1., -1.], [1., 1., 1.], [1., 2., 1.]],
+        [[0., 0., 0.], [4., 0., 0.], [0., 2., 0.]], // overlaps across a shared edge
+        [FLAT[1], FLAT[0], FLAT[2]],
+        [[80., 0., 0.], [81., 0., 0.], [80., 1., 0.]],
+        [[1., 1., 0.], [2., 1., 1.], [1., 2., 1.]], // vertex on face
+    ];
+    let index = SurfaceIndex::new(&rows).unwrap();
+    let mut all = alloc::vec::Vec::new();
+    for (first, a) in rows.iter().enumerate() {
+        for (second, b) in rows.iter().enumerate().skip(first + 1) {
+            let relation = surface_distance(&[*a], &[*b], 1).unwrap().relation;
+            if matches!(relation, Crossing | CoplanarOverlap) {
+                all.push(TriangleIntersection {
+                    first,
+                    second,
+                    relation,
+                });
+            }
+        }
+    }
+    assert_eq!(
+        all[0],
+        TriangleIntersection {
+            first: 0,
+            second: 3,
+            relation: Crossing
+        }
+    );
+    assert_eq!(
+        all[1],
+        TriangleIntersection {
+            first: 0,
+            second: 4,
+            relation: CoplanarOverlap
+        }
+    );
+    let result = index
+        .interior_intersections(usize::MAX, usize::MAX)
+        .unwrap();
+    assert_eq!(result.examples, all);
+    assert_eq!(
+        result.crossings,
+        all.iter().filter(|p| p.relation == Crossing).count()
+    );
+    assert_eq!(result.crossings + result.coplanar_overlaps, all.len());
+    let n = result.pairs_examined;
+    for cap in 0..=all.len() {
+        let bounded = index.interior_intersections(n, cap).unwrap();
+        assert_eq!(bounded.examples, all[..cap]);
+        assert_eq!(bounded.crossings + bounded.coplanar_overlaps, all.len());
+    }
+    assert_eq!(
+        index.interior_intersections(n - 1, 1),
+        Err(Error::SearchLimit { examined: n - 1 })
+    );
+}
+
+#[test]
+fn oblique_patches_match_an_exhaustive_scan_after_row_permutations() {
+    let mut rows: alloc::vec::Vec<_> = (0..31)
+        .map(|i| {
+            let x = f64::from(i % 6);
+            let y = f64::from(i / 6);
+            [
+                [x, y, x + y],
+                [x + 2., y, x + y + 2.],
+                [x, y + 2., x + y + 2.],
+            ]
+        })
+        .collect();
+    let other = rows
+        .iter()
+        .map(|t| t.map(|[x, y, z]| [x + 0.5, y, z + 1.]))
+        .collect::<alloc::vec::Vec<_>>();
+    for shift in [1, 7, 13] {
+        rows.rotate_left(shift);
+        compare_indexes(&rows, &other);
+        let mut expected = alloc::vec::Vec::new();
+        for (first, a) in rows.iter().enumerate() {
+            for (second, b) in rows.iter().enumerate().skip(first + 1) {
+                if surface_distance(&[*a], &[*b], 1).unwrap().relation == CoplanarOverlap {
+                    expected.push(TriangleIntersection {
+                        first,
+                        second,
+                        relation: CoplanarOverlap,
+                    });
+                }
+            }
+        }
+        let report = SurfaceIndex::new(&rows)
+            .unwrap()
+            .interior_intersections(usize::MAX, 7)
+            .unwrap();
+        assert_eq!(report.coplanar_overlaps, expected.len());
+        assert_eq!(report.examples, expected[..7]);
+    }
+}

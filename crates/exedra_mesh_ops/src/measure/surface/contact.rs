@@ -10,7 +10,11 @@ use super::{Point, Triangle, TriangleRelation, TriangleSupport as Support, norma
 
 fn sign2(axis: usize, a: Point, b: Point, c: Point) -> i8 {
     let project = |p: Point| [p[(axis + 1) % 3], p[(axis + 2) % 3]];
-    match orient2d(project(a), project(b), project(c)) {
+    let (a, b, c) = (project(a), project(b), project(c));
+    if a == c || b == c {
+        return 0;
+    }
+    match orient2d(a, b, c) {
         Orientation::Ccw => 1,
         Orientation::Collinear => 0,
         Orientation::Cw => -1,
@@ -18,6 +22,9 @@ fn sign2(axis: usize, a: Point, b: Point, c: Point) -> i8 {
 }
 
 fn sign3(a: Point, b: Point, c: Point, d: Point) -> i8 {
+    if d == a || d == b || d == c {
+        return 0;
+    }
     match orient3d(a, b, c, d) {
         Orientation3d::Above => 1,
         Orientation3d::Coplanar => 0,
@@ -72,6 +79,20 @@ impl Hits {
         // support pair identifies one endpoint, even for coincident cuts.
         self.distinct |= *self.first.get_or_insert(pair) != pair;
     }
+}
+
+// The index already checked closed boxes. Interior tests need no
+// endpoint construction. One constant coordinate shared by all six
+// vertices proves coplanarity and identifies a valid projection.
+pub(super) fn interior_relation(a: &Triangle, b: &Triangle) -> Option<TriangleRelation> {
+    for axis in 0..3 {
+        if a.iter().chain(b).all(|p| p[axis] == a[0][axis]) {
+            return (interior_overlap(a, b, axis) && interior_overlap(b, a, axis))
+                .then_some(TriangleRelation::CoplanarOverlap);
+        }
+    }
+    let (_, _, relation) = classify(a, b)?;
+    (relation != TriangleRelation::Touching).then_some(relation)
 }
 
 pub(super) fn classify(a: &Triangle, b: &Triangle) -> Option<(Support, Support, TriangleRelation)> {

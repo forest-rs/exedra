@@ -105,6 +105,22 @@ partial minimum. See the function rustdoc for precision limits and tie
 ordering, and the [two-box example](../../examples/geometry_queries/src/bin/surface_witnesses.rs)
 for budget recovery and witness reconstruction.
 
+For repeated queries, build `measure::SurfaceIndex::new(&triangles)?` once
+per immutable slice. Use `left.distance(&right, max_pairs)` to get the same
+kind of witnesses. The budget now counts triangle tests after spatial
+pruning. A `SearchLimit` error gives the number tested. Increase the budget
+to retry. Pruned pairs never undergo numerical witness checks. Overlapping
+boxes can still require the full Cartesian product.
+
+Use `index.interior_intersections(max_pairs, max_examples)` to count
+crossings and coplanar overlaps within one surface. Set the example limit
+to zero for counts alone. Otherwise the first pairs in source order can
+be mapped through the caller's triangulation records. Only intersections
+through **both** relative interiors count. Shared boundaries and
+T-junctions need separate checks. Overlapping neighbors and duplicate
+triangles count even when they share vertices. The index borrows the
+original coordinates. Rebuild it after an edit.
+
 ## Booleans
 
 `boolean::boolean_mesh` combines two closed solids and returns the result with

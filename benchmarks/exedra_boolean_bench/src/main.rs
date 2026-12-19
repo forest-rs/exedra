@@ -34,7 +34,13 @@ use exedra_mesh_ops::boolean::{
 };
 use exedra_primitives::{IcosphereParams, icosphere};
 
+mod surface;
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--surface") {
+        surface::run();
+        return;
+    }
     let config = Config::from_args(std::env::args().skip(1));
     for &subdivisions in &config.subdivisions {
         if config.selects("icosphere_pair") {

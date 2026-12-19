@@ -15,6 +15,10 @@ You can find its changes [documented below](#010-2026-12-10).
 
 ### Added
 
+- `measure::SurfaceIndex` accelerates repeated distance queries and
+  counts triangle interior intersections with bounded source examples.
+  Existing exhaustive queries need no migration.
+
 - Added `measure::surface_distance` for bounded exhaustive triangle-pair
   measurements with two reconstructible witnesses and a contact relation.
   Existing measurement and planar clearance calls require no migration.

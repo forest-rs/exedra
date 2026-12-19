@@ -4,7 +4,9 @@
 use exedra_math::{cross, dot, norm, scale, sub};
 
 mod contact;
+mod index;
 mod metric;
+pub use index::{SurfaceIndex, SurfaceIntersections, TriangleIntersection};
 
 type Point = [f64; 3];
 type Triangle = [Point; 3];
@@ -46,7 +48,7 @@ pub enum TriangleRelation {
     CoplanarOverlap,
 }
 
-/// One closest pair from a completed exhaustive triangle search.
+/// One closest pair from a completed triangle search.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfaceDistance {
     /// Unsigned Euclidean separation in input units. Exactly zero for contact.
@@ -80,6 +82,11 @@ pub enum SurfaceDistanceError {
     PairLimit {
         /// Pair count needed for a complete search.
         required: u128,
+    },
+    /// An indexed search reached its pair budget with work remaining.
+    SearchLimit {
+        /// Number of triangle pairs tested before refusing the result.
+        examined: usize,
     },
     /// A corner is nonfinite or outside the coordinate envelope.
     InvalidCorner {
@@ -120,6 +127,10 @@ impl core::fmt::Display for SurfaceDistanceError {
             Self::PairLimit { required } => {
                 write!(f, "surface distance requires {required} triangle pairs")
             }
+            Self::SearchLimit { examined } => write!(
+                f,
+                "surface search incomplete after {examined} triangle pairs"
+            ),
             Self::InvalidCorner {
                 side,
                 triangle,
@@ -217,30 +228,65 @@ pub fn surface_distance(
     } else {
         (first, second)
     };
-    let mut best: Option<SurfaceDistance> = None;
+    let mut search = Closest::default();
     for (i, ta) in a.iter().enumerate() {
         for (j, tb) in b.iter().enumerate() {
-            let (mut x, mut y, relation, distance) = metric::pair(ta, tb).ok_or_else(|| {
-                let (first, second) = if swapped { (j, i) } else { (i, j) };
-                SurfaceDistanceError::Unresolved { first, second }
-            })?;
-            if best.is_none_or(|old| {
-                distance < old.distance || (distance == old.distance && relation > old.relation)
-            }) {
-                x.triangle = i;
-                y.triangle = j;
-                let (first, second) = if swapped { (y, x) } else { (x, y) };
-                best = Some(SurfaceDistance {
-                    first,
-                    second,
-                    relation,
-                    distance,
-                    pairs_examined: a.len() * b.len(),
-                });
-            }
+            search.test(i, ta, j, tb, swapped)?;
         }
     }
-    Ok(best.expect("both inputs are nonempty"))
+    Ok(search.finish(swapped))
+}
+
+// Compare in canonical input order so visiting spatial neighbors first
+// cannot change which tied source pair wins.
+#[derive(Default)]
+struct Closest {
+    best: Option<SurfaceDistance>,
+    examined: usize,
+}
+
+impl Closest {
+    fn test(
+        &mut self,
+        i: usize,
+        a: &Triangle,
+        j: usize,
+        b: &Triangle,
+        swapped: bool,
+    ) -> Result<(), SurfaceDistanceError> {
+        let (mut first, mut second, relation, distance) = metric::pair(a, b).ok_or_else(|| {
+            let (first, second) = if swapped { (j, i) } else { (i, j) };
+            SurfaceDistanceError::Unresolved { first, second }
+        })?;
+        self.examined += 1;
+        if self.best.as_ref().is_none_or(|old| {
+            distance < old.distance
+                || (distance == old.distance
+                    && (relation > old.relation
+                        || (relation == old.relation
+                            && (i, j) < (old.first.triangle, old.second.triangle))))
+        }) {
+            first.triangle = i;
+            second.triangle = j;
+            self.best = Some(SurfaceDistance {
+                first,
+                second,
+                relation,
+                distance,
+                pairs_examined: 0,
+            });
+        }
+        Ok(())
+    }
+
+    fn finish(self, swapped: bool) -> SurfaceDistance {
+        let mut best = self.best.expect("both inputs are nonempty");
+        best.pairs_examined = self.examined;
+        if swapped {
+            core::mem::swap(&mut best.first, &mut best.second);
+        }
+        best
+    }
 }
 
 fn normal(t: &Triangle) -> Point {
