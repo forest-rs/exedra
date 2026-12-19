@@ -101,7 +101,7 @@ fn main() {
         partition_cases(count);
         normals::cases(count);
         winding_cases(count);
-        boundary_cases(count);
+        contact_cases(count);
         weld::cases(count, |case, points, tolerance| {
             measure(
                 "weld",
@@ -127,14 +127,37 @@ fn quad_sheet(side: u32) -> Vec<[u32; 4]> {
         .collect()
 }
 
-fn boundary_cases(count: u32) {
+fn contact_cases(count: u32) {
     let side = count.isqrt();
     if side == 0 {
         return;
     }
-    let measure_walks = |case, input: &[[u32; 4]], vertices, expected, degree| {
+    let analyze = |case, input: &[[u32; 4]], vertices, expected, degree, copies| {
         let report = inspect_indexed_edges(input, PartitionIndices::Original(vertices))
             .expect("valid indices");
+        measure(
+            "split_fans",
+            case,
+            input.len(),
+            || report.split_vertex_fans().expect("unambiguous edge uses"),
+            |result| {
+                assert_eq!(result.indices.len(), 4 * input.len(), "{case} corner count");
+                assert_eq!(
+                    result.appended_sources.len(),
+                    copies,
+                    "{case} appended rows"
+                );
+                for (&index, &source) in result.indices.iter().zip(input.as_flattened()) {
+                    let original = if (index as usize) < vertices {
+                        index
+                    } else {
+                        result.appended_sources[index as usize - vertices]
+                    };
+                    assert_eq!(source, original, "{case} vertex correspondence");
+                }
+                copies
+            },
+        );
         let edges = report.counts().boundary;
         measure(
             "boundary_paths",
@@ -155,17 +178,35 @@ fn boundary_cases(count: u32) {
         );
     };
     let mut faces = quad_sheet(side);
-    measure_walks("sheet", &faces, ((side + 1) * (side + 1)) as usize, 1, 2);
+    analyze("sheet", &faces, ((side + 1) * (side + 1)) as usize, 1, 2, 0);
     for (i, face) in faces.iter_mut().enumerate() {
         let i = 4 * u32::try_from(i).expect("quad index fits u32");
         *face = [i, i + 1, i + 2, i + 3];
     }
     let vertices = 4 * faces.len();
-    measure_walks("islands", &faces, vertices, faces.len(), 2);
+    analyze("islands", &faces, vertices, faces.len(), 2, 0);
     for face in &mut faces {
         face[0] = 0;
     }
-    measure_walks("point", &faces, vertices, faces.len(), 2 * faces.len());
+    analyze(
+        "point",
+        &faces,
+        vertices,
+        faces.len(),
+        2 * faces.len(),
+        faces.len() - 1,
+    );
+    for index in faces.as_flattened_mut() {
+        *index = index.checked_mul(16).expect("sparse index fits u32");
+    }
+    analyze(
+        "sparse",
+        &faces,
+        vertices * 16,
+        faces.len(),
+        2 * faces.len(),
+        faces.len() - 1,
+    );
 }
 
 fn winding_cases(count: u32) {
