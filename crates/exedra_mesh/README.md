@@ -63,6 +63,19 @@ Use `vertex_labels: Some(weld.remap())` to match endpoints across split indices
 while retaining original geometry and weights. Each face must retain distinct
 labels. Undefined face or group normals return errors with source offsets.
 
+`repair_indexed_winding` reads borrowed `i32` or `u32` face loops and finds the
+fewest faces to reverse for opposite traversal across each shared edge. A tie
+keeps the first face in the connected component as authored. Boundary edges
+impose no constraints. Repeated and non-manifold edges and contradictory
+orientation constraints report original source edge occurrences. Outward
+orientation requires a separate decision using geometry.
+
+Importers can run this step before triangulation or mesh construction. For each
+offset in `flipped_faces()`, reverse the suffix `[1..]` of the position index
+loop and of every corner attribute loop. Face offsets and corner zero then stay
+aligned with the original buffers. If undirected edge flags use the start
+corner of each edge, reverse their entire loop.
+
 `prepare_polygons` checks indexed polygon soup before topology construction.
 It triangulates simple concave faces and returns original face/local corner
 offsets for remapping UVs, normals, and material subsets. Distinct collinear
