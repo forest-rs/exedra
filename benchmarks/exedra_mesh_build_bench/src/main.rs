@@ -17,7 +17,8 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use exedra_mesh::{
-    BuildParams, Mesh, MeshBuilder, PartitionIndices, partition_faces, weld_positions,
+    BuildParams, Mesh, MeshBuilder, PartitionIndices, PrepareParams, partition_faces,
+    prepare_indexed_polygons, weld_positions,
 };
 
 mod weld;
@@ -79,6 +80,7 @@ fn main() {
 
     println!("operation        workload     inputs    outputs     median");
     for count in counts {
+        preparation_cases(count);
         partition_cases(count);
         weld::cases(count, |case, points, tolerance| {
             measure(
@@ -93,6 +95,36 @@ fn main() {
             );
         });
     }
+}
+
+fn preparation_cases(count: u32) {
+    let leaves = Leaves::new(count / 2);
+    let bench = |case: &str, width: usize| {
+        measure(
+            "prepare",
+            case,
+            leaves.quads.len(),
+            || {
+                prepare_indexed_polygons(
+                    &leaves.positions,
+                    leaves.quads.iter().map(|face| &face[..width]),
+                    &PrepareParams::default(),
+                )
+                .expect("planar polygons")
+            },
+            |result| {
+                let output = result.triangles.len();
+                assert_eq!(
+                    output,
+                    leaves.quads.len() * (width - 2),
+                    "{case} triangle count"
+                );
+                output
+            },
+        );
+    };
+    bench("triangles", 3);
+    bench("quads", 4);
 }
 
 fn partition_cases(count: u32) {
