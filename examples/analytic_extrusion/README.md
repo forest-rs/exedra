@@ -17,6 +17,45 @@ mesh. The demo:
 cargo run -p analytic_extrusion
 ```
 
+## Inspect a moved bore
+
+```sh
+cargo run --quiet -p analytic_extrusion --example inspect_part_edits > edits.json
+cargo test -p analytic_extrusion --example inspect_part_edits
+```
+
+The JSON follows one 60 × 40 × 6 mm mounting plate with four through bores of
+radius 3 mm. The host places it twice and owns the occurrence paths, transforms
+and material names. Start with `revisions[].comparison`. Moving tag 101 from
+X = −20 to −19 moves its center by 1 mm along world X on `/left` and world Y
+on `/right`. Bounds, area, volume and triangle count stay constant. At the
+fixed XY probe (−22.5, −10), the combined profile winding changes from 0
+(void) to 1 (material). An unresolved winding would be JSON null.
+
+Each `bores` entry links a drawing tag to the two native semicylinder walls
+of one profile hole. The center is the cylinder origin on the start cap.
+The axis follows the cylinder's local +Z, which points down on these clockwise
+holes. Dimensions come from the retained supports in the plate's XY frame.
+`world` applies each rigid placement. `renderTriangle` is one display sample
+checked against the native face and tag. Its ordinal belongs to that display,
+and native face numbers belong to that installation.
+
+Refining the tolerance from 0.2 to 0.01 mm preserves native picks while
+changing the display. Painting and then moving `/right` reuse the compiled
+buffers. In `duplicate-tag`, two holes claim 101. The report gives the first
+unresolved tag and candidate hole offsets and skips the comparison. Restoring
+the tags compares against the last resolved revision. Reinstalling identical
+content can reuse buffers while invalidating old picks. This example assumes
+a fixed drawing with unique tags and compares its dimensions exactly.
+
+Every revision also compiles in an empty compiler. `cleanMatch` covers source
+scope, fingerprints, render buffers, draw ranges, native face correspondence
+and realization reports. `work` records per-call compiler counter changes.
+`cachedBoundaryBytes` counts retained native boundary payload only.
+`compileNs` and `cleanCompileNs` time compilation from prepared inputs.
+`inspectNs` covers inspection, comparison and report construction, excluding
+final serialization. These are single wall-clock observations.
+
 `instrument_panel` builds a front panel from several analytic extrusions. A
 bezel's opening is an inset faceplate offset by a 1.5 mm reveal. The faceplate
 has a display window recessed into its front as a pocket, a knob bore, vent
