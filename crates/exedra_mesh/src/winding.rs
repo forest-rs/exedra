@@ -3,6 +3,9 @@
 
 //! Edge-based winding correction for source polygon loops.
 
+mod patches;
+pub use patches::{WindingConflict, WindingPatch, WindingPatches};
+
 use alloc::vec::Vec;
 
 use crate::incidence::{IndexedEdgeUse, groups, repeated, sort_edges, visit_loop};

@@ -60,6 +60,15 @@ loops and collapsed edges remain visible. Boundary edges can be intentional.
 An all-opposite result alone cannot establish a valid solid. This additive
 operation leaves existing partition and winding behavior unchanged.
 
+For a damaged input, use `report.winding_patches()` to preview reversals
+across edges used exactly once by each of two faces. Iterate `patches()`
+and inspect each patch's `faces` and `flipped_faces`. A contradiction gives
+the endpoint labels and both source corners in that patch. Other patches
+still have independent answers. Repeated and collapsed edges stay visible in
+the original report. A successful patch may contain such edges, so check
+those diagnostics separately. For strict whole-input validation of winding
+constraints, keep using `repair_indexed_winding`.
+
 `FaceCompactor` borrows packed indices and validates their face counts once.
 Reuse it for each slice from `FacePartition::components`, or pass your own face
 selection. It emits compact indices in first-use order, source vertex rows,

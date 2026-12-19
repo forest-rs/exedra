@@ -184,6 +184,16 @@ impl IndexedEdges {
         })
     }
 
+    /// Unambiguous links between two distinct faces, in edge order.
+    pub(crate) fn paired_edges(&self) -> impl Iterator<Item = [&IndexedEdgeUse; 2]> {
+        self.edges().filter_map(|edge| match edge.kind {
+            IndexedEdgeKind::SameDirection | IndexedEdgeKind::Opposite => {
+                Some([&edge.uses[0], &edge.uses[1]])
+            }
+            _ => None,
+        })
+    }
+
     /// Count all edge classes in one linear pass without allocating.
     pub fn counts(&self) -> IndexedEdgeCounts {
         let mut counts = IndexedEdgeCounts::default();
