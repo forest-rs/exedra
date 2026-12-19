@@ -27,7 +27,8 @@
 //! Common entry points:
 //! - Attributes and domains: [`attributes`]
 //! - Built-in attribute keys: [`attr`]
-//! - Before construction: [`weld_positions`], [`partition_faces`], [`prepare_polygons`]
+//! - Before construction: [`weld_positions`], [`partition_faces`], [`prepare_polygons`],
+//!   [`prepare_indexed_polygons`]
 //! - Mesh construction/traversal: [`Mesh`], [`MeshBuilder`]
 //! - Explicit compaction: [`Mesh::compact`], [`Remap`]
 //! - Kernel mutation surface: [`op`]
@@ -138,8 +139,9 @@ pub use normals::{DerivedCornerNormals, NormalParams, NormalWeightMode, NormalsS
 pub use numeric::NumericPolicy;
 pub use partition::{FacePartition, PartitionError, PartitionIndices, partition_faces};
 pub use prepare::{
-    CoincidentCornerPolicy, DegenerateFacePolicy, PrepareError, PrepareErrorKind, PrepareParams,
-    PreparedPolygons, PreparedTriangle, SourceCorner, WarpedFacePolicy, prepare_polygons,
+    CoincidentCornerPolicy, DegenerateFacePolicy, IndexedPrepareError, PrepareError,
+    PrepareErrorKind, PrepareParams, PreparedPolygons, PreparedTriangle, SourceCorner,
+    WarpedFacePolicy, prepare_indexed_polygons, prepare_polygons,
 };
 pub use render::{
     AttributeBuffer, AttributeKind, AttributeStream, AttributeValue, ExtractAttribute, ExtractMode,

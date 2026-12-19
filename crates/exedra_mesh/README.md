@@ -70,6 +70,10 @@ floating-point Newell and winding sums may conservatively reject valid faces at
 extreme dynamic ranges despite exact-sign local predicates. This prepares
 geometry only; half-edge construction still enforces its topology constraints.
 
+`prepare_indexed_polygons` applies the same checks to an iterator of borrowed
+`i32` or `u32` loops. It reads existing index buffers directly and reports
+invalid indices with their original value and face and corner offsets.
+
 Exedra Mesh is the production-capable, `#![no_std]` polygonal mesh core in this
 workspace. It owns topology, stable IDs, typed attributes, validation, edit
 sessions, explicit compaction, and deterministic render extraction. Higher-level

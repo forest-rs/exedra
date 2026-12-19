@@ -12,6 +12,12 @@ The latest Exedra Mesh release is [0.1.2](#012-2026-12-15).
 
 ## [Unreleased]
 
+### Added
+
+- `prepare_indexed_polygons` checks and triangulates borrowed `i32` and `u32`
+  face loops without converting the index buffer. Errors retain the original
+  invalid index and its face and corner offsets.
+
 ## [0.1.2][] (2026-12-15)
 
 This release has an [MSRV][] of 1.89.
