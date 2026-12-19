@@ -2892,8 +2892,6 @@ pub(crate) fn oriented_projection_axes(normal: [f64; 3]) -> Option<(usize, usize
     })
 }
 
-/// Scale-independent trigger for legalizing a stored-coordinate boundary ear.
-/// This changes only its diagonals; it is never a triangle deletion tolerance.
 /// The ear clipper's triangles for a strictly convex counter-clockwise
 /// polygon, without running it; `None` for any other polygon.
 ///
@@ -2902,7 +2900,9 @@ pub(crate) fn oriented_projection_axes(normal: [f64; 3]) -> Option<(usize, usize
 /// vertex `0`, then `1`, and so on, each against the last vertex: the fan
 /// `[n - 1, i, i + 1]`. A face whose fan has a near-collinear triangle takes
 /// the general path, which legalizes it.
-fn strictly_convex_ear_order(projected: &[[f64; 2]]) -> Option<impl Iterator<Item = [usize; 3]>> {
+pub(crate) fn strictly_convex_ear_order(
+    projected: &[[f64; 2]],
+) -> Option<impl Iterator<Item = [usize; 3]>> {
     let n = projected.len();
     if n < 4 {
         return None;
@@ -2957,6 +2957,8 @@ fn strictly_convex_ear_order(projected: &[[f64; 2]]) -> Option<impl Iterator<Ite
     Some(fan)
 }
 
+/// Scale-independent trigger for legalizing a stored-coordinate boundary ear.
+/// This changes only its diagonals and never discards a triangle.
 fn near_collinear_triangle([a, b, c]: [[f64; 2]; 3]) -> bool {
     let ab = [b[0] - a[0], b[1] - a[1]];
     let ac = [c[0] - a[0], c[1] - a[1]];
