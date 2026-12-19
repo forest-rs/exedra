@@ -60,6 +60,19 @@ loops and collapsed edges remain visible. Boundary edges can be intentional.
 An all-opposite result alone cannot establish a valid solid. This additive
 operation leaves existing partition and winding behavior unchanged.
 
+`FaceCompactor` borrows packed indices and validates their face counts once.
+Reuse it for each slice from `FacePartition::components`, or pass your own face
+selection. It emits compact indices in first-use order, source vertex rows,
+and source face and corner ranges for gathering attributes. Selection order
+and repeated faces are preserved. A point used by multiple components appears
+in each output that uses it. Connectivity labels affect the partition only.
+
+Use `source_vertices()` for vertex attributes, `source_faces()` for per-face
+attributes, and `source_corner_ranges().flatten()` for each face-varying
+attribute, including indexed UV channels. The source rows borrow the compactor
+for the duration of the gather. `into_indices()` yields the owned compact
+indices. Construct a new compactor whenever the source topology changes.
+
 `indexed_corner_normals(&positions, &loops, &IndexedNormalParams::default())`
 returns one unit normal per source corner in flattened loop order, without
 building a mesh. It shares `NormalParams` with `Mesh::derive_corner_normals`.

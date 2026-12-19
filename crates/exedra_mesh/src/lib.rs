@@ -30,6 +30,7 @@
 //! - Before construction: [`weld_positions`], [`partition_faces`], [`prepare_polygons`],
 //!   [`prepare_indexed_polygons`], [`repair_indexed_winding`]
 //! - Source edge diagnostics: [`inspect_indexed_edges`]
+//! - Extracting indexed faces and source rows: [`FaceCompactor`]
 //! - Source polygon normals: [`indexed_corner_normals`]
 //! - Mesh construction/traversal: [`Mesh`], [`MeshBuilder`]
 //! - Explicit compaction: [`Mesh::compact`], [`Remap`]
@@ -111,6 +112,7 @@ compile_error!("exedra_mesh requires either the `std` or `libm` feature");
 mod arena;
 pub mod attr;
 pub mod attributes;
+mod face_compaction;
 mod id;
 mod incidence;
 #[cfg(doc)]
@@ -132,6 +134,7 @@ mod weld;
 mod winding;
 
 pub use arena::Arena;
+pub use face_compaction::{CompactedFaces, FaceCompactionError, FaceCompactor};
 pub use id::{CornerId, FaceId, HalfEdgeId, Id, VertexId};
 pub use incidence::{
     IndexedEdge, IndexedEdgeCounts, IndexedEdgeKind, IndexedEdgeUse, IndexedEdges,

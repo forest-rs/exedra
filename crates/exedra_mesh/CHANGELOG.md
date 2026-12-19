@@ -26,6 +26,8 @@ The latest Exedra Mesh release is [0.1.2](#012-2026-12-15).
   consistent shared-edge winding on borrowed polygon loops. The result keeps
   original face offsets so callers can reverse the same corners in index and
   attribute buffers together before topology construction.
+- `FaceCompactor` extracts selected faces from packed indexed loops, with source
+  rows for gathering vertex, face and face-varying attributes.
 
 ## [0.1.2][] (2026-12-15)
 
