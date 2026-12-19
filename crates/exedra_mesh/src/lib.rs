@@ -111,6 +111,7 @@ mod arena;
 pub mod attr;
 pub mod attributes;
 mod id;
+mod incidence;
 #[cfg(doc)]
 pub mod manual;
 mod math;
