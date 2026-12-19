@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use exedra_mesh::{
     BuildParams, Mesh, MeshBuilder, PartitionIndices, PrepareParams, duplicate_faces,
-    inspect_indexed_edges, partition_faces, prepare_indexed_polygons, repair_indexed_winding,
-    weld_positions,
+    indexed_mesh_facts, inspect_indexed_edges, partition_faces, prepare_indexed_polygons,
+    repair_indexed_winding, weld_positions,
 };
 
 mod extraction;
@@ -293,6 +293,27 @@ fn winding_cases(count: u32) {
         );
     };
     let duplicates = |case: &str, input: &[[u32; 4]], copies| {
+        measure(
+            "mesh_facts",
+            case,
+            input.len(),
+            || {
+                indexed_mesh_facts(
+                    input,
+                    PartitionIndices::Original((stride * stride) as usize),
+                )
+                .unwrap()
+            },
+            |facts| {
+                assert_eq!(facts.duplicate_faces, copies, "{case} full duplicate count");
+                assert_eq!(
+                    facts.split_vertices,
+                    if copies == 0 { 0 } else { 4 },
+                    "{case} split labels"
+                );
+                facts.corners
+            },
+        );
         measure(
             "duplicate_faces",
             case,

@@ -7,9 +7,11 @@ use crate::{PartitionError, PartitionIndices, SourceCorner};
 use alloc::vec::Vec;
 
 mod boundary;
+mod facts;
 mod fans;
 mod split;
 pub use boundary::{BoundaryEndpoint, IndexedBoundaryPath, IndexedBoundaryPaths};
+pub use facts::{IndexedMeshFacts, indexed_mesh_facts};
 pub use fans::{IndexedVertexFans, VertexFans};
 pub use split::{FanSplit, FanSplitError};
 

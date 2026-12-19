@@ -21,6 +21,8 @@ Most callers should use the crate root re-exports:
 - `Remap` for translating source IDs after explicit `Mesh::compact` calls.
 - `weld_positions` and `WeldedPositions` for checked position welding and
   source correspondence before topology construction.
+- `indexed_mesh_facts` and `IndexedMeshFacts` for topology counts and first
+  examples of duplicate faces and disconnected vertex fans.
 - `duplicate_faces` and `DuplicateFace` for matching cyclic loops and aligning
   the original corners of repeated faces.
 - `inspect_indexed_edges` and `IndexedEdges` for edge counts and source uses.

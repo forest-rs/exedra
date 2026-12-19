@@ -53,13 +53,25 @@ pub fn duplicate_faces<I: Copy + Into<i64>>(
     face_loops: impl IntoIterator<Item = impl AsRef<[I]>>,
     indices: PartitionIndices<'_>,
 ) -> Result<Vec<DuplicateFace>, PartitionError> {
+    let mut found = Vec::new();
+    visit_duplicates(face_loops, indices, |hit| found.push(hit))?;
+    Ok(found)
+}
+
+// Count non-short loops excluded by repeated labels. A facts pass can
+// retain just the first match even when every face is a copy.
+pub(crate) fn visit_duplicates<I: Copy + Into<i64>>(
+    face_loops: impl IntoIterator<Item = impl AsRef<[I]>>,
+    indices: PartitionIndices<'_>,
+    mut hit: impl FnMut(DuplicateFace),
+) -> Result<usize, PartitionError> {
     struct First {
         labels: Range<usize>,
         anchor: SourceCorner,
         reversed: bool,
     }
 
-    let mut found = Vec::new();
+    let mut repeated = 0;
     let mut labels = Vec::new();
     let mut scratch = Vec::new();
     let mut seen = HashTable::<First>::new();
@@ -79,6 +91,7 @@ pub fn duplicate_faces<I: Copy + Into<i64>>(
         let ring = &mut labels[start..];
         let n = ring.len();
         if n < 3 || repeats(ring, &mut scratch) {
+            repeated += usize::from(n >= 3);
             labels.truncate(start);
             continue;
         }
@@ -107,7 +120,7 @@ pub fn duplicate_faces<I: Copy + Into<i64>>(
                 let reversed = reversed != first.reversed;
                 // Move from the shared anchor back to the later loop's corner zero.
                 let offset = if reversed { corner } else { n - corner };
-                found.push(DuplicateFace {
+                hit(DuplicateFace {
                     face,
                     first: SourceCorner {
                         face: first.anchor.face,
@@ -119,7 +132,7 @@ pub fn duplicate_faces<I: Copy + Into<i64>>(
             }
         }
     }
-    Ok(found)
+    Ok(repeated)
 }
 
 fn repeats(ring: &[u32], scratch: &mut Vec<u32>) -> bool {
