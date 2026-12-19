@@ -60,6 +60,13 @@ loops and collapsed edges remain visible. Boundary edges can be intentional.
 An all-opposite result alone cannot establish a valid solid. This additive
 operation leaves existing partition and winding behavior unchanged.
 
+For an open surface, call `report.boundary_paths()` and inspect `paths()`.
+Each walk follows single-use edges. A walk stops at a loose end or branch,
+even when the two ends coincide. Use `is_loop()` to distinguish a simple
+cycle from such a chain. The `labels()` iterator follows the walk, while
+`uses` keeps each edge's original direction and outgoing source corner.
+The result alone cannot tell whether an opening is intentional.
+
 To find point contacts within a connected sheet, call `report.vertex_fans()`
 and filter `vertices()` by `v.fans().len() > 1`. Each fan identifies its
 original corners. An ambiguous edge can also split a fan. Check the incident

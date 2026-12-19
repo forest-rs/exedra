@@ -14,6 +14,8 @@ The latest Exedra Mesh release is [0.1.2](#012-2026-12-15).
 
 ### Added
 
+- `IndexedEdges::boundary_paths` traces boundary loops and chains, preserving
+  source corners and identifying loose ends and branches.
 - `IndexedEdges::vertex_fans` identifies separate groups of corners around
   each original vertex or remapped label, even within one face component.
 - `IndexedEdges::winding_patches` groups faces across unambiguous pairs and
