@@ -64,6 +64,37 @@ impl<'a> VertexFans<'a> {
 }
 
 impl IndexedEdges {
+    /// Flatten each loop and link each fan to its earliest source corner.
+    pub(super) fn fan_links(&self) -> (Vec<usize>, Vec<usize>) {
+        // Each outgoing use identifies one corner. Recover the loop boundaries
+        // so the incoming endpoint can wrap around to corner zero.
+        let mut offsets = vec![0; self.face_count() + 1];
+        for edge in &self.occurrences {
+            offsets[edge.source.face + 1] += 1;
+        }
+        for i in 1..offsets.len() {
+            offsets[i] += offsets[i - 1];
+        }
+        let endpoints = |edge: &IndexedEdgeUse| {
+            let SourceCorner { face, corner } = edge.source;
+            let a = offsets[face] + corner;
+            let b = if a + 1 == offsets[face + 1] {
+                offsets[face]
+            } else {
+                a + 1
+            };
+            if edge.from < edge.to { [a, b] } else { [b, a] }
+        };
+        let mut links: Vec<_> = (0..self.occurrences.len()).collect();
+        for [a, b] in self.paired_edges() {
+            let [lo, hi] = endpoints(a);
+            let [other_lo, other_hi] = endpoints(b);
+            union(&mut links, lo, other_lo);
+            union(&mut links, hi, other_hi);
+        }
+        (offsets, links)
+    }
+
     /// Find disconnected fans at each vertex, including bow ties within a
     /// single edge-connected component.
     ///
@@ -97,32 +128,7 @@ impl IndexedEdges {
     /// # Ok::<(), exedra_mesh::PartitionError>(())
     /// ```
     pub fn vertex_fans(&self) -> IndexedVertexFans {
-        // Each outgoing use identifies one corner. Recover the loop boundaries
-        // so the incoming endpoint can wrap around to corner zero.
-        let mut offsets = vec![0; self.face_count() + 1];
-        for edge in &self.occurrences {
-            offsets[edge.source.face + 1] += 1;
-        }
-        for i in 1..offsets.len() {
-            offsets[i] += offsets[i - 1];
-        }
-        let endpoints = |edge: &IndexedEdgeUse| {
-            let SourceCorner { face, corner } = edge.source;
-            let a = offsets[face] + corner;
-            let b = if a + 1 == offsets[face + 1] {
-                offsets[face]
-            } else {
-                a + 1
-            };
-            if edge.from < edge.to { [a, b] } else { [b, a] }
-        };
-        let mut links: Vec<_> = (0..self.occurrences.len()).collect();
-        for [a, b] in self.paired_edges() {
-            let [lo, hi] = endpoints(a);
-            let [other_lo, other_hi] = endpoints(b);
-            union(&mut links, lo, other_lo);
-            union(&mut links, hi, other_hi);
-        }
+        let (offsets, mut links) = self.fan_links();
         let sizes = label_components(&mut links);
         let mut start = 0;
         let mut fans: Vec<_> = sizes
