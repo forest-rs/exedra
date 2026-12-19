@@ -31,6 +31,8 @@ Most callers should use the crate root re-exports:
   policy and source face/corner offsets, before topology construction.
 - `indexed_corner_normals`, `IndexedNormalParams`, and `IndexedNormalError` for
   deriving normals in source corner order before topology construction.
+- `IndexedEdges::split_vertex_fans`, `FanSplit` and `FanSplitError` for
+  separating point contacts in original vertex buffers.
 - `IndexedEdges::boundary_paths`, `IndexedBoundaryPaths`, `IndexedBoundaryPath`
   and `BoundaryEndpoint` for single-use loops, chains and branch degrees.
 - `IndexedEdges::vertex_fans`, `IndexedVertexFans`, and `VertexFans` for

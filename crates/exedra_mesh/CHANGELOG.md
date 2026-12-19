@@ -14,6 +14,8 @@ The latest Exedra Mesh release is [0.1.2](#012-2026-12-15).
 
 ### Added
 
+- `IndexedEdges::split_vertex_fans` separates point contacts and reports
+  the original vertex rows to duplicate, with unchanged face and corner order.
 - `IndexedEdges::boundary_paths` traces boundary loops and chains, preserving
   source corners and identifying loose ends and branches.
 - `IndexedEdges::vertex_fans` identifies separate groups of corners around
@@ -34,6 +36,12 @@ The latest Exedra Mesh release is [0.1.2](#012-2026-12-15).
   attribute buffers together before topology construction.
 - `FaceCompactor` extracts selected faces from packed indexed loops, with source
   rows for gathering vertex, face and face-varying attributes.
+
+### Changed
+
+- `IndexedEdges` equality now distinguishes original vertex counts and
+  remapped surveys because they permit different splits. To compare edge
+  incidence alone, compare `edges()` iterators and `short_faces()` instead.
 
 ## [0.1.2][] (2026-12-15)
 
