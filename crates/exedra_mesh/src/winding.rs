@@ -133,9 +133,10 @@ pub fn repair_indexed_winding<I: Copy + Into<i64>>(
     face_loops: impl IntoIterator<Item = impl AsRef<[I]>>,
     vertex_count: usize,
 ) -> Result<IndexedWinding, IndexedWindingError> {
-    let loops = face_loops.into_iter();
-    let mut faces = Vec::with_capacity(loops.size_hint().0);
-    let mut edges = Vec::new();
+    let mut loops = face_loops.into_iter().peekable();
+    let (count, corners) = crate::partition::loop_capacities(&mut loops);
+    let mut faces = Vec::with_capacity(count);
+    let mut edges = Vec::with_capacity(corners);
     for (face, input) in loops.enumerate() {
         let corners = input.as_ref();
         if corners.len() < 3 {

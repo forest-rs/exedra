@@ -166,6 +166,19 @@ pub fn partition_faces<I: Copy + Into<i64>>(
     Ok(group_faces(parents))
 }
 
+/// Initial face and corner capacities for algorithms storing one edge per
+/// corner. Estimate uniform triangle and quad buffers without letting a
+/// single large first polygon determine storage for every other face.
+pub(crate) fn loop_capacities<I>(
+    loops: &mut core::iter::Peekable<impl Iterator<Item = impl AsRef<[I]>>>,
+) -> (usize, usize) {
+    let (count, Some(_)) = loops.size_hint() else {
+        return (0, 0);
+    };
+    let width = loops.peek().map_or(0, |face| face.as_ref().len().min(4));
+    (count, count * width)
+}
+
 fn has_three_distinct(mut vertices: impl Iterator<Item = u32>) -> bool {
     let Some(first) = vertices.next() else {
         return false;
