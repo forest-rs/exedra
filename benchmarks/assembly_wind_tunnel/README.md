@@ -14,3 +14,19 @@ Both representations must agree on placed triangles and bounds.
 cargo run --release -p assembly_wind_tunnel -- --quick
 cargo run --release -p assembly_wind_tunnel -- --stress
 ```
+
+**AS-2** measures a clearance query over one flattened placement set of
+10,000 unit boxes (100,000 with `--stress`). A spacing of two world units
+and an inclusive threshold of one select just the grid edges. The default
+100-column grid tests rejection along a second axis. Use `--line` for one
+row, where every pair visited by the sweep qualifies.
+
+```sh
+cargo run --release -p assembly_wind_tunnel -- --clearance
+cargo run --release -p assembly_wind_tunnel -- --clearance --line --stress
+```
+
+AS-2 checks determinism, edge counts and distances before reporting the
+median of seven queries including result allocation and release. Compilation
+and flattening are outside timing. Add `--sample` to repeat the prepared
+query for 12 seconds before timing so a CPU profiler can attach.

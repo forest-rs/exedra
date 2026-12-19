@@ -3,7 +3,7 @@
 
 //! Broad-phase clearance queries on already placed render geometry.
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 use core::fmt;
 
 use exedra_constructive::{evaluate::Aabb3, kurbo::Vec2};
@@ -61,7 +61,7 @@ pub struct ClearanceReport<'a> {
     pub placed_bodies: usize,
     /// Number of distinct occurrences with nonempty base-level bounds.
     pub occurrences: usize,
-    /// Number of three-dimensional box distances evaluated.
+    /// Pairs admitted to the box distance test, including early axis rejections.
     pub pair_tests: usize,
     /// All qualifying pairs, sorted by `(first, second)`, each appearing once.
     pub candidates: Vec<ClearanceCandidate<'a>>,
@@ -153,8 +153,8 @@ impl RenderList {
             .ok_or(ClearanceError::PairTestLimit { required })?;
 
         let mut candidates = Vec::new();
-        for (i, &(a, left)) in boxes.iter().enumerate() {
-            for &(b, right) in &boxes[i + 1..] {
+        for (i, (a, left)) in boxes.iter().enumerate() {
+            for (b, right) in &boxes[i + 1..] {
                 if right.min[axis] - left.max[axis] > clearance {
                     break;
                 }
@@ -162,9 +162,10 @@ impl RenderList {
                     if candidates.len() == limits.max_candidates {
                         return Err(ClearanceError::CandidateLimit);
                     }
+                    let (first, second) = if a < b { (*a, *b) } else { (*b, *a) };
                     candidates.push(ClearanceCandidate {
-                        first: a.min(b),
-                        second: a.max(b),
+                        first,
+                        second,
                         distance_lower_bound,
                     });
                 }
@@ -187,7 +188,7 @@ impl RenderList {
         if count > limit {
             return Err(ClearanceError::PlacedBodyLimit);
         }
-        let mut boxes = BTreeMap::new();
+        let mut boxes = Vec::new();
         for (i, item) in self.items.iter().enumerate() {
             if item.lod.is_some_and(|lod| lod.level != 0) {
                 continue;
@@ -203,7 +204,7 @@ impl RenderList {
                     path: &item.path,
                     placement: None,
                 };
-                boxes.entry(key).or_insert(Aabb3::EMPTY).union(&bounds);
+                boxes.push((key, bounds));
             }
         }
         for (i, batch) in self.batches.iter().enumerate() {
@@ -223,6 +224,7 @@ impl RenderList {
             {
                 return Err(ClearanceError::InvalidBatch(i));
             }
+            boxes.reserve(batch.world_bounds.len());
             for (index, &bounds) in batch.world_bounds.iter().enumerate() {
                 if invalid_bounds(bounds) {
                     return Err(ClearanceError::InvalidBatch(i));
@@ -232,10 +234,20 @@ impl RenderList {
                     path: &batch.path,
                     placement: Some(index),
                 };
-                boxes.entry(key).or_insert(Aabb3::EMPTY).union(&bounds);
+                boxes.push((key, bounds));
             }
         }
-        Ok((count, boxes.into_iter().collect()))
+        // Flattening often supplies these in order already. Fold all bodies
+        // of one occurrence in place and reuse that storage for the sweep.
+        boxes.sort_unstable_by_key(|&(key, _)| key);
+        boxes.dedup_by(|(key, bounds), (previous, union)| {
+            if key != previous {
+                return false;
+            }
+            union.union(bounds);
+            true
+        });
+        Ok((count, boxes))
     }
 }
 
@@ -273,7 +285,9 @@ fn sweep_axis(boxes: &mut [PlacedBox<'_>], clearance: f64) -> (usize, u128) {
     best
 }
 
-fn nearby_distance(a: Aabb3, b: Aabb3, clearance: f64) -> Option<f64> {
+// Keep the common early axis rejection in the sweep's inner loop.
+#[inline]
+fn nearby_distance(a: &Aabb3, b: &Aabb3, clearance: f64) -> Option<f64> {
     let mut gaps = [0.0; 3];
     let mut separated_axes = 0;
     for (i, gap) in gaps.iter_mut().enumerate() {
@@ -309,10 +323,9 @@ fn nearby_distance(a: Aabb3, b: Aabb3, clearance: f64) -> Option<f64> {
     // per stage, plus one spare. Round down after rescaling to cover
     // subnormal output, keeping the strongest individual axis bound.
     let norm = Vec2::new(xy, z / scale).hypot();
-    let bound = (scale * (norm * (1.0 - 8.0 * f64::EPSILON)))
-        .next_down()
-        .max(scale);
-    (bound <= clearance).then_some(bound)
+    let bound = scale * (norm * (1.0 - 8.0 * f64::EPSILON));
+    // Check before next_down so an overflow cannot qualify at f64::MAX.
+    (bound <= clearance).then(|| bound.next_down().max(scale))
 }
 
 #[cfg(test)]
