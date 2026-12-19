@@ -466,20 +466,14 @@ fn triangulate_face(
     };
     projected.clear();
     projected.extend(points.iter().map(|p| [p[u], p[v]]));
-    // Four strictly positive turns prove a simple, convex CCW quad. Clip
-    // the lowest numbered ear first, matching the general clipper exactly.
-    if let &[a, b, c, d] = projected.as_slice()
-        && orient2d(d, a, b) == Orientation::Ccw
-        && orient2d(a, b, c) == Orientation::Ccw
-        && orient2d(b, c, d) == Orientation::Ccw
-        && orient2d(c, d, a) == Orientation::Ccw
-    {
-        for triangle in [[3, 0, 1], [3, 1, 2]] {
-            result.triangles.push(PreparedTriangle {
+    // Reuse the mesh path's proof of simplicity and exact ear order.
+    if let Some(fan) = crate::mesh::strictly_convex_ear_order(projected) {
+        result
+            .triangles
+            .extend(fan.map(|triangle| PreparedTriangle {
                 face,
                 corners: triangle.map(|i| corners[i]),
-            });
-        }
+            }));
         return Ok(());
     }
     if !simple_projection(projected) {
