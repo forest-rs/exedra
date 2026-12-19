@@ -60,6 +60,11 @@ loops and collapsed edges remain visible. Boundary edges can be intentional.
 An all-opposite result alone cannot establish a valid solid. This additive
 operation leaves existing partition and winding behavior unchanged.
 
+To find point contacts within a connected sheet, call `report.vertex_fans()`
+and filter `vertices()` by `v.fans().len() > 1`. Each fan identifies its
+original corners. An ambiguous edge can also split a fan. Check the incident
+edge uses before deciding whether the vertex should be split.
+
 For a damaged input, use `report.winding_patches()` to preview reversals
 across edges used exactly once by each of two faces. Iterate `patches()`
 and inspect each patch's `faces` and `flipped_faces`. A contradiction gives

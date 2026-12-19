@@ -6,6 +6,9 @@
 use crate::{PartitionError, PartitionIndices, SourceCorner};
 use alloc::vec::Vec;
 
+mod fans;
+pub use fans::{IndexedVertexFans, VertexFans};
+
 /// One directed use of an edge. Endpoints are labels after optional remapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IndexedEdgeUse {
