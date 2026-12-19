@@ -53,6 +53,16 @@ regardless of winding. Loops with fewer than three distinct mapped indices
 stay isolated. Other loops contribute every non-self edge. For geometric
 validation such as collinearity, use `prepare_polygons` separately.
 
+`indexed_corner_normals(&positions, &loops, &IndexedNormalParams::default())`
+returns one unit normal per source corner in flattened loop order, without
+building a mesh. It shares `NormalParams` with `Mesh::derive_corner_normals`.
+Smoothing crosses only oppositely directed pairs of incident faces. Boundaries,
+non-manifold edges and point contacts keep fans separate. Optional `sharp_edges`
+flags mark outgoing edges in corner order. Either side can make an edge hard.
+Use `vertex_labels: Some(weld.remap())` to match endpoints across split indices
+while retaining original geometry and weights. Each face must retain distinct
+labels. Undefined face or group normals return errors with source offsets.
+
 `prepare_polygons` checks indexed polygon soup before topology construction.
 It triangulates simple concave faces and returns original face/local corner
 offsets for remapping UVs, normals, and material subsets. Distinct collinear

@@ -11,6 +11,9 @@ use crate::math::FloatExt;
 use crate::{CornerId, FaceId, HalfEdgeId, Mesh};
 use exedra_math::{cross, dot, norm, normalize, sub};
 
+mod indexed;
+pub use indexed::{IndexedNormalError, IndexedNormalParams, indexed_corner_normals};
+
 /// Weighting mode used for derived corner normals.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
 pub enum NormalWeightMode {
@@ -94,6 +97,29 @@ struct FaceNormalData {
     area_weight: f64,
 }
 
+impl FaceNormalData {
+    fn from_area_vector(vector: [f64; 3]) -> Option<Self> {
+        Some(Self {
+            unit: normalize(vector)?,
+            area_weight: norm(vector),
+        })
+    }
+
+    fn weight(self, mode: NormalWeightMode, angle: impl FnOnce() -> Option<f64>) -> f64 {
+        match mode {
+            NormalWeightMode::Angle => angle().unwrap_or(1.0),
+            NormalWeightMode::Area => self.area_weight,
+            NormalWeightMode::AngleArea => angle().unwrap_or(1.0) * self.area_weight,
+        }
+    }
+
+    fn exceeds_angle(self, other: Self, threshold_degrees: f32) -> bool {
+        let sine = norm(cross(self.unit, other.unit));
+        let cosine = dot(self.unit, other.unit);
+        sine.atan2_ext(cosine) > f64::from(threshold_degrees).to_radians()
+    }
+}
+
 impl Mesh {
     /// Computes derived corner normals for the current mesh state.
     ///
@@ -132,7 +158,9 @@ impl Mesh {
                     let Some(face_data) = face_normal_data(face, &face_normals) else {
                         continue;
                     };
-                    let weight = corner_weight(self, *corner, face_data, params.weight_mode);
+                    let weight = face_data.weight(params.weight_mode, || {
+                        corner_angle(self, *corner, face_data.unit)
+                    });
                     sum[0] += face_data.unit[0] * weight;
                     sum[1] += face_data.unit[1] * weight;
                     sum[2] += face_data.unit[2] * weight;
@@ -152,10 +180,8 @@ impl Mesh {
 fn compute_face_normals(mesh: &Mesh) -> Vec<Option<FaceNormalData>> {
     let mut normals = vec![None; mesh.faces.slot_count()];
     for face in mesh.faces() {
-        let Some((unit, area_weight)) = face_normal(mesh, face) else {
-            continue;
-        };
-        normals[face.index() as usize] = Some(FaceNormalData { unit, area_weight });
+        normals[face.index() as usize] =
+            crate::uvs::face_normal_sum(mesh, face).and_then(FaceNormalData::from_area_vector);
     }
     normals
 }
@@ -165,11 +191,6 @@ fn face_normal_data(face: FaceId, values: &[Option<FaceNormalData>]) -> Option<F
         return None;
     }
     values.get(face.index() as usize).copied().flatten()
-}
-
-fn face_normal(mesh: &Mesh, face: FaceId) -> Option<([f64; 3], f64)> {
-    let vector = crate::uvs::face_normal_sum(mesh, face)?;
-    Some((normalize(vector)?, norm(vector)))
 }
 
 fn smooth_corner_group(
@@ -262,9 +283,7 @@ fn edge_is_sharp_between(
     let Some(normal_b) = face_normal_data(face_b, face_normals) else {
         return true;
     };
-    let sine = norm(cross(normal_a.unit, normal_b.unit));
-    let cosine = dot(normal_a.unit, normal_b.unit);
-    sine.atan2_ext(cosine) > f64::from(threshold_degrees).to_radians()
+    normal_a.exceeds_angle(normal_b, threshold_degrees)
 }
 
 fn shared_vertex_edge(
@@ -285,20 +304,6 @@ fn shared_vertex_edge(
     incoming_neighbor.or(outgoing_neighbor)
 }
 
-fn corner_weight(
-    mesh: &Mesh,
-    corner: CornerId,
-    face: FaceNormalData,
-    mode: NormalWeightMode,
-) -> f64 {
-    let angle = || corner_angle(mesh, corner, face.unit).unwrap_or(1.0);
-    match mode {
-        NormalWeightMode::Angle => angle(),
-        NormalWeightMode::Area => face.area_weight,
-        NormalWeightMode::AngleArea => angle() * face.area_weight,
-    }
-}
-
 fn corner_angle(mesh: &Mesh, corner: CornerId, face_normal: [f64; 3]) -> Option<f64> {
     let vertex = mesh.to_vertex(corner)?;
     let prev_vertex = mesh.from_vertex(corner)?;
@@ -306,6 +311,15 @@ fn corner_angle(mesh: &Mesh, corner: CornerId, face_normal: [f64; 3]) -> Option<
     let center = mesh.vertex_position(vertex)?;
     let prev = mesh.vertex_position(prev_vertex)?;
     let next = mesh.vertex_position(next_vertex)?;
+    interior_angle(*prev, *center, *next, face_normal)
+}
+
+fn interior_angle(
+    prev: [f32; 3],
+    center: [f32; 3],
+    next: [f32; 3],
+    face_normal: [f64; 3],
+) -> Option<f64> {
     let center = center.map(f64::from);
     let prev = prev.map(f64::from);
     let next = next.map(f64::from);

@@ -156,9 +156,7 @@ pub fn partition_faces<I: Copy + Into<i64>>(
                 let edge = (prev.min(next), prev.max(next));
                 let other = *edges.entry(edge).or_insert(face);
                 if other != face {
-                    let a = root(&mut parents, face);
-                    let b = root(&mut parents, other);
-                    parents[a.max(b)] = a.min(b);
+                    union(&mut parents, face, other);
                 }
             }
             prev = next;
@@ -178,12 +176,18 @@ fn has_three_distinct(mut vertices: impl Iterator<Item = u32>) -> bool {
     vertices.any(|i| i != first && i != second)
 }
 
-fn root(parents: &mut [usize], mut face: usize) -> usize {
-    while parents[face] != face {
-        parents[face] = parents[parents[face]];
-        face = parents[face];
+/// Link the later component to the earlier one, preserving source order.
+pub(crate) fn union(parents: &mut [usize], a: usize, b: usize) {
+    fn root(parents: &mut [usize], mut index: usize) -> usize {
+        while parents[index] != index {
+            parents[index] = parents[parents[index]];
+            index = parents[index];
+        }
+        index
     }
-    face
+    let a = root(parents, a);
+    let b = root(parents, b);
+    parents[a.max(b)] = a.min(b);
 }
 
 fn group_faces(mut parents: Vec<usize>) -> FacePartition {
