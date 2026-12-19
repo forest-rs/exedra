@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use exedra_mesh::{
     BuildParams, Mesh, MeshBuilder, PartitionIndices, PrepareParams, duplicate_faces,
-    indexed_mesh_facts, inspect_indexed_edges, partition_faces, prepare_indexed_polygons,
-    repair_indexed_winding, weld_positions,
+    indexed_face_quality, indexed_mesh_facts, inspect_indexed_edges, partition_faces,
+    prepare_indexed_polygons, repair_indexed_winding, weld_positions,
 };
 
 mod extraction;
@@ -101,6 +101,7 @@ fn main() {
         preparation_cases(count);
         partition_cases(count);
         normals::cases(count);
+        quality_cases(count);
         winding_cases(count);
         contact_cases(count);
         weld::cases(count, |case, points, tolerance| {
@@ -208,6 +209,35 @@ fn contact_cases(count: u32) {
         2 * faces.len(),
         faces.len() - 1,
     );
+}
+
+fn quality_cases(count: u32) {
+    let side = count.isqrt();
+    let stride = side + 1;
+    let faces = quad_sheet(side);
+    for (case, height) in [("sheet", 1.0), ("narrow", 1.0 / 1024.0), ("flat_line", 0.0)] {
+        let points: Vec<_> = (0..stride * stride)
+            .map(|i| [(i % stride) as f32, (i / stride) as f32 * height, 0.0])
+            .collect();
+        measure(
+            "face_quality",
+            case,
+            faces.len(),
+            || {
+                indexed_face_quality(black_box(&points), &faces)
+                    .filter(|q| black_box(q.as_ref().unwrap()).compactness() < 0.01)
+                    .count()
+            },
+            |&count| {
+                assert_eq!(
+                    count,
+                    if case == "sheet" { 0 } else { faces.len() },
+                    "{case} selection"
+                );
+                count
+            },
+        );
+    }
 }
 
 fn winding_cases(count: u32) {

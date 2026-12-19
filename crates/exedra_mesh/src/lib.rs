@@ -29,6 +29,7 @@
 //! - Built-in attribute keys: [`attr`]
 //! - Before construction: [`weld_positions`], [`partition_faces`], [`prepare_polygons`],
 //!   [`prepare_indexed_polygons`], [`repair_indexed_winding`]
+//! - Geometric measurements on source polygons: [`indexed_face_quality`].
 //! - Topology measurements: [`indexed_mesh_facts`].
 //! - Repeated polygons: [`duplicate_faces`] and [`DuplicateFace`].
 //! - Source edge diagnostics: [`inspect_indexed_edges`], [`IndexedEdges::winding_patches`]
@@ -130,6 +131,7 @@ pub mod op;
 mod partition;
 mod polygon_area;
 pub mod prepare;
+mod quality;
 mod render;
 mod session;
 mod topology;
@@ -164,6 +166,7 @@ pub use prepare::{
     PrepareErrorKind, PrepareParams, PreparedPolygons, PreparedTriangle, SourceCorner,
     WarpedFacePolicy, prepare_indexed_polygons, prepare_polygons,
 };
+pub use quality::{FaceQuality, FaceQualityError, indexed_face_quality};
 pub use render::{
     AttributeBuffer, AttributeKind, AttributeStream, AttributeValue, ExtractAttribute, ExtractMode,
     ExtractParams, ExtractStats, RenderVertexLimit, RenderVertexStage, StreamValue, TangentUv,
