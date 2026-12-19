@@ -144,10 +144,17 @@ pub fn indexed_corner_normals<I: Copy + Into<i64>>(
         return Err(IndexedNormalError::InvalidSharpAngle);
     }
 
-    let loops = face_loops.into_iter();
-    let mut faces = Vec::with_capacity(loops.size_hint().0);
-    let mut edges = Vec::new();
-    let mut sums = Vec::new();
+    let mut loops = face_loops.into_iter().peekable();
+    // Reserve for common uniform triangle and quad buffers. A large first
+    // polygon must not multiply its full width by the remaining face count.
+    let count = match loops.size_hint() {
+        (lower, Some(_)) => lower,
+        _ => 0,
+    };
+    let width = loops.peek().map_or(0, |face| face.as_ref().len().min(4));
+    let mut faces = Vec::with_capacity(count);
+    let mut edges = Vec::with_capacity(count * width);
+    let mut sums = Vec::with_capacity(count * width);
     let mut points = Vec::new();
     let mut partials = Vec::new();
     for (face, input) in loops.enumerate() {
@@ -157,7 +164,7 @@ pub fn indexed_corner_normals<I: Copy + Into<i64>>(
             let index = raw.into();
             let index = u32::try_from(index)
                 .ok()
-                .filter(|&i| (i as usize) < positions.len())
+                .filter(|&i| usize::try_from(i).is_ok_and(|i| i < positions.len()))
                 .ok_or(IndexedNormalError::InvalidIndex {
                     source,
                     index,
