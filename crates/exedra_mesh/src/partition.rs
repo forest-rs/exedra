@@ -224,12 +224,20 @@ fn group_faces(mut parents: Vec<usize>) -> FacePartition {
         offsets[component] += 1;
     }
 
+    scatter_faces(offsets, parents.into_iter())
+}
+
+/// Group dense component IDs in source order using the size of each component.
+pub(crate) fn scatter_faces(
+    mut offsets: Vec<usize>,
+    components: impl ExactSizeIterator<Item = usize> + DoubleEndedIterator,
+) -> FacePartition {
     // Convert counts to ends, then scatter backwards to leave start offsets.
     for i in 1..offsets.len() {
         offsets[i] += offsets[i - 1];
     }
-    let mut faces = vec![0; parents.len()];
-    for (face, component) in parents.into_iter().enumerate().rev() {
+    let mut faces = vec![0; components.len()];
+    for (face, component) in components.enumerate().rev() {
         offsets[component] -= 1;
         faces[offsets[component]] = face;
     }
