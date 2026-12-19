@@ -185,9 +185,18 @@ impl<'a, I: Copy + Into<i64>> FaceCompactor<'a, I> {
         face_counts: impl IntoIterator<Item = C>,
         vertex_count: usize,
     ) -> Result<Self, FaceCompactionError> {
-        let mut offsets = vec![0_usize];
+        let counts = face_counts.into_iter();
+        // Reserve once for ordinary packed buffers. Bound speculative storage
+        // by the input, even if an invalid iterator claims usize::MAX faces.
+        // Empty faces can still grow the table beyond that estimate.
+        let mut offsets = Vec::new();
+        if let (n, Some(_)) = counts.size_hint() {
+            let estimate = n.min(indices.len()).saturating_add(1);
+            let _ = offsets.try_reserve_exact(estimate);
+        }
         let mut end = 0_usize;
-        for (face, count) in face_counts.into_iter().enumerate() {
+        offsets.push(end);
+        for (face, count) in counts.enumerate() {
             let corner_count = count
                 .try_into()
                 .map_err(|_| FaceCompactionError::InvalidCornerCount { face })?;
