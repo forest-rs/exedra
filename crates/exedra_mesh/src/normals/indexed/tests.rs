@@ -239,3 +239,26 @@ fn malformed_options_are_rejected() {
         })
     );
 }
+
+#[test]
+fn streaming_loops_keep_source_errors_and_smooth_a_large_fan() {
+    let params = IndexedNormalParams::default();
+    // An unbounded size hint cannot be a capacity. Stop on the first bad face.
+    let malformed = core::iter::repeat([0, 1, -1]);
+    assert!(matches!(
+        indexed_corner_normals(&POINTS, malformed, &params),
+        Err(IndexedNormalError::InvalidIndex {
+            source: SourceCorner { face: 0, corner: 2 },
+            index: -1,
+            ..
+        })
+    ));
+    let mut points = alloc::vec![[0.; 3]];
+    points.extend((0..=4096).map(|i| [1., i as f32, 0.]));
+    let fan = (1..=4096).map(|i| [0, i, i + 1]);
+    let expected = indexed_corner_normals(&points, fan.clone(), &params).unwrap();
+    let streaming = indexed_corner_normals(&points, fan.filter(|_| true), &params).unwrap();
+    assert_eq!(expected.len(), 4096 * 3);
+    assert!(expected.iter().all(|n| *n == Z));
+    assert_eq!(streaming, expected);
+}
