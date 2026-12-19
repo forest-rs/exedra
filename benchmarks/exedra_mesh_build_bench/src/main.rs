@@ -7,6 +7,10 @@
 //! mesh, so every edge is an open boundary edge. Boundary stitching and
 //! position welding must stay near-linear in that edge and vertex count.
 //!
+//! The normal cases start with indexed positions and loops and end with one
+//! normal per source corner. The builder baseline includes topology creation
+//! and gathering the half-edge results back into source order.
+//!
 //! Run with:
 //! `cargo run --release -p exedra_mesh_build_bench`
 //!
@@ -21,6 +25,7 @@ use exedra_mesh::{
     prepare_indexed_polygons, weld_positions,
 };
 
+mod normals;
 mod weld;
 
 fn main() {
@@ -82,6 +87,7 @@ fn main() {
     for count in counts {
         preparation_cases(count);
         partition_cases(count);
+        normals::cases(count);
         weld::cases(count, |case, points, tolerance| {
             measure(
                 "weld",
