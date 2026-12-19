@@ -264,7 +264,8 @@ impl Face {
     }
 }
 
-fn minimum_flips(faces: &mut [Face]) -> Vec<usize> {
+// Compress the forest and compute the signed balance of the two choices.
+fn balance_faces(faces: &mut [Face]) {
     for face in faces.iter_mut() {
         face.weight = 0;
     }
@@ -272,15 +273,23 @@ fn minimum_flips(faces: &mut [Face]) -> Vec<usize> {
         let (root, reversed) = Face::root(faces, face);
         faces[root].weight += if reversed { -1 } else { 1 };
     }
+}
+
+/// Visit in source order so a tie keeps the first face as authored.
+fn should_flip(faces: &mut [Face], face: usize) -> bool {
+    let link = faces[face];
+    let balance = &mut faces[link.parent].weight;
+    if *balance == 0 {
+        *balance = if link.reversed { -1 } else { 1 };
+    }
+    link.reversed != (*balance < 0)
+}
+
+fn minimum_flips(faces: &mut [Face]) -> Vec<usize> {
+    balance_faces(faces);
     let mut flipped = Vec::new();
     for face in 0..faces.len() {
-        let link = faces[face];
-        let balance = &mut faces[link.parent].weight;
-        if *balance == 0 {
-            // Tie: keep the first source face as authored.
-            *balance = if link.reversed { -1 } else { 1 };
-        }
-        if link.reversed != (*balance < 0) {
+        if should_flip(faces, face) {
             flipped.push(face);
         }
     }
