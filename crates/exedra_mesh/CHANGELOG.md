@@ -14,6 +14,8 @@ The latest Exedra Mesh release is [0.1.2](#012-2026-12-15).
 
 ### Added
 
+- `inspect_indexed_edges` groups source corners by original or remapped edge,
+  including repeated and collapsed uses, without building a mesh.
 - `prepare_indexed_polygons` checks and triangulates borrowed `i32` and `u32`
   face loops without converting the index buffer. Errors retain the original
   invalid index and its face and corner offsets.
