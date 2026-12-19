@@ -6,7 +6,9 @@
 use crate::{PartitionError, PartitionIndices, SourceCorner};
 use alloc::vec::Vec;
 
+mod boundary;
 mod fans;
+pub use boundary::{BoundaryEndpoint, IndexedBoundaryPath, IndexedBoundaryPaths};
 pub use fans::{IndexedVertexFans, VertexFans};
 
 /// One directed use of an edge. Endpoints are labels after optional remapping.

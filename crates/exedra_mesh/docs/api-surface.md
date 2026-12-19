@@ -31,6 +31,8 @@ Most callers should use the crate root re-exports:
   policy and source face/corner offsets, before topology construction.
 - `indexed_corner_normals`, `IndexedNormalParams`, and `IndexedNormalError` for
   deriving normals in source corner order before topology construction.
+- `IndexedEdges::boundary_paths`, `IndexedBoundaryPaths`, `IndexedBoundaryPath`
+  and `BoundaryEndpoint` for single-use loops, chains and branch degrees.
 - `IndexedEdges::vertex_fans`, `IndexedVertexFans`, and `VertexFans` for
   grouping the source corners incident on each referenced label.
 - `IndexedEdges::winding_patches` and `WindingPatches::patches` for independent

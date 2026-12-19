@@ -31,6 +31,7 @@
 //!   [`prepare_indexed_polygons`], [`repair_indexed_winding`]
 //! - Source edge diagnostics: [`inspect_indexed_edges`], [`IndexedEdges::winding_patches`]
 //! - Extracting indexed faces and source rows: [`FaceCompactor`]
+//! - Boundary loops and chains: [`IndexedEdges::boundary_paths`]
 //! - Disconnected vertex fans: [`IndexedEdges::vertex_fans`]
 //! - Source polygon normals: [`indexed_corner_normals`]
 //! - Mesh construction/traversal: [`Mesh`], [`MeshBuilder`]
@@ -138,8 +139,9 @@ pub use arena::Arena;
 pub use face_compaction::{CompactedFaces, FaceCompactionError, FaceCompactor};
 pub use id::{CornerId, FaceId, HalfEdgeId, Id, VertexId};
 pub use incidence::{
-    IndexedEdge, IndexedEdgeCounts, IndexedEdgeKind, IndexedEdgeUse, IndexedEdges,
-    IndexedVertexFans, VertexFans, inspect_indexed_edges,
+    BoundaryEndpoint, IndexedBoundaryPath, IndexedBoundaryPaths, IndexedEdge, IndexedEdgeCounts,
+    IndexedEdgeKind, IndexedEdgeUse, IndexedEdges, IndexedVertexFans, VertexFans,
+    inspect_indexed_edges,
 };
 pub use mesh::{
     BoundaryLoopError, BuildError, BuildParams, ConnectedFaceRegionError, FaceAttrErrorKind,
