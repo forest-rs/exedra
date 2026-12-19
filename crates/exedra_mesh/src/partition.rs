@@ -5,7 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use hashbrown::HashMap;
 
-/// How [`partition_faces`] and [`crate::inspect_indexed_edges`] compare source vertices.
+/// How [`partition_faces`], [`crate::inspect_indexed_edges`] and [`crate::duplicate_faces`] compare vertices.
 #[derive(Clone, Copy, Debug)]
 pub enum PartitionIndices<'a> {
     /// Match original indices. Supply the number of source vertices for bounds checking.
@@ -17,7 +17,7 @@ pub enum PartitionIndices<'a> {
     Remapped(&'a [u32]),
 }
 
-/// First invalid source vertex index encountered during partitioning or edge inspection.
+/// First invalid source vertex index encountered while checking indexed face loops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartitionError {
     /// Original face offset.
