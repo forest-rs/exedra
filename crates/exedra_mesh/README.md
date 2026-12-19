@@ -53,6 +53,12 @@ regardless of winding. Loops with fewer than three distinct mapped indices
 stay isolated. Other loops contribute every non-self edge. For geometric
 validation such as collinearity, use `prepare_polygons` separately.
 
+Start a read-only topology check with `indexed_mesh_facts(&loops, indices)`.
+It returns counts for the whole input and the first duplicate and split vertex,
+even when many faces match. Use the detailed queries below to locate every
+occurrence. An invalid index returns an error, never a report of zero defects.
+Counts describe connectivity and do not by themselves justify a repair.
+
 Use `duplicate_faces` to find rotated and reversed copies before interpreting
 edge counts. Two opposite copies of a triangle can look closed in an edge
 survey. Each match identifies the first face and its corner aligned with the

@@ -29,6 +29,7 @@
 //! - Built-in attribute keys: [`attr`]
 //! - Before construction: [`weld_positions`], [`partition_faces`], [`prepare_polygons`],
 //!   [`prepare_indexed_polygons`], [`repair_indexed_winding`]
+//! - Topology measurements: [`indexed_mesh_facts`].
 //! - Repeated polygons: [`duplicate_faces`] and [`DuplicateFace`].
 //! - Source edge diagnostics: [`inspect_indexed_edges`], [`IndexedEdges::winding_patches`]
 //! - Extracting indexed faces and source rows: [`FaceCompactor`]
@@ -144,7 +145,7 @@ pub use id::{CornerId, FaceId, HalfEdgeId, Id, VertexId};
 pub use incidence::{
     BoundaryEndpoint, FanSplit, FanSplitError, IndexedBoundaryPath, IndexedBoundaryPaths,
     IndexedEdge, IndexedEdgeCounts, IndexedEdgeKind, IndexedEdgeUse, IndexedEdges,
-    IndexedVertexFans, VertexFans, inspect_indexed_edges,
+    IndexedMeshFacts, IndexedVertexFans, VertexFans, indexed_mesh_facts, inspect_indexed_edges,
 };
 pub use mesh::{
     BoundaryLoopError, BuildError, BuildParams, ConnectedFaceRegionError, FaceAttrErrorKind,
