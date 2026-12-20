@@ -5,7 +5,10 @@ use super::{
     Closest, Point, SurfaceDistance, SurfaceDistanceError as Error, SurfaceSide, Triangle,
     TriangleRelation, contact, validate,
 };
-use alloc::{collections::BinaryHeap, vec::Vec};
+use alloc::{borrow::Cow, collections::BinaryHeap, vec::Vec};
+
+mod placed;
+pub use placed::PlacedSurface;
 
 /// A pair whose triangle interiors intersect. Row numbers refer to the
 /// supplied slice, even for triangles with identical coordinates.
@@ -33,7 +36,7 @@ pub struct SurfaceIntersections {
     pub examples: Vec<TriangleIntersection>,
 }
 
-/// A reusable bounding volume hierarchy borrowing one triangle slice.
+/// A reusable bounding volume hierarchy over borrowed or owned triangle rows.
 ///
 /// The index stores bounds and row numbers. It leaves the input in source
 /// order. Build a fresh index when the coordinates or row order change.
@@ -53,9 +56,20 @@ pub struct SurfaceIntersections {
 /// ```
 #[derive(Debug)]
 pub struct SurfaceIndex<'a> {
-    triangles: &'a [Triangle],
+    triangles: Cow<'a, [Triangle]>,
     rows: Vec<usize>,
     nodes: Vec<Node>,
+}
+
+impl SurfaceIndex<'static> {
+    /// Take ownership of generated triangle rows without copying them.
+    ///
+    /// # Errors
+    ///
+    /// Applies the same checks as [`Self::new`].
+    pub fn from_owned(triangles: Vec<Triangle>) -> Result<Self, Error> {
+        Self::build(Cow::Owned(triangles))
+    }
 }
 
 impl<'a> SurfaceIndex<'a> {
@@ -66,13 +80,17 @@ impl<'a> SurfaceIndex<'a> {
     /// Uses the geometry checks of [`super::surface_distance`]. The single
     /// input is identified by [`SurfaceSide::First`].
     pub fn new(triangles: &'a [Triangle]) -> Result<Self, Error> {
+        Self::build(Cow::Borrowed(triangles))
+    }
+
+    fn build(triangles: Cow<'a, [Triangle]>) -> Result<Self, Error> {
         if triangles.is_empty() {
             return Err(Error::Empty(SurfaceSide::First));
         }
-        validate(triangles, SurfaceSide::First)?;
+        validate(&triangles, SurfaceSide::First)?;
         let mut rows: Vec<_> = (0..triangles.len()).collect();
         let mut nodes = Vec::with_capacity(2 * rows.len().div_ceil(LEAF).next_power_of_two() - 1);
-        build(&mut nodes, triangles, &mut rows, 0);
+        build(&mut nodes, &triangles, &mut rows, 0);
         Ok(Self {
             triangles,
             rows,

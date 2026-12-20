@@ -6,7 +6,7 @@ use exedra_math::{cross, dot, norm, scale, sub};
 mod contact;
 mod index;
 mod metric;
-pub use index::{SurfaceIndex, SurfaceIntersections, TriangleIntersection};
+pub use index::{PlacedSurface, SurfaceIndex, SurfaceIntersections, TriangleIntersection};
 
 type Point = [f64; 3];
 type Triangle = [Point; 3];
@@ -88,6 +88,8 @@ pub enum SurfaceDistanceError {
         /// Number of triangle pairs tested before refusing the result.
         examined: usize,
     },
+    /// Nonfinite placement, zero or nonfinite determinant, or out-of-range world bounds.
+    InvalidPlacement,
     /// A corner is nonfinite or outside the coordinate envelope.
     InvalidCorner {
         /// Affected input.
@@ -131,6 +133,7 @@ impl core::fmt::Display for SurfaceDistanceError {
                 f,
                 "surface search incomplete after {examined} triangle pairs"
             ),
+            Self::InvalidPlacement => f.write_str("invalid surface placement or world bounds"),
             Self::InvalidCorner {
                 side,
                 triangle,
@@ -294,26 +297,35 @@ fn normal(t: &Triangle) -> Point {
 }
 
 fn validate(surface: &[Triangle], side: SurfaceSide) -> Result<(), SurfaceDistanceError> {
-    use SurfaceDistanceError as Error;
     for (triangle, t) in surface.iter().enumerate() {
-        for (corner, p) in t.iter().enumerate() {
-            if p.iter().any(|x| !x.is_finite() || x.abs() > 1e50) {
-                return Err(Error::InvalidCorner {
-                    side,
-                    triangle,
-                    corner,
-                });
-            }
+        validate_triangle(t, side, triangle)?;
+    }
+    Ok(())
+}
+
+fn validate_triangle(
+    t: &Triangle,
+    side: SurfaceSide,
+    triangle: usize,
+) -> Result<(), SurfaceDistanceError> {
+    use SurfaceDistanceError as Error;
+    for (corner, p) in t.iter().enumerate() {
+        if p.iter().any(|x| !x.is_finite() || x.abs() > 1e50) {
+            return Err(Error::InvalidCorner {
+                side,
+                triangle,
+                corner,
+            });
         }
-        if crate::triangle::collinear(t[0], t[1], t[2]) {
-            return Err(Error::Degenerate { side, triangle });
-        }
-        let longest = (0..3)
-            .map(|i| norm(sub(t[i], t[(i + 1) % 3])))
-            .fold(0.0, f64::max);
-        if longest < 1e-50 || norm(normal(t)) <= 1e-10 * longest * longest {
-            return Err(Error::IllConditioned { side, triangle });
-        }
+    }
+    if crate::triangle::collinear(t[0], t[1], t[2]) {
+        return Err(Error::Degenerate { side, triangle });
+    }
+    let longest = (0..3)
+        .map(|i| norm(sub(t[i], t[(i + 1) % 3])))
+        .fold(0.0, f64::max);
+    if longest < 1e-50 || norm(normal(t)) <= 1e-10 * longest * longest {
+        return Err(Error::IllConditioned { side, triangle });
     }
     Ok(())
 }

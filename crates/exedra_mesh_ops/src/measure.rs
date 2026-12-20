@@ -9,8 +9,9 @@
 
 mod surface;
 pub use surface::{
-    SurfaceDistance, SurfaceDistanceError, SurfaceIndex, SurfaceIntersections, SurfaceSide,
-    SurfaceWitness, TriangleIntersection, TriangleRelation, TriangleSupport, surface_distance,
+    PlacedSurface, SurfaceDistance, SurfaceDistanceError, SurfaceIndex, SurfaceIntersections,
+    SurfaceSide, SurfaceWitness, TriangleIntersection, TriangleRelation, TriangleSupport,
+    surface_distance,
 };
 
 mod volume;
