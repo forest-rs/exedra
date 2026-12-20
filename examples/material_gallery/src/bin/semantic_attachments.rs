@@ -6,10 +6,13 @@
 //! The retained recipes contain the actual Boolean drills. One query snapshot
 //! supplies both measurements and the exact evaluated bodies displayed in the
 //! GLB. A presentation assembly selects those bodies and adds witness strokes;
-//! it does not reevaluate the recipes. Clearance concerns the mounting face,
-//! not the complete three-dimensional bore or minimum wall thickness.
+//! it also measures the assembled collar standoff independently of the
+//! planar hole margins. Neither check establishes minimum wall thickness.
 
-use exedra_assembly::{Assembly, CompilePolicy, PartCompiler};
+use exedra_assembly::{
+    Assembly, ClearanceIndex, ClearanceOccurrence, CompilePolicy, PartCompiler,
+    SurfaceClearanceLimits,
+};
 use exedra_constructive::{
     builders::{circle, rect_from_corner, ring},
     clearance::{BoundaryPolicy, ClearanceDecision},
@@ -274,7 +277,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         failures, 2,
         "only the two right-hand holes of the narrow panel should fail clearance"
     );
-    let compiled = compiler.compile_parts(&display, &policy)?;
+    let placed = compiler.compile_snapshot(&display, &policy)?;
+    let compiled = placed.compiled();
+    // Check each drilled panel against the actual export geometry. Focusing
+    // on the panel excludes collar-to-annotation and annotation-only pairs.
+    let index = ClearanceIndex::new(&placed)?;
+    let limits = SurfaceClearanceLimits {
+        max_box_tests: 1000,
+        max_triangle_pairs: 1_000_000,
+        max_hits: 8,
+    };
+    report.push_str("\nCollar standoff on the assembled triangle surfaces\n");
+    for (name, ..) in cases {
+        let panel = exedra_assembly::InstancePath::from_segments(&[&format!("{name}-panel")]);
+        let focus = ClearanceOccurrence {
+            path: &panel,
+            placement: None,
+        };
+        let result = index.query(Some(focus), 0.008, limits)?;
+        assert_eq!(
+            result.hits.len(),
+            HOLES.len(),
+            "one collar per hole on {name}"
+        );
+        for (i, hit) in result.hits.iter().enumerate() {
+            assert_eq!(
+                hit.first.occurrence.to_string(),
+                format!("{name}-mount-{i}"),
+                "only the corresponding collars should be in range"
+            );
+            assert!((hit.distance - 0.006).abs() < 1e-5, "{hit:?}");
+            let _ = writeln!(
+                report,
+                "  {} to {} gap {:.6} at triangles {} and {}",
+                hit.first.occurrence,
+                hit.second.occurrence,
+                hit.distance,
+                hit.first.surface.triangle,
+                hit.second.surface.triangle
+            );
+        }
+    }
     let materials = |key: &str| {
         let color = match key {
             "surface.blue" => [0.025, 0.24, 0.39, 1.0],
@@ -288,7 +331,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let glb = export_glb_with_materials(
         &display,
-        &compiled,
+        compiled,
         &materials,
         GltfExportOptions::z_up_to_y_up(),
     )?;
