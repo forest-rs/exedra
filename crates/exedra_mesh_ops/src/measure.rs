@@ -10,9 +10,10 @@
 mod surface;
 pub use surface::{
     DirectedDeviation, PlacedSurface, PolygonIntersection, PolygonIntersections,
-    PolygonRemovalPreview, PolygonSurface, PolygonSurfaceError, SurfaceDeviation, SurfaceDistance,
-    SurfaceDistanceError, SurfaceIndex, SurfaceIntersections, SurfaceSide, SurfaceWitness,
-    TriangleIntersection, TriangleRelation, TriangleSupport, surface_distance,
+    PolygonRemovalPreview, PolygonSurface, PolygonSurfaceError, ShellError, ShellOrientation,
+    SurfaceDeviation, SurfaceDistance, SurfaceDistanceError, SurfaceIndex, SurfaceIntersections,
+    SurfaceSide, SurfaceWitness, TriangleIntersection, TriangleRelation, TriangleSupport,
+    orient_indexed_shell, surface_distance,
 };
 
 mod volume;

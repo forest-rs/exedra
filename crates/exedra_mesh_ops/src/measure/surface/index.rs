@@ -10,6 +10,9 @@ use alloc::{borrow::Cow, collections::BinaryHeap, vec::Vec};
 mod deviation;
 pub use deviation::{DirectedDeviation, SurfaceDeviation};
 
+mod shell;
+pub use shell::{ShellError, ShellOrientation, orient_indexed_shell};
+
 mod placed;
 mod polygons;
 pub use placed::PlacedSurface;
