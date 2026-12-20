@@ -234,40 +234,57 @@ pub(super) fn reduce(
                 });
             }
         }
-        candidates.sort_unstable_by(|a, b| {
+        let compare = |a: &Candidate, b: &Candidate| {
             a.cost
                 .total_cmp(&b.cost)
                 .then_with(|| a.length.total_cmp(&b.length))
                 .then_with(|| (a.from, a.to).cmp(&(b.from, b.to)))
-        });
+        };
         stars.rebuild(rows);
         dirty.fill(false);
         let mut remaining = rows.len();
-        for &Candidate {
-            from, to, length, ..
-        } in &candidates
-        {
-            let (a, b) = (from as usize, to as usize);
-            if dirty[a] || dirty[b] {
-                continue;
+        // Try a cheap prefix first. Most later entries now touch a
+        // changed star, so discard those before sorting the remainder.
+        // Both batches together visit exactly the fully sorted order.
+        let split = candidates.len() - candidates.len() / 8;
+        if split < candidates.len() {
+            candidates.select_nth_unstable_by(split, |a, b| compare(b, a));
+        }
+        for start in [split, 0] {
+            if start == 0 {
+                candidates.retain(|c| !dirty[c.from as usize] && !dirty[c.to as usize]);
             }
-            if !stars.link_ok(rows, from, to, &mut marked) {
-                stats.link_rejections += 1;
-                continue;
-            }
-            if !stars.orientation_ok(positions, rows, from, to)
-                || !stars.joined_edges_ok(positions, rows, from, to)
+            candidates[start..].sort_unstable_by(compare);
+            for &Candidate {
+                from, to, length, ..
+            } in &candidates[start..]
             {
-                stats.orientation_rejections += 1;
-                continue;
+                let (a, b) = (from as usize, to as usize);
+                if dirty[a] || dirty[b] {
+                    continue;
+                }
+                if !stars.link_ok(rows, from, to, &mut marked) {
+                    stats.link_rejections += 1;
+                    continue;
+                }
+                if !stars.orientation_ok(positions, rows, from, to)
+                    || !stars.joined_edges_ok(positions, rows, from, to)
+                {
+                    stats.orientation_rejections += 1;
+                    continue;
+                }
+                let merged = quadrics[a].translated(delta(a, b));
+                quadrics[b].merge(&merged);
+                travel[b] = travel[b].max(travel[a] + length);
+                stats.max_displacement = stats.max_displacement.max(travel[b]);
+                stars.contract(rows, from, to, &mut dirty);
+                stats.collapses += 1;
+                remaining -= 2;
+                if remaining <= options.target_triangles {
+                    break;
+                }
             }
-            let merged = quadrics[a].translated(delta(a, b));
-            quadrics[b].merge(&merged);
-            travel[b] = travel[b].max(travel[a] + length);
-            stats.max_displacement = stats.max_displacement.max(travel[b]);
-            stars.contract(rows, from, to, &mut dirty);
-            stats.collapses += 1;
-            remaining -= 2;
+            candidates.truncate(start);
             if remaining <= options.target_triangles {
                 break;
             }
