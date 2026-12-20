@@ -379,3 +379,14 @@ fn oblique_patches_match_an_exhaustive_scan_after_row_permutations() {
         assert_eq!(report.examples, expected[..7]);
     }
 }
+
+#[test]
+fn rounded_vertex_tie_recovers_the_edge_projection() {
+    // The gap to the origin rounds to one, just like the true gap to
+    // the interior of edge 2. Only the latter supports both triangles.
+    let a = [[0., 0., 0.], [0., 1., 0.], [1., 0., 0.]];
+    let b = [[1e-9, 0., 1.], [-1., 0., 2.], [0., -1., 2.]];
+    let gap = check(&[a], &[b], 1., Separated);
+    assert_eq!(gap.first.support, Edge(2));
+    assert!((gap.first.point[0] - 1e-9).abs() < 1e-15);
+}
