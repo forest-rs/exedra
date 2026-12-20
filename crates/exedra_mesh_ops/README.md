@@ -265,6 +265,13 @@ copy and transform coordinates while retaining the original channel.
 `project_planar`, `project_box`, and `project_cylinder` apply scale, then
 offset. `UvOutput` carries mapping evidence and finite bounds.
 
+For independently indexed triangles, call
+`uv::quality::UvTriangleMetrics::from_indexed` with matching triples of
+position and UV indices. Both tables stay borrowed. After simplification,
+gather UV indices using `source_corners` and compare the orientation with
+the original triangle at `source_faces`. A correct gather can still produce
+a collapsed or newly mirrored UV triangle. Record refusals separately.
+
 `uv::quality::inspect_uv_quality` measures the stored triangle map in texels per
 position unit, using explicit image dimensions and triangulation. Reports expose
 principal densities, directional anisotropy, mirrored orientation, missing or

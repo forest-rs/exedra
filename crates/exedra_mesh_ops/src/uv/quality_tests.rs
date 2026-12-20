@@ -313,3 +313,53 @@ fn threshold_area_is_weighted_by_surface_coverage_not_triangle_count() {
     assert_eq!(report.texture_size, [1, 1]);
     assert_eq!(report.limits, params.limits);
 }
+
+#[test]
+fn independently_indexed_seam_matches_the_mesh_survey() {
+    let mut uvs = UV.to_vec();
+    uvs.extend([[f32::NAN; 2], UV[0]]);
+    let read = |rows| UvTriangleMetrics::from_indexed(&P, [0_u32, 1, 2], &uvs, rows, [1; 2]);
+    let mut measured = None;
+    visit_uv_quality(
+        &triangle_mesh(),
+        &UvQualityParams::default(),
+        &mut UvQualityScratch::default(),
+        |t| measured = Some(t.metrics.unwrap()),
+    )
+    .unwrap();
+    assert_eq!(read([4_i32, 1, 2]).unwrap(), measured.unwrap());
+    assert!(read([4, 2, 1]).unwrap().mirrored);
+    assert_eq!(
+        read([4, -1, 2]),
+        Err(IndexedUvError::Uv {
+            corner: 1,
+            index: -1
+        })
+    );
+    assert_eq!(
+        read([4, 1, 5]),
+        Err(IndexedUvError::Uv {
+            corner: 2,
+            index: 5
+        })
+    );
+    assert_eq!(
+        read([4, 1, 3]),
+        Err(IndexedUvError::Measurement(UvQualityIssue::NonfiniteUv))
+    );
+    assert_eq!(
+        read([0, 1, 4]),
+        Err(IndexedUvError::Measurement(UvQualityIssue::DegenerateUv))
+    );
+    assert_eq!(
+        UvTriangleMetrics::from_indexed(&P, [0, 1, u32::MAX], &uvs, [0, 1, 2], [1; 2]),
+        Err(IndexedUvError::Position {
+            corner: 2,
+            index: i64::from(u32::MAX)
+        })
+    );
+    assert_eq!(
+        UvTriangleMetrics::from_indexed(&P, [0, 1, 2], &uvs, [0, 1, 2], [1, 0]),
+        Err(IndexedUvError::EmptyTexture)
+    );
+}

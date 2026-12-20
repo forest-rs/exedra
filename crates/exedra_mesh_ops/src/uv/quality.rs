@@ -10,6 +10,9 @@
 //! certify the chosen polygon triangulation. Use the same triangulation as the
 //! consumer whose output is being inspected.
 
+mod indexed;
+pub use indexed::IndexedUvError;
+
 use alloc::vec::Vec;
 use exedra_math::{dot, predicates::signed_triangle_area2_f32};
 use exedra_mesh::{CornerId, FaceId, FaceTriangulation, Mesh, MeshRevision, attr};
