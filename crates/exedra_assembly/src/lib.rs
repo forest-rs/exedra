@@ -68,6 +68,11 @@
 //! assert_eq!(snapshot.compiled().part(part).unwrap().triangle_count(), 12);
 //! assert_eq!(render_list.triangle_count(), 24);
 //!
+//! let survey = snapshot.inspect_winding(100);
+//! assert_eq!(survey.bodies().len(), 1);
+//! assert_eq!(survey.bodies().next().unwrap().faces_to_reverse().unwrap().len(), 0);
+//! assert!(survey.placements().all(|p| p.reflected == Some(false)));
+//!
 //! let limits = ClearanceLimits {
 //!     max_placed_bodies: 100,
 //!     max_pair_tests: 500,
@@ -102,6 +107,8 @@ pub mod compile;
 pub mod flatten;
 pub mod interchange;
 pub mod pattern;
+mod winding;
+pub use winding::{BodyWinding, PlacedWinding, WindingSurvey};
 
 pub use assembly::{
     AppendMap, Assembly, AssemblyError, Instance, InstanceId, InstancePath, LodLevel, Occurrence,
@@ -116,6 +123,7 @@ pub use compile::{
     SnapshotWorkplane, StaleSelection, VolumeError,
 };
 pub use exedra_mesh::NormalsSource;
+pub use exedra_mesh_ops::measure::{ShellError, ShellOrientation};
 pub use flatten::{
     BoundsPolicy, FlattenOptions, LodEmission, LodTag, RenderBatch, RenderItem, RenderList,
     ResolvedRegion, flatten, flatten_with,
