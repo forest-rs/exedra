@@ -37,7 +37,9 @@ fn main() {
     } else {
         10_000
     };
-    if std::env::args().any(|arg| arg == "--clearance") {
+    if std::env::args().any(|arg| arg == "--winding") {
+        winding(placements);
+    } else if std::env::args().any(|arg| arg == "--clearance") {
         clearance::run(placements);
     } else if std::env::args().any(|arg| arg == "--spatial") {
         clearance::spatial(placements);
@@ -204,4 +206,61 @@ fn best_of(runs: usize, mut f: impl FnMut()) -> Duration {
 
 fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
+}
+
+// A reflected parent reverses each child's local parity.
+fn winding(count: usize) {
+    let mut assembly = Assembly::new();
+    let part = assembly.add_baked_part("sphere", tree_mesh(), &[]).unwrap();
+    let mut mirror = Placement3::IDENTITY;
+    mirror.rows[0][0] = -1.;
+    let root = assembly.add_frame(None, "frame", mirror).unwrap();
+    let mut poses = scatter(count);
+    for pose in poses.iter_mut().step_by(2) {
+        *pose = *pose * mirror;
+    }
+    assembly
+        .add_placement_set(Some(root), "copies", part, poses)
+        .unwrap();
+    let snapshot = PartCompiler::new()
+        .compile_snapshot(&assembly, &CompilePolicy::default())
+        .unwrap();
+    let start = Instant::now();
+    let survey = snapshot.inspect_winding(1_000_000);
+    let local = start.elapsed();
+    assert_eq!(survey.bodies().len(), 1, "one local assessment");
+    let source = survey.bodies().next().unwrap();
+    let shell = source.local.as_ref().unwrap();
+    assert!(shell.flipped_faces.is_empty(), "source was already outward");
+    assert!(
+        survey
+            .placements()
+            .enumerate()
+            .all(|(i, p)| { core::ptr::eq(p.source, source) && p.reflected == Some(i % 2 == 1) }),
+        "composed world sign for each placement"
+    );
+    let scan = || {
+        black_box(&survey)
+            .placements()
+            .filter(|p| p.reflected == Some(true))
+            .count()
+    };
+    if std::env::args().any(|arg| arg == "--sample") {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(12) {
+            black_box(scan());
+        }
+    }
+    let mut times = [Duration::ZERO; 9];
+    for time in &mut times {
+        let start = Instant::now();
+        let mirrored = scan();
+        *time = start.elapsed();
+        assert_eq!(mirrored, count / 2, "one reflection per pair");
+    }
+    times.sort_unstable();
+    println!(
+        "count={count} local={local:?} pairs={} placement_median={:?}",
+        shell.pairs_examined, times[4]
+    );
 }
