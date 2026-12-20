@@ -14,6 +14,10 @@ Exedra Assembly has not had a published release yet.
 
 ### Added
 
+- `ClearanceIndex` measures gaps between placed render surfaces and
+  supports preview moves with focused rechecks. Existing box queries
+  need no migration.
+
 - Added `RenderList::clearance_candidates` to find nearby instance and
   placement-set pairs using world bounds, explicit work limits and an
   inclusive distance threshold. Existing flattening and snapshot APIs are unchanged.
