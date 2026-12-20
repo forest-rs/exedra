@@ -95,12 +95,18 @@ pub(super) fn interior_relation(
                 .then_some(TriangleRelation::CoplanarOverlap);
         }
     }
-    let (_, _, relation) = classify_with_diagonals(a, b, diagonals)?;
+    let (_, _, relation, _) = classify_with_diagonals(a, b, diagonals)?;
     (relation != TriangleRelation::Touching).then_some(relation)
 }
 
 pub(super) fn classify(a: &Triangle, b: &Triangle) -> Option<(Support, Support, TriangleRelation)> {
-    classify_with_diagonals(a, b, [0; 2])
+    classify_with_diagonals(a, b, [0; 2]).map(|(x, y, r, _)| (x, y, r))
+}
+
+// For convex triangles a shared vertex already accounts for one hit.
+// A second point implies a shared segment, even for tangential contacts.
+pub(super) fn extent(a: &Triangle, b: &Triangle) -> Option<(TriangleRelation, bool)> {
+    classify_with_diagonals(a, b, [0; 2]).map(|(_, _, r, segment)| (r, segment))
 }
 
 // A noncoplanar segment may lie along a triangulation diagonal. Only
@@ -116,7 +122,7 @@ fn classify_with_diagonals(
     a: &Triangle,
     b: &Triangle,
     diagonals: [u8; 2],
-) -> Option<(Support, Support, TriangleRelation)> {
+) -> Option<(Support, Support, TriangleRelation, bool)> {
     if !crate::triangle::bounds_overlap(a, b) {
         return None;
     }
@@ -168,7 +174,7 @@ fn classify_with_diagonals(
         TriangleRelation::Touching
     };
     let (x, y) = hits.first?;
-    Some((x, y, relation))
+    Some((x, y, relation, hits.distinct))
 }
 
 // Coplanar convex polygons have positive overlap iff no supporting edge

@@ -164,6 +164,20 @@ T-junctions need separate checks. Overlapping neighbors and duplicate
 triangles count even when they share vertices. The index borrows the
 original coordinates. Rebuild it after an edit.
 
+### Outward winding of one shell
+
+Use `measure::orient_indexed_shell` on signed or unsigned polygon loops when
+the input is intended to bound one solid. Unlike relative winding repair this
+can reverse the majority of the faces. Inspect `flipped_faces` and apply one
+permutation per face to the original rows and all its corner attributes.
+A reflected instance changes handedness independently of the source mesh.
+
+The check uses original indices, strict planar faces and an explicit triangle
+pair budget. It refuses disconnected shells, pinches and contacts beyond
+shared source features. The volume sign has a numerical guard. Keep open
+sheets, nested cavities and deliberately double-sided geometry separate.
+For open surfaces continue using relative winding in `exedra_mesh`.
+
 ## Inspecting indexed polygons
 
 Use `measure::PolygonSurface::new(&points, loops, &params)` for borrowed

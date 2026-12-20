@@ -106,7 +106,7 @@ impl core::error::Error for PolygonSurfaceError {}
 /// ```
 #[derive(Debug)]
 pub struct PolygonSurface {
-    index: SurfaceIndex<'static>,
+    pub(super) index: SurfaceIndex<'static>,
     prepared: PreparedPolygons,
     diagonals: Vec<u8>,
     counts: Vec<usize>,
@@ -128,7 +128,15 @@ impl PolygonSurface {
         params: &PrepareParams,
     ) -> Result<Self, PolygonSurfaceError> {
         let faces: Vec<_> = loops.into_iter().map(AsRef::as_ref).collect();
-        let prepared = prepare_indexed_polygons(positions, &faces, params)
+        Self::from_faces(positions, &faces, params)
+    }
+
+    pub(super) fn from_faces<I: Copy + Into<i64>>(
+        positions: &[[f32; 3]],
+        faces: &[&[I]],
+        params: &PrepareParams,
+    ) -> Result<Self, PolygonSurfaceError> {
+        let prepared = prepare_indexed_polygons(positions, faces, params)
             .map_err(PolygonSurfaceError::Prepare)?;
         let mut rows = Vec::with_capacity(prepared.triangles.len());
         for t in &prepared.triangles {
@@ -150,7 +158,7 @@ impl PolygonSurface {
             }
             rows.push(points);
         }
-        let counts = faces.into_iter().map(<[I]>::len).collect();
+        let counts = faces.iter().map(|face| face.len()).collect();
         let index = SurfaceIndex::from_owned(rows).map_err(|cause| {
             let source = match cause {
                 Error::InvalidCorner { triangle, .. }
