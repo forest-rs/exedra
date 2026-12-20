@@ -30,3 +30,15 @@ AS-2 checks determinism, edge counts and distances before reporting the
 median of seven queries including result allocation and release. Compilation
 and flattening are outside timing. Add `--sample` to repeat the prepared
 query for 12 seconds before timing so a CPU profiler can attach.
+
+**AS-3** measures surface gaps on the same grid. It checks every result
+against the sweep and the known grid spacing. The first two timings
+cover index construction and one full measurement. The final timing
+is the median of seven groups of 200 preview moves and focused rechecks
+with a reused report. The moving corner alternates between its original
+pose and a half-unit slide. Use `--sample` to repeat that loop for 12 seconds.
+
+```sh
+cargo run --release -p assembly_wind_tunnel -- --spatial
+cargo run --release -p assembly_wind_tunnel -- --spatial --stress
+```

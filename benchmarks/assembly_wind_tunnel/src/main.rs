@@ -39,6 +39,8 @@ fn main() {
     };
     if std::env::args().any(|arg| arg == "--clearance") {
         clearance::run(placements);
+    } else if std::env::args().any(|arg| arg == "--spatial") {
+        clearance::spatial(placements);
     } else {
         run_as1(placements);
     }
