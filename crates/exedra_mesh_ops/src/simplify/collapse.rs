@@ -243,22 +243,38 @@ pub(super) fn reduce(
         stars.rebuild(rows);
         dirty.fill(false);
         let mut remaining = rows.len();
-        // Try a cheap prefix first. Most later entries now touch a
-        // changed star, so discard those before sorting the remainder.
-        // Both batches together visit exactly the fully sorted order.
+        // Rank the cheapest eighth first. After a productive batch, newly
+        // available short edges can cost far less than the old tail. Refresh
+        // their costs before contracting in higher-curvature regions.
         let split = candidates.len() - candidates.len() / 8;
         if split < candidates.len() {
             candidates.select_nth_unstable_by(split, |a, b| compare(b, a));
         }
+        // Give the second batch room for comparable costs, including
+        // exact ties on flat sheets. This is a ranking heuristic, never
+        // an error bound. Fall back to the full tail if the cheap edges
+        // cannot retire even 1/64 of the rows, to avoid tiny passes.
+        let ceiling = candidates.get(split).map_or(f64::INFINITY, |c| 2. * c.cost);
+        let refresh_at = rows.len() - rows.len().div_ceil(64);
         for start in [split, 0] {
             if start == 0 {
-                candidates.retain(|c| !dirty[c.from as usize] && !dirty[c.to as usize]);
+                candidates.retain(|c| {
+                    !dirty[c.from as usize]
+                        && !dirty[c.to as usize]
+                        && (remaining > refresh_at || c.cost <= ceiling)
+                });
             }
             candidates[start..].sort_unstable_by(compare);
             for &Candidate {
-                from, to, length, ..
+                from,
+                to,
+                length,
+                cost,
             } in &candidates[start..]
             {
+                if remaining <= refresh_at && cost > ceiling {
+                    break;
+                }
                 let (a, b) = (from as usize, to as usize);
                 if dirty[a] || dirty[b] {
                     continue;
