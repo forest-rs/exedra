@@ -32,6 +32,10 @@ fn sheet(side: u32, curved: bool) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
 }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--uv") {
+        uv_quality();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--quality") {
         quality();
         return;
@@ -180,4 +184,71 @@ fn quality() {
         accepted_reduction && refused_crossing,
         "exercise both outcomes of the quality check"
     );
+}
+
+// A shear preserves the orientation of each source grid cell. After a
+// collapse the new edges can cut across the bend in texture space.
+fn uv_quality() {
+    use exedra_mesh_ops::uv::quality::{IndexedUvError, UvQualityIssue, UvTriangleMetrics};
+    let (points, faces) = sheet(224, true);
+    let uv: Vec<_> = points
+        .iter()
+        .rev()
+        .map(|&[x, y, _]| [x / 224., (y + 10. * (x * 0.45).sin()) / 224.])
+        .collect();
+    let indices: Vec<_> = faces
+        .iter()
+        .flatten()
+        .map(|&v| i32::try_from(uv.len() - 1 - v as usize).unwrap())
+        .collect();
+    for keep in [100, 50, 25] {
+        let result = simplify_indexed(
+            &points,
+            &faces,
+            &SimplifyOptions::new(faces.len() * keep / 100),
+        )
+        .unwrap();
+        let scan = || {
+            let mut mirrored = 0;
+            let mut collapsed = 0;
+            let mut worst = 0.0_f64;
+            for (&vertices, corners) in result.triangles.iter().zip(&result.source_corners) {
+                let rows = corners.map(|i| indices[i]);
+                let m = match UvTriangleMetrics::from_indexed(
+                    &points, vertices, &uv, rows, [2048; 2],
+                ) {
+                    Ok(m) => m,
+                    Err(IndexedUvError::Measurement(UvQualityIssue::DegenerateUv)) => {
+                        collapsed += 1;
+                        continue;
+                    }
+                    Err(e) => panic!("unexpected UV refusal: {e}"),
+                };
+                mirrored += usize::from(m.mirrored);
+                worst = worst.max(m.anisotropy);
+            }
+            (mirrored, collapsed, worst)
+        };
+        let (mirrored, collapsed, worst) = scan();
+        if keep == 100 {
+            assert_eq!(
+                (mirrored, collapsed),
+                (0, 0),
+                "input must have positive UV orientation"
+            );
+        }
+        let mut times = [Duration::ZERO; 9];
+        for t in &mut times {
+            let start = Instant::now();
+            let measured = black_box(scan());
+            *t = start.elapsed();
+            assert_eq!(measured, (mirrored, collapsed, worst), "repeatable scan");
+        }
+        times.sort_unstable();
+        println!(
+            "triangles={} mirrored={mirrored} collapsed={collapsed} max_anisotropy={worst:.3} median={:?}",
+            result.triangles.len(),
+            times[4]
+        );
+    }
 }
