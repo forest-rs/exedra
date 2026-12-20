@@ -90,7 +90,14 @@ locked vertices and counts of rejected attempts.
 - Output indices still address the input point tables.
 - Gather categorical per-face attributes with `source_faces`. Supply their
   region labels up front to keep interfaces fixed.
-- For corner data, lock vertices along every discontinuity first. Gather
+- Supply `SimplifyOptions::protected_uvs` for texture sets that must retain
+  seams and local orientation. `ProtectedUv` borrows vertex values, corner
+  values or separate signed or unsigned corner indices. Both endpoints of
+  every seam are locked. Distinct UV indices count even for equal values.
+  The reducer skips contractions that flatten or turn a surviving texture
+  triangle. An already mirrored chart keeps its direction. Inspect
+  `stats.uv_rejections` and remeasure stretch and overlap independently.
+- For other corner data, lock vertices along every discontinuity first. Gather
   each corner stream or its own index stream with `source_corners`. These
   rows identify samples, even when an adjacent triangle supplied the sample.
   A reduced triangle can cover a different patch of the original surface.

@@ -11,7 +11,9 @@ use exedra_mesh::{IndexedEdgeKind, PartitionError, PartitionIndices, inspect_ind
 use crate::measure::{SurfaceDistanceError, SurfaceIndex, TriangleRelation};
 
 mod collapse;
+mod uv;
 use collapse::reduce;
+pub use uv::ProtectedUv;
 
 /// Constraints on reduction of one triangle buffer.
 #[derive(Clone, Debug)]
@@ -20,10 +22,15 @@ pub struct SimplifyOptions<'a> {
     /// Desired maximum triangle count. Zero requests all admissible collapses.
     pub target_triangles: usize,
     /// Input vertices forbidden as either endpoint. Include both endpoints
-    /// of creases and seams in *any* corner attribute you need to preserve.
+    /// of creases and seams in attributes outside the protected UV maps.
     pub locked_vertices: &'a [u32],
     /// Optional label per triangle. All vertices along interfaces are locked.
     pub triangle_regions: Option<&'a [u32]>,
+    /// Preserve chart seams and the sign of each surviving UV triangle in all
+    /// supplied maps. Initially mirrored triangles are allowed. This local
+    /// check cannot prevent global chart overlap or excessive stretch.
+    /// Defaults to no UV constraints.
+    pub protected_uvs: &'a [ProtectedUv<'a>],
     /// Inclusive limit in object units on the accumulated path length of any
     /// source vertex through successive collapses. Defaults to infinity.
     /// This is a rounded travel budget, not a certified surface error.
@@ -42,6 +49,7 @@ impl SimplifyOptions<'_> {
             target_triangles,
             locked_vertices: &[],
             triangle_regions: None,
+            protected_uvs: &[],
             max_displacement: f64::INFINITY,
             max_intersection_pairs: None,
         }
@@ -65,6 +73,8 @@ pub struct SimplifyStats {
     pub link_rejections: usize,
     /// Attempts that would collapse or turn a surviving triangle.
     pub orientation_rejections: usize,
+    /// Attempts that would collapse or reverse a protected texture triangle.
+    pub uv_rejections: usize,
     /// Largest accumulated source vertex travel, in object units.
     pub max_displacement: f64,
 }
@@ -119,6 +129,38 @@ pub enum SimplifyError {
     Duplicate([usize; 2]),
     /// Vertex has more than one incident fan.
     DisconnectedFans(u32),
+    /// A protected coordinate or corner index stream has the wrong length.
+    UvCount {
+        /// Offset in the protected maps.
+        set: usize,
+        /// Required row count.
+        expected: usize,
+        /// Supplied row count.
+        actual: usize,
+    },
+    /// An indexed texture coordinate does not exist.
+    UvIndex {
+        /// Offset in the protected maps.
+        set: usize,
+        /// Original triangle and local corner.
+        source: exedra_mesh::SourceCorner,
+        /// Original signed or unsigned value.
+        index: i64,
+    },
+    /// A referenced texture coordinate is nonfinite.
+    NonFiniteUv {
+        /// Offset in the protected maps.
+        set: usize,
+        /// Original triangle and local corner.
+        source: exedra_mesh::SourceCorner,
+    },
+    /// A source texture triangle has no orientation to preserve.
+    DegenerateUv {
+        /// Offset in the protected maps.
+        set: usize,
+        /// Original triangle.
+        face: usize,
+    },
     /// Global check could not complete. Row numbers refer to reduced rows.
     Check(SurfaceDistanceError),
     /// A pair of surviving triangles intersects in their interiors.
@@ -146,6 +188,24 @@ impl fmt::Display for SimplifyError {
             }
             Self::Duplicate(pair) => write!(f, "duplicate triangles {pair:?}"),
             Self::DisconnectedFans(v) => write!(f, "vertex {v} has disconnected fans"),
+            Self::UvCount {
+                set,
+                expected,
+                actual,
+            } => write!(f, "UV set {set} expected {expected} rows, got {actual}"),
+            Self::UvIndex { set, source, index } => write!(
+                f,
+                "UV set {set} face {} corner {} references missing row {index}",
+                source.face, source.corner
+            ),
+            Self::NonFiniteUv { set, source } => write!(
+                f,
+                "UV set {set} face {} corner {} is nonfinite",
+                source.face, source.corner
+            ),
+            Self::DegenerateUv { set, face } => {
+                write!(f, "UV set {set} triangle {face} is degenerate")
+            }
             Self::Check(e) => e.fmt(f),
             Self::Intersection {
                 source_faces,
@@ -187,7 +247,9 @@ impl core::error::Error for SimplifyError {}
 /// Requires valid indices, consistently wound single-fan vertices, at most
 /// two incident triangles per edge and distinct triangles. The smallest
 /// altitude of each triangle must exceed 1e-10 times its longest edge.
-/// Invalid options or an unsuccessful requested global check also fail.
+/// Protected maps require a complete stream, finite referenced coordinates
+/// and nonzero UV area on every source triangle. Invalid options or an
+/// unsuccessful requested global check also fail.
 ///
 /// ```
 /// use exedra_mesh_ops::simplify::{SimplifyOptions, simplify_indexed};
@@ -243,6 +305,9 @@ pub fn simplify_indexed<I: Copy + Into<i64>>(
         locked[id as usize] = true;
     }
     drop(used);
+    for (set, uv) in options.protected_uvs.iter().enumerate() {
+        uv.validate(set, positions.len(), &rows)?;
+    }
     for edge in edges.edges() {
         match edge.kind {
             IndexedEdgeKind::Opposite => {
@@ -253,6 +318,7 @@ pub fn simplify_indexed<I: Copy + Into<i64>>(
                 if !options
                     .triangle_regions
                     .is_some_and(|r| r[a.face] != r[b.face])
+                    && !options.protected_uvs.iter().any(|uv| uv.seam(&rows, a, b))
                 {
                     continue;
                 }
