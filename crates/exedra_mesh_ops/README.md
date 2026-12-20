@@ -178,6 +178,11 @@ shared source features. The volume sign has a numerical guard. Keep open
 sheets, nested cavities and deliberately double-sided geometry separate.
 For open surfaces continue using relative winding in `exedra_mesh`.
 
+For an existing half-edge mesh, `measure::orient_mesh_shell` runs the same
+check on retained topology. This avoids treating hard normals and UV seams
+as open edges. Resolve face offsets in `mesh.faces()` order on that revision.
+Deleted slots can leave gaps between live face IDs.
+
 ## Inspecting indexed polygons
 
 Use `measure::PolygonSurface::new(&points, loops, &params)` for borrowed

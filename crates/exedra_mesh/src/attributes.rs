@@ -204,6 +204,16 @@ impl<T: Clone> DenseLayer<T> {
         }
     }
 
+    /// Borrows the values in slot order, including vacant slots.
+    ///
+    /// Use the slot indices of live handles from the same mesh. A position
+    /// in this slice alone establishes neither liveness nor generation.
+    /// Compaction can change every slot index.
+    #[must_use]
+    pub fn slot_values(&self) -> &[T] {
+        &self.values
+    }
+
     /// Returns current logical length.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -1055,6 +1065,13 @@ mod tests {
 
     use super::{AttrError, AttrKey, Attributes, Domain};
     use crate::{Id, attr};
+
+    #[test]
+    fn borrowed_slots_include_unassigned_values() {
+        let mut layer = super::DenseLayer::with_len(3, 0);
+        assert!(layer.set(Id::new(2, NonZeroU32::MIN), 7));
+        assert_eq!(layer.slot_values(), &[0, 0, 7]);
+    }
 
     #[test]
     fn sorted_sparse_merge_matches_all_small_presence_combinations() {

@@ -16,6 +16,47 @@ pub use surface::{
     orient_indexed_shell, surface_distance,
 };
 
+/// Assess a retained mesh as one closed shell before render extraction.
+///
+/// Uses the original topology so split render vertices at hard normals or UV
+/// seams do not create false boundaries. Positions are borrowed in slot order.
+/// The temporary index buffer contains only corners of live interior faces.
+///
+/// Face offsets in the result and errors follow [`exedra_mesh::Mesh::faces`].
+/// A local corner follows [`exedra_mesh::Mesh::face_loop`] and identifies the
+/// destination vertex. Point labels are original vertex slot indices.
+/// Keep the mesh revision with these offsets.
+///
+/// # Errors
+///
+/// Same strict planar, single-shell and contact checks as [`orient_indexed_shell`].
+pub fn orient_mesh_shell(
+    mesh: &exedra_mesh::Mesh,
+    max_pairs: usize,
+) -> Result<ShellOrientation, ShellError> {
+    let positions = mesh
+        .attrs()
+        .dense(exedra_mesh::attr::VERTEX_POSITION)
+        .expect("mesh position layer")
+        .slot_values();
+    let mut corners = alloc::vec::Vec::with_capacity(mesh.half_edge_count());
+    let mut ends = alloc::vec::Vec::with_capacity(mesh.half_edge_count() / 3);
+    for face in mesh.faces() {
+        corners.extend(
+            mesh.face_loop(face)
+                .map(|c| mesh.to_vertex(c).expect("live corner").index()),
+        );
+        ends.push(corners.len());
+    }
+    let mut start = 0;
+    let faces = ends.into_iter().map(|end| {
+        let face = &corners[start..end];
+        start = end;
+        face
+    });
+    orient_indexed_shell(positions, faces, max_pairs)
+}
+
 mod volume;
 pub use volume::{SignedVolume, VolumeError, signed_volume};
 
@@ -213,6 +254,35 @@ pub fn measure<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_winding_uses_live_face_order_and_original_vertex_slots() {
+        use exedra_mesh::Mesh;
+
+        assert!(matches!(
+            orient_mesh_shell(&Mesh::new(), 0),
+            Err(ShellError::Components(0))
+        ));
+        // Delete a sheet before the inward tetrahedron, leaving gaps in both arenas.
+        let mut mesh = Mesh::from_polygons(
+            &[
+                [3., 0., 0.],
+                [4., 0., 0.],
+                [3., 1., 0.],
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [0., 1., 0.],
+                [0., 0., 1.],
+            ],
+            &[&[0, 1, 2], &[3, 4, 5], &[3, 6, 4], &[3, 5, 6], &[4, 6, 5]],
+        )
+        .unwrap();
+        crate::components::remove_small_components(&mut mesh, 2).unwrap();
+        assert_eq!(mesh.faces().next().unwrap().index(), 1);
+        assert_eq!(mesh.vertices().next().unwrap().index(), 3);
+        let result = orient_mesh_shell(&mesh, 6).unwrap();
+        assert_eq!(result.flipped_faces, [0, 1, 2, 3]);
+    }
 
     #[test]
     fn direct_boundaries_measure_an_off_center_hole() {
