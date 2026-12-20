@@ -114,12 +114,16 @@ fn meeting(a: &Triangle, x: Support, b: &Triangle, y: Support) -> Option<(Witnes
     }
 }
 
-fn closest(a: &Triangle, b: &Triangle) -> Option<(Witness, Witness)> {
+fn closest(
+    a: &Triangle,
+    b: &Triangle,
+    accept: impl Fn(Point, Point) -> bool,
+) -> Option<(Witness, Witness)> {
     let mut best = None;
     let mut minimum = f64::INFINITY;
     let mut consider = |x: Witness, y: Witness| {
         let d = distance_squared(x.point, y.point);
-        if d < minimum {
+        if d < minimum && accept(x.point, y.point) {
             best = Some((x, y));
             minimum = d;
         }
@@ -185,21 +189,34 @@ pub(super) fn pair(
         }
         return Some((x, y, relation, 0.0));
     }
-    let (x, y) = closest(a, b)?;
-    let d = sub(y.point, x.point);
-    let squared = dot(d, d);
-    // A closest pair defines parallel supporting planes. Reject collapsed
-    // positive gaps and inconsistent candidates, e.g. a failed nearly
-    // parallel line construction. This check is not an error certificate.
+    let (x, y) = closest(a, b, |_, _| true)?;
+    let squared = distance_squared(x.point, y.point);
     let resolution = 8.0 * f64::EPSILON * magnitude;
-    if !squared.is_normal()
-        || squared <= resolution * resolution
-        || a.iter()
-            .any(|&v| dot(sub(v, x.point), d) > slack * magnitude)
-        || b.iter()
-            .any(|&v| dot(sub(y.point, v), d) > slack * magnitude)
-    {
+    if !squared.is_normal() || squared <= resolution * resolution {
         return None;
     }
-    Some((x, y, TriangleRelation::Separated, libm::sqrt(squared)))
+    // A closest pair defines parallel supporting planes. Near a vertex
+    // the improvement from projecting onto an incident edge is quadratic
+    // in the displacement. It can vanish when squared distances round,
+    // even though the endpoint fails the first-order plane check.
+    let supports = |p, q| {
+        let d = sub(q, p);
+        a.iter().all(|&v| dot(sub(v, p), d) <= slack * magnitude)
+            && b.iter().all(|&v| dot(sub(q, v), d) <= slack * magnitude)
+    };
+    let mut distance = libm::sqrt(squared);
+    let (x, y) = if supports(x.point, y.point) {
+        (x, y)
+    } else {
+        // Retry only inconsistent minima. Never accept a materially larger
+        // gap or relax either the resolution or supporting-plane checks.
+        let (x, y) = closest(a, b, supports)?;
+        let retry = libm::sqrt(distance_squared(x.point, y.point));
+        if retry > distance + slack {
+            return None;
+        }
+        distance = retry;
+        (x, y)
+    };
+    Some((x, y, TriangleRelation::Separated, distance))
 }

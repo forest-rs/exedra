@@ -18,6 +18,8 @@ You can find its changes [documented below](#010-2026-12-10).
 - `SurfaceIndex::placed` measures gaps between affine instances in world
   units. `SurfaceIndex::from_owned` retains generated rows without a copy.
   Existing callers need no changes.
+- Surface measurement now recovers consistent witnesses when a vertex
+  rounds to the same distance as a closer projection onto an edge.
 
 - `measure::SurfaceIndex` accelerates repeated distance queries and
   counts triangle interior intersections with bounded source examples.
