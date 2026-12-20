@@ -11,7 +11,9 @@ use exedra_mesh_ops::measure::{
     PlacedSurface, SurfaceDistanceError, SurfaceIndex, SurfaceWitness, TriangleRelation,
 };
 
+mod graph;
 mod tree;
+pub use graph::{ClearanceDecision, ClearanceGraph, ClearanceUpdate};
 
 /// A two-level index of the base render triangles in an evaluation snapshot.
 ///
@@ -138,6 +140,8 @@ impl fmt::Display for ClearanceBody {
 pub enum SurfaceClearanceError {
     /// Negative or nonfinite threshold.
     InvalidClearance,
+    /// A requested minimum plus tolerance exceeds the graph's search radius.
+    InsufficientRadius,
     /// No nonempty occurrence with this path and set index.
     UnknownOccurrence,
     /// Invalid local geometry, placement or pair measurement. During a
@@ -163,6 +167,9 @@ impl fmt::Display for SurfaceClearanceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidClearance => f.write_str("clearance must be finite and nonnegative"),
+            Self::InsufficientRadius => {
+                f.write_str("clearance graph does not cover the decision band")
+            }
             Self::UnknownOccurrence => f.write_str("unknown clearance occurrence"),
             Self::Surface {
                 first,

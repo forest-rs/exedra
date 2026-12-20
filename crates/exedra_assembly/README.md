@@ -137,6 +137,26 @@ surfaces in model units. Neither a zero gap nor a positive one decides solid
 containment. See the [mounting panel example](../../examples/material_gallery/src/bin/semantic_attachments.rs)
 for a check against exported geometry.
 
+## Tracking clearance warnings
+
+Use `ClearanceGraph::new(&mut index, radius, limits)` to retain the
+measured pairs. The graph borrows the index exclusively. Dropping the
+graph leaves the index at the last successful pose.
+
+Choose a radius covering every minimum plus its decision tolerance.
+`graph.assess(None, minimum, tolerance)` classifies all retained pairs.
+`graph.assess(Some(key), minimum, tolerance)` checks just one occurrence.
+The closed tolerance band gets its own decision so callers can distinguish
+borderline cases. A larger band than the graph covers returns an error.
+Decisions concern measured distances between triangles in world units.
+
+A call to `graph.set_world(key, pose, limits)` returns the incident
+measurements before and after the move. Replace the old warning set for
+that occurrence, including any pairs that disappeared. The hit limit
+bounds the entire graph. A refused move preserves the old measurements
+and pose. The [collar example](../../examples/material_gallery/src/bin/semantic_attachments.rs)
+checks a warning and its retraction while keeping the export unchanged.
+
 ## Main types
 
 - `Assembly` owns part definitions, the instance tree, stable paths, material
