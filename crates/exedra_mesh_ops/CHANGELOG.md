@@ -19,6 +19,10 @@ You can find its changes [documented below](#010-2026-12-10).
   polygon corners and previews selected face removals in one traversal.
   Existing triangle queries require no changes.
 
+- Added `simplify::simplify_indexed` for oriented triangle surfaces. The
+  result keeps input point indices and reports face and corner rows,
+  with optional intersection checks. Existing callers need no migration.
+
 - `SurfaceIndex::placed` measures gaps between affine instances in world
   units. `SurfaceIndex::from_owned` retains generated rows without a copy.
   Existing callers need no changes.

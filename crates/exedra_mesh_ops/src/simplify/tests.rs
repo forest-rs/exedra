@@ -1,0 +1,257 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use super::*;
+use SimplifyError as Error;
+use exedra_mesh::{indexed_mesh_facts, partition_faces};
+
+const POINTS: [[f32; 3]; 6] = [
+    [1., 0., 0.],
+    [-1., 0., 0.],
+    [0., 1., 0.],
+    [0., -1., 0.],
+    [0., 0., 1.],
+    [0., 0., -1.],
+];
+const OCT: [[u32; 3]; 8] = [
+    [0, 2, 4],
+    [2, 1, 4],
+    [1, 3, 4],
+    [3, 0, 4],
+    [2, 0, 5],
+    [1, 2, 5],
+    [3, 1, 5],
+    [0, 3, 5],
+];
+
+#[test]
+fn closed_components_cannot_be_reduced_past_tetrahedra() {
+    let mut points = POINTS.to_vec();
+    points.extend(POINTS.map(|[x, y, z]| [x + 4., y, z]));
+    let mut faces = OCT.to_vec();
+    faces.extend(OCT.map(|t| t.map(|id| id + 6)));
+    let mut options = SimplifyOptions::new(0);
+    options.max_intersection_pairs = Some(1000);
+    let reduced = simplify_indexed(&points, &faces, &options).unwrap();
+
+    assert_eq!(reduced.stats.collapses, 4);
+    assert_eq!(reduced.triangles.len(), 8);
+    assert!(reduced.stats.link_rejections > 0);
+    let labels = PartitionIndices::Original(points.len());
+    assert!(
+        indexed_mesh_facts(&reduced.triangles, labels)
+            .unwrap()
+            .has_closed_topology()
+    );
+    let partition = partition_faces(&reduced.triangles, labels).unwrap();
+    assert_eq!(
+        partition.components().map(<[_]>::len).collect::<Vec<_>>(),
+        [4, 4]
+    );
+    assert_eq!(
+        reduced,
+        simplify_indexed(&points, &faces, &options).unwrap()
+    );
+}
+
+#[test]
+fn sheet_preserves_boundary_region_seam_and_corner_samples() {
+    let side = 12_u32;
+    let points: Vec<_> = (0..side * side)
+        .map(|i| [(i % side) as f32, (i / side) as f32, 0.])
+        .collect();
+    let mut input = Vec::new();
+    let mut regions = Vec::new();
+    for y in 0..side - 1 {
+        for x in 0..side - 1 {
+            let v = y * side + x;
+            input.extend([[v, v + 1, v + side], [v + 1, v + side + 1, v + side]]);
+            regions.extend([u32::from(x >= 6); 2]);
+        }
+    }
+    let lock = 4 + 4 * side;
+    let mut options = SimplifyOptions::new(121);
+    options.locked_vertices = core::slice::from_ref(&lock);
+    options.triangle_regions = Some(&regions);
+    let result = simplify_indexed(&points, &input, &options).unwrap();
+    assert_eq!(result.triangles.len(), 120);
+    assert_eq!(result.stats.locked_vertices, 44 + 10 + 1);
+    assert!(result.source_faces.windows(2).all(|w| w[0] < w[1]));
+    let signed: Vec<_> = input
+        .iter()
+        .map(|row| row.map(|id| i32::try_from(id).unwrap()))
+        .collect();
+    assert_eq!(
+        result,
+        simplify_indexed(&points, &signed, &options).unwrap()
+    );
+    let mut changed = 0;
+    for (r, indices) in result.triangles.iter().enumerate() {
+        let source = result.source_faces[r];
+        for (j, &v) in indices.iter().enumerate() {
+            let sample = result.source_corners[r][j];
+            assert_eq!(input[sample / 3][sample % 3], v);
+            assert_eq!(regions[source], regions[sample / 3]);
+            if v != input[source][j] {
+                changed += 1;
+            } else {
+                assert_eq!(sample, 3 * source + j);
+            }
+        }
+    }
+    assert!(changed > 0);
+    assert!(result.triangles.iter().flatten().any(|&v| v == lock));
+    let boundary = |tris: &[[u32; 3]]| {
+        inspect_indexed_edges(tris, PartitionIndices::Original(points.len()))
+            .unwrap()
+            .edges()
+            .filter(|e| e.kind == IndexedEdgeKind::Boundary)
+            .map(|e| e.endpoints)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(boundary(&result.triangles), boundary(&input));
+    for y in 0..side - 1 {
+        let a = y * side + 6;
+        let touching: Vec<_> = result
+            .triangles
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.contains(&a) && t.contains(&(a + side)))
+            .map(|(r, _)| regions[result.source_faces[r]])
+            .collect();
+        assert_eq!(touching, [0, 1]);
+    }
+}
+
+#[test]
+fn travel_limits_and_locked_vertices_can_block_progress() {
+    let mut options = SimplifyOptions::new(0);
+    options.max_displacement = 1.;
+    let unchanged = simplify_indexed(&POINTS, &OCT, &options).unwrap();
+    assert_eq!(unchanged.triangles, OCT);
+    assert_eq!(unchanged.stats.displacement_rejections, 24);
+    options.max_displacement = norm([1., 1., 0.]);
+    options.locked_vertices = &[1, 3, 4, 5];
+    let result = simplify_indexed(&POINTS, &OCT, &options).unwrap();
+    assert_eq!(result.triangles.len(), 6);
+    assert_eq!(result.stats.max_displacement, options.max_displacement);
+    assert!(result.triangles.iter().flatten().all(|&v| v != 0));
+}
+
+#[test]
+fn guard_detects_a_new_crossing_through_a_separate_sheet() {
+    // Lock all but 0 and 2. The first collapse removes 0 and moves the
+    // adjacent right-hand faces through x=0, cutting the internal sheet.
+    let mut points = POINTS.to_vec();
+    points.extend([[-0.1, 0., 0.3], [0.1, -0.2, 0.3], [0.1, 0.2, 0.3]]);
+    let mut input = OCT.to_vec();
+    input.push([6, 7, 8]);
+    let mut options = SimplifyOptions::new(9);
+    options.locked_vertices = &[1, 3, 4, 5];
+    options.max_intersection_pairs = Some(100);
+    assert_eq!(
+        simplify_indexed(&points, &input, &options)
+            .unwrap()
+            .triangles,
+        input
+    );
+    options.target_triangles = 7;
+    assert_eq!(
+        simplify_indexed(&points, &input, &options),
+        Err(Error::Intersection {
+            source_faces: [3, 8],
+            relation: TriangleRelation::Crossing
+        })
+    );
+    options.max_intersection_pairs = Some(0);
+    assert_eq!(
+        simplify_indexed(&points, &input, &options),
+        Err(Error::Check(SurfaceDistanceError::SearchLimit {
+            examined: 0
+        }))
+    );
+}
+
+#[test]
+fn malformed_input_is_refused_even_when_target_is_already_met() {
+    let mut options = SimplifyOptions::new(8);
+    let run = |t: &[[i32; 3]]| simplify_indexed(&POINTS, t, &options);
+    assert_eq!(
+        run(&[[1, -1, 0]]),
+        Err(Error::Index(PartitionError {
+            face: 0,
+            corner: 1,
+            index: -1,
+            vertex_count: 6
+        }))
+    );
+    assert_eq!(run(&[[0, 0, 1]]), Err(Error::Degenerate(0)));
+    assert_eq!(run(&[[0, 1, 2], [2, 1, 0]]), Err(Error::Duplicate([0, 1])));
+    assert_eq!(
+        run(&[[0, 1, 2], [0, 1, 3]]),
+        Err(Error::Edge {
+            endpoints: [0, 1],
+            kind: IndexedEdgeKind::SameDirection
+        })
+    );
+    assert_eq!(
+        run(&[[0, 1, 2], [0, 1, 3], [1, 0, 4]]),
+        Err(Error::Edge {
+            endpoints: [0, 1],
+            kind: IndexedEdgeKind::NonManifold
+        })
+    );
+    assert_eq!(
+        run(&[[0, 1, 2], [0, 3, 4]]),
+        Err(Error::DisconnectedFans(0))
+    );
+    assert!(run(&[]).unwrap().triangles.is_empty());
+    let mut nonfinite = POINTS;
+    nonfinite[4][1] = f32::INFINITY;
+    assert_eq!(
+        simplify_indexed(&nonfinite, &OCT, &options),
+        Err(Error::NonFiniteVertex(4))
+    );
+    options.locked_vertices = &[5];
+    assert_eq!(
+        simplify_indexed(&POINTS, &OCT[..1], &options),
+        Err(Error::UnreferencedLock(5))
+    );
+    options.triangle_regions = Some(&[]);
+    assert_eq!(
+        simplify_indexed(&POINTS, &OCT, &options),
+        Err(Error::RegionCount {
+            expected: 8,
+            actual: 0
+        })
+    );
+    options.max_displacement = f64::NAN;
+    assert_eq!(
+        simplify_indexed(&POINTS, &OCT, &options),
+        Err(Error::InvalidDisplacement)
+    );
+}
+
+#[test]
+fn translation_and_binary_scale_preserve_choices_and_scale_travel() {
+    let mut options = SimplifyOptions::new(4);
+    options.max_intersection_pairs = Some(100);
+    let base = simplify_indexed(&POINTS, &OCT, &options).unwrap();
+    assert!(
+        base.stats.orientation_rejections > 0,
+        "flattening the closed shell must be rejected"
+    );
+    for factor in [1.0e-30_f32, 1.0e30] {
+        let scaled = POINTS.map(|p| p.map(|x| x * factor));
+        let result = simplify_indexed(&scaled, &OCT, &options).unwrap();
+        assert_eq!(result.triangles.len(), 4);
+        assert!(result.stats.max_displacement.is_finite());
+    }
+    let transformed = POINTS.map(|p| p.map(|x| x * 8. + 1_000_000.));
+    let moved = simplify_indexed(&transformed, &OCT, &options).unwrap();
+    assert_eq!(moved.triangles, base.triangles);
+    assert_eq!(
+        moved.stats.max_displacement,
+        base.stats.max_displacement * 8.
+    );
+}
