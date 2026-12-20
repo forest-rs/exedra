@@ -91,3 +91,69 @@ pub(super) fn run() {
         facts.pairs_examined
     );
 }
+
+// A duplicate every hundredth quad. Compare one preview against scanning
+// both versions with the original surface already indexed in both cases.
+pub(super) fn polygons() {
+    use exedra_mesh::PrepareParams;
+    use exedra_mesh_ops::measure::PolygonSurface;
+    let side = 100_i16;
+    let points = (0..=side)
+        .flat_map(|y| (0..=side).map(move |x| [f32::from(x), f32::from(y), 0.]))
+        .collect::<Vec<_>>();
+    let mut faces = (0..side * side)
+        .map(|i| {
+            let k = i + i / side;
+            [k, k + 1, k + side + 2, k + side + 1].map(i32::from)
+        })
+        .collect::<Vec<_>>();
+    let n = faces.len();
+    for i in (0..n).step_by(100) {
+        faces.push(faces[i]);
+    }
+    let params = PrepareParams::default();
+    let build = || PolygonSurface::new(&points, &faces, &params).unwrap();
+    let index = build();
+    let preview = || {
+        index
+            .preview_removal(n..faces.len(), usize::MAX, 4)
+            .unwrap()
+    };
+    let separate = || {
+        let before = index.interior_intersections(usize::MAX, 4).unwrap();
+        let after = PolygonSurface::new(&points, &faces[..n], &params)
+            .unwrap()
+            .interior_intersections(usize::MAX, 4)
+            .unwrap();
+        (before, after)
+    };
+    let check = preview();
+    assert_eq!(
+        check.before.coplanar_overlaps,
+        2 * (faces.len() - n),
+        "each duplicate adds two pieces"
+    );
+    assert_eq!(
+        check.after.coplanar_overlaps + check.after.crossings,
+        0,
+        "the retained sheet is clean"
+    );
+    assert_eq!(
+        (check.before, check.after),
+        separate(),
+        "predicted counts and evidence must match a fresh measurement"
+    );
+    if std::env::args().any(|arg| arg == "--sample") {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(12) {
+            black_box(preview());
+        }
+    }
+    println!(
+        "polygons n={} build={:?} preview={:?} separate={:?}",
+        faces.len(),
+        median(build),
+        median(preview),
+        median(separate)
+    );
+}

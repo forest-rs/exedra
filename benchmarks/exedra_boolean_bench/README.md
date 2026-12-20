@@ -84,3 +84,11 @@ build, distance and self-intersection times over seven runs. The two
 256-row cases compare witnesses against exhaustive search. Spaced patches
 permit pruning while identical boxes exercise the quadratic case. The
 connected grid checks that shared edges never count as overlaps.
+
+Run `cargo run --release -p exedra_boolean_bench -- --polygon-removal`
+to inspect 10,000 quads and 100 duplicates. The benchmark verifies that
+a removal preview agrees with measuring the retained sheet from scratch.
+Both timed paths begin with the original surface indexed. The separate
+path builds a second index and scans both versions. The preview traverses
+once. Each time is a median over seven runs. Add `--sample` for a 12-second
+loop over previews for CPU profiling.
