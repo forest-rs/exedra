@@ -255,3 +255,44 @@ fn translation_and_binary_scale_preserve_choices_and_scale_travel() {
         base.stats.max_displacement * 8.
     );
 }
+
+#[test]
+fn reducing_a_curved_sheet_keeps_both_sampled_errors_small() {
+    // On this saddle many edges have similar costs. Unconditionally
+    // refreshing after the cheapest eighth raised the maximum sampled
+    // gap from about 0.041 to 0.061 at the same target.
+    let side = 24_u32;
+    let stride = side + 1;
+    let positions: Vec<_> = (0..stride * stride)
+        .map(|i| {
+            let x = (i % stride) as f32 - 12.;
+            let y = (i / stride) as f32 - 12.;
+            [x, y, (x * x - y * y) / 32.]
+        })
+        .collect();
+    let input: Vec<_> = (0..side * side)
+        .flat_map(|i| {
+            let a = i + i / side;
+            [[a, a + 1, a + stride], [a + 1, a + stride + 1, a + stride]]
+        })
+        .collect();
+    let target = input.len() / 2;
+    let reduced = simplify_indexed(&positions, &input, &SimplifyOptions::new(target)).unwrap();
+    assert_eq!(reduced.triangles.len(), target);
+    let surface = |rows: &[[u32; 3]]| {
+        SurfaceIndex::from_owned(
+            rows.iter()
+                .map(|t| t.map(|v| positions[v as usize].map(f64::from)))
+                .collect(),
+        )
+        .unwrap()
+    };
+    let deviation = surface(&input)
+        .sampled_deviation(
+            &surface(&reduced.triangles),
+            core::num::NonZeroU16::new(3).unwrap(),
+            1_000_000,
+        )
+        .unwrap();
+    assert!(deviation.maximum() < 0.05, "{deviation:?}");
+}
