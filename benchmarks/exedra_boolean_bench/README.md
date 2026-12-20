@@ -98,3 +98,19 @@ Both timed paths begin with the original surface indexed. The separate
 path builds a second index and scans both versions. The preview traverses
 once. Each time is a median over seven runs. Add `--sample` for a 12-second
 loop over previews for CPU profiling.
+
+### Reduction quality on a thin wall
+
+```sh
+cargo run --release -p exedra_boolean_bench --bin indexed_reduction -- --quality
+```
+
+Keep one curved sheet fixed and reduce the other at four targets. The
+separation along Z is 0.025 model units. Check component count, material
+regions and corner samples at a UV seam. Measure the moving sheet against
+its own source in both directions so the fixed sheet cannot mask errors.
+The example accepts sampled gaps up to 0.02 and requires zero interior
+crossings or overlaps. These are fixture-specific checks. They cannot
+certify a maximum deviation or a minimum wall thickness. Each rejected
+intersection must identify the same original faces as an independent
+scan of the candidate.

@@ -32,6 +32,10 @@ fn sheet(side: u32, curved: bool) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
 }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--quality") {
+        quality();
+        return;
+    }
     let sample = std::env::args().any(|arg| arg == "--sample");
     for (side, curved) in [(50, false), (224, false), (224, true)] {
         let (positions, triangles) = sheet(side, curved);
@@ -71,4 +75,109 @@ fn main() {
             result.stats
         );
     }
+}
+
+// Reduce one skin of a thin part. Keep the back skin fixed. Measuring
+// each skin against its own source avoids matching the opposite side
+// when a coarse approximation passes through the wall.
+fn quality() {
+    use exedra_mesh::{PartitionIndices, partition_faces};
+    use exedra_mesh_ops::measure::SurfaceIndex;
+    use std::num::NonZeroU16;
+    let side = 32;
+    let (mut positions, front) = sheet(side, true);
+    let offset = u32::try_from(positions.len()).unwrap();
+    let back: Vec<_> = positions
+        .iter()
+        .map(|&[x, y, z]| [x, y, z - 0.025])
+        .collect();
+    positions.extend(back);
+    let mut source = front.clone();
+    source.extend(
+        front
+            .iter()
+            .map(|&[a, b, c]| [a + offset, c + offset, b + offset]),
+    );
+    let locked: Vec<_> = (offset..2 * offset).collect();
+    // A second UV chart begins at the material boundary. Each source
+    // corner addresses a chart-specific value even on the shared seam.
+    let regions: Vec<_> = (0..source.len())
+        .map(|i| u32::from(i / 2 % side as usize >= (side / 2) as usize))
+        .collect();
+    let index = |rows: &[[u32; 3]]| {
+        SurfaceIndex::from_owned(
+            rows.iter()
+                .map(|t| t.map(|v| positions[v as usize].map(f64::from)))
+                .collect(),
+        )
+        .unwrap()
+    };
+    let original = index(&front);
+    let mut accepted_reduction = false;
+    let mut refused_crossing = false;
+    for keep in [100, 90, 75, 50, 25] {
+        let mut options = SimplifyOptions::new(front.len() + front.len() * keep / 100);
+        options.locked_vertices = &locked;
+        options.triangle_regions = Some(&regions);
+        let reduced = simplify_indexed(&positions, &source, &options).unwrap();
+        let split = reduced.source_faces.partition_point(|&i| i < front.len());
+        assert_eq!(
+            &reduced.triangles[split..],
+            &source[front.len()..],
+            "fixed back skin"
+        );
+        let components = partition_faces(
+            &reduced.triangles,
+            PartitionIndices::Original(positions.len()),
+        )
+        .unwrap();
+        assert_eq!(components.components().len(), 2, "both skins must survive");
+        for (row, corners) in reduced.source_corners.iter().enumerate() {
+            let region = regions[reduced.source_faces[row]];
+            for (i, &corner) in corners.iter().enumerate() {
+                let uv = (regions[corner / 3], source[corner / 3][corner % 3]);
+                assert_eq!(
+                    uv,
+                    (region, reduced.triangles[row][i]),
+                    "UV chart and source point"
+                );
+            }
+        }
+        let changed = index(&reduced.triangles[..split]);
+        let error = original
+            .sampled_deviation(&changed, NonZeroU16::new(3).unwrap(), 5_000_000)
+            .unwrap();
+        let hits = index(&reduced.triangles)
+            .interior_intersections(500_000, 1)
+            .unwrap();
+        let accepted_here =
+            error.maximum() <= 0.02 && hits.crossings == 0 && hits.coplanar_overlaps == 0;
+        if keep == 100 {
+            assert!(accepted_here, "the input must start clean");
+        }
+        accepted_reduction |= accepted_here && split < front.len();
+        let example = hits.examples.first().map(|h| {
+            [
+                reduced.source_faces[h.first],
+                reduced.source_faces[h.second],
+            ]
+        });
+        if let Some(pair) = example {
+            options.max_intersection_pairs = Some(500_000);
+            let guarded = simplify_indexed(&positions, &source, &options);
+            assert!(
+                matches!(guarded,Err(exedra_mesh_ops::simplify::SimplifyError::Intersection { source_faces,.. }) if source_faces==pair),
+                "the checked reduction must identify the same original faces"
+            );
+            refused_crossing |= hits.crossings > 0;
+        }
+        println!(
+            "front={split} forward={:.6} reverse={:.6} crossings={} overlaps={} source_pair={example:?} accepted={accepted_here}",
+            error.forward.distance, error.reverse.distance, hits.crossings, hits.coplanar_overlaps
+        );
+    }
+    assert!(
+        accepted_reduction && refused_crossing,
+        "exercise both outcomes of the quality check"
+    );
 }
