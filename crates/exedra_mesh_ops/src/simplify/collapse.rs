@@ -169,11 +169,14 @@ impl Stars {
         true
     }
 
-    fn contract(&self, rows: &mut [Row], from: u32, to: u32, dirty: &mut [bool]) {
+    fn sample(&self, rows: &[Row], to: u32) -> usize {
         // The destination is unlocked. Its entire fan represents one
         // attribute chart by contract. Pick a deterministic sample.
         let c = self.first[to as usize];
-        let sample = rows[c / 3].corners[c % 3];
+        rows[c / 3].corners[c % 3]
+    }
+
+    fn contract(&self, rows: &mut [Row], from: u32, to: u32, sample: usize, dirty: &mut [bool]) {
         dirty[from as usize] = true;
         for (i, j) in self.at(from) {
             let row = &mut rows[i];
@@ -289,11 +292,25 @@ pub(super) fn reduce(
                     stats.orientation_rejections += 1;
                     continue;
                 }
+                let sample = stars.sample(rows, to);
+                if !options.protected_uvs.is_empty()
+                    && stars.at(from).any(|(i, j)| {
+                        let row = &rows[i];
+                        !row.ids.contains(&to)
+                            && options
+                                .protected_uvs
+                                .iter()
+                                .any(|uv| !uv.preserves(row, j, to, sample))
+                    })
+                {
+                    stats.uv_rejections += 1;
+                    continue;
+                }
                 let merged = quadrics[a].translated(delta(a, b));
                 quadrics[b].merge(&merged);
                 travel[b] = travel[b].max(travel[a] + length);
                 stats.max_displacement = stats.max_displacement.max(travel[b]);
-                stars.contract(rows, from, to, &mut dirty);
+                stars.contract(rows, from, to, sample, &mut dirty);
                 stats.collapses += 1;
                 remaining -= 2;
                 if remaining <= options.target_triangles {

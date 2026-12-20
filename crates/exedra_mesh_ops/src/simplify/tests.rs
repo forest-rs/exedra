@@ -296,3 +296,129 @@ fn reducing_a_curved_sheet_keeps_both_sampled_errors_small() {
         .unwrap();
     assert!(deviation.maximum() < 0.05, "{deviation:?}");
 }
+
+#[test]
+fn protected_maps_keep_independent_seams_even_when_rows_have_equal_values() {
+    let side = 11_u32;
+    let size = side * side;
+    let points: Vec<_> = (0..size)
+        .map(|i| [(i % side) as f32, (i / side) as f32, 0.])
+        .collect();
+    let mut faces = Vec::new();
+    let mut first = Vec::new();
+    let mut second = Vec::new();
+    let mut raw = Vec::new();
+    let uv: Vec<_> = points
+        .iter()
+        .cycle()
+        .take(2 * points.len())
+        .map(|&[x, y, _]| [x, y])
+        .collect();
+    for y in 0..side - 1 {
+        for x in 0..side - 1 {
+            let v = y * side + x;
+            for row in [[v, v + 1, v + side], [v + 1, v + side + 1, v + side]] {
+                faces.push(row);
+                first.extend(row.map(|i| i + u32::from(x >= 5) * size));
+                second.extend(row.map(|i| i32::try_from(i + u32::from(y >= 5) * size).unwrap()));
+                raw.extend(row.map(|i| [i as f32, -((i / side) as f32)]));
+            }
+        }
+    }
+    let maps = [
+        ProtectedUv::IndexedU32(&uv, &first),
+        ProtectedUv::IndexedI32(&uv, &second),
+        ProtectedUv::Corner(&raw),
+    ];
+    let mut options = SimplifyOptions::new(140);
+    options.protected_uvs = &maps;
+    let result = simplify_indexed(&points, &faces, &options).unwrap();
+    assert_eq!(result.stats.locked_vertices, 40 + 9 + 9 - 1);
+    assert_eq!(result.triangles.len(), 140);
+    for ((t, c), &f) in result
+        .triangles
+        .iter()
+        .zip(&result.source_corners)
+        .zip(&result.source_faces)
+    {
+        for (j, &v) in t.iter().enumerate() {
+            assert_eq!(first[c[j]], v + first[3 * f] / size * size);
+            assert_eq!(second[c[j]] as u32, v + second[3 * f] as u32 / size * size);
+        }
+        let [a, b, d] = c.map(|i| raw[i]);
+        assert!((b[0] - a[0]) * (d[1] - a[1]) < (d[0] - a[0]) * (b[1] - a[1]));
+    }
+}
+
+#[test]
+fn skip_contractions_that_fold_an_interior_texture_triangle() {
+    let side = 12_u32;
+    let points: Vec<_> = (0..side * side)
+        .map(|i| [(i % side) as f32, (i / side) as f32, 0.])
+        .collect();
+    // Alternating shear. Each column is upright on the input.
+    let uv: Vec<_> = (0..side * side)
+        .map(|i| [(i % side) as f32, (i / side + 4 * (i % 2)) as f32])
+        .collect();
+    let mut faces = Vec::new();
+    for y in 0..side - 1 {
+        for x in 0..side - 1 {
+            let v = y * side + x;
+            faces.extend([[v, v + 1, v + side], [v + 1, v + side + 1, v + side]]);
+        }
+    }
+    let mut options = SimplifyOptions::new(80);
+    let valid = |t: &[u32; 3]| {
+        let [a, b, c] = t.map(|i| uv[i as usize]);
+        (b[0] - a[0]) * (c[1] - a[1]) > (c[0] - a[0]) * (b[1] - a[1])
+    };
+    assert!(faces.iter().all(valid));
+    let maps = [ProtectedUv::Vertex(&uv)];
+    options.protected_uvs = &maps;
+    let reduced = simplify_indexed(&points, &faces, &options).unwrap();
+    assert!(reduced.stats.uv_rejections > 0);
+    assert!(reduced.stats.collapses > 0);
+    assert!(reduced.triangles.iter().all(valid));
+}
+
+#[test]
+fn invalid_protected_maps_are_diagnosed_even_when_the_target_is_met() {
+    let uv = [[0., 0.], [1., 0.], [0., 1.]];
+    let read = |map| {
+        let mut options = SimplifyOptions::new(1);
+        let maps = [ProtectedUv::Corner(&uv), map];
+        options.protected_uvs = &maps;
+        simplify_indexed(&POINTS, &OCT[..1], &options).unwrap_err()
+    };
+    assert!(matches!(
+        read(ProtectedUv::IndexedI32(&uv, &[0, -1, 2])),
+        Error::UvIndex {
+            set: 1,
+            index: -1,
+            source: exedra_mesh::SourceCorner { face: 0, corner: 1 }
+        }
+    ));
+    assert!(matches!(
+        read(ProtectedUv::IndexedU32(&uv, &[0, 1, u32::MAX])),
+        Error::UvIndex {
+            index: 4294967295,
+            ..
+        }
+    ));
+    assert!(matches!(
+        read(ProtectedUv::Vertex(&uv)),
+        Error::UvCount {
+            set: 1,
+            expected: 6,
+            actual: 3
+        }
+    ));
+    assert!(matches!(
+        read(ProtectedUv::Corner(&[[0.; 2]; 3])),
+        Error::DegenerateUv { face: 0, set: 1 }
+    ));
+    assert!(matches!(
+        read(ProtectedUv::Corner(&[[f32::NAN; 2]; 3])),
+        Error::NonFiniteUv { set: 1, .. }
+    ));
+}
