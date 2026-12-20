@@ -57,3 +57,13 @@ cargo run --release -p assembly_wind_tunnel -- --graph --stress
 Use the same machine and placement count for AS-3 and AS-4. The AS-4
 build timing includes the first full search and adjacency construction.
 Both scenarios accept `--sample`.
+
+**AS-5** checks a single closed sphere under a reflected frame with
+alternating local reflections in a placement set. Every occurrence must
+refer to the same local assessment. Report its triangle pair count and
+time separately from the median of nine placement scans. Use `--sample`
+to repeat the scans for 12 seconds.
+
+```sh
+cargo run --release -p assembly_wind_tunnel -- --winding --stress
+```
