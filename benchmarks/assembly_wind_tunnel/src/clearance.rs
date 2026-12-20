@@ -7,11 +7,12 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use exedra_assembly::{
-    Assembly, ClearanceLimits, CompilePolicy, PartCompiler, RenderList, flatten,
+    Assembly, ClearanceIndex, ClearanceLimits, CompilePolicy, EvaluationSnapshot, PartCompiler,
+    SurfaceClearanceLimits,
 };
 use exedra_constructive::ir::{NodeKind, Placement3, PrimitiveSpec, RecipeBuilder};
 
-pub(super) fn grid(count: usize, columns: usize) -> (RenderList, ClearanceLimits) {
+pub(super) fn grid(count: usize, columns: usize) -> (EvaluationSnapshot, ClearanceLimits) {
     let mut builder = RecipeBuilder::new();
     let root = builder
         .add_node(NodeKind::Primitive {
@@ -30,14 +31,14 @@ pub(super) fn grid(count: usize, columns: usize) -> (RenderList, ClearanceLimits
         .add_placement_set(None, "grid", part, placements)
         .unwrap();
     let compiled = PartCompiler::new()
-        .compile_parts(&assembly, &CompilePolicy::default())
+        .compile_snapshot(&assembly, &CompilePolicy::default())
         .unwrap();
     let limits = ClearanceLimits {
         max_placed_bodies: count,
         max_pair_tests: 150 * count,
         max_candidates: 2 * count,
     };
-    (flatten(&assembly, &compiled), limits)
+    (compiled, limits)
 }
 
 pub(super) fn run(count: usize) {
@@ -47,7 +48,8 @@ pub(super) fn run(count: usize) {
         100
     };
     let rows = count / columns;
-    let (list, limits) = grid(count, columns);
+    let (snapshot, limits) = grid(count, columns);
+    let list = snapshot.render();
     let query = || black_box(&list).clearance_candidates(1.0, limits).unwrap();
     let first = query();
     assert!(first == query(), "clearance reports must be deterministic");
@@ -84,5 +86,101 @@ pub(super) fn run(count: usize) {
     println!(
         "scenario=AS-2 rows={rows} columns={columns} placements={count} pair_tests={tests} candidates={pairs} median_ms={:.3}",
         super::ms(timings[3]),
+    );
+}
+
+/// AS-3 checks the complete grid once, then previews a move of its first
+/// corner between the original pose and a half-unit slide toward the right.
+pub(super) fn spatial(count: usize) {
+    let (snapshot, sweep_limits) = grid(count, 100);
+    let sweep = snapshot
+        .render()
+        .clearance_candidates(1., sweep_limits)
+        .unwrap();
+    let start = Instant::now();
+    let mut index = ClearanceIndex::new(&snapshot).unwrap();
+    let build = start.elapsed();
+    assert_eq!(index.indexed_bodies(), 1, "one reusable box surface");
+    let limits = SurfaceClearanceLimits {
+        max_box_tests: 150 * count,
+        max_triangle_pairs: 144 * 2 * count,
+        max_hits: 2 * count,
+    };
+    let start = Instant::now();
+    let all = index.query(None, 1., limits).unwrap();
+    let full = start.elapsed();
+    assert_eq!(
+        all.hits.len(),
+        sweep.candidates.len(),
+        "each box candidate should have an actual neighbor"
+    );
+    assert_eq!(
+        all.hits.len(),
+        2 * count - 100 - count / 100,
+        "one result per horizontal and vertical edge"
+    );
+    for (pair, hit) in sweep.candidates.iter().zip(&all.hits) {
+        assert_eq!(
+            (pair.first, pair.second),
+            (hit.first.occurrence, hit.second.occurrence),
+            "the sweep and the index should agree on both identities"
+        );
+        assert_eq!(hit.distance, 1., "every grid edge has a unit gap");
+    }
+    let key = all.hits[0].first.occurrence;
+    let original = index.world(key).unwrap();
+    let moved = Placement3::translate(0.5, 0., 0.);
+    let writes = index.set_world(key, moved).unwrap();
+    let local = index.query(Some(key), 1., limits).unwrap();
+    // The upper neighbor is still exactly one unit away along Y.
+    assert_eq!(local.hits.len(), 2, "the corner has two neighbors");
+    assert_eq!(
+        local.hits[0].distance, 0.5,
+        "the slide halves the horizontal gap"
+    );
+    assert_eq!(
+        local.hits[1].distance, 1.,
+        "the slide preserves the vertical gap"
+    );
+    assert!(
+        writes <= 1 + count.next_power_of_two().ilog2() as usize,
+        "only the ancestor path should be refitted"
+    );
+    let mut scratch = index.query(Some(key), 1., limits).unwrap();
+    let mut cycle = || {
+        for pose in [original, moved] {
+            black_box(index.set_world(key, pose).unwrap());
+            index
+                .query_into(Some(key), 1., limits, &mut scratch)
+                .unwrap();
+            black_box(&scratch);
+        }
+    };
+    if std::env::args().any(|arg| arg == "--sample") {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(12) {
+            cycle();
+        }
+    }
+    let mut timings = [Duration::ZERO; 7];
+    for t in &mut timings {
+        let start = Instant::now();
+        for _ in 0..100 {
+            cycle();
+        }
+        *t = start.elapsed() / 200;
+    }
+    timings.sort_unstable();
+    println!(
+        "scenario=AS-3 placements={count} bodies={} build_ms={:.3} full_ms={:.3} box_tests={} triangle_pairs={} hits={} refit_nodes={writes} local_box_tests={} local_triangle_pairs={} move_query_us={:.3}",
+        index.indexed_bodies(),
+        super::ms(build),
+        super::ms(full),
+        all.box_tests,
+        all.triangle_pairs,
+        all.hits.len(),
+        local.box_tests,
+        local.triangle_pairs,
+        super::ms(timings[3]) * 1000.
     );
 }
