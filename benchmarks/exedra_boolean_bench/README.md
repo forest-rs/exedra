@@ -114,3 +114,9 @@ crossings or overlaps. These are fixture-specific checks. They cannot
 certify a maximum deviation or a minimum wall thickness. Each rejected
 intersection must identify the same original faces as an independent
 scan of the candidate.
+
+Run `cargo run --release -p exedra_boolean_bench --bin indexed_reduction -- --uv`
+to measure a curved sheet with a nonlinear UV shear. The UV table has its own
+index order. The source starts with positive orientation everywhere. Report
+orientation reversals, collapsed UV triangles and worst measured anisotropy
+after gathering through source corners. Timings cover only the scan and gather.
