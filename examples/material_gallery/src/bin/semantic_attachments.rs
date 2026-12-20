@@ -10,7 +10,7 @@
 //! planar hole margins. Neither check establishes minimum wall thickness.
 
 use exedra_assembly::{
-    Assembly, ClearanceIndex, ClearanceOccurrence, CompilePolicy, PartCompiler,
+    Assembly, ClearanceGraph, ClearanceIndex, ClearanceOccurrence, CompilePolicy, PartCompiler,
     SurfaceClearanceLimits,
 };
 use exedra_constructive::{
@@ -281,12 +281,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let compiled = placed.compiled();
     // Check each drilled panel against the actual export geometry. Focusing
     // on the panel excludes collar-to-annotation and annotation-only pairs.
-    let index = ClearanceIndex::new(&placed)?;
+    let mut index = ClearanceIndex::new(&placed)?;
     let limits = SurfaceClearanceLimits {
-        max_box_tests: 1000,
+        max_box_tests: 4096,
         max_triangle_pairs: 1_000_000,
-        max_hits: 8,
+        max_hits: 64,
     };
+    let mut graph = ClearanceGraph::new(&mut index, 0.008, limits)?;
     report.push_str("\nCollar standoff on the assembled triangle surfaces\n");
     for (name, ..) in cases {
         let panel = exedra_assembly::InstancePath::from_segments(&[&format!("{name}-panel")]);
@@ -294,19 +295,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             path: &panel,
             placement: None,
         };
-        let result = index.query(Some(focus), 0.008, limits)?;
-        assert_eq!(
-            result.hits.len(),
-            HOLES.len(),
-            "one collar per hole on {name}"
-        );
-        for (i, hit) in result.hits.iter().enumerate() {
+        let mut checked = 0;
+        for (i, (hit, decision)) in graph.assess(Some(focus), 0.006, 1e-5)?.enumerate() {
+            checked += 1;
             assert_eq!(
                 hit.first.occurrence.to_string(),
                 format!("{name}-mount-{i}"),
                 "only the corresponding collars should be in range"
             );
-            assert!((hit.distance - 0.006).abs() < 1e-5, "{hit:?}");
+            assert_eq!(decision, ClearanceDecision::WithinTolerance, "{hit:?}");
             let _ = writeln!(
                 report,
                 "  {} to {} gap {:.6} at triangles {} and {}",
@@ -317,7 +314,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 hit.second.surface.triangle
             );
         }
+        assert_eq!(checked, HOLES.len(), "one collar per hole on {name}");
     }
+    // Lower one collar in the preview and locate the new violation.
+    // The export continues to use the unmodified snapshot.
+    let path = exedra_assembly::InstancePath::from_segments(&["baseline-mount-0"]);
+    let collar = ClearanceOccurrence {
+        path: &path,
+        placement: None,
+    };
+    let pose = graph.index().world(collar).expect("known mount");
+    graph.set_world(collar, Placement3::translate(0., 0., -0.002) * pose, limits)?;
+    let (gap, _) = graph
+        .assess(Some(collar), 0.006, 1e-5)?
+        .find(|(_, decision)| *decision == ClearanceDecision::Violated)
+        .expect("lowering the collar must violate its panel standoff");
+    let _ = writeln!(
+        report,
+        "Preview lowering {} by 0.002 leaves {:.6} to {} between {:?} and {:?}",
+        collar,
+        gap.distance,
+        gap.second.occurrence,
+        gap.first.surface.point,
+        gap.second.surface.point
+    );
+    graph.set_world(collar, pose, limits)?;
+    assert!(
+        graph
+            .assess(Some(collar), 0.006, 1e-5)?
+            .all(|(_, decision)| decision != ClearanceDecision::Violated),
+        "restoring the pose should clear the violation"
+    );
     let materials = |key: &str| {
         let color = match key {
             "surface.blue" => [0.025, 0.24, 0.39, 1.0],
