@@ -83,6 +83,42 @@ assert_eq!(compiled.part(part).unwrap().triangle_count(), 12);
 assert_eq!(render_list.triangle_count(), 24);
 ```
 
+## Source winding and mirrored placements
+
+For inconsistent raw polygons use `exedra_mesh_ops::measure::orient_indexed_shell`
+before half-edge construction. A retained shell can already have consistent
+neighbors and still point inward. Check it once per used part and body on the
+snapshot, before extraction splits vertices at texture or normal seams.
+
+```rust
+let snapshot = PartCompiler::new().compile_snapshot(&assembly, &CompilePolicy::default())?;
+let survey = snapshot.inspect_winding(100_000);
+for source in survey.bodies() {
+    let part = source.body.part();
+    let body = source.body.index();
+    match source.faces_to_reverse() {
+        Ok(faces) => println!("{part:?}/{body} has {} proposed reversals", faces.len()),
+        Err(issue) => println!("{part:?}/{body} has no established outside ({issue})"),
+    }
+}
+for placed in survey.placements() {
+    println!("{} reflected {:?} in world space", placed.occurrence, placed.reflected);
+}
+```
+
+The budget counts candidate triangle pairs separately for each body. Local
+results assume one closed shell with planar faces. Open sheets, multiple
+shells and exhausted searches stay visible as refusals. Resolve face IDs
+through the retained body, never as offsets into the exported triangle list.
+The survey borrows the snapshot and leaves its geometry untouched.
+
+The world sign accounts for the whole parent chain, including individual
+placements in sets. Two reflections cancel. A singular or nonfinite world
+matrix has no usable sign. When exporting a hierarchy, keep its transforms
+and shared geometry together. When baking a reflection into positions,
+reverse winding once and transform normals with the inverse transpose.
+A resolved finish belongs to a placement and can differ across shared parts.
+
 ## Clearance candidates
 
 Use `render_list.clearance_candidates(distance, limits)` or query
