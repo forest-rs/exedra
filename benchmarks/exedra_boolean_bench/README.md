@@ -99,6 +99,11 @@ path builds a second index and scans both versions. The preview traverses
 once. Each time is a median over seven runs. Add `--sample` for a 12-second
 loop over previews for CPU profiling.
 
+Run `cargo run --release -p exedra_boolean_bench --bin shell_orientation`
+to recover a reversed hemisphere on a subdivided sphere. The median covers
+the edge survey, contact search and volume decision. Verify the exact source
+selection and compare the measured volume with the unit sphere.
+
 ### Reduction quality on a thin wall
 
 ```sh
