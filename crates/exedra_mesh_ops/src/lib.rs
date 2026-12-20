@@ -3,7 +3,8 @@
 
 //! Reusable mesh modeling and geometric queries.
 //!
-//! Operations act directly on [`exedra_mesh::Mesh`] with explicit geometric
+//! [`simplify`] reduces borrowed indexed triangles before topology construction.
+//! Other operations act on [`exedra_mesh::Mesh`] with explicit geometric
 //! parameters, policies, scratch storage and typed outcomes. They do not require
 //! a retained recipe, operation runner, or application context. Construction
 //! provenance and application execution belong to callers.
@@ -71,6 +72,7 @@ pub mod region;
 pub mod round;
 pub mod section;
 pub mod selection;
+pub mod simplify;
 pub mod stretch;
 pub mod transform;
 mod triangle;

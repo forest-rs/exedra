@@ -64,6 +64,7 @@ fell back to a fan during robust extraction.
 | Section or split a mesh with capped halves | `section` |
 | Resolve an authored planar frame or measure clearance | `workplane`, `clearance` |
 | Measure the gap and locate closest features on two triangle surfaces | `measure::surface_distance` |
+| Reduce signed or unsigned triangle indices with source correspondence | `simplify::simplify_indexed` |
 | Transform or stretch a mesh | `transform`, `stretch`, `stretch::stretch_vertices` |
 | Project a mesh loop, measure boundaries, inspect bounds | `planar`, `measure`, `inspect` |
 | Select regions, author normals or UVs | `region`, `normal_edit`, `uv` |
@@ -77,6 +78,28 @@ Each operation documents its supported inputs and failure semantics. Kernel
 edit sessions are eager; use a clone when an application needs transactional
 behavior. Geometric source IDs are transient evidence, not persistent feature
 selectors. The crate-level rustdoc includes a direct edit example.
+
+## Reducing indexed triangles
+
+`simplify::simplify_indexed` takes borrowed positions and triangles directly.
+It checks oriented manifold connectivity and contracts interior edges onto
+existing vertices. Compare the returned count with the requested target.
+Some surfaces have no admissible contractions. Read `stats` for the number of
+locked vertices and counts of rejected attempts.
+
+- Output indices still address the input point tables.
+- Gather categorical per-face attributes with `source_faces`. Supply their
+  region labels up front to keep interfaces fixed.
+- For corner data, lock vertices along every discontinuity first. Gather
+  each corner stream or its own index stream with `source_corners`. These
+  rows identify samples, even when an adjacent triangle supplied the sample.
+  A reduced triangle can cover a different patch of the original surface.
+- Measure distortion independently. The travel limit bounds accumulated
+  endpoint motion. To check for crossings or coplanar overlaps, provide
+  `max_intersection_pairs`. An incomplete check refuses the edit.
+
+The [reduction benchmark](../../benchmarks/exedra_boolean_bench/src/bin/indexed_reduction.rs)
+checks source rows and times flat and curved sheets.
 
 ## Closest surface witnesses
 
