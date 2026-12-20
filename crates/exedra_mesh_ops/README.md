@@ -128,6 +128,24 @@ T-junctions need separate checks. Overlapping neighbors and duplicate
 triangles count even when they share vertices. The index borrows the
 original coordinates. Rebuild it after an edit.
 
+## Inspecting indexed polygons
+
+Use `measure::PolygonSurface::new(&points, loops, &params)` for borrowed
+signed or unsigned loops. The preparation policy defaults to refusing
+geometry that requires cleanup. Consult `preparation()` for discarded
+corners, omitted faces and projected warped polygons under other policies.
+
+`interior_intersections(max_pairs, max_examples)` counts intersecting
+triangle pairs from distinct polygons. A single polygon pair can produce
+multiple pieces. Crossings along internal diagonals of planar polygons
+count once per piece. The examples preserve original face and corner
+offsets, so callers can check attributes before choosing what to remove.
+
+`preview_removal(faces, max_pairs, max_examples)` measures both versions
+in one traversal and returns the retained face and corner ranges. An
+intersection-free result can still contain open boundaries or bad topology.
+Review those properties independently before applying an edit.
+
 ## Booleans
 
 `boolean::boolean_mesh` combines two closed solids and returns the result with

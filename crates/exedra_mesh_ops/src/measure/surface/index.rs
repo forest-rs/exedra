@@ -8,7 +8,12 @@ use super::{
 use alloc::{borrow::Cow, collections::BinaryHeap, vec::Vec};
 
 mod placed;
+mod polygons;
 pub use placed::PlacedSurface;
+pub use polygons::{
+    PolygonIntersection, PolygonIntersections, PolygonRemovalPreview, PolygonSurface,
+    PolygonSurfaceError,
+};
 
 /// A pair whose triangle interiors intersect. Row numbers refer to the
 /// supplied slice, even for triangles with identical coordinates.
@@ -154,48 +159,30 @@ impl<'a> SurfaceIndex<'a> {
         max_pairs: usize,
         max_examples: usize,
     ) -> Result<SurfaceIntersections, Error> {
-        let mut examples = BinaryHeap::new();
-        let (mut crossings, mut coplanar_overlaps, mut pairs_examined) = (0, 0, 0);
+        let mut counts = Counts::default();
+        self.overlaps(|first, second, a, b| {
+            counts.charge(max_pairs)?;
+            if let Some(relation) = contact::interior_relation(a, b, [0; 2]) {
+                counts.record(first, second, relation, max_examples);
+            }
+            Ok(())
+        })?;
+        Ok(counts.finish())
+    }
+
+    fn overlaps(
+        &self,
+        mut test: impl FnMut(usize, usize, &Triangle, &Triangle) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         for (first, a) in self.triangles.iter().enumerate() {
             self.visit(0, Bounds::of(a), &mut 0.0, &mut |second| {
-                if second <= first {
-                    return Ok(0.0);
+                if first < second {
+                    test(first, second, a, &self.triangles[second])?;
                 }
-                if pairs_examined == max_pairs {
-                    return Err(Error::SearchLimit {
-                        examined: max_pairs,
-                    });
-                }
-                pairs_examined += 1;
-                let Some(relation) = contact::interior_relation(a, &self.triangles[second]) else {
-                    return Ok(0.0);
-                };
-                match relation {
-                    TriangleRelation::Crossing => crossings += 1,
-                    TriangleRelation::CoplanarOverlap => coplanar_overlaps += 1,
-                    _ => return Ok(0.0),
-                }
-                let hit = TriangleIntersection {
-                    first,
-                    second,
-                    relation,
-                };
-                if examples.len() < max_examples {
-                    examples.push(hit);
-                } else if let Some(mut last) = examples.peek_mut()
-                    && hit < *last
-                {
-                    *last = hit;
-                }
-                Ok(0.0)
+                Ok(0.)
             })?;
         }
-        Ok(SurfaceIntersections {
-            crossings,
-            coplanar_overlaps,
-            pairs_examined,
-            examples: examples.into_sorted_vec(),
-        })
+        Ok(())
     }
 
     // Visit the nearer child first. Recheck the other after the radius
@@ -319,4 +306,59 @@ fn build(nodes: &mut Vec<Node>, triangles: &[Triangle], rows: &mut [usize], star
         rows.sort_unstable();
     }
     id
+}
+
+#[derive(Default)]
+struct Counts {
+    crossings: usize,
+    coplanar_overlaps: usize,
+    pairs_examined: usize,
+    examples: BinaryHeap<TriangleIntersection>,
+}
+
+impl Counts {
+    fn charge(&mut self, max_pairs: usize) -> Result<(), Error> {
+        if self.pairs_examined == max_pairs {
+            return Err(Error::SearchLimit {
+                examined: max_pairs,
+            });
+        }
+        self.pairs_examined += 1;
+        Ok(())
+    }
+
+    fn record(
+        &mut self,
+        first: usize,
+        second: usize,
+        relation: TriangleRelation,
+        max_examples: usize,
+    ) {
+        match relation {
+            TriangleRelation::Crossing => self.crossings += 1,
+            TriangleRelation::CoplanarOverlap => self.coplanar_overlaps += 1,
+            _ => return,
+        }
+        let hit = TriangleIntersection {
+            first,
+            second,
+            relation,
+        };
+        if self.examples.len() < max_examples {
+            self.examples.push(hit);
+        } else if let Some(mut last) = self.examples.peek_mut()
+            && hit < *last
+        {
+            *last = hit;
+        }
+    }
+
+    fn finish(self) -> SurfaceIntersections {
+        SurfaceIntersections {
+            crossings: self.crossings,
+            coplanar_overlaps: self.coplanar_overlaps,
+            pairs_examined: self.pairs_examined,
+            examples: self.examples.into_sorted_vec(),
+        }
+    }
 }

@@ -6,7 +6,10 @@ use exedra_math::{cross, dot, norm, scale, sub};
 mod contact;
 mod index;
 mod metric;
-pub use index::{PlacedSurface, SurfaceIndex, SurfaceIntersections, TriangleIntersection};
+pub use index::{
+    PlacedSurface, PolygonIntersection, PolygonIntersections, PolygonRemovalPreview,
+    PolygonSurface, PolygonSurfaceError, SurfaceIndex, SurfaceIntersections, TriangleIntersection,
+};
 
 type Point = [f64; 3];
 type Triangle = [Point; 3];

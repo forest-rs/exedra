@@ -15,6 +15,10 @@ You can find its changes [documented below](#010-2026-12-10).
 
 ### Added
 
+- `measure::PolygonSurface` traces intersection examples back to original
+  polygon corners and previews selected face removals in one traversal.
+  Existing triangle queries require no changes.
+
 - `SurfaceIndex::placed` measures gaps between affine instances in world
   units. `SurfaceIndex::from_owned` retains generated rows without a copy.
   Existing callers need no changes.

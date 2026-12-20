@@ -84,18 +84,39 @@ impl Hits {
 // The index already checked closed boxes. Interior tests need no
 // endpoint construction. One constant coordinate shared by all six
 // vertices proves coplanarity and identifies a valid projection.
-pub(super) fn interior_relation(a: &Triangle, b: &Triangle) -> Option<TriangleRelation> {
+pub(super) fn interior_relation(
+    a: &Triangle,
+    b: &Triangle,
+    diagonals: [u8; 2],
+) -> Option<TriangleRelation> {
     for axis in 0..3 {
         if a.iter().chain(b).all(|p| p[axis] == a[0][axis]) {
             return (interior_overlap(a, b, axis) && interior_overlap(b, a, axis))
                 .then_some(TriangleRelation::CoplanarOverlap);
         }
     }
-    let (_, _, relation) = classify(a, b)?;
+    let (_, _, relation) = classify_with_diagonals(a, b, diagonals)?;
     (relation != TriangleRelation::Touching).then_some(relation)
 }
 
 pub(super) fn classify(a: &Triangle, b: &Triangle) -> Option<(Support, Support, TriangleRelation)> {
+    classify_with_diagonals(a, b, [0; 2])
+}
+
+// A noncoplanar segment may lie along a triangulation diagonal. Only
+// the designated owner of that internal edge counts it as interior.
+fn cuts_interior(sides: [i8; 3], diagonals: u8) -> bool {
+    straddles(sides)
+        || (diagonals != 0
+            && (0..3)
+                .any(|i| diagonals & (1 << i) != 0 && sides[i] == 0 && sides[(i + 1) % 3] == 0))
+}
+
+fn classify_with_diagonals(
+    a: &Triangle,
+    b: &Triangle,
+    diagonals: [u8; 2],
+) -> Option<(Support, Support, TriangleRelation)> {
     if !crate::triangle::bounds_overlap(a, b) {
         return None;
     }
@@ -141,7 +162,7 @@ pub(super) fn classify(a: &Triangle, b: &Triangle) -> Option<(Support, Support, 
         } else {
             TriangleRelation::Touching
         }
-    } else if hits.distinct && straddles(sa) && straddles(sb) {
+    } else if hits.distinct && cuts_interior(sa, diagonals[0]) && cuts_interior(sb, diagonals[1]) {
         TriangleRelation::Crossing
     } else {
         TriangleRelation::Touching
