@@ -483,3 +483,197 @@ fn self_intersecting_cubes() -> Mesh {
     }
     builder.build().expect("two closed shells").mesh
 }
+
+// A mixed-winding seat must be corrected before half-edge construction.
+// The same support is then placed in both handednesses under a rotated frame.
+fn chair(supports: bool) -> (Assembly, PartId) {
+    use exedra_mesh_ops::measure::orient_indexed_shell;
+
+    let points = [
+        [0.4, 0., 0.],
+        [0., 0.4, 0.],
+        [-0.4, 0., 0.],
+        [0., -0.4, 0.],
+        [0., 0., 0.08],
+        [0., 0., -0.08],
+    ];
+    let mut faces: Vec<_> = [5_u32, 4]
+        .into_iter()
+        .flat_map(|tip| (0..4).map(move |i| [i, (i + 1) % 4, tip]))
+        .collect();
+    let plan = orient_indexed_shell(&points, &faces, 28).unwrap();
+    assert_eq!(plan.flipped_faces, [0, 1, 2, 3]);
+    for f in plan.flipped_faces {
+        faces[f].swap(1, 2);
+    }
+    let seat = Mesh::from_indexed_triangles(&points, &faces, &exedra_mesh::BuildParams::default())
+        .unwrap();
+    let mut a = Assembly::new();
+    let seat = a.add_baked_part("seat", seat, &[]).unwrap();
+    let foot = a.add_recipe_part("foot", boxes(0.08, 1)).unwrap();
+    a.set_part_material(foot, "surface", "oak").unwrap();
+    let mut root = Placement3::rotate_z_then_translate(0.4, 2., 1., 0.);
+    for row in &mut root.rows {
+        for component in &mut row[..3] {
+            *component *= 0.5;
+        }
+    }
+    let frame = a.add_frame(None, "chair", root).unwrap();
+    a.add_instance(
+        Some(frame),
+        "seat",
+        seat,
+        Placement3::translate(0., 0., 0.46),
+    )
+    .unwrap();
+    if supports {
+        for (side, sign) in [("left", -1.), ("right", 1.)] {
+            let mut pose = Placement3::translate(0.16 * sign, 0., 0.);
+            pose.rows[0][0] = sign;
+            let parent = a.add_frame(Some(frame), side, pose).unwrap();
+            let front = Placement3::translate(0., -0.16, 0.);
+            let mut rear = Placement3::translate(0., 0.16, 0.);
+            rear.rows[1][1] = -1.;
+            let set = a
+                .add_placement_set(Some(parent), "feet", foot, vec![front, rear])
+                .unwrap();
+            if side == "left" {
+                a.bind_placement_material(set, "surface", "walnut").unwrap();
+            }
+        }
+    }
+    (a, foot)
+}
+
+fn check_supports(
+    doc: &GlbDocument,
+    coordinates: GltfCoordinates,
+    inspection: &crate::WindingSurvey<'_>,
+    foot: PartId,
+) {
+    use super::normal_tests::{attribute, read_floats, read_indices};
+    let (_, worlds) = world_geometry(doc);
+    let mut buffers = BTreeSet::new();
+    let mut placed = 0;
+    for row in inspection
+        .placements()
+        .filter(|row| row.source.body.part() == foot)
+    {
+        placed += 1;
+        let path = row.occurrence.to_string();
+        let left = path.contains("/left/");
+        let reflected = left != (row.occurrence.placement == Some(1));
+        assert_eq!(row.reflected, Some(reflected));
+        let (id, node) = logical_node(doc.json(), &path);
+        let world = worlds.iter().find(|p| p.0 == id).unwrap().1;
+        let [x, y, z] = row.world.rows;
+        let expected = match coordinates {
+            GltfCoordinates::Preserve => [x, y, z],
+            GltfCoordinates::ZUpToYUp => [x, z, y.map(|t| -t)],
+            _ => unreachable!(),
+        };
+        assert_eq!(world.rows, expected);
+        let primitives = doc.json()["meshes"][index(&node["mesh"])]["primitives"]
+            .as_array()
+            .unwrap();
+        assert_eq!(primitives.len(), row.regions.len());
+        let mut shared = Vec::new();
+        let mut count = 0;
+        for (primitive, region) in primitives.iter().zip(row.regions) {
+            let finish = if left { "walnut" } else { "oak" };
+            assert_eq!(region.material.as_deref(), Some(finish));
+            assert_eq!(
+                doc.json()["materials"][index(&primitive["material"])]["name"],
+                finish
+            );
+            let accessor = &doc.json()["accessors"][index(&primitive["indices"])];
+            shared.push((
+                index(&accessor["bufferView"]),
+                accessor.get("byteOffset").map_or(0, index),
+                index(&accessor["count"]),
+                index(&primitive["attributes"]["POSITION"]),
+                index(&primitive["attributes"]["NORMAL"]),
+            ));
+            let read = |name: &str, i| {
+                read_floats::<3>(doc, attribute(doc, primitive, name), i).map(f64::from)
+            };
+            let indices = read_indices(doc, primitive);
+            count += indices.len();
+            for &[i, j, k] in indices.as_chunks::<3>().0 {
+                let [p, q, r] = [i, j, k].map(|v| world.transform_point(read("POSITION", v)));
+                // Uniform scale preserves normal direction. Check the sign
+                // against transformed normals independently of the determinant.
+                let u: [f64; 3] = core::array::from_fn(|d| q[d] - p[d]);
+                let v: [f64; 3] = core::array::from_fn(|d| r[d] - p[d]);
+                for vertex in [i, j, k] {
+                    let n = world.transform_vector(read("NORMAL", vertex));
+                    let dot: f64 = (0..3)
+                        .map(|d| {
+                            let (s, t) = ((d + 1) % 3, (d + 2) % 3);
+                            n[d] * (u[s] * v[t] - u[t] * v[s])
+                        })
+                        .sum();
+                    assert!(
+                        if reflected { dot < 0. } else { dot > 0. },
+                        "{path} winding versus normal"
+                    );
+                }
+            }
+        }
+        assert_eq!(count, 36);
+        buffers.insert(shared);
+    }
+    assert_eq!(placed, 4);
+    assert_eq!(
+        buffers.len(),
+        1,
+        "different finishes reuse the same geometry ranges"
+    );
+}
+
+#[test]
+fn nested_reflections_change_front_faces_without_rewriting_a_shared_part() {
+    let mut compiler = PartCompiler::new();
+    let policy = CompilePolicy::default();
+    let (mut a, foot) = chair(true);
+    let snapshot = compiler.compile_snapshot(&a, &policy).unwrap();
+    let inspection = snapshot.inspect_winding(100);
+    assert_eq!(inspection.bodies().len(), 2);
+    for local in inspection.bodies() {
+        assert_eq!(local.faces_to_reverse().unwrap().count(), 0);
+    }
+    for coordinates in [GltfCoordinates::Preserve, GltfCoordinates::ZUpToYUp] {
+        let mut options = GltfExportOptions::default();
+        options.coordinates = coordinates;
+        let export = export_glb_with_options(&a, snapshot.compiled(), options).unwrap();
+        let doc = GlbDocument::parse(&export.bytes).unwrap();
+        check_supports(&doc, coordinates, &inspection, foot);
+    }
+    a.set_part_material(foot, "surface", "maple").unwrap();
+    let changed = compiler.compile_snapshot(&a, &policy).unwrap();
+    assert!(Arc::ptr_eq(
+        snapshot.compiled().part(foot).unwrap(),
+        changed.compiled().part(foot).unwrap()
+    ));
+    assert_eq!(
+        changed
+            .inspect_winding(100)
+            .placements()
+            .last()
+            .unwrap()
+            .regions[0]
+            .material
+            .as_deref(),
+        Some("maple")
+    );
+    assert_eq!(
+        inspection.placements().last().unwrap().regions[0]
+            .material
+            .as_deref(),
+        Some("oak")
+    );
+    let (without, _) = chair(false);
+    let reduced = compiler.compile_snapshot(&without, &policy).unwrap();
+    assert_eq!(reduced.inspect_winding(100).placements().count(), 1);
+    assert_eq!(compiler.counters().parts_compiled, 2);
+}
