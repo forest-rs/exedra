@@ -17,6 +17,94 @@ fn median<T>(mut run: impl FnMut() -> T) -> Duration {
     times[3]
 }
 
+// Remove the final patch and verify the error in both directions. Stacked
+// triangles put every sample inside every target box.
+pub(super) fn deviation() {
+    let n = std::num::NonZeroU16::new(3).unwrap();
+    for (rows, stacked) in [(256_u32, false), (256, true), (10_000, false)] {
+        let patches: Vec<_> = (0..rows)
+            .map(|i| {
+                let x = if stacked { 0. } else { 2. * f64::from(i) };
+                [[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]]
+            })
+            .collect();
+        let first = SurfaceIndex::new(&patches).unwrap();
+        let second = SurfaceIndex::new(&patches[..patches.len() - 1]).unwrap();
+        let run = || first.sampled_deviation(&second, n, usize::MAX).unwrap();
+        let report = run();
+        let tests = report.forward.tests + report.reverse.tests;
+        let exhaustive = 20_u64 * u64::from(rows) * u64::from(rows - 1);
+        assert_eq!(report.reverse.distance, 0., "retained subset");
+        assert_eq!(
+            report.forward.distance,
+            if stacked { 0. } else { 2. },
+            "missing patch"
+        );
+        if stacked {
+            assert_eq!(tests as u64, exhaustive, "all target rows tie");
+        } else {
+            assert_eq!(
+                report.forward.sample.triangle,
+                patches.len() - 1,
+                "removed row"
+            );
+            assert!(
+                (tests as u64) < exhaustive / 10,
+                "separated boxes permit pruning"
+            );
+        }
+        println!(
+            "deviation rows={rows} stacked={stacked} subdivisions={n} samples={} tests={tests} exhaustive={exhaustive} median={:?}",
+            report.forward.samples + report.reverse.samples,
+            median(run)
+        );
+    }
+
+    // Coarsen both axes of the same curved sheet. Samples on the coarser
+    // surface must find the deviation between retained vertices.
+    let sheet = |n: u32| {
+        let point = |i, j| {
+            let x = f64::from(i) / f64::from(n);
+            let y = f64::from(j) / f64::from(n);
+            [x, y, (8. * x).sin() * (5. * y).cos() * 0.1]
+        };
+        (0..n * n)
+            .flat_map(|k| {
+                let (x, y) = (k % n, k / n);
+                let [a, b, c, d] = [
+                    point(x, y),
+                    point(x + 1, y),
+                    point(x + 1, y + 1),
+                    point(x, y + 1),
+                ];
+                [[a, b, c], [a, c, d]]
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = SurfaceIndex::from_owned(sheet(100)).unwrap();
+    let reduced = SurfaceIndex::from_owned(sheet(50)).unwrap();
+    let run = || first.sampled_deviation(&reduced, n, usize::MAX).unwrap();
+    let report = run();
+    assert!(
+        report.forward.distance > 0. && report.reverse.distance > 0.,
+        "both directions detect coarsening"
+    );
+    if std::env::args().any(|arg| arg == "--sample") {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(12) {
+            black_box(run());
+        }
+    }
+    println!(
+        "deviation curved subdivisions={n} samples={} tests={} forward={} reverse={} median={:?}",
+        report.forward.samples + report.reverse.samples,
+        report.forward.tests + report.reverse.tests,
+        report.forward.distance,
+        report.reverse.distance,
+        median(run)
+    );
+}
+
 pub(super) fn run() {
     for (side, stacked) in [(16, false), (16, true), (100, false)] {
         let sheet = |z| {

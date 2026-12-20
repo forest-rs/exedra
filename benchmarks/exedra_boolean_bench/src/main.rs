@@ -45,6 +45,10 @@ fn main() {
         surface::run();
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("--deviation") {
+        surface::deviation();
+        return;
+    }
     let config = Config::from_args(std::env::args().skip(1));
     for &subdivisions in &config.subdivisions {
         if config.selects("icosphere_pair") {

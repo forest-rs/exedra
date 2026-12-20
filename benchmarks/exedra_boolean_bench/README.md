@@ -79,6 +79,12 @@ withholds; the time shown is the whole pipeline up to that refusal.
 
 ## Triangle surface queries
 
+Run `cargo run --release -p exedra_boolean_bench -- --deviation` to remove
+one patch from spaced and stacked rows, then compare a curved sheet with a
+coarser version (20,000 and 5,000 triangles). The medians cover seven
+bidirectional queries on existing indexes. Each triangle contributes ten
+samples. Add `--sample` to repeat the curved query for 12 seconds.
+
 Run `cargo run --release -p exedra_boolean_bench -- --surface` for median
 build, distance and self-intersection times over seven runs. The two
 256-row cases compare witnesses against exhaustive search. Spaced patches
