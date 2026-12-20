@@ -368,3 +368,283 @@ fn compare_sweep(clearance: f64, seed: u32) {
         }
     }
 }
+
+const SEARCH: SurfaceClearanceLimits = SurfaceClearanceLimits {
+    max_box_tests: 100_000,
+    max_triangle_pairs: 100_000,
+    max_hits: 1000,
+};
+
+fn scene(x: f64) -> crate::EvaluationSnapshot {
+    let mut assembly = Assembly::new();
+    let part = assembly.add_recipe_part("panel", panel(1.)).unwrap();
+    let frame = assembly
+        .add_frame(None, "rack", Placement3::translate(0., 2., 0.))
+        .unwrap();
+    assembly
+        .add_placement_set(
+            Some(frame),
+            "panels",
+            part,
+            (0..32)
+                .map(|i| Placement3::translate(if i == 0 { x } else { f64::from(2 * i) }, 0., 0.))
+                .collect(),
+        )
+        .unwrap();
+    assembly
+        .add_instance(None, "end", part, Placement3::translate(64., 2., 0.))
+        .unwrap();
+    PartCompiler::new()
+        .compile_snapshot(&assembly, &CompilePolicy::default())
+        .unwrap()
+}
+
+#[test]
+fn refit_replaces_only_incident_hits_and_matches_a_fresh_snapshot() {
+    let snapshot = scene(0.);
+    let mut index = ClearanceIndex::new(&snapshot).unwrap();
+    assert_eq!(index.indexed_bodies(), 1);
+    let before = index.query(None, 1., SEARCH).unwrap();
+    let sweep = snapshot.render().clearance_candidates(1., LIMITS).unwrap();
+    assert_eq!(before.hits.len(), 32);
+    for (hit, pair) in before.hits.iter().zip(sweep.candidates) {
+        assert_eq!(
+            (hit.first.occurrence, hit.second.occurrence),
+            (pair.first, pair.second)
+        );
+        assert_eq!(hit.distance, 1.);
+    }
+    let batch = &snapshot.render().batches[0];
+    let key = ClearanceOccurrence {
+        path: &batch.path,
+        placement: Some(0),
+    };
+    assert_eq!(index.world(key), Some(batch.world[0]));
+    let pose = Placement3::translate(65.25, 2., 0.);
+    let changed = index.set_world(key, pose).unwrap();
+    assert!((6..=7).contains(&changed));
+    assert_eq!(index.world(key), Some(pose));
+    assert_ne!(batch.world[0], pose);
+    let after = index.query(None, 1., SEARCH).unwrap();
+    let focused = index.query(Some(key), 1., SEARCH).unwrap();
+    assert_eq!(focused.hits.len(), 1);
+    assert_eq!(focused.hits[0].distance, 0.25);
+    assert!(focused.box_tests < after.box_tests);
+    let mut patched = before.hits;
+    patched.retain(|h| h.first.occurrence != key && h.second.occurrence != key);
+    patched.extend(focused.hits);
+    patched.sort_unstable_by_key(|h| (h.first.occurrence, h.second.occurrence));
+    assert_eq!(patched, after.hits);
+    let fresh = scene(65.25);
+    assert_eq!(
+        patched,
+        ClearanceIndex::new(&fresh)
+            .unwrap()
+            .query(None, 1., SEARCH)
+            .unwrap()
+            .hits
+    );
+}
+
+#[test]
+fn empty_space_between_bodies_and_second_body_region_are_preserved() {
+    use exedra_constructive::ir::PrimitiveSpec;
+    let mut builder = RecipeBuilder::new();
+    let children = [-4., 4.].map(|x| {
+        builder
+            .add_node(NodeKind::Primitive {
+                spec: PrimitiveSpec::Box { size: [1.; 3] },
+                placement: Placement3::translate(x, 0., 0.),
+            })
+            .unwrap()
+    });
+    let root = builder
+        .add_node(NodeKind::Group {
+            children: children.to_vec(),
+        })
+        .unwrap();
+    let mut assembly = Assembly::new();
+    let part = assembly
+        .add_recipe_part("ends", builder.finish(root).unwrap())
+        .unwrap();
+    let probe = assembly.add_recipe_part("probe", panel(1.)).unwrap();
+    assembly
+        .add_instance(None, "ends", part, Placement3::IDENTITY)
+        .unwrap();
+    assembly
+        .add_instance(None, "probe", probe, Placement3::IDENTITY)
+        .unwrap();
+    let snapshot = PartCompiler::new()
+        .compile_snapshot(&assembly, &CompilePolicy::default())
+        .unwrap();
+    let mut index = ClearanceIndex::new(&snapshot).unwrap();
+    assert_eq!(index.indexed_bodies(), 3);
+    let empty = index.query(None, 0., SEARCH).unwrap();
+    assert_eq!(empty.candidates, 1);
+    assert_eq!(empty.triangle_pairs, 0);
+    assert!(empty.hits.is_empty());
+    let key = ClearanceOccurrence {
+        path: &snapshot
+            .render()
+            .items
+            .iter()
+            .find(|i| i.part == probe)
+            .unwrap()
+            .path,
+        placement: None,
+    };
+    index
+        .set_world(key, Placement3::translate(4., 0., 0.))
+        .unwrap();
+    let measured = index.query(Some(key), 0., SEARCH).unwrap();
+    assert_eq!(measured.hits.len(), 1);
+    let w = measured.hits[0].first;
+    assert_eq!((w.part, w.body), (part, 1));
+    let body = &snapshot.compiled().part(w.part).unwrap().bodies[w.body as usize];
+    assert!(body.regions.iter().any(|r| {
+        let range = r.start..r.start + r.count;
+        r.region == w.region && range.contains(&crate::len_u32(w.surface.triangle * 3))
+    }));
+    for axis in 0..3 {
+        let p: f64 = (0..3)
+            .map(|i| {
+                let id = body.tri.indices[3 * w.surface.triangle + i];
+                w.surface.barycentric[i] * f64::from(body.tri.positions[id as usize][axis])
+            })
+            .sum();
+        assert!((p - w.surface.point[axis]).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn failed_moves_and_incomplete_searches_publish_nothing() {
+    use SurfaceClearanceError as Error;
+    let snapshot = scene(0.);
+    let mut index = ClearanceIndex::new(&snapshot).unwrap();
+    let before = index.query(None, 1., SEARCH).unwrap();
+    let key = before.hits[0].first.occurrence;
+    let original = index.world(key);
+    assert!(matches!(
+        index.set_world(key, Placement3::translate(f64::NAN, 0., 0.)),
+        Err(Error::Surface { .. })
+    ));
+    assert_eq!(index.world(key), original);
+    assert_eq!(
+        index.query(
+            Some(ClearanceOccurrence {
+                placement: Some(999),
+                ..key
+            }),
+            1.,
+            SEARCH
+        ),
+        Err(Error::UnknownOccurrence)
+    );
+    assert_eq!(index.query(None, -1., SEARCH), Err(Error::InvalidClearance));
+    let limits = SurfaceClearanceLimits {
+        max_box_tests: before.box_tests,
+        max_triangle_pairs: before.triangle_pairs,
+        max_hits: before.hits.len(),
+    };
+    let mut report = SurfaceClearanceReport::default();
+    for (limited, error) in [
+        (
+            SurfaceClearanceLimits {
+                max_box_tests: limits.max_box_tests - 1,
+                ..limits
+            },
+            Error::BoxLimit,
+        ),
+        (
+            SurfaceClearanceLimits {
+                max_triangle_pairs: limits.max_triangle_pairs - 1,
+                ..limits
+            },
+            Error::TriangleLimit,
+        ),
+        (
+            SurfaceClearanceLimits {
+                max_hits: limits.max_hits - 1,
+                ..limits
+            },
+            Error::HitLimit,
+        ),
+    ] {
+        index.query_into(None, 1., limits, &mut report).unwrap();
+        assert_eq!(report, before);
+        let capacity = report.hits.capacity();
+        assert_eq!(index.query_into(None, 1., limited, &mut report), Err(error));
+        assert_eq!(report, SurfaceClearanceReport::default());
+        assert_eq!(report.hits.capacity(), capacity);
+    }
+    assert_eq!(index.query(None, 1., limits).unwrap(), before);
+}
+
+#[test]
+fn transformed_set_matches_all_world_triangle_pairs_including_coincident_members() {
+    use exedra_mesh_ops::measure::surface_distance;
+    let mut assembly = Assembly::new();
+    let part = assembly.add_recipe_part("plate", panel(1.)).unwrap();
+    let frame = assembly
+        .add_frame(
+            None,
+            "frame",
+            Placement3::rotate_z_then_translate(0.3, 4., 2., 0.),
+        )
+        .unwrap();
+    let reflected = Placement3 {
+        rows: [[-2., 0.25, 0., 3.], [0., 1., 0., 0.], [0., 0., 0.5, 2.]],
+    };
+    assembly
+        .add_placement_set(
+            Some(frame),
+            "plates",
+            part,
+            vec![
+                Placement3::IDENTITY,
+                reflected,
+                Placement3::translate(8., 0., 1.),
+                reflected,
+                Placement3::rotate_y_then_translate(0.4, 1., 1., 4.),
+            ],
+        )
+        .unwrap();
+    let snapshot = PartCompiler::new()
+        .compile_snapshot(&assembly, &CompilePolicy::default())
+        .unwrap();
+    let index = ClearanceIndex::new(&snapshot).unwrap();
+    let batch = &snapshot.render().batches[0];
+    let mesh = &snapshot.compiled().part(part).unwrap().bodies[0].tri;
+    let rows: Vec<Vec<_>> = batch
+        .world
+        .iter()
+        .map(|pose| {
+            mesh.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|row| {
+                    row.map(|id| pose.transform_point(mesh.positions[id as usize].map(f64::from)))
+                })
+                .collect()
+        })
+        .collect();
+    for threshold in [0., 2., 10.] {
+        let report = index.query(None, threshold, SEARCH).unwrap();
+        let mut results = report.hits.iter();
+        for (i, a) in rows.iter().enumerate() {
+            for (j, b) in rows.iter().enumerate().skip(i + 1) {
+                let gap = surface_distance(a, b, 144).unwrap();
+                if gap.distance <= threshold {
+                    let hit = results.next().unwrap();
+                    assert_eq!(hit.first.occurrence.placement, Some(crate::len_u32(i)));
+                    assert_eq!(hit.second.occurrence.placement, Some(crate::len_u32(j)));
+                    assert_eq!(hit.first.surface, gap.first);
+                    assert_eq!(hit.second.surface, gap.second);
+                    assert_eq!((hit.distance, hit.relation), (gap.distance, gap.relation));
+                }
+            }
+        }
+        assert!(results.next().is_none());
+    }
+}

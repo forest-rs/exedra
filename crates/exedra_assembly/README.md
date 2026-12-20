@@ -115,6 +115,28 @@ bodies and all emitted levels), nonempty occurrences and pair tests.
 Exceeding any limit returns an error without a partial list. Successful
 pairs borrow their paths and are ordered by path and placement index.
 
+## Measuring placed surfaces
+
+Build `ClearanceIndex::new(&snapshot)` for repeated measurements. Each
+occurrence has one leaf in the assembly hierarchy. All placements of
+a part share its immutable local body hierarchies. The index expands
+compiled triangles to f64 once per used body and borrows paths and region
+ranges from the same snapshot.
+
+Use `index.query(None, threshold, limits)` to measure every nearby pair.
+For a preview, save `index.world(key)`, call `index.set_world(key, pose)`
+with an absolute world pose, then call `index.query(Some(key), threshold, limits)`.
+Replace **all** previous results involving that key, including pairs that
+have left the threshold. `query_into` reuses the output buffer and clears
+it on failure. A successful move only updates the local index. Rebuild
+from a new snapshot for geometry or membership edits.
+
+Each hit links both world witnesses to a path, optional set member, part,
+body, region and compiled triangle. These are gaps between tessellated
+surfaces in model units. Neither a zero gap nor a positive one decides solid
+containment. See the [mounting panel example](../../examples/material_gallery/src/bin/semantic_attachments.rs)
+for a check against exported geometry.
+
 ## Main types
 
 - `Assembly` owns part definitions, the instance tree, stable paths, material

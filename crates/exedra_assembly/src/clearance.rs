@@ -1,7 +1,10 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Broad-phase clearance queries on already placed render geometry.
+//! Clearance queries on placed render geometry.
+
+mod index;
+pub use index::*;
 
 use alloc::vec::Vec;
 use core::fmt;

@@ -37,7 +37,7 @@
 //! request through [`BoundsPolicy`]):
 //!
 //! ```
-//! use exedra_assembly::{Assembly, ClearanceLimits, CompilePolicy, PartCompiler, flatten};
+//! use exedra_assembly::{Assembly, ClearanceLimits, CompilePolicy, PartCompiler, ClearanceIndex, SurfaceClearanceLimits};
 //! use exedra_constructive::{
 //!     ir::{NodeKind, Placement3, PrimitiveSpec, RecipeBuilder},
 //! };
@@ -60,12 +60,12 @@
 //!     .add_instance(None, "right", part, Placement3::translate(2.0, 0.0, 0.0))
 //!     .expect("unique root key");
 //!
-//! let compiled = PartCompiler::new()
-//!     .compile_parts(&assembly, &CompilePolicy::default())
+//! let snapshot = PartCompiler::new()
+//!     .compile_snapshot(&assembly, &CompilePolicy::default())
 //!     .expect("part compiles");
-//! let render_list = flatten(&assembly, &compiled);
+//! let render_list = snapshot.render();
 //!
-//! assert_eq!(compiled.part(part).unwrap().triangle_count(), 12);
+//! assert_eq!(snapshot.compiled().part(part).unwrap().triangle_count(), 12);
 //! assert_eq!(render_list.triangle_count(), 24);
 //!
 //! let limits = ClearanceLimits {
@@ -79,6 +79,15 @@
 //! assert_eq!(pair.first.to_string(), "left");
 //! assert_eq!(pair.second.to_string(), "right");
 //! assert_eq!(pair.distance_lower_bound, 1.0);
+//!
+//! // Preview moving just the right box and measure the new surface gap.
+//! let mut index = ClearanceIndex::new(&snapshot).unwrap();
+//! index.set_world(pair.second, Placement3::translate(1.25, 0., 0.)).unwrap();
+//! let measured = index.query(Some(pair.second), 0.5, SurfaceClearanceLimits {
+//!     max_box_tests: 100, max_triangle_pairs: 144, max_hits: 1,
+//! }).unwrap();
+//! assert_eq!(measured.hits[0].distance, 0.25);
+//! assert_eq!(measured.hits[0].first.part, part);
 //! ```
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -98,9 +107,7 @@ pub use assembly::{
     AppendMap, Assembly, AssemblyError, Instance, InstanceId, InstancePath, LodLevel, Occurrence,
     PartDef, PartId, PartSource, PlacementPath, PlacementSet, PlacementSetId, SlotIndex,
 };
-pub use clearance::{
-    ClearanceCandidate, ClearanceError, ClearanceLimits, ClearanceOccurrence, ClearanceReport,
-};
+pub use clearance::*;
 pub use compile::assembly_fingerprint;
 pub use compile::{
     BodyLookupError, CompilationMismatch, CompileCounters, CompileError, CompilePolicy,
