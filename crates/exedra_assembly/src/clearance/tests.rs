@@ -648,3 +648,156 @@ fn transformed_set_matches_all_world_triangle_pairs_including_coincident_members
         assert!(results.next().is_none());
     }
 }
+
+#[test]
+fn graph_updates_replace_incident_pairs_in_both_directions() {
+    let snapshot = scene(0.);
+    let mut index = ClearanceIndex::new(&snapshot).unwrap();
+    let mut graph = ClearanceGraph::new(&mut index, 1., SEARCH).unwrap();
+    let key = |i| ClearanceOccurrence {
+        path: &snapshot.render().batches[0].path,
+        placement: Some(i),
+    };
+    // Remove two neighbors, add a different pair in a distant subtree,
+    // swap endpoint order and then restore the original graph.
+    for (i, x) in [
+        (5, 80.),
+        (0, 10.),
+        (31, 81.),
+        (5, 1.5),
+        (31, 62.),
+        (0, 0.),
+        (5, 10.),
+    ] {
+        let old: Vec<_> = graph.pairs(Some(key(i))).unwrap().copied().collect();
+        let pose = Placement3::translate(x, 2., 0.);
+        let delta = graph.set_world(key(i), pose, SEARCH).unwrap();
+        assert_eq!(delta.before, old);
+        assert!((6..=7).contains(&delta.refit_nodes));
+        let new = delta.after.hits.clone();
+        let full = graph.index().query(None, 1., SEARCH).unwrap();
+        assert!(graph.pairs(None).unwrap().eq(&full.hits));
+        assert!(graph.pairs(Some(key(i))).unwrap().eq(&new));
+        // Include the unmoved side of every adjacency entry.
+        for j in 0..32 {
+            let focus = key(j);
+            let incident = full
+                .hits
+                .iter()
+                .filter(|h| h.first.occurrence == focus || h.second.occurrence == focus);
+            assert!(graph.pairs(Some(focus)).unwrap().eq(incident));
+        }
+    }
+}
+
+#[test]
+fn graph_separates_requirements_from_measured_gaps_and_retracts_warnings() {
+    use ClearanceDecision::{Satisfied, Violated, WithinTolerance};
+    let snapshot = scene(0.);
+    let mut index = ClearanceIndex::new(&snapshot).unwrap();
+    let mut graph = ClearanceGraph::new(&mut index, 1.5, SEARCH).unwrap();
+    let key = ClearanceOccurrence {
+        path: &snapshot.render().batches[0].path,
+        placement: Some(0),
+    };
+    for (minimum, expected) in [
+        (0.5, Satisfied),
+        (0.75, WithinTolerance),
+        (1.25, WithinTolerance),
+    ] {
+        let (gap, decision) = graph
+            .assess(Some(key), minimum, 0.25)
+            .unwrap()
+            .next()
+            .unwrap();
+        assert_eq!(gap.distance, 1.);
+        assert_eq!(decision, expected);
+    }
+    assert!(matches!(
+        graph.assess(None, 1.5, 0.01),
+        Err(SurfaceClearanceError::InsufficientRadius)
+    ));
+    assert!(matches!(
+        graph.assess(None, 0., f64::NAN),
+        Err(SurfaceClearanceError::InvalidClearance)
+    ));
+    graph
+        .set_world(key, Placement3::translate(1., 2., 0.), SEARCH)
+        .unwrap();
+    let (hit, decision) = graph.assess(Some(key), 1., 0.25).unwrap().next().unwrap();
+    assert_eq!(hit.distance, 0.);
+    assert_eq!(decision, Violated);
+    let delta = graph
+        .set_world(key, Placement3::translate(-1., 2., 0.), SEARCH)
+        .unwrap();
+    assert_eq!(delta.before.len(), 1);
+    assert!(delta.after.hits.is_empty());
+    assert!(
+        graph
+            .assess(None, 1., 0.25)
+            .unwrap()
+            .all(|(_, decision)| decision != Violated)
+    );
+}
+
+#[test]
+fn graph_rolls_back_on_budget_or_placement_failure() {
+    use SurfaceClearanceError as Error;
+    let snapshot = scene(-10.);
+    let mut index = ClearanceIndex::new(&snapshot).unwrap();
+    let before = index.query(None, 1., SEARCH).unwrap();
+    let key = ClearanceOccurrence {
+        path: &snapshot.render().batches[0].path,
+        placement: Some(0),
+    };
+    let pose = index.world(key);
+    let mut graph = ClearanceGraph::new(&mut index, 1., SEARCH).unwrap();
+    for (limits, error) in [
+        (
+            SurfaceClearanceLimits {
+                max_hits: before.hits.len(),
+                ..SEARCH
+            },
+            Error::HitLimit,
+        ),
+        (
+            SurfaceClearanceLimits {
+                max_triangle_pairs: 0,
+                ..SEARCH
+            },
+            Error::TriangleLimit,
+        ),
+        (
+            SurfaceClearanceLimits {
+                max_box_tests: 0,
+                ..SEARCH
+            },
+            Error::BoxLimit,
+        ),
+    ] {
+        assert_eq!(
+            graph
+                .set_world(key, Placement3::translate(0., 2., 0.), limits)
+                .unwrap_err(),
+            error
+        );
+        assert_eq!(graph.index().world(key), pose);
+        assert_eq!(graph.index().query(None, 1., SEARCH).unwrap(), before);
+        assert!(graph.pairs(None).unwrap().eq(&before.hits));
+    }
+    assert!(matches!(
+        graph.set_world(key, Placement3::translate(0., 0., f64::NAN), SEARCH),
+        Err(Error::Surface { .. })
+    ));
+    assert!(matches!(
+        graph.pairs(Some(ClearanceOccurrence {
+            placement: Some(99),
+            ..key
+        })),
+        Err(Error::UnknownOccurrence)
+    ));
+    graph
+        .set_world(key, Placement3::translate(0., 2., 0.), SEARCH)
+        .unwrap();
+    assert_eq!(graph.pairs(None).unwrap().count(), before.hits.len() + 1);
+}

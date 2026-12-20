@@ -14,6 +14,10 @@ Exedra Assembly has not had a published release yet.
 
 ### Added
 
+- `ClearanceGraph` tracks nearby pairs across preview moves, reports
+  previous and current neighbors, and assesses minimum gaps without
+  repeating geometric searches. Existing index callers need no changes.
+
 - `ClearanceIndex` measures gaps between placed render surfaces and
   supports preview moves with focused rechecks. Existing box queries
   need no migration.
