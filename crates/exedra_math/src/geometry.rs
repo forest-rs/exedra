@@ -207,6 +207,26 @@ impl Placement3 {
         ])
     }
 
+    /// Whether this placement reverses winding, or `None` for a singular
+    /// or nonfinite placement. Tests the exact sign of the stored linear
+    /// coefficients, even if [`Self::linear_determinant`] rounds to zero.
+    ///
+    /// For nested placements pass the composed world matrix. Two reflections
+    /// cancel. This says nothing about the winding of the source geometry.
+    #[must_use]
+    pub fn reverses_orientation(&self) -> Option<bool> {
+        use crate::predicates::{Orientation3d, orient3d};
+        if !self.is_finite() {
+            return None;
+        }
+        let [a, b, c] = self.rows.map(|[x, y, z, _]| [x, y, z]);
+        match orient3d([0.; 3], a, b, c) {
+            Orientation3d::Above => Some(false),
+            Orientation3d::Below => Some(true),
+            Orientation3d::Coplanar => None,
+        }
+    }
+
     /// Whether every matrix component is finite.
     #[must_use]
     pub fn is_finite(&self) -> bool {
