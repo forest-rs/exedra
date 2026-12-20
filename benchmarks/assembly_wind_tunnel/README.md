@@ -42,3 +42,18 @@ pose and a half-unit slide. Use `--sample` to repeat that loop for 12 seconds.
 cargo run --release -p assembly_wind_tunnel -- --spatial
 cargo run --release -p assembly_wind_tunnel -- --spatial --stress
 ```
+
+**AS-4** retains the AS-3 measurements in a clearance graph. Each timed
+move also updates incident pairs and evaluates a minimum gap of 0.75
+with a decision tolerance of 0.01. Only the shifted pose should violate
+the requirement. An untimed move out of range and back checks retraction
+and compares the complete restored graph with a fresh measurement.
+
+```sh
+cargo run --release -p assembly_wind_tunnel -- --graph
+cargo run --release -p assembly_wind_tunnel -- --graph --stress
+```
+
+Use the same machine and placement count for AS-3 and AS-4. The AS-4
+build timing includes the first full search and adjacency construction.
+Both scenarios accept `--sample`.

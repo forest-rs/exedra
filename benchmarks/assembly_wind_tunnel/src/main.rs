@@ -41,6 +41,8 @@ fn main() {
         clearance::run(placements);
     } else if std::env::args().any(|arg| arg == "--spatial") {
         clearance::spatial(placements);
+    } else if std::env::args().any(|arg| arg == "--graph") {
+        clearance::graph(placements);
     } else {
         run_as1(placements);
     }

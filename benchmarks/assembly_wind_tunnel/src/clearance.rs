@@ -156,6 +156,22 @@ pub(super) fn spatial(count: usize) {
             black_box(&scratch);
         }
     };
+    let median = time_moves(&mut cycle);
+    println!(
+        "scenario=AS-3 placements={count} bodies={} build_ms={:.3} full_ms={:.3} box_tests={} triangle_pairs={} hits={} refit_nodes={writes} local_box_tests={} local_triangle_pairs={} move_query_us={:.3}",
+        index.indexed_bodies(),
+        super::ms(build),
+        super::ms(full),
+        all.box_tests,
+        all.triangle_pairs,
+        all.hits.len(),
+        local.box_tests,
+        local.triangle_pairs,
+        super::ms(median) * 1000.
+    );
+}
+
+fn time_moves(mut cycle: impl FnMut()) -> Duration {
     if std::env::args().any(|arg| arg == "--sample") {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(12) {
@@ -171,16 +187,74 @@ pub(super) fn spatial(count: usize) {
         *t = start.elapsed() / 200;
     }
     timings.sort_unstable();
+    timings[3]
+}
+
+/// AS-4 uses the AS-3 poses with a retained graph and a clearance rule.
+pub(super) fn graph(count: usize) {
+    use exedra_assembly::{ClearanceDecision, ClearanceGraph, ClearanceOccurrence};
+    let (snapshot, _) = grid(count, 100);
+    let mut index = ClearanceIndex::new(&snapshot).unwrap();
+    let limits = SurfaceClearanceLimits {
+        max_box_tests: 150 * count,
+        max_triangle_pairs: 288 * count,
+        max_hits: 2 * count,
+    };
+    let key = ClearanceOccurrence {
+        path: &snapshot.render().batches[0].path,
+        placement: Some(0),
+    };
+    let original = index.world(key).unwrap();
+    let moved = Placement3::translate(0.5, 0., 0.);
+    let start = Instant::now();
+    let mut graph = ClearanceGraph::new(&mut index, 1., limits).unwrap();
+    let build = start.elapsed();
+    let edges = graph.pairs(None).unwrap().count();
+    assert_eq!(
+        edges,
+        2 * count - 100 - count / 100,
+        "one pair per grid edge"
+    );
+    let mut cycle = || {
+        for (pose, expected) in [(moved, 1), (original, 0)] {
+            let update = graph.set_world(key, pose, limits).unwrap();
+            assert_eq!(
+                (update.before.len(), update.after.hits.len()),
+                (2, 2),
+                "both neighbors survive the slide"
+            );
+            let warnings = graph
+                .assess(Some(key), 0.75, 0.01)
+                .unwrap()
+                .filter(|(_, d)| *d == ClearanceDecision::Violated)
+                .count();
+            assert_eq!(
+                warnings, expected,
+                "only the shifted pose violates the rule"
+            );
+        }
+    };
+    cycle();
+    let median = time_moves(&mut cycle);
+    // A distant move changes membership, then restoration must restore
+    // every witness exactly. Keep the full reference query out of timing.
+    graph
+        .set_world(key, Placement3::translate(-5., 0., 0.), limits)
+        .unwrap();
+    assert_eq!(
+        graph.pairs(None).unwrap().count(),
+        edges - 2,
+        "old neighbors must be removed"
+    );
+    graph.set_world(key, original, limits).unwrap();
+    let full = graph.index().query(None, 1., limits).unwrap();
+    assert!(
+        graph.pairs(None).unwrap().eq(&full.hits),
+        "restored graph must match the full query"
+    );
     println!(
-        "scenario=AS-3 placements={count} bodies={} build_ms={:.3} full_ms={:.3} box_tests={} triangle_pairs={} hits={} refit_nodes={writes} local_box_tests={} local_triangle_pairs={} move_query_us={:.3}",
-        index.indexed_bodies(),
+        "scenario=AS-4 placements={count} edges={edges} full_graph_ms={:.3} move_assess_us={:.3}",
         super::ms(build),
-        super::ms(full),
-        all.box_tests,
-        all.triangle_pairs,
-        all.hits.len(),
-        local.box_tests,
-        local.triangle_pairs,
-        super::ms(timings[3]) * 1000.
+        super::ms(median) * 1000.
     );
 }
