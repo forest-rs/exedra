@@ -37,6 +37,10 @@ use exedra_primitives::{IcosphereParams, icosphere};
 mod surface;
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--polygon-removal") {
+        surface::polygons();
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--surface") {
         surface::run();
         return;
