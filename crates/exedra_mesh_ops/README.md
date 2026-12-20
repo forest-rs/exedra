@@ -112,6 +112,13 @@ pruning. A `SearchLimit` error gives the number tested. Increase the budget
 to retry. Pruned pairs never undergo numerical witness checks. Overlapping
 boxes can still require the full Cartesian product.
 
+For instanced geometry, keep one local index and create a view with
+`index.placed(world)?`. Measure two views with `a.distance(&b, max_pairs)`.
+Node boxes and tested triangles are transformed during traversal, so
+distances and witness points are in world units even under shear. Row
+indices and barycentric weights still address the local triangles.
+Use `SurfaceIndex::from_owned(rows)?` to keep generated rows with the index.
+
 Use `index.interior_intersections(max_pairs, max_examples)` to count
 crossings and coplanar overlaps within one surface. Set the example limit
 to zero for counts alone. Otherwise the first pairs in source order can

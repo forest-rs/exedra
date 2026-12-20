@@ -133,13 +133,17 @@ impl Search<'_> {
                 } else {
                     (SurfaceSide::First, SurfaceSide::Second)
                 };
+                // Validate each participating row once per leaf pair. Defer
+                // validation until after pruning and the budget check.
+                let mut checked_right = [false; super::LEAF];
                 for &x in &a.index.rows[*i..i + m] {
+                    let mut checked_left = false;
                     let t = a.transform(&a.index.triangles[x]);
                     let bounds = Bounds::of(&t);
                     if bounds.gap_squared(boxes[1], self.limit) > self.limit {
                         continue;
                     }
-                    for &y in &b.index.rows[*j..j + n] {
+                    for (checked, &y) in checked_right.iter_mut().zip(&b.index.rows[*j..j + n]) {
                         let u = b.transform(&b.index.triangles[y]);
                         if bounds.gap_squared(Bounds::of(&u), self.limit) > self.limit {
                             continue;
@@ -149,8 +153,14 @@ impl Search<'_> {
                                 examined: self.max_pairs,
                             });
                         }
-                        validate_triangle(&t, first, x)?;
-                        validate_triangle(&u, second, y)?;
+                        if !checked_left {
+                            validate_triangle(&t, first, x)?;
+                            checked_left = true;
+                        }
+                        if !*checked {
+                            validate_triangle(&u, second, y)?;
+                            *checked = true;
+                        }
                         self.closest.test(x, &t, y, &u, self.swapped)?;
                         let radius = self.closest.best.as_ref().unwrap().distance + self.slack;
                         self.limit = radius * radius;
