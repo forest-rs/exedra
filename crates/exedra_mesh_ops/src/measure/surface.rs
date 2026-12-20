@@ -7,8 +7,9 @@ mod contact;
 mod index;
 mod metric;
 pub use index::{
-    PlacedSurface, PolygonIntersection, PolygonIntersections, PolygonRemovalPreview,
-    PolygonSurface, PolygonSurfaceError, SurfaceIndex, SurfaceIntersections, TriangleIntersection,
+    DirectedDeviation, PlacedSurface, PolygonIntersection, PolygonIntersections,
+    PolygonRemovalPreview, PolygonSurface, PolygonSurfaceError, SurfaceDeviation, SurfaceIndex,
+    SurfaceIntersections, TriangleIntersection,
 };
 
 type Point = [f64; 3];
@@ -75,7 +76,7 @@ pub enum SurfaceSide {
     Second,
 }
 
-/// Refusal of a surface measurement. No partial minimum is published.
+/// Refusal of a surface measurement. No partial result is published.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum SurfaceDistanceError {
@@ -88,7 +89,8 @@ pub enum SurfaceDistanceError {
     },
     /// An indexed search reached its pair budget with work remaining.
     SearchLimit {
-        /// Number of triangle pairs tested before refusing the result.
+        /// Number of pair tests performed. For [`SurfaceIndex::sampled_deviation`],
+        /// each test compares one sample and one target triangle.
         examined: usize,
     },
     /// Nonfinite placement, zero or nonfinite determinant, or out-of-range world bounds.
@@ -132,10 +134,9 @@ impl core::fmt::Display for SurfaceDistanceError {
             Self::PairLimit { required } => {
                 write!(f, "surface distance requires {required} triangle pairs")
             }
-            Self::SearchLimit { examined } => write!(
-                f,
-                "surface search incomplete after {examined} triangle pairs"
-            ),
+            Self::SearchLimit { examined } => {
+                write!(f, "surface search incomplete after {examined} pair tests")
+            }
             Self::InvalidPlacement => f.write_str("invalid surface placement or world bounds"),
             Self::InvalidCorner {
                 side,
