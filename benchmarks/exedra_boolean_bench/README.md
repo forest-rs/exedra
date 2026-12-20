@@ -119,4 +119,6 @@ Run `cargo run --release -p exedra_boolean_bench --bin indexed_reduction -- --uv
 to measure a curved sheet with a nonlinear UV shear. The UV table has its own
 index order. The source starts with positive orientation everywhere. Report
 orientation reversals, collapsed UV triangles and worst measured anisotropy
-after gathering through source corners. Timings cover only the scan and gather.
+after gathering through source corners. Run both with and without the
+orientation guard and verify that protected triangles stay positive. Timings
+cover only the scan and gather.

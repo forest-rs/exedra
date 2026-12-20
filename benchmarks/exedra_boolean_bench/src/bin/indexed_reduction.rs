@@ -201,13 +201,21 @@ fn uv_quality() {
         .flatten()
         .map(|&v| i32::try_from(uv.len() - 1 - v as usize).unwrap())
         .collect();
-    for keep in [100, 50, 25] {
-        let result = simplify_indexed(
-            &points,
-            &faces,
-            &SimplifyOptions::new(faces.len() * keep / 100),
-        )
-        .unwrap();
+    let maps = [exedra_mesh_ops::simplify::ProtectedUv::IndexedI32(
+        &uv, &indices,
+    )];
+    for (keep, protected) in [
+        (100, false),
+        (50, false),
+        (50, true),
+        (25, false),
+        (25, true),
+    ] {
+        let mut options = SimplifyOptions::new(faces.len() * keep / 100);
+        if protected {
+            options.protected_uvs = &maps;
+        }
+        let result = simplify_indexed(&points, &faces, &options).unwrap();
         let scan = || {
             let mut mirrored = 0;
             let mut collapsed = 0;
@@ -230,11 +238,11 @@ fn uv_quality() {
             (mirrored, collapsed, worst)
         };
         let (mirrored, collapsed, worst) = scan();
-        if keep == 100 {
+        if keep == 100 || protected {
             assert_eq!(
                 (mirrored, collapsed),
                 (0, 0),
-                "input must have positive UV orientation"
+                "input and protected output must have positive UV orientation"
             );
         }
         let mut times = [Duration::ZERO; 9];
@@ -246,7 +254,8 @@ fn uv_quality() {
         }
         times.sort_unstable();
         println!(
-            "triangles={} mirrored={mirrored} collapsed={collapsed} max_anisotropy={worst:.3} median={:?}",
+            "protected={protected} rejected={} triangles={} mirrored={mirrored} collapsed={collapsed} max_anisotropy={worst:.3} median={:?}",
+            result.stats.uv_rejections,
             result.triangles.len(),
             times[4]
         );
