@@ -114,6 +114,25 @@ fn meeting(a: &Triangle, x: Support, b: &Triangle, y: Support) -> Option<(Witnes
     }
 }
 
+// Only a projection onto the face interior or a closed edge can
+// minimize distance to a point. Keep feature order identical between
+// triangle-pair and sampled measurements.
+pub(super) fn projections(t: &Triangle, point: Point, mut visit: impl FnMut(Witness)) {
+    for j in 0..3 {
+        let u = parameter(t, j, point);
+        if u <= 0.0 {
+            visit(vertex(t, j));
+        } else if u >= 1.0 {
+            visit(vertex(t, (j + 1) % 3));
+        } else if let Some(q) = edge(t, j, u) {
+            visit(q);
+        }
+    }
+    if let Some(q) = face(t, point) {
+        visit(q);
+    }
+}
+
 fn closest(
     a: &Triangle,
     b: &Triangle,
@@ -140,19 +159,7 @@ fn closest(
                     consider(p, q);
                 }
             };
-            for j in 0..3 {
-                let u = parameter(other, j, p.point);
-                if u <= 0.0 {
-                    visit(vertex(other, j));
-                } else if u >= 1.0 {
-                    visit(vertex(other, (j + 1) % 3));
-                } else if let Some(q) = edge(other, j, u) {
-                    visit(q);
-                }
-            }
-            if let Some(q) = face(other, p.point) {
-                visit(q);
-            }
+            projections(other, p.point, &mut visit);
         }
     }
     for i in 0..3 {

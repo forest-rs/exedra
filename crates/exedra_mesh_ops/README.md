@@ -119,6 +119,19 @@ distances and witness points are in world units even under shear. Row
 indices and barycentric weights still address the local triangles.
 Use `SurfaceIndex::from_owned(rows)?` to keep generated rows with the index.
 
+To measure a reduction in a shared frame, call
+`before.sampled_deviation(&after, subdivisions, max_tests)?`. A
+`core::num::NonZeroU16` subdivision count of three tests ten points per
+triangle including the centroid. The forward result helps locate missing
+features and the reverse result can expose a new bridge. Each reports the
+worst sample and its nearest point with triangle rows and barycentrics.
+The budget covers point-to-triangle tests across both directions.
+
+Check `sample_span` against feature sizes. Finer grids cost quadratically
+more samples per triangle. The maximum observed gap can miss narrow
+features and a nearby shell can hide an error. Measure intersections
+separately before accepting an edit.
+
 Use `index.interior_intersections(max_pairs, max_examples)` to count
 crossings and coplanar overlaps within one surface. Set the example limit
 to zero for counts alone. Otherwise the first pairs in source order can

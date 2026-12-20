@@ -7,6 +7,9 @@ use super::{
 };
 use alloc::{borrow::Cow, collections::BinaryHeap, vec::Vec};
 
+mod deviation;
+pub use deviation::{DirectedDeviation, SurfaceDeviation};
+
 mod placed;
 mod polygons;
 pub use placed::PlacedSurface;

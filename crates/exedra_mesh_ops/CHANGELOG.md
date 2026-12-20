@@ -25,6 +25,10 @@ You can find its changes [documented below](#010-2026-12-10).
 - Surface measurement now recovers consistent witnesses when a vertex
   rounds to the same distance as a closer projection onto an edge.
 
+- `SurfaceIndex::sampled_deviation` estimates surface changes in both
+  directions with source witnesses, sampling resolution and a shared work
+  budget. Existing callers need no migration.
+
 - `measure::SurfaceIndex` accelerates repeated distance queries and
   counts triangle interior intersections with bounded source examples.
   Existing exhaustive queries need no migration.
