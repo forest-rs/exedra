@@ -115,7 +115,7 @@ Single-shell fixtures retain the existing support-agreement path.
 
 ## Inspect an exchange file
 
-With Rust 1.92 or later, use the optional reader to inspect one or more
+With Rust 1.91 or later, use the optional reader to inspect one or more
 files without constructing geometry.
 
 ```sh
