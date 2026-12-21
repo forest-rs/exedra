@@ -151,7 +151,10 @@ pub use incidence::{
     IndexedEdge, IndexedEdgeCounts, IndexedEdgeKind, IndexedEdgeUse, IndexedEdges,
     IndexedMeshFacts, IndexedVertexFans, VertexFans, indexed_mesh_facts, inspect_indexed_edges,
 };
-pub use indexed::{IndexedPolygons, IndexedTriangle, PolygonBufferError, TriangulatedPolygons};
+pub use indexed::{
+    IndexedPolygons, IndexedTriangle, PolygonAttribute, PolygonBufferError, PolygonRenderError,
+    PolygonStream, TriangulatedPolygons,
+};
 pub use mesh::{
     BoundaryLoopError, BuildError, BuildParams, ConnectedFaceRegionError, FaceAttrErrorKind,
     FaceBuildAttrs, FaceLoopErrorKind, FaceTriangulation, Mesh, MeshBuildResult, MeshBuilder,

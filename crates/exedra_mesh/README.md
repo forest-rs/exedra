@@ -53,6 +53,13 @@ source faces, flat corner offsets and position indices. The existing
 `plan.preparation().triangles` uses face-local corner offsets. Both preserve
 original row numbering through explicit cleanup.
 
+Call `plan.to_trimesh(normals, Some(uv), &[])` to build render buffers directly.
+Supply normals and texture coordinates as `PolygonAttribute` values. Vertex,
+face, corner and independently indexed corner data can coexist. Additional
+named UV sets go into the third argument. Pair each emitted index triple
+with the corresponding source triangle to resolve materials or other attributes.
+The operation preserves authored winding and performs no automatic repair.
+
 `partition_faces(&loops, PartitionIndices::Original(positions.len()))` groups
 faces by shared undirected edges. Borrow `i32` or `u32` loops without copying
 the index buffer. Errors preserve the original index, including its sign,
