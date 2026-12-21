@@ -61,6 +61,7 @@ impl<T: Real> Quat<T> {
     /// The rotation by `radians` about `axis` (right-handed), or `None` when
     /// `axis` is degenerate in the sense of [`crate::normalize`] or the result
     /// is not finite.
+    #[inline]
     #[must_use]
     pub fn from_axis_angle(axis: [T; 3], radians: T) -> Option<Self> {
         let axis = crate::normalize(axis)?;
@@ -100,6 +101,7 @@ impl<T: Real> Quat<T> {
     /// The unit quaternion along `self`, or `None` when degenerate, with the
     /// same rule as [`crate::normalize`]: a non-finite norm, a norm at or
     /// below `sqrt(MIN_POSITIVE)`, or a non-finite result.
+    #[inline]
     #[must_use]
     pub fn normalize(self) -> Option<Self> {
         let length = self.norm();
@@ -120,6 +122,7 @@ impl<T: Real> Quat<T> {
 
     /// The Hamilton product `self * inner`: rotating by the result rotates by
     /// `inner` first, then by `self`.
+    #[inline]
     #[must_use]
     pub fn compose(self, inner: Self) -> Self {
         let (a, b) = (self, inner);
@@ -133,6 +136,7 @@ impl<T: Real> Quat<T> {
 
     /// Rotates `v` by this quaternion, assumed unit, as
     /// `v + 2w(u × v) + 2u × (u × v)` with `u` the vector part.
+    #[inline]
     #[must_use]
     pub fn rotate(self, v: [T; 3]) -> [T; 3] {
         let u = self.vector();
@@ -142,6 +146,7 @@ impl<T: Real> Quat<T> {
 
     /// The rotation matrix of this quaternion, assumed unit, as rows acting on
     /// column vectors.
+    #[inline]
     #[must_use]
     pub fn to_rotation_rows(self) -> [[T; 3]; 3] {
         let Self { x, y, z, w } = self;
@@ -254,6 +259,7 @@ impl<T: Real> Quat<T> {
         a.scale(wa).add(b.scale(wb)).normalize()
     }
 
+    #[inline]
     fn scale(self, factor: T) -> Self {
         Self::new(
             self.x * factor,
@@ -263,6 +269,7 @@ impl<T: Real> Quat<T> {
         )
     }
 
+    #[inline]
     fn add(self, other: Self) -> Self {
         Self::new(
             self.x + other.x,
@@ -286,6 +293,7 @@ fn four<T: Real>() -> T {
 impl Placement3 {
     /// The placement that rotates by `rotation` (normalized first), then
     /// translates by `translation`; `None` when `rotation` is degenerate.
+    #[inline]
     #[must_use]
     pub fn from_rotation_translation(rotation: Quat<f64>, translation: [f64; 3]) -> Option<Self> {
         let r = rotation.normalize()?.to_rotation_rows();
