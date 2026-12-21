@@ -41,6 +41,12 @@ rows. Zero means exact equality including signed zeros. Positive tolerances use
 errors. Triangle construction shares the distance and ordering rules and
 continues to keep non-finite rows distinct.
 
+For a flat corner buffer, `IndexedPolygons::new(&points, &counts, &indices)`
+checks face counts and source indices without allocating. Pass `view.faces()`
+to operations that take a loop iterator. Signed or unsigned buffers stay in
+their original representation. A valid layout can still have repeated
+vertices, non-manifold edges or inconsistent winding.
+
 `partition_faces(&loops, PartitionIndices::Original(positions.len()))` groups
 faces by shared undirected edges. Borrow `i32` or `u32` loops without copying
 the index buffer. Errors preserve the original index, including its sign,
