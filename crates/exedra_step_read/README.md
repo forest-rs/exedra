@@ -164,3 +164,26 @@ convexity. An error identifies the source item or a more specific offending
 entity. Refusal can mean an unsupported representation or exhausted work
 budget. No geometry is healed, and file uncertainty never silently relaxes
 the caller's limits.
+
+## Curved boundaries
+
+With `analytic`, use `representation.boundary(item_id, &policy)` for a
+single closed shell that can include cylinders and planar holes. The result
+keeps the same source correspondence as `convex_solid`. Check
+`report.all_trims_checked()` before relying on face arrangements. For each
+unsupported entry in `report.face_trims`, the face at the same index carries
+the STEP number in its role. Mixed line and arc outlines can pass local
+checks while their arrangement remains unknown. Even a fully checked set of
+faces leaves global self-intersection and outward orientation unproved.
+
+A direct circle starts at its edge's first vertex. Its positive sweep follows
+the edge sense, including major arcs. Only a repeated vertex identity denotes
+a full turn. Cylinder charts use radians around the axis and metres along it.
+A periodic wall can use one seam edge twice at distinct chart positions.
+Planar faces with holes require one explicit outer bound, except when all
+loops are single full circles and winding identifies exactly one outer loop.
+The reader preserves separate edges, including complementary half turns.
+
+For callers matching `SolidError` exhaustively, handle the new
+`SolidError::Boundary { source, error }` case for local validation failures.
+The stricter `convex_solid` still requires a convex planar certificate.
