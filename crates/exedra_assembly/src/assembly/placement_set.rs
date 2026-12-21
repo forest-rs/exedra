@@ -131,7 +131,7 @@ impl core::fmt::Display for PlacementPath {
     }
 }
 
-impl Assembly {
+impl<S> Assembly<S> {
     /// Adds a placement set: `part` placed at every entry of `placements`
     /// under `parent` (or at the root when `parent` is `None`).
     ///

@@ -289,31 +289,10 @@ pub fn flatten_with(
         local_bounds: Vec::new(),
         list: RenderList::default(),
     };
-    for &set in assembly.root_placement_sets() {
-        flattener.emit_set(set, &Placement3::IDENTITY);
-    }
-    // Explicit stack, children pushed in reverse so they pop in insertion
-    // order: depth-first preorder.
-    let mut stack: Vec<(InstanceId, Placement3)> = Vec::new();
-    for &root in assembly.roots().iter().rev() {
-        if let Some(inst) = assembly.instance(root) {
-            stack.push((root, *inst.placement()));
-        }
-    }
-    while let Some((id, world)) = stack.pop() {
-        let Some(inst) = assembly.instance(id) else {
-            continue;
-        };
-        flattener.emit_instance(id, &world);
-        for &set in inst.placement_sets() {
-            flattener.emit_set(set, &world);
-        }
-        for &child in inst.children().iter().rev() {
-            if let Some(c) = assembly.instance(child) {
-                stack.push((child, world * *c.placement()));
-            }
-        }
-    }
+    assembly.walk_occurrences(|occurrence, world| match occurrence {
+        Occurrence::Instance(id) => flattener.emit_instance(id, &world),
+        Occurrence::PlacementSet(id) => flattener.emit_set(id, &world),
+    });
     flattener.list
 }
 

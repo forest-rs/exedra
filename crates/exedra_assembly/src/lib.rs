@@ -111,8 +111,9 @@ mod winding;
 pub use winding::{BodyWinding, PlacedWinding, WindingSurvey};
 
 pub use assembly::{
-    AppendMap, Assembly, AssemblyError, Instance, InstanceId, InstancePath, LodLevel, Occurrence,
-    PartDef, PartId, PartSource, PlacementPath, PlacementSet, PlacementSetId, SlotIndex,
+    AppendMap, Assembly, AssemblyError, IndexedAssembly, Instance, InstanceId, InstancePath,
+    LodLevel, Occurrence, PartDef, PartId, PartSource, PlacedPart, PlacementPath, PlacementSet,
+    PlacementSetId, SlotIndex,
 };
 pub use clearance::*;
 pub use compile::assembly_fingerprint;

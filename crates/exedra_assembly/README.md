@@ -83,6 +83,28 @@ assert_eq!(compiled.part(part).unwrap().triangle_count(), 12);
 assert_eq!(render_list.triangle_count(), 24);
 ```
 
+## Borrowed indexed assemblies
+
+Choose `Assembly::indexed()` to inspect a hierarchy before constructing
+half-edge topology. Register each part with `add_indexed_part` and a borrowed
+`exedra_mesh::IndexedPolygons` view of points, face counts and corner indices.
+An `IndexedAssembly<'_, i32>` can borrow signed buffers directly. Use `u32`
+for unsigned storage. Frames, stable paths, placement sets, material bindings
+and subtree appends work the same way in either representation.
+
+Call `inspect_winding` for one local result per placed part, or use
+`map_placed_parts` with a partition, measurement or other operation.
+`visit_placements` supplies the part handle, occurrence, optional set index
+and world transform. Use the handle to join each occurrence to its local
+result. An inconsistent or non-manifold source stays addressable. Source
+face and corner offsets still refer to the caller's original arrays.
+
+Existing callers of `Assembly::new()`, `Assembly` and `PartDef` need no changes.
+Their default source remains the one accepted by the compiler. One indexed
+tree borrows a single index representation. It cannot be passed directly
+to compilation or GLB export. Callers own attribute interpretation and
+choose which repairs to apply before building renderable parts.
+
 ## Source winding and mirrored placements
 
 For inconsistent raw polygons use `exedra_mesh_ops::measure::orient_indexed_shell`

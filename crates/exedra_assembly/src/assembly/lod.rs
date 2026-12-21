@@ -46,7 +46,7 @@ impl LodLevel {
     }
 }
 
-impl PartDef {
+impl<S> PartDef<S> {
     /// The part's level-of-detail chain, finest first, or empty when the part
     /// has none. When present, level 0 is the part itself.
     #[must_use]
@@ -55,7 +55,7 @@ impl PartDef {
     }
 }
 
-impl Assembly {
+impl<S> Assembly<S> {
     /// Sets (or, with an empty vector, clears) a part's level-of-detail
     /// chain.
     ///
