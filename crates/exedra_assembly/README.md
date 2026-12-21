@@ -101,9 +101,20 @@ face and corner offsets still refer to the caller's original arrays.
 
 Existing callers of `Assembly::new()`, `Assembly` and `PartDef` need no changes.
 Their default source remains the one accepted by the compiler. One indexed
-tree borrows a single index representation. It cannot be passed directly
-to compilation or GLB export. Callers own attribute interpretation and
-choose which repairs to apply before building renderable parts.
+tree borrows a single index representation. The regular compiler and GLB
+exporter still require compilable sources.
+
+For direct display, prepare one local triangle plan per referenced part.
+A failure stays local to its part. Resolve the caller's normal and UV streams
+by part, then use the plan's `to_trimesh` method once. Pair each triangle
+with its source face for material assignment. Every instance can share the
+same buffers and apply its own world transform and material bindings.
+
+```rust
+let plans = tree.map_placed_parts(|part| {
+    part.polygons().triangulate(&exedra_mesh::PrepareParams::default())
+});
+```
 
 ## Source winding and mirrored placements
 
