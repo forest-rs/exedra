@@ -36,6 +36,7 @@ impl Placement3 {
     };
 
     /// A pure translation.
+    #[inline]
     #[must_use]
     pub fn translate(x: f64, y: f64, z: f64) -> Self {
         Self {
@@ -44,6 +45,7 @@ impl Placement3 {
     }
 
     /// Rotation about +X by `radians` (libm trig when enabled), then translation.
+    #[inline]
     #[must_use]
     pub fn rotate_x_then_translate(radians: f64, x: f64, y: f64, z: f64) -> Self {
         let (s, c) = trig::sincos(radians);
@@ -55,6 +57,7 @@ impl Placement3 {
     /// Rotation about +Y by `radians` (libm trig when enabled), then translation.
     ///
     /// A positive angle carries +Z toward +X, right-handed about +Y.
+    #[inline]
     #[must_use]
     pub fn rotate_y_then_translate(radians: f64, x: f64, y: f64, z: f64) -> Self {
         let (s, c) = trig::sincos(radians);
@@ -69,6 +72,7 @@ impl Placement3 {
     /// `[1, 0, 0]`, `[0, 1, 0]`, and `[0, 0, 1]` yields `x_axis`, `y_axis`,
     /// and `z_axis`, respectively. This constructor does not normalize or
     /// validate the axes; the consuming operation supplies its own validation.
+    #[inline]
     #[must_use]
     pub const fn from_axes(
         x_axis: [f64; 3],
@@ -86,6 +90,7 @@ impl Placement3 {
     }
 
     /// Rotation about +Z by `radians` (libm trig when enabled), then translation.
+    #[inline]
     #[must_use]
     pub fn rotate_z_then_translate(radians: f64, x: f64, y: f64, z: f64) -> Self {
         let (s, c) = trig::sincos(radians);
@@ -101,6 +106,7 @@ impl Placement3 {
     /// that order, before applying `t`. The rotation matrix is
     /// `Rz(rz) * Ry(ry) * Rx(rx)`. Equivalently, it is an intrinsic Z, Y', X''
     /// rotation. Prefer the explicitly named constructor in new code.
+    #[inline]
     #[must_use]
     #[deprecated(note = "use `euler_extrinsic_xyz_then_translate` or \
                 `euler_intrinsic_xyz_then_translate`")]
@@ -197,6 +203,7 @@ impl Placement3 {
     }
 
     /// Determinant of the linear part; negative means orientation is reversed.
+    #[inline]
     #[must_use]
     pub fn linear_determinant(&self) -> f64 {
         let r = &self.rows;
@@ -213,6 +220,7 @@ impl Placement3 {
     ///
     /// For nested placements pass the composed world matrix. Two reflections
     /// cancel. This says nothing about the winding of the source geometry.
+    #[inline]
     #[must_use]
     pub fn reverses_orientation(&self) -> Option<bool> {
         use crate::predicates::{Orientation3d, orient3d};
@@ -228,6 +236,7 @@ impl Placement3 {
     }
 
     /// Whether every matrix component is finite.
+    #[inline]
     #[must_use]
     pub fn is_finite(&self) -> bool {
         self.rows
@@ -236,6 +245,7 @@ impl Placement3 {
     }
 
     /// Maps a point: `linear * point + translation`.
+    #[inline]
     #[must_use]
     pub fn transform_point(&self, point: [f64; 3]) -> [f64; 3] {
         self.rows
@@ -248,6 +258,7 @@ impl Placement3 {
     /// normalized. This is suitable for displacements and curve derivatives.
     /// Transforming normals under a non-rigid placement requires its inverse
     /// transpose instead.
+    #[inline]
     #[must_use]
     pub fn transform_vector(&self, vector: [f64; 3]) -> [f64; 3] {
         self.rows
@@ -269,6 +280,7 @@ impl Placement3 {
 impl core::ops::Mul for Placement3 {
     type Output = Self;
 
+    #[inline]
     fn mul(self, inner: Self) -> Self {
         let (a, b) = (&self.rows, &inner.rows);
         let mut rows = [[0.0; 4]; 3];
@@ -299,6 +311,7 @@ impl Plane3 {
     /// Merely checking for a nonzero component is insufficient: squaring a
     /// very small normal can underflow to zero, while squaring a large one can
     /// overflow to infinity. These encodings are refused with `None`.
+    #[inline]
     #[must_use]
     pub fn normalized(&self) -> Option<([f64; 3], f64)> {
         let length = crate::norm(self.normal);
@@ -323,6 +336,7 @@ impl Plane3 {
 /// plane distance. Callers supply finite straddling endpoints with distinct keys.
 /// Zero or nonfinite distance differences return `None`; callers also check the
 /// result against their own realization tolerance.
+#[inline]
 pub fn intersect_plane_edge(
     a: (u32, [f64; 3], f64),
     b: (u32, [f64; 3], f64),
