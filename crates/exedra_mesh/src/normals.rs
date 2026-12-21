@@ -127,29 +127,17 @@ impl Mesh {
     #[must_use]
     pub fn derive_corner_normals(&self, params: &NormalParams) -> DerivedCornerNormals {
         let face_normals = compute_face_normals(self);
-        let mut by_vertex = vec![Vec::<CornerId>::new(); self.vertices.slot_count()];
-        for face in self.faces() {
-            for corner in self.face_loop(face) {
-                let Some(vertex) = self.to_vertex(corner) else {
-                    continue;
-                };
-                by_vertex[vertex.index() as usize].push(corner);
-            }
-        }
-
         let mut out = DerivedCornerNormals::with_slot_count(self.half_edges.slot_count());
-        for corners in by_vertex {
-            if corners.is_empty() {
-                continue;
-            }
-            for &seed in &corners {
+        let mut stack = Vec::new();
+        let mut group = Vec::new();
+        // Smoothing cannot cross vertices. Walking in face order preserves each
+        // vertex's seed order without first collecting one bucket per vertex.
+        for face in self.faces() {
+            for seed in self.face_loop(face) {
                 if out.get(seed).is_some() {
                     continue;
                 }
-                let group = smooth_corner_group(self, &face_normals, seed, params);
-                if group.is_empty() {
-                    continue;
-                }
+                smooth_corner_group(self, &face_normals, seed, params, &mut stack, &mut group);
                 let mut sum = [0.0_f64, 0.0, 0.0];
                 for corner in &group {
                     let Some(face) = self.face(*corner) else {
@@ -168,7 +156,7 @@ impl Mesh {
                 let Some(normal) = normalize(sum) else {
                     continue;
                 };
-                for corner in group {
+                for &corner in &group {
                     out.set(corner, exedra_math::narrow(normal));
                 }
             }
@@ -179,9 +167,16 @@ impl Mesh {
 
 fn compute_face_normals(mesh: &Mesh) -> Vec<Option<FaceNormalData>> {
     let mut normals = vec![None; mesh.faces.slot_count()];
+    let mut partials = Vec::new();
     for face in mesh.faces() {
-        normals[face.index() as usize] =
-            crate::uvs::face_normal_sum(mesh, face).and_then(FaceNormalData::from_area_vector);
+        normals[face.index() as usize] = crate::polygon_area::area_vector_with_scratch(
+            || {
+                mesh.face_loop(face)
+                    .map(|corner| crate::uvs::corner_position(mesh, corner))
+            },
+            &mut partials,
+        )
+        .and_then(FaceNormalData::from_area_vector);
     }
     normals
 }
@@ -198,10 +193,13 @@ fn smooth_corner_group(
     face_normals: &[Option<FaceNormalData>],
     seed: CornerId,
     params: &NormalParams,
-) -> Vec<CornerId> {
+    stack: &mut Vec<CornerId>,
+    visited: &mut Vec<CornerId>,
+) {
     let seed_vertex = mesh.to_vertex(seed).expect("seed corner must have vertex");
-    let mut stack = vec![seed];
-    let mut visited = Vec::<CornerId>::new();
+    stack.clear();
+    visited.clear();
+    stack.push(seed);
     while let Some(corner) = stack.pop() {
         if visited.contains(&corner) {
             continue;
@@ -220,7 +218,6 @@ fn smooth_corner_group(
         }
     }
     visited.sort_unstable();
-    visited
 }
 
 fn corner_neighbors(mesh: &Mesh, corner: CornerId) -> [Option<CornerId>; 2] {
