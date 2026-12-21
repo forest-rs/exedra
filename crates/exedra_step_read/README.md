@@ -61,3 +61,17 @@ separately. The reader sorts a dense lookup table by file number, so a
 single large number does not require a large sparse array. Entity lookup
 is logarithmic. The missing-reference iterator scans indexed values and
 performs one lookup per reference.
+
+## Direct assembly relationships
+
+Use `Document::assembly_uses()` to inspect explicit
+`NEXT_ASSEMBLY_USAGE_OCCURRENCE` records in source order. A successful
+item identifies the relationship and both `PRODUCT_DEFINITION` records.
+Two uses with equal names or endpoints still have separate source IDs.
+The iterator checks the name and endpoints of simple records only. A bad
+link reports the offending field and byte range and leaves the next link
+available.
+
+These links describe a graph. Repeating a parent can place a single child
+link many times. The reader does not yet expand occurrence paths, resolve
+transforms, diagnose cycles or validate the referenced product contents.

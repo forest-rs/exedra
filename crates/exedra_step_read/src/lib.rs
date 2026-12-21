@@ -6,6 +6,7 @@
 
 extern crate alloc;
 
+pub mod assembly;
 mod parse;
 #[cfg(test)]
 mod tests;

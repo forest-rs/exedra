@@ -131,3 +131,7 @@ sets a failing exit status after all files have been attempted.
 
 This checks exchange structure only. See the [reader's supported subset
 and limits](../../crates/exedra_step_read/README.md).
+
+The `assembly_uses` section counts resolved and failed direct product links,
+with up to eight examples of each. Names retain STEP escaping. The count
+describes source relationships before expansion of repeated assemblies.
