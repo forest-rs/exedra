@@ -51,15 +51,31 @@ where
         let error = magnitude[k] * (triangles + 8) as f64 * f64::EPSILON;
         if magnitude[k] > 0.0 && area[k].abs() <= error {
             let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+            // Each edge adds two products. A triangle or quad therefore
+            // fits in eight terms even if every addition leaves a remainder.
+            let mut local = [0.0; 8];
+            let mut used = 0;
             partials.clear();
             let mut a = origin;
             for vertex in points().skip(1).chain(core::iter::once(Some(first))) {
                 let b = vertex?.map(f64::from);
-                add_exact(partials, a[u] * b[v]);
-                add_exact(partials, -(a[v] * b[u]));
+                for term in [a[u] * b[v], -(a[v] * b[u])] {
+                    if triangles <= 2 {
+                        used = add_exact(&mut local, used, term);
+                    } else {
+                        partials.push(0.0);
+                        used = add_exact(partials, used, term);
+                        partials.truncate(used);
+                    }
+                }
                 a = b;
             }
-            area[k] = partials.iter().sum();
+            let terms = if triangles <= 2 {
+                &local[..used]
+            } else {
+                &partials[..]
+            };
+            area[k] = terms.iter().sum();
         }
     }
     Some(area)
@@ -67,9 +83,9 @@ where
 
 // Grow a nonoverlapping expansion, retaining the exact rounding remainder
 // of each addition. The larger operand must come first in FastTwoSum.
-fn add_exact(partials: &mut Vec<f64>, mut term: f64) {
+fn add_exact(partials: &mut [f64], used: usize, mut term: f64) -> usize {
     let mut keep = 0;
-    for i in 0..partials.len() {
+    for i in 0..used {
         let mut part = partials[i];
         if term.abs() < part.abs() {
             core::mem::swap(&mut term, &mut part);
@@ -82,6 +98,26 @@ fn add_exact(partials: &mut Vec<f64>, mut term: f64) {
         }
         term = sum;
     }
-    partials.truncate(keep);
-    partials.push(term);
+    partials[keep] = term;
+    keep + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_edge_products_preserve_the_same_area_with_and_without_subdivision() {
+        let start = [0.0, 0.0, 0.0];
+        let end = [2.0, 2.0, 4.0];
+        let a = [1.0, 1.0, 0.0];
+        let b = [1.0, 1.0, 4.0];
+        let mut scratch = Vec::new();
+        let mut area = |points: &[[f32; 3]]| {
+            area_vector_with_scratch(|| points.iter().copied().map(Some), &mut scratch).unwrap()
+        };
+        let quad = area(&[start, a, end, b]);
+        assert_eq!(quad, [8., -8., 0.]);
+        assert_eq!(quad, area(&[start, [0.5, 0.5, 0.0], a, end, b]));
+    }
 }
