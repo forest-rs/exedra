@@ -1,0 +1,20 @@
+[package]
+name = "modeling_studies"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Author a lounge chair and rangefinder camera as reusable parts"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+exedra_assembly = { features = ["gltf"], workspace = true }
+exedra_gltf.workspace = true
+exedra_math = { features = ["std"], workspace = true }
+exedra_measurements.workspace = true
+exedra_mesh = { features = ["std"], workspace = true }
+serde_json.workspace = true

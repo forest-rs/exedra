@@ -51,6 +51,7 @@ members = [
     "examples/constructive_probe",
     "examples/geometry_queries",
     "examples/material_gallery",
+    "examples/modeling_studies",
     "examples/native_scene",
     "examples/step_exchange",
     "examples/yingzao_fashi_pavilion",

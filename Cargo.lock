@@ -1180,6 +1180,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "modeling_studies"
+version = "0.0.0"
+dependencies = [
+ "exedra_assembly",
+ "exedra_gltf",
+ "exedra_math",
+ "exedra_measurements",
+ "exedra_mesh",
+ "serde_json",
+]
+
+[[package]]
 name = "mutants"
 version = "0.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

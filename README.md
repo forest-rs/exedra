@@ -157,7 +157,9 @@ Workspace-only construction, test, benchmark, and app crates:
   scene, basilica, and structural integration scenarios kept outside the core
   crates. **[yingzao_fashi_pavilion](examples/yingzao_fashi_pavilion/)** builds
   a timber pavilion with exact setting out, fitted brackets, shared parts, and
-  material variants.
+  material variants. The **[modeling studies](examples/modeling_studies/)**
+  explore repeated parts and finishes in a lounge chair and a rangefinder
+  camera.
 
 ## Architecture
 
