@@ -203,7 +203,7 @@ fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape
                 .collect(),
         ));
     }
-    if !planar || curves.len() != 1 {
+    if !planar || !(1..=2).contains(&curves.len()) {
         return None;
     }
     let TrimCurve::Harmonic {
@@ -216,7 +216,29 @@ fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape
     else {
         return None;
     };
-    if linear != [0.0; 2] || range.span() != core::f64::consts::TAU {
+    if linear != [0.0; 2] {
+        return None;
+    }
+    if let [_, second] = curves {
+        // A half turn negates both basis vectors. Reversing just the
+        // second traversal substitutes pi - t, negating cosine again.
+        // Require exact coefficients: endpoint proximity alone cannot
+        // distinguish a full turn from a retraced half or a small overlap.
+        let complementary = TrimCurve::Harmonic {
+            origin,
+            linear,
+            cosine: if coedges[0].reversed == coedges[1].reversed {
+                cosine.map(|c| -c)
+            } else {
+                cosine
+            },
+            sine: sine.map(|s| -s),
+            range,
+        };
+        if range.bounds() != [0.0, core::f64::consts::PI] || *second != complementary {
+            return None;
+        }
+    } else if range.span() != core::f64::consts::TAU {
         return None;
     }
     inverse(cosine, sine, [1.0, 0.0])?;
@@ -687,4 +709,38 @@ fn cylinder_graphs<F, E>(
     Ok(Some(TrimValidation::Certified(
         TrimProof::CylindricalGraphs,
     )))
+}
+
+#[test]
+fn split_ellipse_requires_complementary_halves() {
+    use crate::{body::EdgeId, geometry::ParameterRange};
+    use core::f64::consts::PI;
+    let arc = |x, y, end| TrimCurve::Harmonic {
+        origin: [2., 1.],
+        linear: [0.; 2],
+        cosine: [x, 0.],
+        sine: [0., y],
+        range: ParameterRange::new(0., end).unwrap(),
+    };
+    let pair = |first, second, next| {
+        let coedges = [
+            Coedge {
+                edge: EdgeId(0),
+                reversed: first,
+            },
+            Coedge {
+                edge: EdgeId(1),
+                reversed: second,
+            },
+        ];
+        shape(&[arc(2., 1., PI), next], &coedges, true).map(|s| s.area())
+    };
+    for reversed in [false, true] {
+        let area = if reversed { -2. * PI } else { 2. * PI };
+        assert_eq!(pair(reversed, reversed, arc(-2., -1., PI)), Some(area));
+        assert_eq!(pair(reversed, !reversed, arc(2., -1., PI)), Some(area));
+    }
+    assert_eq!(pair(false, false, arc(-2., 1., PI)), None);
+    assert_eq!(pair(false, false, arc(-2., -1., PI.next_up())), None);
+    assert_eq!(pair(false, false, arc(-2., -1.0000000000000002, PI)), None);
 }
