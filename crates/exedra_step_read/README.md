@@ -121,3 +121,20 @@ systems and reversed relationship layouts require separate support.
 
 Placement failure leaves the structural traversal available. A successful
 placement resolves frames only. It does not construct or validate a solid.
+
+## Surface colors
+
+Use `Document::surface_colors()` once per file. For each placed part, iterate
+`part.representation.shape_items()?` and look up the color of a solid with
+`colors.get(item.number(), part.occurrence.usage.map(|u| u.number()))`.
+A direct usage override wins over a default on the same item. Reusing a
+subassembly repeats its child usage styles. Face styles are separately
+addressable by face number. The caller decides how to combine them.
+
+The supported chain is a single two-sided surface fill with a draughting
+color name or RGB triple. An overriding styled item must reference the same
+target as its base style and identify a direct usage through a shape
+representation. Identical assignments retain all their sources through
+`assignments()`. Conflicting colors, missing context and unsupported fills
+fail this pass independently of placement. Colors are display data. No
+physical material, color space or inheritance through ancestors is inferred.

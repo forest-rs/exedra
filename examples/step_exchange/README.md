@@ -147,3 +147,8 @@ number, metres per source unit and the 3 by 4 row-major rigid transform
 from local metres to root metres. The last column gives translation.
 If a required frame cannot be resolved, the structural rows remain
 available and `structure.placement` reports the reason.
+
+The appearance report counts source surface color assignments, including
+duplicates. Each sampled placement lists up to eight effective fills on
+direct representation items with their style numbers and optional usage
+overrides. An unsupported fill leaves the structure and placements available.

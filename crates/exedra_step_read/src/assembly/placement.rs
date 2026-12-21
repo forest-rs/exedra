@@ -1,7 +1,11 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use super::{Entity, ExpansionLimit, Occurrence, ProductGraph, Value};
+use crate::DataError;
+pub use crate::DataProblem as PlacementProblem;
+use crate::data::Result;
+
+use super::{Entity, ExpansionLimit, Occurrence, ProductGraph};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
@@ -22,23 +26,13 @@ pub struct PlacedOccurrence<'a> {
     pub world: Placement3,
 }
 
-/// Why the supported placement subset could not be established.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlacementProblem {
-    /// A required parameter or component is absent or has the wrong form.
-    Expected(&'static str),
-    /// A file-local reference has no target.
-    Missing(u64),
-    /// More than one candidate was found where one is required.
-    Ambiguous(&'static str),
-    /// Expected one assigned SI length unit in metres or millimetres.
-    LengthUnit,
-    /// Representation links or frame membership disagree with the usage.
-    Relationship,
-    /// An axis is invalid or does not determine a stable frame.
-    Axes,
-    /// A coordinate or computed transform is non-finite.
-    NonFinite,
+impl From<DataError> for PlacementError {
+    fn from(error: DataError) -> Self {
+        Self::Data {
+            source: error.source,
+            problem: error.problem,
+        }
+    }
 }
 
 /// Failure to position the complete product graph.
@@ -67,43 +61,25 @@ impl fmt::Display for PlacementError {
     }
 }
 impl core::error::Error for PlacementError {}
-type Result<T> = core::result::Result<T, PlacementError>;
 use PlacementProblem as Problem;
-
 impl<'a> Entity<'a> {
-    fn problem(self, problem: Problem) -> PlacementError {
-        PlacementError::Data {
-            source: self.number(),
-            problem,
+    /// Direct items of a simple shape or advanced B-rep shape representation.
+    /// This includes frame items. No traversal of nested geometry is implied.
+    ///
+    /// # Errors
+    /// Reports an unsupported representation or malformed item list. Each
+    /// missing item is reported separately while iterating.
+    pub fn shape_items(self) -> Result<impl ExactSizeIterator<Item = Result<Self>>> {
+        let kind = if self.find("ADVANCED_BREP_SHAPE_REPRESENTATION")?.is_some() {
+            "ADVANCED_BREP_SHAPE_REPRESENTATION"
+        } else {
+            "SHAPE_REPRESENTATION"
+        };
+        let list = self.arg(kind, 1)?;
+        if list.kind() != crate::Kind::List {
+            return Err(self.problem(Problem::Expected("shape items")));
         }
-    }
-
-    fn find(self, name: &'static str) -> Result<Option<Value<'a>>> {
-        let mut parts = self.components().filter(|v| v.name() == Some(name));
-        let found = parts.next();
-        if parts.next().is_some() {
-            return Err(self.problem(Problem::Ambiguous(name)));
-        }
-        Ok(found)
-    }
-
-    fn arg(self, kind: &'static str, index: usize) -> Result<Value<'a>> {
-        self.find(kind)?
-            .and_then(|v| v.children().nth(index))
-            .ok_or_else(|| self.problem(Problem::Expected(kind)))
-    }
-
-    fn resolve(self, v: Value<'a>) -> Result<Self> {
-        let id = v
-            .reference()
-            .ok_or_else(|| self.problem(Problem::Expected("reference")))?;
-        self.doc
-            .entity(id)
-            .ok_or_else(|| self.problem(Problem::Missing(id)))
-    }
-
-    fn follow(self, kind: &'static str, index: usize) -> Result<Self> {
-        self.resolve(self.arg(kind, index)?)
+        Ok(list.children().map(move |v| self.resolve(v)))
     }
 
     fn metres_per_unit(self) -> Result<f64> {
@@ -128,7 +104,7 @@ impl<'a> Entity<'a> {
         unit.ok_or_else(|| self.problem(Problem::LengthUnit))
     }
 
-    fn triple(self, kind: &'static str) -> Result<[f64; 3]> {
+    pub(crate) fn triple(self, kind: &'static str) -> Result<[f64; 3]> {
         let list = self.arg(kind, 1)?;
         if list.kind() != crate::Kind::List || list.children().len() != 3 {
             return Err(self.problem(Problem::Expected(kind)));
@@ -146,7 +122,7 @@ impl<'a> Entity<'a> {
         Ok(values)
     }
 
-    fn frame(self, unit: f64) -> Result<Placement3> {
+    pub(crate) fn frame(self, unit: f64) -> Result<Placement3> {
         let kind = "AXIS2_PLACEMENT_3D";
         let origin = scale(self.follow(kind, 1)?.triple("CARTESIAN_POINT")?, unit);
         let axis = |i| {
@@ -209,8 +185,8 @@ impl<'a> Contexts<'a> {
                 if out.shapes.insert(product.number(), shape).is_some() {
                     return Err(product.problem(Problem::Ambiguous(SDR)));
                 }
-                for v in rep.arg(kind, 1)?.children() {
-                    out.items.insert((rep.number(), rep.resolve(v)?.number()));
+                for item in rep.shape_items()? {
+                    out.items.insert((rep.number(), item?.number()));
                 }
             }
             if entity.find(CDSR)?.is_some() {
@@ -282,7 +258,10 @@ impl<'a> ProductGraph<'a> {
     /// Fails before expansion if the occurrence count exceeds `limit`.
     /// Missing, ambiguous or unsupported frames return a source diagnosis.
     /// No partial placements or guessed transforms are returned.
-    pub fn placements(&self, limit: usize) -> Result<Vec<PlacedOccurrence<'a>>> {
+    pub fn placements(
+        &self,
+        limit: usize,
+    ) -> core::result::Result<Vec<PlacedOccurrence<'a>>, PlacementError> {
         let mut occurrences = self
             .occurrences(limit)
             .map_err(PlacementError::Expansion)?
@@ -317,7 +296,7 @@ impl<'a> ProductGraph<'a> {
                 };
                 let world = parent.world * local;
                 if !world.is_finite() {
-                    return Err(usage.problem(Problem::NonFinite));
+                    return Err(usage.problem(Problem::NonFinite).into());
                 }
                 world
             } else {
