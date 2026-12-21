@@ -151,14 +151,6 @@ impl Document<'_> {
 }
 
 impl<'a> Entity<'a> {
-    fn single(self, kind: &'static str, index: usize) -> Result<Self> {
-        let list = self.arg(kind, index)?;
-        if list.kind() != Kind::List || list.children().len() != 1 {
-            return Err(self.problem(Problem::Expected("one style")));
-        }
-        self.resolve(list.children().next().unwrap())
-    }
-
     fn fill(self) -> Result<Self> {
         if self.arg("SURFACE_STYLE_USAGE", 0)?.text() != ".BOTH." {
             return Err(self.problem(Problem::Expected("two-sided surface style")));

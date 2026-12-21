@@ -152,3 +152,7 @@ The appearance report counts source surface color assignments, including
 duplicates. Each sampled placement lists up to eight effective fills on
 direct representation items with their style numbers and optional usage
 overrides. An unsupported fill leaves the structure and placements available.
+
+Run `cargo test -p step_exchange --features analytic --bin step_exchange read::`
+to read the writer's planar blocks into native bodies, check topology and
+physical measures, and exercise broken boundaries and face-local curves.

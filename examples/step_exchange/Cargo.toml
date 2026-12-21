@@ -17,6 +17,7 @@ serde_json.workspace = true
 
 [features]
 read = ["dep:exedra_step_read"]
+analytic = ["read", "exedra_step_read/analytic"]
 
 [[bin]]
 name = "inventory"

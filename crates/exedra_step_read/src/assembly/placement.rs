@@ -82,7 +82,7 @@ impl<'a> Entity<'a> {
         Ok(list.children().map(move |v| self.resolve(v)))
     }
 
-    fn metres_per_unit(self) -> Result<f64> {
+    pub(crate) fn metres_per_unit(self) -> Result<f64> {
         let mut unit = None;
         for v in self.arg("GLOBAL_UNIT_ASSIGNED_CONTEXT", 0)?.children() {
             let e = self.resolve(v)?;
@@ -104,12 +104,12 @@ impl<'a> Entity<'a> {
         unit.ok_or_else(|| self.problem(Problem::LengthUnit))
     }
 
-    pub(crate) fn triple(self, kind: &'static str) -> Result<[f64; 3]> {
+    pub(crate) fn coordinates<const N: usize>(self, kind: &'static str) -> Result<[f64; N]> {
         let list = self.arg(kind, 1)?;
-        if list.kind() != crate::Kind::List || list.children().len() != 3 {
+        if list.kind() != crate::Kind::List || list.children().len() != N {
             return Err(self.problem(Problem::Expected(kind)));
         }
-        let mut values = [0.; 3];
+        let mut values = [0.; N];
         for (v, item) in values.iter_mut().zip(list.children()) {
             *v = item
                 .text()
@@ -124,9 +124,9 @@ impl<'a> Entity<'a> {
 
     pub(crate) fn frame(self, unit: f64) -> Result<Placement3> {
         let kind = "AXIS2_PLACEMENT_3D";
-        let origin = scale(self.follow(kind, 1)?.triple("CARTESIAN_POINT")?, unit);
+        let origin = scale(self.follow(kind, 1)?.coordinates("CARTESIAN_POINT")?, unit);
         let axis = |i| {
-            normalize(self.follow(kind, i)?.triple("DIRECTION")?)
+            normalize(self.follow(kind, i)?.coordinates("DIRECTION")?)
                 .ok_or_else(|| self.problem(Problem::Axes))
         };
         let z = axis(2)?;
