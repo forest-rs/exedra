@@ -7,13 +7,13 @@ use exedra_curves::profile::{Loop, Profile, ProfilePolicy, Segment};
 use exedra_step::{LengthUnit, StepOptions, export_body};
 
 // Wrap the writer's solid with a parent and two equally named uses.
-fn pair() -> Result<String> {
+fn pair(holes: Vec<Loop>) -> Result<String> {
     let outline = Loop::new(
         [[10., -8.], [10., 8.], [-10., 8.], [-10., -8.]]
             .map(Segment::line)
             .to_vec(),
     )?;
-    let profile = Profile::new(outline, vec![], &ProfilePolicy::new(1e-9))?;
+    let profile = Profile::new(outline, holes, &ProfilePolicy::new(1e-9))?;
     let block = Extrusion::new(profile, Placement3::IDENTITY, 6.)?;
     let options = StepOptions {
         units: LengthUnit::Millimetre,
@@ -63,9 +63,9 @@ fn pair() -> Result<String> {
 
 #[test]
 fn repeated_part_keeps_both_paths_and_clearance_faces() -> Result<()> {
-    let text = pair()?;
+    let text = pair(vec![])?;
     let doc = Document::parse(&text, &Limits::default())?;
-    let (bytes, report) = convert(&doc)?;
+    let (bytes, report) = convert(&doc, Check::Convex)?;
     assert_eq!(report["parts"], 1);
     assert_eq!(report["native_realizations"], 2);
     let gaps = report["within_12mm"].as_array().unwrap();
@@ -97,7 +97,7 @@ fn repeated_part_keeps_both_paths_and_clearance_faces() -> Result<()> {
 
 #[test]
 fn empty_leaf_cannot_disappear_into_a_successful_export() -> Result<()> {
-    let mut text = pair()?;
+    let mut text = pair(vec![])?;
     let context = Document::parse(&text, &Limits::default())?
         .entity(903)
         .unwrap()
@@ -129,10 +129,43 @@ fn empty_leaf_cannot_disappear_into_a_successful_export() -> Result<()> {
     let doc = Document::parse(&text, &Limits::default())?;
     assert_eq!(doc.product_graph()?.placements(4)?.len(), 4);
     assert!(
-        convert(&doc)
+        convert(&doc, Check::Convex)
             .unwrap_err()
             .to_string()
             .contains("leaf definition #960")
+    );
+    Ok(())
+}
+
+#[test]
+fn drilled_parts_require_explicit_boundary_checks() -> Result<()> {
+    let hole = Loop::new(vec![
+        Segment::arc([-2., 0.], 1.),
+        Segment::arc([2., 0.], 1.),
+    ])?
+    .reversed();
+    let text = pair(vec![hole])?;
+    let doc = Document::parse(&text, &Limits::default())?;
+    assert!(convert(&doc, Check::Convex).is_err());
+    let (_, report) = convert(&doc, Check::Boundary)?;
+    assert_eq!(report["validation"], "boundary_and_face_trims");
+    assert_eq!(report["clearance_tolerance_mm"], 0.1);
+    assert_eq!(report["export_tolerance_mm"], 0.01);
+    assert_eq!(report["parts"], 1);
+    assert_eq!(report["native_realizations"], 2);
+    assert!((report["within_12mm"][0]["distance_mm"].as_f64().unwrap() - 10.).abs() < 1e-5);
+    Ok(())
+}
+
+#[test]
+fn unverified_hole_cannot_reach_the_display_mesh() -> Result<()> {
+    let hole = Loop::new(vec![Segment::arc([-2., 0.], 1.), Segment::line([2., 0.])])?.reversed();
+    let text = pair(vec![hole])?;
+    let doc = Document::parse(&text, &Limits::default())?;
+    let err = convert(&doc, Check::Boundary).unwrap_err();
+    assert!(
+        err.to_string().contains("unchecked trims on STEP face #"),
+        "{err}"
     );
     Ok(())
 }
