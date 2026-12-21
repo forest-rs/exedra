@@ -9,9 +9,8 @@ env:
   # Be sure to also update the rust-version property in the workspace Cargo.toml file,
   # plus all the README.md files of the affected packages.
   RUST_MIN_VER: "1.89"
-  # `exedra_fidget` needs a newer toolchain than the workspace, because Fidget
-  # does; it states its own rust-version and is checked with this one.
-  RUST_FIDGET_MIN_VER: "1.92"
+  # Fidget and Arbeto need a newer toolchain than the workspace.
+  RUST_ADAPTER_MIN_VER: "1.92"
   # List of packages that will be checked with the minimum supported Rust version.
   # This should be limited to packages that are intended for publishing.
   RUST_MIN_VER_PKGS:
@@ -35,7 +34,8 @@ env:
     -p exedra_testkit
     -p exedra_triangulate
   # Foundational packages whose `no_std` contract is checked directly. Keep
-  # this positive list in sync with crate-level `#![no_std]` declarations.
+  # this list in sync with `#![no_std]` crates on the workspace MSRV.
+  # The STEP reader is checked on the newer adapter MSRV below.
   RUST_NO_STD_PKGS:
     -p exedra_edit
     -p exedra
@@ -309,7 +309,7 @@ jobs:
           save-if: ${{ github.event_name != 'merge_group' }}
 
       - name: cargo clippy (no_std)
-        run: cargo hack clippy ${{ env.RUST_NO_STD_PKGS }} --locked --optional-deps --each-feature --ignore-unknown-features --features libm --exclude-features ${{ env.FEATURES_DEPENDING_ON_STD }} --target x86_64-unknown-none -- -D warnings
+        run: cargo hack clippy ${{ env.RUST_NO_STD_PKGS }} -p exedra_step_read --locked --optional-deps --each-feature --ignore-unknown-features --features libm --exclude-features ${{ env.FEATURES_DEPENDING_ON_STD }} --target x86_64-unknown-none -- -D warnings
 
       - name: cargo clippy
         run: cargo hack clippy --workspace --locked --optional-deps --each-feature --ignore-unknown-features --features std -- -D warnings
@@ -450,10 +450,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: install fidget msrv toolchain
+      - name: install adapter msrv toolchain
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ env.RUST_FIDGET_MIN_VER }}
+          toolchain: ${{ env.RUST_ADAPTER_MIN_VER }}
+          targets: x86_64-unknown-none
 
       - name: install cargo-hack
         uses: taiki-e/install-action@v2
@@ -467,6 +468,9 @@ jobs:
 
       - name: cargo check
         run: cargo hack check -p exedra_fidget --locked --optional-deps --each-feature --ignore-unknown-features --features std
+
+      - name: Check the STEP reader
+        run: cargo check -p exedra_step_read --locked --target x86_64-unknown-none
 
   check-msrv-wasm:
     name: cargo check (msrv) (wasm32)

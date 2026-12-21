@@ -102,6 +102,8 @@ Analytic geometry and exchange crates:
 - **[exedra_step](crates/exedra_step/)** - Deterministic STEP (ISO 10303-21,
   AP214) export of supported closed analytic boundaries, written from retained
   geometry rather than display meshes.
+- **[exedra_step_read](crates/exedra_step_read/)** - Indexed STEP Part 21
+  inspection with source spans, numeric reference lookup and input limits.
 - **[exedra_gltf](crates/exedra_gltf/)** - Deterministic glTF export of
   compiled geometry with caller-owned hierarchy, materials, instance metadata,
   and face-region provenance.
