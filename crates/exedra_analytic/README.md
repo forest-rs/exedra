@@ -52,10 +52,12 @@ shells is rejected; periodic seam endpoints and collapsed poles are handled
 without inventing extra physical edges. Its report identifies connected shells,
 their Euler characteristics, and the arrangement status of every face. Straight
 chart polygons use profile crossing/separation/nesting checks. Planar full
-ellipses and annuli use whole-curve separation/containment bounds; cylindrical
-walls use the complete difference between their harmonic rim functions. A bound
-that cannot establish separation is explicitly unsupported, not a successful
-certificate. Native chart units and work limits are explicit in the policy.
+ellipses and annuli use whole-curve separation and containment bounds. A full
+ellipse may be a single turn or two exactly complementary half turns on
+`[0, π]` with a shared center and matching oriented axes. Nearby endpoints
+alone do not qualify. Cylindrical walls use the complete difference between
+their harmonic rim functions. An inconclusive separation bound yields an
+unsupported result. Native chart units and work limits are explicit in the policy.
 
 `Body::validate_convex_solid` additionally establishes the bounded single-shell
 planar convex subset: convex polygon faces, sphere topology, distinct geometric
