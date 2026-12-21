@@ -1,7 +1,7 @@
 # `exedra_step_read`
 
 Inspect a STEP Part 21 exchange file in memory. This independent reader uses
-Rust 1.92, `no_std` and `alloc`. Existing callers of the [writer](../exedra_step/)
+Rust 1.91, `no_std` and `alloc`. Existing callers of the [writer](../exedra_step/)
 need no changes. The reader uses a pinned Arbeto revision pending a release.
 
 ```rust

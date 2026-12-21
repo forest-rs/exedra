@@ -2,7 +2,7 @@
 name = "exedra_step_read"
 version = "0.1.0"
 edition.workspace = true
-rust-version = "1.92"
+rust-version = "1.91"
 license.workspace = true
 repository.workspace = true
 description = "Indexed inspection of STEP Part 21 exchange files"

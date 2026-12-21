@@ -10,7 +10,8 @@ env:
   # plus all the README.md files of the affected packages.
   RUST_MIN_VER: "1.89"
   # Fidget and Arbeto need a newer toolchain than the workspace.
-  RUST_ADAPTER_MIN_VER: "1.92"
+  RUST_FIDGET_MIN_VER: "1.92"
+  RUST_STEP_READ_MIN_VER: "1.91"
   # List of packages that will be checked with the minimum supported Rust version.
   # This should be limited to packages that are intended for publishing.
   RUST_MIN_VER_PKGS:
@@ -450,11 +451,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: install adapter msrv toolchain
+      - name: install fidget msrv toolchain
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ env.RUST_ADAPTER_MIN_VER }}
-          targets: x86_64-unknown-none
+          toolchain: ${{ env.RUST_FIDGET_MIN_VER }}
 
       - name: install cargo-hack
         uses: taiki-e/install-action@v2
@@ -468,6 +468,12 @@ jobs:
 
       - name: cargo check
         run: cargo hack check -p exedra_fidget --locked --optional-deps --each-feature --ignore-unknown-features --features std
+
+      - name: Install STEP reader MSRV toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_STEP_READ_MIN_VER }}
+          targets: x86_64-unknown-none
 
       - name: Check the STEP reader
         run: cargo check -p exedra_step_read --locked --target x86_64-unknown-none
