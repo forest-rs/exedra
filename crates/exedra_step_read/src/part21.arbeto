@@ -1,0 +1,27 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+grammar part21
+rule trivia raw = [\s]+ #whitespace | `/*` (!`*/` [\s\S])* `*/` #comment
+rule exchange = `ISO-10303-21` `;`
+rule header = `HEADER` `;`
+rule description = `FILE_DESCRIPTION` list `;`
+rule filename = `FILE_NAME` list `;`
+rule schemas = `FILE_SCHEMA` `(` `(` string (`,` string)* `)` `)` `;`
+rule section-end = `ENDSEC` `;`
+rule data = `DATA` `;`
+rule exchange-end = `END-ISO-10303-21` `;`
+rule record = id `=` (typed | `(` typed+ `)`) `;`
+rule typed = keyword `(` arguments? `)`
+rule list = `(` arguments? `)`
+rule arguments = value (`,` value)*
+rule value = reference | number | string | enumeration | omitted | derived | list | typed
+rule keyword token = [A-Z] [A-Z0-9_]*
+rule id token = `#` [0-9]+
+rule reference token = `#` [0-9]+
+rule number token = [+-]? [0-9]+ (`.` [0-9]* ([Ee] [+-]? [0-9]+)?)?
+rule string token = `'` (`''` | [^'])* `'`
+rule enumeration token = `.` [A-Z] [A-Z0-9_]* `.`
+rule omitted token = `$`
+rule derived token = `*`
+end

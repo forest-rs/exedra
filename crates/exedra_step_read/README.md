@@ -1,0 +1,63 @@
+# `exedra_step_read`
+
+Inspect a STEP Part 21 exchange file in memory. This independent reader uses
+Rust 1.92, `no_std` and `alloc`. Existing callers of the [writer](../exedra_step/)
+need no changes. The reader uses a pinned Arbeto revision pending a release.
+
+```rust
+use exedra_step_read::{Document, Limits};
+
+let source = "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('inventory'),'2;1');
+FILE_NAME('frame','',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#42=VERTEX_POINT('',#9);
+#9=CARTESIAN_POINT('',(1.,2.,3.));
+ENDSEC;
+END-ISO-10303-21;";
+let file = Document::parse(source, &Limits::default())?;
+let vertex = file.entity(42).unwrap().components().next().unwrap();
+let point_id = vertex.children().nth(1).unwrap().reference().unwrap();
+let point = file.entity(point_id).unwrap().components().next().unwrap();
+assert_eq!(point.name(), Some("CARTESIAN_POINT"));
+assert_eq!(point.children().nth(1).unwrap().text(), "(1.,2.,3.)");
+assert_eq!(file.unresolved().count(), 0);
+# Ok::<(), exedra_step_read::ReadError>(())
+```
+
+## Coverage
+
+The supported subset accepts UTF-8 input with the exchange markers, the
+standard description, name and schema header records in order, one unnamed
+DATA section, uppercase names and simple or complex entity instances. Strings
+retain the original STEP escaping. Numeric values remain source text. The
+reader preserves unknown components and does not enforce schema-specific
+types, field counts or geometric validity. Binary literals, additional
+sections, external references and encoded character conversion are outside
+this first subset.
+
+File numbers fit in `u64`. Definitions iterate in file order. Missing
+references remain available with their owner and exact byte range. Numeric
+duplicates, including differently padded numbers, fail with both locations.
+The caller controls file access, the lifetime of the input and whether a
+missing reference prevents subsequent work. An empty list and a missing
+parameter remain distinguishable.
+
+## Resource use
+
+The default limits are 64 MiB of input, 64 KiB per statement including
+leading trivia, 128 levels of parentheses, one million entity definitions
+and eight million DATA values. Values include named components and lists.
+The input must fit in 32-bit byte offsets. Apply the file limit before
+loading untrusted data. These are input and index limits, not a hard heap
+or CPU budget for the parser.
+
+The index stores child ranges and contiguous IDs. Nested lists and shared
+references do not require recursive ownership. Each statement is matched
+separately. The reader sorts a dense lookup table by file number, so a
+single large number does not require a large sparse array. Entity lookup
+is logarithmic. The missing-reference iterator scans indexed values and
+performs one lookup per reference.

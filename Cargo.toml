@@ -33,6 +33,7 @@ members = [
     "crates/exedra_primitives",
     "crates/exedra_scene",
     "crates/exedra_step",
+    "crates/exedra_step_read",
     "crates/exedra_testkit",
     "crates/exedra_triangulate",
     "crates/joiner",
