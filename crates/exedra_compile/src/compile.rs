@@ -1096,8 +1096,9 @@ fn compile_body_with_faces(
             }
         },
     };
+    let mut triangles = Vec::new();
     for face in mesh.faces() {
-        let (triangles, _) = mesh.face_triangles_counted(face, FaceTriangulation::Robust);
+        let _ = mesh.face_triangles_into(face, FaceTriangulation::Robust, &mut triangles);
         let region = regions_layer
             .and_then(|layer| layer.get(face.as_id()).copied())
             .unwrap_or(0);
@@ -1177,8 +1178,10 @@ fn baked_mesh_fingerprint(mesh: &exedra_mesh::Mesh) -> PartFingerprint {
         put_optional_floats(&mut bytes, mesh.vertex_sharpness(vertex).map(|v| [v]));
     }
     bytes.extend_from_slice(&crate::len_u32(mesh.faces().count()).to_le_bytes());
+    let mut corners = Vec::new();
     for face in mesh.faces() {
-        let mut corners: Vec<_> = mesh.face_loop(face).collect();
+        corners.clear();
+        corners.extend(mesh.face_loop(face));
         if let Some(min_pos) = corners
             .iter()
             .enumerate()
@@ -1195,7 +1198,7 @@ fn baked_mesh_fingerprint(mesh: &exedra_mesh::Mesh) -> PartFingerprint {
             .copied()
             .unwrap_or(0);
         bytes.extend_from_slice(&region.to_le_bytes());
-        for he in corners {
+        for &he in &corners {
             bytes.extend_from_slice(
                 &mesh
                     .to_vertex(he)

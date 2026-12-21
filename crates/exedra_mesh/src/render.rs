@@ -321,31 +321,15 @@ struct RenderVertexKey {
     normal_bits: [u32; 3],
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// Split statistics ask whether *any* earlier variant differs. Once two
+/// distinct values have appeared, every later value differs from at least
+/// one of them. Until then the first emitted vertex represents them all.
+#[derive(Debug, Default)]
 struct VertexVariants {
-    uv_bits: Vec<[u32; 2]>,
-    normal_bits: Vec<[u32; 3]>,
-    /// Render vertices of this vertex; recorded only with carried attributes.
-    render_vertices: Vec<u32>,
-}
-
-impl VertexVariants {
-    fn has_other_uv(&self, uv_bits: [u32; 2]) -> bool {
-        self.uv_bits.iter().any(|seen| *seen != uv_bits)
-    }
-
-    fn has_other_normal(&self, normal_bits: [u32; 3]) -> bool {
-        self.normal_bits.iter().any(|seen| *seen != normal_bits)
-    }
-
-    fn record(&mut self, uv_bits: [u32; 2], normal_bits: [u32; 3]) {
-        if !self.uv_bits.contains(&uv_bits) {
-            self.uv_bits.push(uv_bits);
-        }
-        if !self.normal_bits.contains(&normal_bits) {
-            self.normal_bits.push(normal_bits);
-        }
-    }
+    first: u32,
+    uv_split: bool,
+    normal_split: bool,
+    attribute_split: bool,
 }
 
 impl Mesh {
@@ -531,8 +515,16 @@ impl Mesh {
             ..Emission::default()
         };
 
+        let mut triangles = Vec::new();
         for face in self.faces() {
-            emit_face(self, face, params.face_triangulation, &inputs, &mut out)?;
+            emit_face(
+                self,
+                face,
+                params.face_triangulation,
+                &inputs,
+                &mut out,
+                &mut triangles,
+            )?;
         }
 
         let Emission {
@@ -638,8 +630,9 @@ fn emit_face<const BOUNDED: bool>(
     strategy: FaceTriangulation,
     inputs: &CornerInputs<'_>,
     out: &mut Emission<BOUNDED>,
+    triangles: &mut Vec<[CornerId; 3]>,
 ) -> Result<(), RenderVertexLimit> {
-    let (triangles, fell_back) = source.face_triangles_counted(face, strategy);
+    let fell_back = source.face_triangles_into(face, strategy, triangles);
     if fell_back {
         out.stats.robust_fallback_count = out.stats.robust_fallback_count.saturating_add(1);
     }
@@ -648,7 +641,7 @@ fn emit_face<const BOUNDED: bool>(
         out.stats.uv_projection_fallback_count =
             out.stats.uv_projection_fallback_count.saturating_add(1);
     }
-    for triangle in triangles {
+    for &triangle in triangles.iter() {
         for corner in triangle {
             let index = resolve_render_vertex(source, face, corner, uv_fallback, inputs, out)?;
             out.mesh.indices.push(index);
@@ -734,29 +727,20 @@ fn resolve_render_vertex<const BOUNDED: bool>(
     }
     let index =
         u32::try_from(out.mesh.positions.len()).expect("render vertex index overflowed u32");
-    let variants = out.vertex_variants.entry(vertex).or_default();
-    let uv_split = variants.has_other_uv(key.uv_bits);
-    let normal_split = variants.has_other_normal(key.normal_bits);
-    let attribute_split = out.stride > 0
-        && variants.render_vertices.iter().any(|&other| {
-            let start = other as usize * out.stride;
-            out.carried_bits[start..start + out.stride] != *out.scratch
-        });
-    if uv_split || normal_split || attribute_split {
-        out.stats.split_count = out.stats.split_count.saturating_add(1);
-        if uv_split {
-            out.stats.uv_split_count = out.stats.uv_split_count.saturating_add(1);
-        }
-        if normal_split {
-            out.stats.normal_split_count = out.stats.normal_split_count.saturating_add(1);
-        }
-        if attribute_split {
-            out.stats.attribute_split_count = out.stats.attribute_split_count.saturating_add(1);
-        }
-    }
-    variants.record(key.uv_bits, key.normal_bits);
-    if out.stride > 0 {
-        variants.render_vertices.push(index);
+    let variants = out.vertex_variants.entry(vertex).or_insert(VertexVariants {
+        first: index,
+        ..VertexVariants::default()
+    });
+    if variants.first != index {
+        let first = variants.first as usize;
+        variants.uv_split |= out.mesh.uvs[first].map(f32::to_bits) != key.uv_bits;
+        variants.normal_split |= out.mesh.normals[first].map(f32::to_bits) != key.normal_bits;
+        let start = first * out.stride;
+        variants.attribute_split |= out.carried_bits[start..start + out.stride] != *out.scratch;
+        out.stats.split_count += 1;
+        out.stats.uv_split_count += u64::from(variants.uv_split);
+        out.stats.normal_split_count += u64::from(variants.normal_split);
+        out.stats.attribute_split_count += u64::from(variants.attribute_split);
     }
 
     match tail {
