@@ -366,19 +366,26 @@ mod tests {
 
     #[test]
     fn placement_orientation_distinguishes_underflow_from_singularity() {
-        let mut p = Placement3::IDENTITY;
-        p.rows[0][0] = -1.;
+        let mut p = Placement3::scale(-1., 1., 1.);
         assert_eq!(p.reverses_orientation(), Some(true));
         assert_eq!((p * p).reverses_orientation(), Some(false));
         for scale in [1e-200, 1e200] {
-            p.rows[1][1] = scale;
-            p.rows[2][2] = scale;
+            p = Placement3::scale(-1., scale, scale);
             assert_eq!(p.reverses_orientation(), Some(true));
         }
         p.rows[2] = p.rows[1];
         assert_eq!(p.reverses_orientation(), None);
         p = Placement3::IDENTITY;
         p.rows[2][3] = f64::NAN;
+        assert_eq!(p.reverses_orientation(), None);
+    }
+
+    #[test]
+    fn scaling_axes_in_local_space_leaves_the_origin_in_place() {
+        let at = Placement3::translate(7., 11., 13.);
+        let p = at * Placement3::scale(2., -3., 0.);
+        assert_eq!(p.transform_point([0.; 3]), [7., 11., 13.]);
+        assert_eq!(p.transform_vector([3., 2., 1.]), [6., -6., 0.]);
         assert_eq!(p.reverses_orientation(), None);
     }
 

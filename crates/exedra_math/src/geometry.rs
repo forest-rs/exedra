@@ -43,6 +43,28 @@ impl Placement3 {
         }
     }
 
+    /// Scales each axis about the origin. Negative factors reflect axes and
+    /// zero factors produce a singular placement.
+    ///
+    /// Multiply on the right to scale in local coordinates without moving
+    /// the placed origin.
+    ///
+    /// ```
+    /// use exedra_math::Placement3;
+    ///
+    /// let at = Placement3::translate(10.0, 0.0, 0.0);
+    /// let mirrored = at * Placement3::scale(-1.0, 1.0, 1.0);
+    /// assert_eq!(mirrored.transform_point([2.0, 0.0, 0.0]), [8.0, 0.0, 0.0]);
+    /// assert_eq!(mirrored.reverses_orientation(), Some(true));
+    /// ```
+    #[inline]
+    #[must_use]
+    pub const fn scale(x: f64, y: f64, z: f64) -> Self {
+        Self {
+            rows: [[x, 0.0, 0.0, 0.0], [0.0, y, 0.0, 0.0], [0.0, 0.0, z, 0.0]],
+        }
+    }
+
     /// Rotation about +X by `radians` (libm trig when enabled), then translation.
     #[must_use]
     pub fn rotate_x_then_translate(radians: f64, x: f64, y: f64, z: f64) -> Self {
