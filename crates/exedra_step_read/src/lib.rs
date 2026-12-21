@@ -6,7 +6,10 @@
 
 extern crate alloc;
 
+pub mod appearance;
 pub mod assembly;
+mod data;
+pub use data::{DataError, DataProblem};
 mod parse;
 #[cfg(test)]
 mod tests;

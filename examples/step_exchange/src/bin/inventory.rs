@@ -5,6 +5,7 @@
 
 use exedra_step_read::{
     Document, Limits,
+    appearance::Color,
     assembly::{GraphError, PlacementError, UseField, UseProblem},
 };
 use serde_json::json;
@@ -30,12 +31,27 @@ fn structure(doc: &Document<'_>) -> serde_json::Value {
             "parent_index":item.parent
         }));
     }
+    let colors = doc.surface_colors();
+    let appearance = match &colors {
+        Ok(index) => json!({"status":"ok","assignments":index.assignments().len()}),
+        Err(e) => json!({"status":"unavailable","source":e.source,"reason":e.to_string()}),
+    };
     let placement = match graph.placements(100_000) {
         Ok(placed) => {
             for (row, part) in sample.iter_mut().zip(placed) {
                 row["representation"] = json!(part.representation.number());
                 row["metres_per_unit"] = json!(part.metres_per_unit);
                 row["world_metres"] = json!(part.world.rows);
+                if let Ok(colors) = &colors {
+                    let usage = part.occurrence.usage.map(|u| u.number());
+                    let fills=part.representation.shape_items().into_iter().flatten().flatten()
+                        .filter_map(|item|colors.get(item.number(),usage)).take(8)
+                        .map(|a|{
+                            let color=match a.color { Color::Named(s)=>json!(s),Color::Rgb(v)=>json!(v) };
+                            json!({"item":a.target, "style":a.source, "usage":a.usage, "color":color})
+                        }).collect::<Vec<_>>();
+                    row["fills"] = json!(fills);
+                }
             }
             json!({"status":"placed"})
         }
@@ -48,7 +64,7 @@ fn structure(doc: &Document<'_>) -> serde_json::Value {
         }
     };
     json!({
-        "status":"ok","placement":placement,
+        "status":"ok","placement":placement,"appearance":appearance,
         "root_count":graph.roots().count(),
         "roots":graph.roots().take(8).map(|e|e.number()).collect::<Vec<_>>(),
         "occurrences":graph.occurrence_count(),"examples":sample

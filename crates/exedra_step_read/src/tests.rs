@@ -466,3 +466,97 @@ fn nested_product_placements_apply_each_parent_once() {
         "{world:?}"
     );
 }
+
+const STYLES: &str = "
+#1=MANIFOLD_SOLID_BREP('',#99);
+#2=STYLED_ITEM('',(#3),#1);
+#3=PRESENTATION_STYLE_ASSIGNMENT((#4));
+#4=SURFACE_STYLE_USAGE(.BOTH.,#5);
+#5=SURFACE_SIDE_STYLE('',(#6));
+#6=SURFACE_STYLE_FILL_AREA(#7);
+#7=FILL_AREA_STYLE('',(#8));
+#8=FILL_AREA_STYLE_COLOUR('',#9);
+#9=DRAUGHTING_PRE_DEFINED_COLOUR('blue');
+#11=OVER_RIDING_STYLED_ITEM('',(#12),#1,#2);
+#12=PRESENTATION_STYLE_BY_CONTEXT((#13),#20);
+#13=SURFACE_STYLE_USAGE(.BOTH.,#14);
+#14=SURFACE_SIDE_STYLE('',(#15));
+#15=SURFACE_STYLE_FILL_AREA(#16);
+#16=FILL_AREA_STYLE('',(#17));
+#17=FILL_AREA_STYLE_COLOUR('',#18);
+#18=COLOUR_RGB('',1.,0.25,0.);
+#20=SHAPE_REPRESENTATION('',(#30),#50);
+#21=SHAPE_DEFINITION_REPRESENTATION(#22,#20);
+#22=PRODUCT_DEFINITION_SHAPE('','',#23);
+#23=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','copy','',#41,#42,$);
+#24=OVER_RIDING_STYLED_ITEM('',(#12),#1,#2);
+#25=STYLED_ITEM('',(#3),#30);
+#30=ADVANCED_FACE('',(),#51,.T.);";
+
+#[test]
+fn direct_overrides_keep_both_sources_and_leave_other_items_alone() {
+    use appearance::Color;
+    let src = file(STYLES);
+    let doc = Document::parse(&src, &Limits::default()).unwrap();
+    let colors = doc.surface_colors().unwrap();
+    assert_eq!(
+        colors
+            .assignments()
+            .iter()
+            .map(|a| a.source)
+            .collect::<Vec<_>>(),
+        [2, 11, 24, 25]
+    );
+    assert_eq!(colors.get(1, None).unwrap().color, Color::Named("blue"));
+    assert_eq!(colors.get(1, Some(50)), colors.get(1, None));
+    let paint = colors.get(1, Some(23)).unwrap();
+    assert_eq!(
+        (paint.source, paint.color_source, paint.color),
+        (11, 18, Color::Rgb([1., 0.25, 0.]))
+    );
+    assert_eq!(colors.get(30, Some(23)).unwrap().source, 25);
+    assert!(colors.get(99, None).is_none());
+}
+
+#[test]
+fn ambiguous_or_malformed_fills_retain_the_source_number() {
+    for (old, new, source, expected) in [
+        (
+            "#24=OVER_RIDING_STYLED_ITEM('',(#12),#1,#2);",
+            "#24=OVER_RIDING_STYLED_ITEM('',(#26),#1,#2); #26=PRESENTATION_STYLE_BY_CONTEXT((#4),#20);",
+            24,
+            DataProblem::Ambiguous("surface color"),
+        ),
+        (
+            "0.25",
+            "1.2",
+            18,
+            DataProblem::Expected("RGB channel in [0,1]"),
+        ),
+        ("(#13),#20", "(#13),#999", 12, DataProblem::Missing(999)),
+        (
+            "#22,#20",
+            "#22,#50",
+            20,
+            DataProblem::Expected("style usage"),
+        ),
+        ("#1,#2", "#30,#2", 11, DataProblem::Relationship),
+        (
+            ".BOTH.",
+            ".POSITIVE.",
+            4,
+            DataProblem::Expected("two-sided surface style"),
+        ),
+    ] {
+        let src = file(&STYLES.replace(old, new));
+        let doc = Document::parse(&src, &Limits::default()).unwrap();
+        assert_eq!(
+            doc.surface_colors().unwrap_err(),
+            DataError {
+                source,
+                problem: expected
+            }
+        );
+        assert_eq!(doc.assembly_uses().count(), 1);
+    }
+}
