@@ -2600,6 +2600,9 @@ impl MeshBuilder {
     /// Builds the final mesh and provenance mapping.
     pub fn build(&self) -> Result<MeshBuildResult, BuildError> {
         let mut mesh = Mesh::new();
+        mesh.vertices.reserve_slots(self.vertices.len());
+        mesh.faces.reserve_slots(self.face_starts.len());
+        mesh.half_edges.reserve_slots(self.face_corners.len());
         let mut vertex_ids = Vec::with_capacity(self.vertices.len());
         for position in &self.vertices {
             vertex_ids.push(mesh.add_vertex(*position));
@@ -2723,6 +2726,7 @@ impl MeshBuilder {
         }
 
         boundary_interior.sort_unstable_by_key(|id| id.index());
+        mesh.half_edges.reserve_slots(boundary_interior.len());
         let mut boundary_ids = Vec::with_capacity(boundary_interior.len());
         for interior in &boundary_interior {
             let (from, to) = get_endpoint(&endpoints, *interior);
