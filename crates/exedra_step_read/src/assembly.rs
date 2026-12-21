@@ -4,8 +4,10 @@
 //! Direct product-definition relationships. A single usage can occur under
 //! multiple paths when its parent is itself shared.
 
+mod graph;
 use crate::{Document, Entity, Kind, Value};
 use core::ops::Range;
+pub use graph::{ExpansionLimit, GraphError, Occurrence, ProductGraph};
 
 /// One `NEXT_ASSEMBLY_USAGE_OCCURRENCE` with both definition references resolved.
 /// The source instance number distinguishes uses with identical names.
@@ -77,6 +79,11 @@ impl Document<'_> {
     }
 }
 
+fn is_definition(entity: Entity<'_>) -> bool {
+    let mut parts = entity.components();
+    parts.len() == 1 && parts.next().and_then(Value::name) == Some("PRODUCT_DEFINITION")
+}
+
 fn read_use<'a>(source: Entity<'a>, usage: Value<'a>) -> Result<AssemblyUse<'a>, UseError> {
     let error = |field, value: Option<Value<'a>>, problem| UseError {
         source: source.number(),
@@ -100,8 +107,7 @@ fn read_use<'a>(source: Entity<'a>, usage: Value<'a>) -> Result<AssemblyUse<'a>,
             .doc
             .entity(id)
             .ok_or_else(|| error(field, Some(value), UseProblem::Missing(id)))?;
-        let mut parts = target.components();
-        if parts.len() != 1 || parts.next().and_then(Value::name) != Some("PRODUCT_DEFINITION") {
+        if !is_definition(target) {
             return Err(error(field, Some(value), UseProblem::UnsupportedTarget(id)));
         }
         Ok(target)

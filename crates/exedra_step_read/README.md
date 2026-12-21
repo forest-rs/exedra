@@ -73,5 +73,24 @@ link reports the offending field and byte range and leaves the next link
 available.
 
 These links describe a graph. Repeating a parent can place a single child
-link many times. The reader does not yet expand occurrence paths, resolve
-transforms, diagnose cycles or validate the referenced product contents.
+link many times. Direct iteration does not follow descendants, resolve transforms,
+diagnose cycles or validate the referenced product contents.
+
+## Product paths
+
+`Document::product_graph()` checks the explicit relationships as a directed
+graph. It requires every direct usage to resolve and checks for cycles even in
+components without roots. Inspect `assembly_uses()` for partial results when
+the graph fails. Other relationship families are outside this projection.
+
+`roots()` includes isolated simple product definitions. `occurrence_count()`
+counts every root and every repeated descendant once per path, without
+expanding paths. An overflow returns `None`. `occurrences(limit)` rejects
+overflow or an excessive total before emitting any results. Otherwise it
+walks in preorder, with roots and siblings in file order. Each parent index
+points to an earlier occurrence. Indexing a different traversal or document
+with it is invalid.
+
+A graph keeps one entry per definition and use. Counting and traversing use
+explicit stacks. Traversal takes scratch space proportional to nesting depth.
+Product paths describe structure independently of coordinate frames.

@@ -264,3 +264,90 @@ fn malformed_links_report_the_source_field_and_leave_the_next_link_available() {
     assert_eq!(links.next().unwrap().unwrap().name, "a''b");
     assert!(links.next().is_none(), "only five uses");
 }
+
+#[test]
+fn shared_subassembly_has_distinct_paths_and_one_source_definition() {
+    let source = file(
+        "
+        #7=PRODUCT_DEFINITION('pad','',#100,#101);
+        #6=PRODUCT_DEFINITION('carrier','',#100,#101);
+        #9=PRODUCT_DEFINITION('rig','',#100,#101);
+        #3=PRODUCT_DEFINITION('loose','',#100,#101);
+        #15=NEXT_ASSEMBLY_USAGE_OCCURRENCE('a','Pad','',#6,#7,$);
+        #11=NEXT_ASSEMBLY_USAGE_OCCURRENCE('b','Upper','',#9,#6,$);
+        #12=NEXT_ASSEMBLY_USAGE_OCCURRENCE('c','Pad','',#6,#7,$);
+        #10=NEXT_ASSEMBLY_USAGE_OCCURRENCE('d','Lower','',#9,#6,$);",
+    );
+    let doc = Document::parse(&source, &Limits::default()).unwrap();
+    let graph = doc.product_graph().unwrap();
+    assert_eq!(
+        graph.roots().map(Entity::number).collect::<Vec<_>>(),
+        [9, 3]
+    );
+    assert_eq!(graph.occurrence_count(), Some(8));
+    assert_eq!(graph.occurrences(7).err().unwrap().required, Some(8));
+    let all = graph.occurrences(8).unwrap();
+    assert_eq!(all.len(), 8);
+    assert_eq!(
+        all.map(|o| (o.definition.number(), o.usage.map(Entity::number), o.parent))
+            .collect::<Vec<_>>(),
+        [
+            (9, None, None),
+            (6, Some(11), Some(0)),
+            (7, Some(15), Some(1)),
+            (7, Some(12), Some(1)),
+            (6, Some(10), Some(0)),
+            (7, Some(15), Some(4)),
+            (7, Some(12), Some(4)),
+            (3, None, None)
+        ]
+    );
+}
+
+#[test]
+fn cycles_in_rootless_components_and_broken_uses_are_explicit() {
+    use crate::assembly::GraphError;
+    let src = file(
+        "
+        #1=PRODUCT_DEFINITION('ok','',#7,#8);
+        #2=PRODUCT_DEFINITION('a','',#7,#8);
+        #3=PRODUCT_DEFINITION('b','',#7,#8);
+        #4=NEXT_ASSEMBLY_USAGE_OCCURRENCE('a','x','',#2,#3,$);
+        #5=NEXT_ASSEMBLY_USAGE_OCCURRENCE('b','x','',#3,#2,$);",
+    );
+    let doc = Document::parse(&src, &Limits::default()).unwrap();
+    assert_eq!(
+        doc.product_graph().unwrap_err(),
+        GraphError::Cycle(vec![4, 5])
+    );
+    let broken = src.replace("#3,#2", "#999,#2");
+    let doc = Document::parse(&broken, &Limits::default()).unwrap();
+    assert!(
+        matches!(doc.product_graph(),Err(GraphError::Use(e)) if e.source==5),
+        "missing parent must not create a root"
+    );
+}
+
+#[test]
+fn exponential_use_counts_are_rejected_without_expansion() {
+    use core::fmt::Write;
+    let mut data = String::new();
+    for i in 1..=70 {
+        writeln!(&mut data, "#{i}=PRODUCT_DEFINITION('','',#900,#901);").unwrap();
+        if i > 1 {
+            for id in [2 * i + 100, 2 * i + 101] {
+                writeln!(
+                    &mut data,
+                    "#{id}=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#{},#{i},$);",
+                    i - 1
+                )
+                .unwrap();
+            }
+        }
+    }
+    let src = file(&data);
+    let doc = Document::parse(&src, &Limits::default()).unwrap();
+    let graph = doc.product_graph().unwrap();
+    assert_eq!(graph.occurrence_count(), None);
+    assert_eq!(graph.occurrences(usize::MAX).err().unwrap().required, None);
+}
