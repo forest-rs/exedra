@@ -39,6 +39,33 @@ fn corner_at(mesh: &Mesh, face: FaceId, vertex: u32) -> crate::CornerId {
 }
 
 #[test]
+fn split_counts_compare_against_all_preceding_variants() {
+    let (mut mesh, faces) = fan();
+    let second = corner_at(&mesh, faces[1], 0);
+    let third = corner_at(&mesh, faces[2], 0);
+    // The third corner returns to the first UV and color. Both still
+    // count as splits because they differ from the second corner.
+    mesh.attrs_mut().define_sparse(attr::CORNER_COLOR).unwrap();
+    mesh.attrs_mut()
+        .sparse_mut(attr::CORNER_COLOR)
+        .unwrap()
+        .set(second.as_id(), [1.0; 4]);
+    let mut edit = mesh.edit();
+    crate::op::set_corner_uv(&mut edit, second, [1.0, 0.0]).unwrap();
+    crate::op::set_corner_normal_override(&mut edit, third, Some([1.0, 0.0, 0.0])).unwrap();
+    let _: () = edit.finish();
+    let mut request = params(vec![ExtractAttribute::new(attr::CORNER_COLOR, [0.0; 4])]);
+    request.normals = crate::NormalsSource::CustomOrDerived;
+    let (tri, stats) = mesh.to_trimesh(&request);
+    assert_eq!(stats.render_vertex_count, 7);
+    assert_eq!(stats.split_count, 2);
+    assert_eq!(stats.uv_split_count, 2);
+    assert_eq!(stats.attribute_split_count, 2);
+    assert_eq!(stats.normal_split_count, 1);
+    assert_eq!(mesh.to_trimesh_bounded(&request, 7).unwrap(), (tri, stats));
+}
+
+#[test]
 fn no_attributes_matches_historical_output() {
     let (mesh, _) = fan();
     let (tri, stats) = mesh.to_trimesh(&ExtractParams::default());
