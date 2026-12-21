@@ -141,3 +141,9 @@ product paths. It counts isolated roots and repeated subassemblies. It
 shows up to eight occurrences when the total fits the 100,000 entry
 budget. Parent indices refer to earlier rows. An expansion limit leaves
 the count available unless the count itself overflowed.
+
+For supported assemblies, the sampled rows include the representation
+number, metres per source unit and the 3 by 4 row-major rigid transform
+from local metres to root metres. The last column gives translation.
+If a required frame cannot be resolved, the structural rows remain
+available and `structure.placement` reports the reason.

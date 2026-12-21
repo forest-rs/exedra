@@ -5,7 +5,7 @@
 
 use exedra_step_read::{
     Document, Limits,
-    assembly::{GraphError, UseField, UseProblem},
+    assembly::{GraphError, PlacementError, UseField, UseProblem},
 };
 use serde_json::json;
 use std::{collections::BTreeMap, error::Error, fs::File, io::Read, path::Path};
@@ -18,11 +18,37 @@ fn structure(doc: &Document<'_>) -> serde_json::Value {
             return json!({"status":"cycle","length":ids.len(),"uses":&ids[..ids.len().min(8)]});
         }
     };
-    let sample=graph.occurrences(100_000).ok().map(|items|items.take(8).map(|item|json!({
-        "definition":item.definition.number(),"usage":item.usage.map(|e|e.number()),"parent_index":item.parent
-    })).collect::<Vec<_>>());
+    let Ok(items) = graph.occurrences(100_000) else {
+        return json!({"status":"expansion_limit","root_count":graph.roots().count(),
+            "occurrences":graph.occurrence_count()});
+    };
+    let mut sample = Vec::new();
+    for item in items.take(8) {
+        sample.push(json!({
+            "definition":item.definition.number(),
+            "usage":item.usage.map(|e|e.number()),
+            "parent_index":item.parent
+        }));
+    }
+    let placement = match graph.placements(100_000) {
+        Ok(placed) => {
+            for (row, part) in sample.iter_mut().zip(placed) {
+                row["representation"] = json!(part.representation.number());
+                row["metres_per_unit"] = json!(part.metres_per_unit);
+                row["world_metres"] = json!(part.world.rows);
+            }
+            json!({"status":"placed"})
+        }
+        Err(error) => {
+            let source = match error {
+                PlacementError::Data { source, .. } => Some(source),
+                _ => None,
+            };
+            json!({"status":"unavailable","source":source,"reason":error.to_string()})
+        }
+    };
     json!({
-        "status":if sample.is_some() {"ok"}else{"expansion_limit"},
+        "status":"ok","placement":placement,
         "root_count":graph.roots().count(),
         "roots":graph.roots().take(8).map(|e|e.number()).collect::<Vec<_>>(),
         "occurrences":graph.occurrence_count(),"examples":sample
