@@ -19,12 +19,16 @@ use exedra_constructive::ir::{Placement3, Recipe};
 use hashbrown::HashMap;
 
 mod append;
+mod indexed;
 mod lod;
 mod placement_set;
 mod siblings;
+mod visit;
 pub use append::AppendMap;
+pub use indexed::IndexedAssembly;
 pub use lod::LodLevel;
 pub use placement_set::{PlacementPath, PlacementSet, PlacementSetId};
+pub use visit::PlacedPart;
 
 use siblings::{Records, Sibling, SiblingIndex};
 
@@ -60,12 +64,12 @@ pub use exedra_compile::{PartSource, SlotIndex};
 /// without an authored slot can use [`PartDef::region_slot`] as fallback.
 /// Instances bind slots to opaque material keys; parts may carry default
 /// keys per slot.
-/// Source-content identity is computed when the source is installed or replaced
-/// and retained for compilation and snapshot validation.
+/// Compilable parts retain source identity for compilation and snapshot
+/// validation. Installing or replacing a source computes its identity.
 #[derive(Clone, Debug)]
-pub struct PartDef {
+pub struct PartDef<S = exedra_compile::PreparedSource> {
     key: String,
-    source: exedra_compile::PreparedSource,
+    source: S,
     slots: Vec<String>,
     /// `(region, slot)` pairs sorted by region.
     region_slots: Vec<(u32, SlotIndex)>,
@@ -77,12 +81,6 @@ pub struct PartDef {
 }
 
 impl PartDef {
-    /// The opaque frontend key this part was registered under.
-    #[must_use]
-    pub fn key(&self) -> &str {
-        &self.key
-    }
-
     /// The geometry source.
     #[must_use]
     pub fn source(&self) -> &PartSource {
@@ -95,6 +93,14 @@ impl PartDef {
 
     pub(crate) fn source_fingerprint(&self) -> crate::compile::PartFingerprint {
         self.source.fingerprint()
+    }
+}
+
+impl<S> PartDef<S> {
+    /// The opaque frontend key this part was registered under.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        &self.key
     }
 
     /// Declared slot names, in slot-index order.
@@ -360,13 +366,17 @@ impl core::fmt::Display for AssemblyError {
 
 impl core::error::Error for AssemblyError {}
 
-/// A validated scene: parts plus an instance tree.
+/// A validated scene of parts and their placements.
+///
+/// Use [`Assembly::new`] for compilation or [`Assembly::indexed`] to borrow
+/// polygon buffers for inspection. Both share the same hierarchy, paths,
+/// placement sets and material bindings. The source type is fixed per tree.
 ///
 /// All iteration orders are deterministic (registration/insertion order);
 /// the internal key lookup map is never iterated.
-#[derive(Clone, Debug, Default)]
-pub struct Assembly {
-    parts: Vec<PartDef>,
+#[derive(Clone, Debug)]
+pub struct Assembly<S = exedra_compile::PreparedSource> {
+    parts: Vec<PartDef<S>>,
     part_lookup: HashMap<String, PartId>,
     instances: Vec<Instance>,
     roots: Vec<InstanceId>,
@@ -377,6 +387,12 @@ pub struct Assembly {
     /// Monotonic content generation: bumped by every part-content change
     /// (not by binding or metadata edits).
     content_generation: u64,
+}
+
+impl Default for Assembly {
+    fn default() -> Self {
+        Self::empty()
+    }
 }
 
 impl Assembly {
@@ -395,7 +411,11 @@ impl Assembly {
     /// Fails on a duplicate or invalid key.
     pub fn add_recipe_part(&mut self, key: &str, recipe: Recipe) -> Result<PartId, AssemblyError> {
         let slots = recipe.slots().to_vec();
-        self.add_part_inner(key, PartSource::Recipe(recipe), slots, None)
+        self.add_part_inner(
+            key,
+            || exedra_compile::PreparedSource::new(PartSource::Recipe(recipe)),
+            slots,
+        )
     }
 
     /// Registers a baked-mesh part with explicitly declared slots.
@@ -410,15 +430,11 @@ impl Assembly {
         mesh: exedra_mesh::Mesh,
         slots: &[&str],
     ) -> Result<PartId, AssemblyError> {
-        let mut seen = Vec::new();
-        for slot in slots {
-            if seen.contains(slot) {
-                return Err(AssemblyError::DuplicateSlot((*slot).to_string()));
-            }
-            seen.push(slot);
-        }
-        let slots = slots.iter().map(|s| (*s).to_string()).collect();
-        self.add_part_inner(key, PartSource::Baked(mesh), slots, None)
+        self.add_part_inner(
+            key,
+            || exedra_compile::PreparedSource::new(PartSource::Baked(mesh)),
+            declared_slots(slots)?,
+        )
     }
 
     /// Registers an immutable native model with explicitly declared material slots.
@@ -433,48 +449,11 @@ impl Assembly {
         source: exedra_compile::NativeSource,
         slots: &[&str],
     ) -> Result<PartId, AssemblyError> {
-        let mut seen = Vec::new();
-        for slot in slots {
-            if seen.contains(slot) {
-                return Err(AssemblyError::DuplicateSlot((*slot).to_string()));
-            }
-            seen.push(slot);
-        }
         self.add_part_inner(
             key,
-            PartSource::Native(source),
-            slots.iter().map(|s| (*s).to_string()).collect(),
-            None,
+            || exedra_compile::PreparedSource::new(PartSource::Native(source)),
+            declared_slots(slots)?,
         )
-    }
-
-    fn add_part_inner(
-        &mut self,
-        key: &str,
-        source: PartSource,
-        slots: Vec<String>,
-        default_slot: Option<SlotIndex>,
-    ) -> Result<PartId, AssemblyError> {
-        if key.is_empty() {
-            return Err(AssemblyError::InvalidKey(key.to_string()));
-        }
-        if self.part_lookup.contains_key(key) {
-            return Err(AssemblyError::DuplicatePartKey(key.to_string()));
-        }
-        let id = PartId(crate::len_u32(self.parts.len()));
-        let default_materials = alloc::vec![None; slots.len()];
-        self.parts.push(PartDef {
-            key: key.to_string(),
-            source: exedra_compile::PreparedSource::new(source),
-            slots,
-            region_slots: Vec::new(),
-            default_slot,
-            default_materials,
-            lods: Vec::new(),
-        });
-        self.part_lookup.insert(key.to_string(), id);
-        self.content_generation += 1;
-        Ok(id)
     }
 
     /// Replaces a part's geometry source, keeping its key and slot
@@ -505,6 +484,60 @@ impl Assembly {
         self.content_generation += 1;
         Ok(())
     }
+}
+
+fn declared_slots(slots: &[&str]) -> Result<Vec<String>, AssemblyError> {
+    let mut names = Vec::with_capacity(slots.len());
+    for &name in slots {
+        if names.iter().any(|s| s == name) {
+            return Err(AssemblyError::DuplicateSlot(name.to_string()));
+        }
+        names.push(name.to_string());
+    }
+    Ok(names)
+}
+
+impl<S> Assembly<S> {
+    fn empty() -> Self {
+        Self {
+            parts: Vec::new(),
+            part_lookup: HashMap::new(),
+            instances: Vec::new(),
+            roots: Vec::new(),
+            placement_sets: Vec::new(),
+            root_placement_sets: Vec::new(),
+            siblings: SiblingIndex::default(),
+            content_generation: 0,
+        }
+    }
+
+    fn add_part_inner(
+        &mut self,
+        key: &str,
+        source: impl FnOnce() -> S,
+        slots: Vec<String>,
+    ) -> Result<PartId, AssemblyError> {
+        if key.is_empty() {
+            return Err(AssemblyError::InvalidKey(key.to_string()));
+        }
+        if self.part_lookup.contains_key(key) {
+            return Err(AssemblyError::DuplicatePartKey(key.to_string()));
+        }
+        let id = PartId(crate::len_u32(self.parts.len()));
+        let default_materials = alloc::vec![None; slots.len()];
+        self.parts.push(PartDef {
+            key: key.to_string(),
+            source: source(),
+            slots,
+            region_slots: Vec::new(),
+            default_slot: None,
+            default_materials,
+            lods: Vec::new(),
+        });
+        self.part_lookup.insert(key.to_string(), id);
+        self.content_generation += 1;
+        Ok(id)
+    }
 
     /// The current content generation (bumped by part-content changes
     /// only, never by binding or metadata edits).
@@ -515,7 +548,7 @@ impl Assembly {
 
     /// Looks up a part definition.
     #[must_use]
-    pub fn part(&self, id: PartId) -> Option<&PartDef> {
+    pub fn part(&self, id: PartId) -> Option<&PartDef<S>> {
         self.parts.get(id.0 as usize)
     }
 
@@ -527,7 +560,7 @@ impl Assembly {
 
     /// All parts in registration order.
     #[must_use]
-    pub fn parts(&self) -> &[PartDef] {
+    pub fn parts(&self) -> &[PartDef<S>] {
         &self.parts
     }
 
@@ -584,7 +617,7 @@ impl Assembly {
         &mut self,
         part: PartId,
         slot: &str,
-    ) -> Result<(&mut PartDef, SlotIndex), AssemblyError> {
+    ) -> Result<(&mut PartDef<S>, SlotIndex), AssemblyError> {
         let def = self
             .parts
             .get_mut(part.0 as usize)

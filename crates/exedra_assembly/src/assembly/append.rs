@@ -40,7 +40,7 @@ impl AppendMap {
     }
 }
 
-impl Assembly {
+impl<S: Clone> Assembly<S> {
     /// Appends source instance trees under `parent`, or at the root when `None`.
     ///
     /// Copies each referenced source part once, with the lower levels of its
