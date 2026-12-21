@@ -73,3 +73,14 @@ with one reversed face. The check must recover exactly that face. Buffer
 validation is timed separately. Here the scan composes each transform on
 demand, while the compiled snapshot already holds world matrices.
 Add `--instances` to the indexed run to visit separate sibling instances.
+
+**AS-6** triangulates a quad grid once for 100 placements. It checks every
+emitted corner against the signed source buffer and measures the median of
+nine extractions from the same plan. The default UV map shares each grid
+point. With `--seams`, each quad has its own tile, so all four corners split
+from neighboring quads. Add `--sample` to repeat extraction for 12 seconds.
+
+```sh
+cargo run --release -p assembly_wind_tunnel -- --indexed-render --stress
+cargo run --release -p assembly_wind_tunnel -- --indexed-render --stress --seams
+```

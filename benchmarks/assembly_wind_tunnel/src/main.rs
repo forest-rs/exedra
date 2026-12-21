@@ -30,14 +30,14 @@ use exedra_mesh::Mesh;
 use exedra_primitives::{IcosphereParams, icosphere};
 
 mod clearance;
+mod indexed_render;
 
 fn main() {
-    let placements = if std::env::args().any(|arg| arg == "--stress") {
-        100_000
-    } else {
-        10_000
-    };
-    if std::env::args().any(|arg| arg == "--winding") {
+    let stress = std::env::args().any(|arg| arg == "--stress");
+    let placements = if stress { 100_000 } else { 10_000 };
+    if std::env::args().any(|arg| arg == "--indexed-render") {
+        indexed_render::run(stress);
+    } else if std::env::args().any(|arg| arg == "--winding") {
         winding(placements);
     } else if std::env::args().any(|arg| arg == "--clearance") {
         clearance::run(placements);
