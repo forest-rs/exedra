@@ -1,0 +1,138 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use super::*;
+use exedra_analytic::extrusion::Extrusion;
+use exedra_curves::profile::{Loop, Profile, ProfilePolicy, Segment};
+use exedra_step::{LengthUnit, StepOptions, export_body};
+
+// Wrap the writer's solid with a parent and two equally named uses.
+fn pair() -> Result<String> {
+    let outline = Loop::new(
+        [[10., -8.], [10., 8.], [-10., 8.], [-10., -8.]]
+            .map(Segment::line)
+            .to_vec(),
+    )?;
+    let profile = Profile::new(outline, vec![], &ProfilePolicy::new(1e-9))?;
+    let block = Extrusion::new(profile, Placement3::IDENTITY, 6.)?;
+    let options = StepOptions {
+        units: LengthUnit::Millimetre,
+        ..StepOptions::default()
+    };
+    let mut text = export_body(block.body(), Placement3::IDENTITY, &options)?.text;
+    let doc = Document::parse(&text, &Limits::default())?;
+    let leaf = doc.product_graph()?.placements(1)?[0];
+    let rep = leaf.representation;
+    let child = leaf.occurrence.definition.number();
+    let mut args = rep.components().next().unwrap().children().skip(1);
+    let items = args.next().unwrap();
+    let context = args.next().unwrap().text();
+    drop(args);
+    let mut data = format!(
+        "
+#900=PRODUCT_DEFINITION('parent','',$,$);
+#901=PRODUCT_DEFINITION_SHAPE('','',#900);
+#902=SHAPE_DEFINITION_REPRESENTATION(#901,#903);
+#903=SHAPE_REPRESENTATION('',(#904,#905),{context});
+#904=AXIS2_PLACEMENT_3D('',#906,#908,#909);
+#905=AXIS2_PLACEMENT_3D('',#907,#908,#909);
+#906=CARTESIAN_POINT('',(0.,0.,0.));
+#907=CARTESIAN_POINT('',(30.,0.,0.));
+#908=DIRECTION('',(0.,0.,1.));
+#909=DIRECTION('',(1.,0.,0.));"
+    );
+    for (i, axis) in [(1, 904), (2, 905)] {
+        use std::fmt::Write;
+        let rep = rep.number();
+        writeln!(
+            data,
+            "
+#91{i}=NEXT_ASSEMBLY_USAGE_OCCURRENCE('{i}','Pad','',#900,#{child},$);
+#92{i}=PRODUCT_DEFINITION_SHAPE('','',#91{i});
+#93{i}=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#94{i},#92{i});
+#94{i}=(REPRESENTATION_RELATIONSHIP('','',#{rep},#903)
+ REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#95{i}) SHAPE_REPRESENTATION_RELATIONSHIP());
+#95{i}=ITEM_DEFINED_TRANSFORMATION('','',#904,#{axis});"
+        )?;
+    }
+    let insert = items.span().start + 1;
+    text.insert_str(insert, "#904,");
+    text.insert_str(text.rfind("ENDSEC;").unwrap(), &data);
+    Ok(text)
+}
+
+#[test]
+fn repeated_part_keeps_both_paths_and_clearance_faces() -> Result<()> {
+    let text = pair()?;
+    let doc = Document::parse(&text, &Limits::default())?;
+    let (bytes, report) = convert(&doc)?;
+    assert_eq!(report["parts"], 1);
+    assert_eq!(report["native_realizations"], 2);
+    let gaps = report["within_12mm"].as_array().unwrap();
+    assert_eq!(gaps.len(), 1);
+    assert!((gaps[0]["distance_mm"].as_f64().unwrap() - 10.).abs() < 1e-5);
+    // At a shared corner two occurrences can both select the bottom
+    // face of the one definition. The path distinguishes the witnesses.
+    for (side, path) in [
+        ("first", "root-900/use-911"),
+        ("second", "root-900/use-912"),
+    ] {
+        assert_eq!(gaps[0][side]["path"], path);
+        let id = gaps[0][side]["step_face"].as_u64().unwrap();
+        let x = gaps[0][side]["point_m"][0].as_f64().unwrap();
+        let expected = if side == "first" { 0.010 } else { 0.020 };
+        assert!((x - expected).abs() < 1e-8);
+        assert_eq!(
+            doc.entity(id).unwrap().components().next().unwrap().name(),
+            Some("ADVANCED_FACE")
+        );
+    }
+    let glb = GlbDocument::parse(&bytes)?;
+    let nodes = glb.json()["nodes"].as_array().unwrap();
+    let meshes: Vec<_> = nodes.iter().filter_map(|n| n.get("mesh")).collect();
+    assert_eq!(meshes.len(), 2);
+    assert_eq!(meshes[0], meshes[1]);
+    Ok(())
+}
+
+#[test]
+fn empty_leaf_cannot_disappear_into_a_successful_export() -> Result<()> {
+    let mut text = pair()?;
+    let context = Document::parse(&text, &Limits::default())?
+        .entity(903)
+        .unwrap()
+        .components()
+        .next()
+        .unwrap()
+        .children()
+        .nth(2)
+        .unwrap()
+        .reference()
+        .unwrap();
+    text.insert_str(
+        text.rfind("ENDSEC;").unwrap(),
+        &format!(
+            "
+#960=PRODUCT_DEFINITION('empty','',$,$);
+#961=PRODUCT_DEFINITION_SHAPE('','',#960);
+#962=SHAPE_DEFINITION_REPRESENTATION(#961,#963);
+#963=SHAPE_REPRESENTATION('',(#904),#{context});
+#964=NEXT_ASSEMBLY_USAGE_OCCURRENCE('3','Pad','',#900,#960,$);
+#965=PRODUCT_DEFINITION_SHAPE('','',#964);
+#966=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#967,#965);
+#967=(REPRESENTATION_RELATIONSHIP('','',#963,#903)
+ REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#968) SHAPE_REPRESENTATION_RELATIONSHIP());
+#968=ITEM_DEFINED_TRANSFORMATION('','',#904,#905);
+"
+        ),
+    );
+    let doc = Document::parse(&text, &Limits::default())?;
+    assert_eq!(doc.product_graph()?.placements(4)?.len(), 4);
+    assert!(
+        convert(&doc)
+            .unwrap_err()
+            .to_string()
+            .contains("leaf definition #960")
+    );
+    Ok(())
+}

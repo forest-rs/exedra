@@ -156,3 +156,29 @@ overrides. An unsupported fill leaves the structure and placements available.
 Run `cargo test -p step_exchange --features analytic --bin step_exchange read::`
 to read the writer's planar blocks into native bodies, check topology and
 physical measures, and exercise broken boundaries and face-local curves.
+
+## Measure and export a planar assembly
+
+```sh
+cargo run --release -p step_exchange --features assembly --bin assembly -- input.step output.glb
+```
+
+The example expects a single product root. Each definition is a parent
+frame or contains one supported convex solid. Product numbers identify
+parts, and usage numbers distinguish equally named instances. An unsupported
+item, empty leaf, unresolved reference or unmapped face style stops the
+conversion. Choose a new output path. No existing file is overwritten.
+
+The example treats the input as Z up and maps RGB triples directly to
+linear display colors. It recognizes the eight basic draughting colors.
+It binds whole-solid finishes to individual occurrences. Material variants
+can share geometry accessors in the GLB while using distinct mesh records.
+The display file omits analytic topology and other STEP-specific metadata.
+
+The JSON report gives mesh clearances within 12 mm at a display tolerance
+of 0.1 mm. Each witness includes its occurrence path, source solid and
+face numbers, world point in metres and compiled triangle index. A second
+compilation at 0.01 mm resolves the same native selection and reports an
+example triangle of the selected face. Triangle numbers are local to a
+compiled body at that tolerance. They are not GLB indices. Distances
+measure the emitted mesh and include its floating-point rounding.
