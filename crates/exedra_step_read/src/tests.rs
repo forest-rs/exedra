@@ -351,3 +351,118 @@ fn exponential_use_counts_are_rejected_without_expansion() {
     assert_eq!(graph.occurrence_count(), None);
     assert_eq!(graph.occurrences(usize::MAX).err().unwrap().required, None);
 }
+
+// A metre-valued child frame whose X points along +Y, placed on a
+// millimetre-valued parent frame. The two origins must coincide physically.
+const FRAMES: &str = "
+#1=PRODUCT_DEFINITION('parent','',#90,#91);
+#2=PRODUCT_DEFINITION('child','',#90,#91);
+#3=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','pin','',#1,#2,$);
+#4=PRODUCT_DEFINITION_SHAPE('','',#1);
+#5=PRODUCT_DEFINITION_SHAPE('','',#2);
+#6=PRODUCT_DEFINITION_SHAPE('','',#3);
+#7=SHAPE_DEFINITION_REPRESENTATION(#4,#10);
+#8=SHAPE_DEFINITION_REPRESENTATION(#5,#11);
+#9=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#12,#6);
+#10=SHAPE_REPRESENTATION('',(#20),#30);
+#11=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#21),#31);
+#12=(REPRESENTATION_RELATIONSHIP('','',#11,#10)
+    REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#13)
+    SHAPE_REPRESENTATION_RELATIONSHIP());
+#13=ITEM_DEFINED_TRANSFORMATION('','',#21,#20);
+#20=AXIS2_PLACEMENT_3D('',#22,#24,#25);
+#21=AXIS2_PLACEMENT_3D('',#23,#24,#26);
+#22=CARTESIAN_POINT('',(100.,200.,300.));
+#23=CARTESIAN_POINT('',(1.,2.,3.));
+#24=DIRECTION('',(0.,0.,2.));
+#25=DIRECTION('',(1.,0.,0.));
+#26=DIRECTION('',(0.,3.,1.));
+#30=(GLOBAL_UNIT_ASSIGNED_CONTEXT((#32)) REPRESENTATION_CONTEXT('',''));
+#31=(GLOBAL_UNIT_ASSIGNED_CONTEXT((#33)) REPRESENTATION_CONTEXT('',''));
+#32=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+#33=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.));";
+
+#[test]
+fn both_attachment_frames_use_their_own_length_unit() {
+    let source = file(FRAMES);
+    let doc = Document::parse(&source, &Limits::default()).unwrap();
+    let graph = doc.product_graph().unwrap();
+    let parts = graph.placements(2).unwrap();
+    assert_eq!(parts[0].metres_per_unit, 0.001);
+    assert_eq!(parts[1].metres_per_unit, 1.);
+    assert_eq!(parts[1].representation.number(), 11);
+    for (local, expected) in [
+        ([1., 2., 3.], [0.1, 0.2, 0.3]),
+        ([1., 3., 3.], [1.1, 0.2, 0.3]),
+        ([2., 2., 3.], [0.1, -0.8, 0.3]),
+    ] {
+        let world = parts[1].world.transform_point(local);
+        assert!(
+            exedra_math::distance_squared(world, expected) < 1e-24,
+            "{world:?}"
+        );
+    }
+    assert!(
+        matches!(
+            graph.placements(1),
+            Err(assembly::PlacementError::Expansion(_))
+        ),
+        "respect budget before materializing"
+    );
+}
+
+#[test]
+fn bad_frames_leave_the_product_paths_available() {
+    use crate::assembly::{PlacementError, PlacementProblem as P};
+    for (before, after, id, why) in [
+        ("(0.,3.,1.)", "(0.,0.,1.)", 21, P::Axes),
+        ("100.,200.", "1.E999,200.", 22, P::NonFinite),
+        ("#11,#10", "#10,#11", 12, P::Relationship),
+        ("(#21),#31", "(#20),#31", 12, P::Relationship),
+        ("#21,#20", "#21,#77", 13, P::Missing(77)),
+        (".MILLI.", ".KILO.", 32, P::LengthUnit),
+        ("((#32))", "((#32,#33))", 30, P::Ambiguous("LENGTH_UNIT")),
+    ] {
+        let src = file(&FRAMES.replace(before, after));
+        let doc = Document::parse(&src, &Limits::default()).unwrap();
+        let graph = doc.product_graph().unwrap();
+        assert_eq!(graph.occurrence_count(), Some(2));
+        assert_eq!(
+            graph.placements(2).unwrap_err(),
+            PlacementError::Data {
+                source: id,
+                problem: why
+            }
+        );
+    }
+}
+
+#[test]
+fn nested_product_placements_apply_each_parent_once() {
+    let nested = format!(
+        "{FRAMES}
+#40=PRODUCT_DEFINITION('root','',#90,#91);
+#41=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','upper','',#40,#1,$);
+#42=PRODUCT_DEFINITION_SHAPE('','',#40);
+#43=PRODUCT_DEFINITION_SHAPE('','',#41);
+#44=SHAPE_DEFINITION_REPRESENTATION(#42,#45);
+#45=SHAPE_REPRESENTATION('',(#46),#30);
+#46=AXIS2_PLACEMENT_3D('',#47,#24,#26);
+#47=CARTESIAN_POINT('',(0.,0.,1000.));
+#48=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#49,#43);
+#49=(REPRESENTATION_RELATIONSHIP('','',#10,#45)
+    REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#50)
+    SHAPE_REPRESENTATION_RELATIONSHIP());
+#50=ITEM_DEFINED_TRANSFORMATION('','',#20,#46);"
+    );
+    let source = file(&nested);
+    let doc = Document::parse(&source, &Limits::default()).unwrap();
+    let graph = doc.product_graph().unwrap();
+    let parts = graph.placements(3).unwrap();
+    assert_eq!(parts[2].occurrence.parent, Some(1));
+    let world = parts[2].world.transform_point([1., 3., 3.]);
+    assert!(
+        exedra_math::distance_squared(world, [0., 1., 1.]) < 1e-24,
+        "{world:?}"
+    );
+}

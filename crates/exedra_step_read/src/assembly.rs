@@ -5,9 +5,11 @@
 //! multiple paths when its parent is itself shared.
 
 mod graph;
+mod placement;
 use crate::{Document, Entity, Kind, Value};
 use core::ops::Range;
 pub use graph::{ExpansionLimit, GraphError, Occurrence, ProductGraph};
+pub use placement::{PlacedOccurrence, PlacementError, PlacementProblem};
 
 /// One `NEXT_ASSEMBLY_USAGE_OCCURRENCE` with both definition references resolved.
 /// The source instance number distinguishes uses with identical names.

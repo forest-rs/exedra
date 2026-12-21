@@ -94,3 +94,30 @@ with it is invalid.
 A graph keeps one entry per definition and use. Counting and traversing use
 explicit stacks. Traversal takes scratch space proportional to nesting depth.
 Product paths describe structure independently of coordinate frames.
+
+## Rigid placements
+
+`ProductGraph::placements(limit)` returns the same preorder with the source
+shape representation, its length scale and a rigid matrix per occurrence.
+Convert raw local coordinates to metres once with `metres_per_unit`, then
+apply `world.transform_point`. Each root has an identity placement in its
+own space. A file containing several independent roots does not establish
+an alignment between them.
+
+This pass accepts one `SHAPE_REPRESENTATION` or
+`ADVANCED_BREP_SHAPE_REPRESENTATION` per simple product definition and one
+explicit context-dependent transformation per usage. Each representation
+must declare a single SI length unit in metres or millimetres. Both frames
+of an `ITEM_DEFINED_TRANSFORMATION` must be explicit `AXIS2_PLACEMENT_3D`
+items of the corresponding child and parent representations, in that order.
+The child frame is inverted before applying the parent frame. Both origins
+use their respective representation units.
+
+The reader normalizes Z and projects the reference direction onto the
+perpendicular plane. It rejects zero, non-finite or numerically unstable
+directions, including normalized pairs whose cross product has length at
+most 1e-12. Missing axes, alternate representation choices, other unit
+systems and reversed relationship layouts require separate support.
+
+Placement failure leaves the structural traversal available. A successful
+placement resolves frames only. It does not construct or validate a solid.

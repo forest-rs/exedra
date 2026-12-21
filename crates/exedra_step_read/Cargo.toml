@@ -13,6 +13,7 @@ publish = false
 
 [dependencies]
 arbeto = { git = "https://github.com/forest-rs/interloko", rev = "e8360ac9285aa92d4d7350c53a243cbfcc94b7f7" }
+exedra_math = { features = ["libm"], workspace = true }
 
 [lints]
 workspace = true
