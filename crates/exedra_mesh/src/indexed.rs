@@ -3,6 +3,9 @@
 
 use crate::PartitionError;
 
+mod triangles;
+pub use triangles::{IndexedTriangle, TriangulatedPolygons};
+
 /// Borrowed polygon data with one count per face and one vertex index per corner.
 ///
 /// Counts and indices can be signed or unsigned. Construction checks the buffer
