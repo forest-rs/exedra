@@ -3,6 +3,8 @@
 
 use crate::PartitionError;
 
+mod render;
+pub use render::{PolygonAttribute, PolygonRenderError, PolygonStream};
 mod triangles;
 pub use triangles::{IndexedTriangle, TriangulatedPolygons};
 

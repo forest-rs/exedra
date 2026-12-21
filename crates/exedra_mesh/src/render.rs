@@ -80,7 +80,8 @@ fn reserve_vertices<T>(values: &mut Vec<T>, additional: usize, maximum_len: usiz
 
 /// Triangle mesh suitable for GPU upload.
 ///
-/// Produced by [`Mesh::to_trimesh`]. The buffers are parallel by
+/// Produced by [`Mesh::to_trimesh`] or [`crate::TriangulatedPolygons::to_trimesh`].
+/// The buffers are parallel by
 /// render-vertex index: `positions[i]`, `uvs[i]`, `normals[i]`, `tangents[i]`
 /// (when requested), and value `i` of every stream in `attributes` describe
 /// vertex `i`, and `indices` references those vertices in triangle order.
