@@ -12,7 +12,16 @@ exedra_analytic = { features = ["std"], workspace = true }
 exedra_curves.workspace = true
 exedra_math = { features = ["std"], workspace = true }
 exedra_step = { features = ["std"], workspace = true }
+exedra_step_read = { optional = true, workspace = true }
 serde_json.workspace = true
+
+[features]
+read = ["dep:exedra_step_read"]
+
+[[bin]]
+name = "inventory"
+path = "src/bin/inventory.rs"
+required-features = ["read"]
 
 [lints]
 workspace = true

@@ -112,3 +112,22 @@ volume and points in each void and the retained material. The example prints
 certificate time separately from complete export time (which includes that
 certificate), cells/face scans, plane vertices, link bytes and flat scratch bytes.
 Single-shell fixtures retain the existing support-agreement path.
+
+## Inspect an exchange file
+
+With Rust 1.92 or later, use the optional reader to inspect one or more
+files without constructing geometry.
+
+```sh
+cargo run --release -p step_exchange --features read --bin inventory -- /tmp/step-fixtures/block.step
+```
+
+Each JSON line contains the input path and either an inventory or a read
+error. The inventory includes declared schemas, the number of DATA entities,
+counts by component name and up to eight missing reference examples with
+source byte ranges. One complex entity can contribute multiple components.
+Missing targets leave the rest of the inventory available. A read error
+sets a failing exit status after all files have been attempted.
+
+This checks exchange structure only. See the [reader's supported subset
+and limits](../../crates/exedra_step_read/README.md).
