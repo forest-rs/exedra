@@ -11,6 +11,8 @@ pub mod assembly;
 mod data;
 pub use data::{DataError, DataProblem};
 mod parse;
+#[cfg(feature = "analytic")]
+pub mod solid;
 #[cfg(test)]
 mod tests;
 

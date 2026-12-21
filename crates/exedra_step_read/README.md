@@ -138,3 +138,29 @@ representation. Identical assignments retain all their sources through
 `assignments()`. Conflicting colors, missing context and unsupported fills
 fail this pass independently of placement. Colors are display data. No
 physical material, color space or inheritance through ancestors is inferred.
+
+## Native convex solids
+
+The optional `analytic` feature adds `representation.convex_solid(item_id, &policy)`
+for a direct `MANIFOLD_SOLID_BREP` in an advanced B-rep representation.
+Cache each result by representation and solid number. Every occurrence can
+reuse its body with the corresponding `world` transform. Body coordinates,
+chart lengths and policy tolerances are in metres. Volume is in cubic metres.
+No second unit conversion is needed.
+
+This first subset requires one convex closed shell. Each plane must have
+one polygonal loop on straight edges. The reader uses vertex and edge
+identities, preserves face and edge numbers in the native roles, and keeps
+vertex numbers in native order. It combines bound orientation and edge use
+direction independently of the supporting plane sense. It parameterizes
+lines by length along the directed edge. Direct 3D lines use projected
+trims. For a surface curve the two explicit planar parameter lines are
+checked against the shared edge in each face's chart.
+
+The caller supplies an `exedra_analytic::validation::BoundaryValidationPolicy`.
+The reader checks the coedge budget before allocating each loop. Native
+validation checks support gaps, continuous trims, incidence, winding and
+convexity. An error identifies the source item or a more specific offending
+entity. Refusal can mean an unsupported representation or exhausted work
+budget. No geometry is healed, and file uncertainty never silently relaxes
+the caller's limits.

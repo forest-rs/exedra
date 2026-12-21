@@ -15,6 +15,8 @@ use std::{error::Error, path::PathBuf};
 
 mod periodic;
 mod poles;
+#[cfg(all(test, feature = "analytic"))]
+mod read;
 mod supports;
 
 const POLICY: ProfilePolicy = ProfilePolicy::new(1e-9);

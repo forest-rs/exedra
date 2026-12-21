@@ -76,4 +76,12 @@ impl<'a> Entity<'a> {
     pub(crate) fn follow(self, kind: &'static str, index: usize) -> Result<Self> {
         self.resolve(self.arg(kind, index)?)
     }
+
+    pub(crate) fn single(self, kind: &'static str, index: usize) -> Result<Self> {
+        let list = self.arg(kind, index)?;
+        if list.kind() != crate::Kind::List || list.children().len() != 1 {
+            return Err(self.problem(Problem::Expected("one list item")));
+        }
+        self.resolve(list.children().next().unwrap())
+    }
 }

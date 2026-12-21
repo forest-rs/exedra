@@ -11,8 +11,12 @@ keywords = ["geometry", "step", "cad", "no-std"]
 categories = ["data-structures", "parsing", "no-std"]
 publish = false
 
+[features]
+analytic = ["dep:exedra_analytic"]
+
 [dependencies]
 arbeto = { git = "https://github.com/forest-rs/interloko", rev = "e8360ac9285aa92d4d7350c53a243cbfcc94b7f7" }
+exedra_analytic = { features = ["libm"], optional = true, workspace = true }
 exedra_math = { features = ["libm"], workspace = true }
 
 [lints]

@@ -612,6 +612,7 @@ name = "exedra_step_read"
 version = "0.1.0"
 dependencies = [
  "arbeto",
+ "exedra_analytic",
  "exedra_math",
 ]
 

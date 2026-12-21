@@ -476,7 +476,7 @@ jobs:
           targets: x86_64-unknown-none
 
       - name: Check the STEP reader
-        run: cargo check -p exedra_step_read --locked --target x86_64-unknown-none
+        run: cargo check -p exedra_step_read --all-features --locked --target x86_64-unknown-none
 
   check-msrv-wasm:
     name: cargo check (msrv) (wasm32)
