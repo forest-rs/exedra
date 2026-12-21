@@ -47,6 +47,12 @@ to operations that take a loop iterator. Signed or unsigned buffers stay in
 their original representation. A valid layout can still have repeated
 vertices, non-manifold edges or inconsistent winding.
 
+Use `view.triangulate(&PrepareParams::default())` to prepare the polygons once.
+The returned plan borrows the original arrays. Iterate `plan.triangles()` for
+source faces, flat corner offsets and position indices. The existing
+`plan.preparation().triangles` uses face-local corner offsets. Both preserve
+original row numbering through explicit cleanup.
+
 `partition_faces(&loops, PartitionIndices::Original(positions.len()))` groups
 faces by shared undirected edges. Borrow `i32` or `u32` loops without copying
 the index buffer. Errors preserve the original index, including its sign,
