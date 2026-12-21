@@ -3,7 +3,10 @@
 
 //! Survey STEP exchange structure without loading geometry.
 
-use exedra_step_read::{Document, Limits};
+use exedra_step_read::{
+    Document, Limits,
+    assembly::{UseField, UseProblem},
+};
 use serde_json::json;
 use std::{collections::BTreeMap, error::Error, fs::File, io::Read, path::Path};
 
@@ -32,10 +35,45 @@ fn inspect(path: &Path) -> Result<serde_json::Value, Box<dyn Error>> {
             );
         }
     }
+    let mut links = Vec::new();
+    let mut problems = Vec::new();
+    let (mut resolved, mut failed) = (0_usize, 0_usize);
+    for result in doc.assembly_uses() {
+        match result {
+            Ok(link) => {
+                resolved += 1;
+                if links.len() < 8 {
+                    links.push(json!({
+                        "source":link.source.number(),"name":link.name,
+                        "parent":link.parent.number(),"child":link.child.number()
+                    }));
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                if problems.len() < 8 {
+                    let field = match e.field {
+                        UseField::Layout => "layout",
+                        UseField::Name => "name",
+                        UseField::Parent => "parent",
+                        UseField::Child => "child",
+                    };
+                    let (problem, target) = match e.problem {
+                        UseProblem::Complex => ("complex", None),
+                        UseProblem::Parameter => ("parameter", None),
+                        UseProblem::Missing(n) => ("missing", Some(n)),
+                        UseProblem::UnsupportedTarget(n) => ("unsupported_target", Some(n)),
+                    };
+                    problems.push(json!({"source":e.source,"field":field,"problem":problem,"target":target,"bytes":e.span}));
+                }
+            }
+        }
+    }
     Ok(json!({
         "schemas":doc.schemas(),
         "entities":doc.entities().len(),
         "components":components,
+        "assembly_uses":{"resolved":resolved,"failed":failed,"examples":links,"problems":problems},
         "missing_references":{"count":count,"examples":missing}
     }))
 }

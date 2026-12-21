@@ -197,3 +197,70 @@ fn bounds_work_before_large_or_deep_records() {
     }
     assert_eq!(v.text(), "0");
 }
+
+#[test]
+fn shared_product_usages_remain_distinct_and_do_not_expand_paths() {
+    let src = file(
+        "
+        #81=NEXT_ASSEMBLY_USAGE_OCCURRENCE('a','Pad','',#1,#2,$);
+        #72=NEXT_ASSEMBLY_USAGE_OCCURRENCE('b','Pad','',#1,#2,$);
+        #2=PRODUCT_DEFINITION('detail','',#3,#4);
+        #1=PRODUCT_DEFINITION('carrier','',#3,#4);
+        #92=NEXT_ASSEMBLY_USAGE_OCCURRENCE('c','Carrier','',#2,#1,$);",
+    );
+    let doc = Document::parse(&src, &Limits::default()).unwrap();
+    let links = doc
+        .assembly_uses()
+        .map(|result| {
+            let u = result.unwrap();
+            (
+                u.source.number(),
+                u.name,
+                u.parent.number(),
+                u.child.number(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        links,
+        [(81, "Pad", 1, 2), (72, "Pad", 1, 2), (92, "Carrier", 2, 1)]
+    );
+}
+
+#[test]
+fn malformed_links_report_the_source_field_and_leave_the_next_link_available() {
+    use crate::assembly::{UseField, UseProblem};
+    let src = file(
+        "
+        #1=PRODUCT_DEFINITION('a','',#3,#4);
+        #2=PRODUCT_DEFINITION('b','',#3,#4);
+        #3=PRODUCT_DEFINITION_FORMATION('x','',#5);
+        #10=NEXT_ASSEMBLY_USAGE_OCCURRENCE('a','x','',#1,#99,$);
+        #11=NEXT_ASSEMBLY_USAGE_OCCURRENCE('b','x','',#3,#2,$);
+        #12=NEXT_ASSEMBLY_USAGE_OCCURRENCE('c','x','',#1);
+        #13=(OTHER()NEXT_ASSEMBLY_USAGE_OCCURRENCE());
+        #14=NEXT_ASSEMBLY_USAGE_OCCURRENCE('d','a''b','',#1,#2,$);",
+    );
+    let doc = Document::parse(&src, &Limits::default()).unwrap();
+    let mut links = doc.assembly_uses();
+    for (number, field, problem, token) in [
+        (10, UseField::Child, UseProblem::Missing(99), Some("#99")),
+        (
+            11,
+            UseField::Parent,
+            UseProblem::UnsupportedTarget(3),
+            Some("#3"),
+        ),
+        (12, UseField::Child, UseProblem::Parameter, None),
+        (13, UseField::Layout, UseProblem::Complex, None),
+    ] {
+        let e = links.next().unwrap().unwrap_err();
+        assert_eq!((e.source, e.field, e.problem), (number, field, problem));
+        assert_eq!(
+            &src[e.span],
+            token.unwrap_or_else(|| &src[doc.entity(number).unwrap().span()])
+        );
+    }
+    assert_eq!(links.next().unwrap().unwrap().name, "a''b");
+    assert!(links.next().is_none(), "only five uses");
+}
