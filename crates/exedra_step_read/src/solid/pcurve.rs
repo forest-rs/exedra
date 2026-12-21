@@ -1,0 +1,197 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Resolve each coedge's chart independently of the shared 3D edge.
+
+use super::*;
+use core::f64::consts::TAU;
+
+#[derive(Clone, Copy)]
+pub(super) enum Chart<'a> {
+    Projected,
+    Explicit(Entity<'a>),
+    Seam(Entity<'a>, Entity<'a>),
+}
+
+impl<'a> Entity<'a> {
+    pub(super) fn require_radians(self) -> Result<()> {
+        let mut found = false;
+        for v in self.arg("GLOBAL_UNIT_ASSIGNED_CONTEXT", 0)?.children() {
+            let e = self.resolve(v)?;
+            if e.find("PLANE_ANGLE_UNIT")?.is_some() {
+                if found
+                    || e.arg("SI_UNIT", 0)?.text() != "$"
+                    || e.arg("SI_UNIT", 1)?.text() != ".RADIAN."
+                {
+                    return Err(e.problem(Problem::Expected("one radian unit")));
+                }
+                found = true;
+            }
+        }
+        if !found {
+            return Err(self.problem(Problem::Expected("radian unit")));
+        }
+        Ok(())
+    }
+
+    pub(super) fn edge_geometry(self, support: Self) -> Result<(Self, Chart<'a>)> {
+        let kind = if self.find("SEAM_CURVE")?.is_some() {
+            "SEAM_CURVE"
+        } else if self.find("SURFACE_CURVE")?.is_some() {
+            "SURFACE_CURVE"
+        } else {
+            return Ok((self, Chart::Projected));
+        };
+        let curve = self.follow(kind, 1)?;
+        let associated = self.arg(kind, 2)?;
+        if associated.kind() != Kind::List
+            || associated.children().len() != 2
+            || !matches!(
+                self.arg(kind, 3)?.text(),
+                ".CURVE_3D." | ".PCURVE_S1." | ".PCURVE_S2."
+            )
+        {
+            return Err(self.problem(Problem::Expected("two pcurves")));
+        }
+        let mut charts = associated.children().map(|item| {
+            let p = self.resolve(item)?;
+            if p.follow("PCURVE", 1)?.number() != support.number() {
+                return Ok(None);
+            }
+            p.follow("PCURVE", 2)?
+                .single("DEFINITIONAL_REPRESENTATION", 1)
+                .map(Some)
+        });
+        let chart = match (kind, charts.next().unwrap()?, charts.next().unwrap()?) {
+            ("SEAM_CURVE", Some(a), Some(b)) => Chart::Seam(a, b),
+            ("SURFACE_CURVE", Some(p), None) | ("SURFACE_CURVE", None, Some(p)) => {
+                Chart::Explicit(p)
+            }
+            _ => return Err(self.problem(Problem::Expected("matching face pcurves"))),
+        };
+        Ok((curve, chart))
+    }
+}
+
+impl Chart<'_> {
+    pub(super) fn trim(
+        self,
+        reader: &Reader,
+        surface: &Surface,
+        edge: &Edge<u64>,
+        same: bool,
+        projected: TrimCurve,
+    ) -> Result<TrimCurve> {
+        let chart = match self {
+            Self::Projected => return Ok(projected),
+            Self::Explicit(p) | Self::Seam(p, _) => p,
+        };
+        let invalid = || chart.problem(Problem::Expected("compatible face pcurve"));
+        let (curve, range) = edge.regular().unwrap();
+        match (self, surface, curve, projected) {
+            (
+                Self::Explicit(_),
+                Surface::Plane(_),
+                Curve::Line(_),
+                TrimCurve::Line { mut start, mut end },
+            ) => {
+                // Preserve the authored chart line, including its offset.
+                // Body validation checks the full correspondence with the 3D line.
+                let (origin, dir) = chart.line::<2>(reader.unit, same)?;
+                let t = |[u, v]: [f64; 2]| dot(sub([u, v, 0.], origin), dir);
+                let at = |s| {
+                    let [u, v, _] = add(origin, scale(dir, s));
+                    [u, v]
+                };
+                if t(start) >= t(end) {
+                    return Err(chart.problem(Problem::Expected("forward chart line")));
+                }
+                (start, end) = (at(t(start)), at(t(end)));
+
+                Ok(TrimCurve::Line { start, end })
+            }
+            (
+                Self::Explicit(_),
+                Surface::Plane(_),
+                Curve::Circle(_),
+                TrimCurve::Harmonic { origin, cosine, .. },
+            ) => {
+                // A 2D circle is positive around +Z. Rephase it at the
+                // projected start without changing its center or radius.
+                let axis = chart.follow("CIRCLE", 1)?;
+                let center = axis
+                    .follow("AXIS2_PLACEMENT_2D", 1)?
+                    .coordinates::<2>("CARTESIAN_POINT")?
+                    .map(|v| v * reader.unit);
+                let dir = axis
+                    .follow("AXIS2_PLACEMENT_2D", 2)?
+                    .coordinates::<2>("DIRECTION")?;
+                if dir == [0.; 2] {
+                    return Err(axis.problem(Problem::Axes));
+                }
+                let radius = chart.radius("CIRCLE", reader.unit)?;
+                let [x, y, _] = normalize([
+                    origin[0] - center[0] + cosine[0],
+                    origin[1] - center[1] + cosine[1],
+                    0.,
+                ])
+                .ok_or_else(invalid)?;
+                let [x, y] = [x * radius, y * radius];
+                Ok(TrimCurve::Harmonic {
+                    origin: center,
+                    linear: [0.; 2],
+                    cosine: [x, y],
+                    sine: if same { [-y, x] } else { [y, -x] },
+                    range,
+                })
+            }
+            (
+                Self::Explicit(_),
+                Surface::Cylinder(_),
+                Curve::Circle(_),
+                TrimCurve::Line { mut start, mut end },
+            ) => {
+                let ([_, v, _], [du, dv, _]) = chart.line::<2>(reader.unit, same)?;
+                if dv != 0. || (end[0] - start[0]) * du <= 0. {
+                    return Err(invalid());
+                }
+                start[1] = v;
+                end[1] = v;
+                Ok(TrimCurve::Line { start, end })
+            }
+            (_, Surface::Cylinder(_), Curve::Line(_), TrimCurve::Line { mut start, mut end }) => {
+                let axial = |p: Entity<'_>| {
+                    let ([u, _, _], [du, dv, _]) = p.line::<2>(1., same)?;
+                    if du != 0. || (end[1] - start[1]) * dv <= 0. {
+                        return Err(p.problem(Problem::Expected("axial pcurve")));
+                    }
+                    Ok(u)
+                };
+                let u = axial(chart)?;
+                if let Self::Seam(_, other) = self {
+                    let second = axial(other)?;
+                    // A writer can round the period when printing decimals.
+                    // Check both lines against the entire straight edge
+                    // before choosing chart copies by loop continuity.
+                    if ((u - second).abs() - TAU).abs() > 1e-12 {
+                        return Err(other.problem(Problem::Expected("seam one turn apart")));
+                    }
+                    for (p, angle) in [(chart, u), (other, second)] {
+                        for (t, v) in range.bounds().into_iter().zip([start[1], end[1]]) {
+                            let a = curve.evaluate(t).ok_or_else(invalid)?.point;
+                            let b = surface.evaluate([angle, v]).ok_or_else(invalid)?.point;
+                            if exedra_math::norm(sub(a, b)) > reader.max_gap {
+                                return Err(p.problem(Problem::Expected("seam on edge")));
+                            }
+                        }
+                    }
+                } else {
+                    start[0] = u;
+                    end[0] = u;
+                }
+                Ok(TrimCurve::Line { start, end })
+            }
+            _ => Err(invalid()),
+        }
+    }
+}
