@@ -38,8 +38,7 @@ pub fn delete_faces<S: ChangeSink>(
     let mut deleted_half_edges = Vec::<HalfEdgeId>::new();
 
     for &face in faces {
-        let loop_edges = session.mesh().face_loop(face).collect::<Vec<_>>();
-        for half_edge in loop_edges {
+        for half_edge in session.mesh().face_loop(face) {
             let twin = session
                 .mesh()
                 .twin(half_edge)
@@ -114,11 +113,7 @@ pub fn delete_faces<S: ChangeSink>(
     stitch_outside_loops_for_vertices(session, &dirty_vertices);
 
     for face in dirty_faces {
-        session.mark_face_dirty(face);
-        let corners = session.mesh().face_loop(face).collect::<Vec<_>>();
-        for corner in corners {
-            session.mark_corner_dirty(corner);
-        }
+        session.mark_face_and_corners_dirty(face);
     }
     let mut isolated = Vec::<VertexId>::new();
     for &vertex in &dirty_vertices {
