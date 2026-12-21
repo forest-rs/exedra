@@ -3,7 +3,7 @@
 
 //! Inspect placed STEP solids and their closest faces, then export a display copy.
 
-use exedra_analytic::validation::BoundaryValidationPolicy;
+use exedra_analytic::validation::{BoundaryValidationPolicy, TrimValidation};
 use exedra_assembly::{
     Assembly, ClearanceIndex, ClearanceWitness, CompilePolicy, PartCompiler, PartId,
     SurfaceClearanceLimits,
@@ -22,6 +22,12 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+#[derive(Clone, Copy)]
+enum Check {
+    Convex,
+    Boundary,
+}
+
 struct Part {
     id: PartId,
     solid: u64,
@@ -35,7 +41,12 @@ struct Scene {
     materials: BTreeMap<String, Value>,
 }
 
-fn install(assembly: &mut Assembly, definition: u64, rep: Entity<'_>) -> Result<Option<Part>> {
+fn install(
+    assembly: &mut Assembly,
+    definition: u64,
+    rep: Entity<'_>,
+    check: Check,
+) -> Result<Option<Part>> {
     let mut solid = None;
     for item in rep.shape_items()? {
         let item = item?;
@@ -50,18 +61,39 @@ fn install(assembly: &mut Assembly, definition: u64, rep: Entity<'_>) -> Result<
         }
     }
     let Some(solid) = solid else { return Ok(None) };
-    let imported = rep.convex_solid(solid, &BoundaryValidationPolicy::default())?;
+    let policy = BoundaryValidationPolicy::default();
+    let body = match check {
+        Check::Convex => rep.convex_solid(solid, &policy)?.body,
+        Check::Boundary => {
+            let boundary = rep.boundary(solid, &policy)?;
+            for (face, status) in boundary
+                .body
+                .faces()
+                .iter()
+                .zip(&boundary.report.face_trims)
+            {
+                if let TrimValidation::Unsupported(reason) = status {
+                    return Err(format!(
+                        "unchecked trims on STEP face #{} ({reason:?})",
+                        face.role
+                    )
+                    .into());
+                }
+            }
+            boundary.body
+        }
+    };
     // STEP file numbers are u64. Retain a full-width table alongside the
     // installation rather than narrowing them to authored feature tags.
-    let faces = imported.body.faces().iter().map(|f| f.role).collect();
-    let body = imported.body.map_roles(|_| Vec::new(), |_| ());
+    let faces = body.faces().iter().map(|f| f.role).collect();
+    let body = body.map_roles(|_| Vec::new(), |_| ());
     let source = NativeSource::from_body(body, Placement3::IDENTITY)?;
     let id = assembly.add_native_part(&format!("part-{definition}"), source, &["finish"])?;
     assembly.bind_region_slot(id, 0, "finish")?;
     Ok(Some(Part { id, solid, faces }))
 }
 
-fn scene(doc: &Document<'_>) -> Result<Scene> {
+fn scene(doc: &Document<'_>, check: Check) -> Result<Scene> {
     if let Some((entity, target)) = doc.unresolved().next() {
         return Err(format!(
             "unresolved reference {} in #{}",
@@ -100,7 +132,7 @@ fn scene(doc: &Document<'_>) -> Result<Scene> {
         let part = match definitions.entry(definition) {
             std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let part = install(&mut scene.assembly, definition, p.representation)
+                let part = install(&mut scene.assembly, definition, p.representation, check)
                     .map_err(|e| format!("definition #{definition}: {e}"))?;
                 *entry.insert(part.map(|part| {
                     let id = part.id;
@@ -164,9 +196,14 @@ fn scene(doc: &Document<'_>) -> Result<Scene> {
 }
 
 fn main() -> Result<()> {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    let check = if args.next_if(|arg| arg == "--boundary").is_some() {
+        Check::Boundary
+    } else {
+        Check::Convex
+    };
     let (Some(input), Some(output), None) = (args.next(), args.next(), args.next()) else {
-        return Err("expected INPUT.step OUTPUT.glb".into());
+        return Err("expected [--boundary] INPUT.step OUTPUT.glb".into());
     };
     let limits = Limits::default();
     let mut text = String::new();
@@ -174,17 +211,18 @@ fn main() -> Result<()> {
         .take(limits.bytes as u64 + 1)
         .read_to_string(&mut text)?;
     let doc = Document::parse(&text, &limits)?;
-    let (bytes, report) = convert(&doc)?;
+    let (bytes, report) = convert(&doc, check)?;
     File::create_new(output)?.write_all(&bytes)?;
     println!("{report}");
     Ok(())
 }
 
-fn convert(doc: &Document<'_>) -> Result<(Vec<u8>, Value)> {
-    let scene = scene(doc)?;
+fn convert(doc: &Document<'_>, check: Check) -> Result<(Vec<u8>, Value)> {
+    let scene = scene(doc, check)?;
     let mut compiler = PartCompiler::new();
     let mut policy = CompilePolicy::default();
     policy.native.tolerance = 0.0001;
+    let clearance_tolerance = policy.native.tolerance;
     let coarse = compiler.compile_snapshot(&scene.assembly, &policy)?;
     policy.native.tolerance = 0.00001;
     let fine = compiler.compile_snapshot(&scene.assembly, &policy)?;
@@ -248,7 +286,14 @@ fn convert(doc: &Document<'_>) -> Result<(Vec<u8>, Value)> {
         GltfExportOptions::z_up_to_y_up(),
     )?;
     let glb = GlbDocument::parse(&asset.bytes)?;
+    let validation = match check {
+        Check::Convex => "convex_solid",
+        Check::Boundary => "boundary_and_face_trims",
+    };
     let result = json!({
+        "validation":validation,
+        "clearance_tolerance_mm":clearance_tolerance*1000.,
+        "export_tolerance_mm":policy.native.tolerance*1000.,
         "parts":scene.parts.len(),
         "nodes":scene.assembly.instances().len(),
         "native_realizations":compiler.counters().native_realizations,

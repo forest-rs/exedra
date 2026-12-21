@@ -154,17 +154,31 @@ direct representation items with their style numbers and optional usage
 overrides. An unsupported fill leaves the structure and placements available.
 
 Run `cargo test -p step_exchange --features analytic --bin step_exchange read::`
-to read the writer's planar blocks into native bodies, check topology and
-physical measures, and exercise broken boundaries and face-local curves.
+to read the writer's blocks, rings and cylinders into native bodies. The
+tests check source correspondence, topology, physical measures and the open
+bore at two display tolerances.
 
-## Measure and export a planar assembly
+## Measure and export an assembly
 
 ```sh
 cargo run --release -p step_exchange --features assembly --bin assembly -- input.step output.glb
 ```
 
+By default each part must pass the convex solid check. To display parts
+with bores or cylindrical walls, opt into local boundary validation.
+
+```sh
+cargo run --release -p step_exchange --features assembly --bin assembly -- --boundary input.step output.glb
+```
+
+This mode requires a connected, closed shell with every face arrangement
+checked. It refuses an unchecked face by STEP number. Global self-intersection
+and outward orientation remain unproved. The JSON report records the selected
+validation mode and the two display tolerances. On a curved wall the mesh
+clearance can differ from the exact surface distance.
+
 The example expects a single product root. Each definition is a parent
-frame or contains one supported convex solid. Product numbers identify
+frame or contains one supported body. Product numbers identify
 parts, and usage numbers distinguish equally named instances. An unsupported
 item, empty leaf, unresolved reference or unmapped face style stops the
 conversion. Choose a new output path. No existing file is overwritten.
