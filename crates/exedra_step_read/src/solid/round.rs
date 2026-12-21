@@ -19,11 +19,15 @@ impl Entity<'_> {
         unit: f64,
     ) -> Result<(Placement3, f64)> {
         let frame = self.follow(kind, 1)?.frame(unit)?;
+        Ok((frame, self.radius(kind, unit)?))
+    }
+
+    pub(super) fn radius(self, kind: &'static str, unit: f64) -> Result<f64> {
         let radius = self.arg(kind, 2)?.text().parse::<f64>().unwrap_or(0.) * unit;
         if !radius.is_finite() || radius <= 0. {
             return Err(self.problem(Problem::Expected("positive finite radius")));
         }
-        Ok((frame, radius))
+        Ok(radius)
     }
 
     pub(super) fn circle(
@@ -133,38 +137,4 @@ pub(super) fn unwrap_loop(
         previous = Some(b[0]);
     }
     Ok(())
-}
-
-impl Reader {
-    // Some writers use FACE_BOUND for every ring. For complete circles
-    // winding identifies a unique candidate. Validation still has to
-    // establish separation and containment independently.
-    pub(super) fn circular_outer(&self, loops: &[LoopId], sense: Sense) -> Option<usize> {
-        let mut outer = None;
-        for (i, id) in loops.iter().enumerate() {
-            let [
-                TrimCurve::Harmonic {
-                    cosine,
-                    sine,
-                    range,
-                    ..
-                },
-            ] = self.parts.trims[id.index()].curves.as_slice()
-            else {
-                return None;
-            };
-            if range.span() != TAU {
-                return None;
-            }
-            let reversed = self.parts.loops[id.index()].coedges[0].reversed;
-            let det = cosine[0] * sine[1] - cosine[1] * sine[0];
-            if !det.is_finite() || det == 0. {
-                return None;
-            }
-            if (det * sense.sign() > 0.) != reversed && outer.replace(i).is_some() {
-                return None;
-            }
-        }
-        outer
-    }
 }

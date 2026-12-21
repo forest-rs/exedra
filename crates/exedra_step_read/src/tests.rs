@@ -560,3 +560,84 @@ fn ambiguous_or_malformed_fills_retain_the_source_number() {
         assert_eq!(doc.assembly_uses().count(), 1);
     }
 }
+
+#[cfg(feature = "analytic")]
+#[test]
+fn washer_checks_both_seam_lines_and_each_rim_chart() {
+    use exedra_analytic::validation::BoundaryValidationPolicy;
+    // Hole first, no explicit outer bounds. The inner wall reverses
+    // its bound and its surface. Both walls reuse a single axial edge.
+    let text=file("
+#1=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#2),#3);
+#2=MANIFOLD_SOLID_BREP('',#6);
+#3=(GLOBAL_UNIT_ASSIGNED_CONTEXT((#4,#5)) REPRESENTATION_CONTEXT('',''));
+#4=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+#5=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
+#6=CLOSED_SHELL('',(#40,#41,#42,#43));
+#7=DIRECTION('',(0.,0.,1.)); #8=DIRECTION('',(1.,0.,0.));
+#9=VECTOR('',#7,1.);
+#10=CARTESIAN_POINT('',(0.,0.,0.)); #11=CARTESIAN_POINT('',(0.,0.,6.));
+#12=AXIS2_PLACEMENT_3D('',#10,#7,#8); #13=AXIS2_PLACEMENT_3D('',#11,#7,#8);
+#14=PLANE('',#12); #15=PLANE('',#13);
+#16=CYLINDRICAL_SURFACE('',#12,5.); #17=CYLINDRICAL_SURFACE('',#12,2.);
+#20=CARTESIAN_POINT('',(5.,0.,0.)); #21=CARTESIAN_POINT('',(5.,0.,6.));
+#22=VERTEX_POINT('',#20); #23=VERTEX_POINT('',#21);
+#24=CIRCLE('',#12,5.); #25=CIRCLE('',#13,5.); #26=LINE('',#20,#9);
+#27=EDGE_CURVE('',#22,#22,#24,.T.); #28=EDGE_CURVE('',#23,#23,#80,.T.);
+#29=EDGE_CURVE('',#22,#23,#81,.T.);
+#30=CARTESIAN_POINT('',(2.,0.,0.)); #31=CARTESIAN_POINT('',(2.,0.,6.));
+#32=VERTEX_POINT('',#30); #33=VERTEX_POINT('',#31);
+#34=CIRCLE('',#12,2.); #35=CIRCLE('',#13,2.); #36=LINE('',#30,#9);
+#37=EDGE_CURVE('',#32,#32,#34,.T.); #38=EDGE_CURVE('',#33,#33,#35,.T.);
+#39=EDGE_CURVE('',#32,#33,#36,.T.);
+#40=ADVANCED_FACE('',(#44,#45),#14,.F.); #41=ADVANCED_FACE('',(#46,#47),#15,.T.);
+#42=ADVANCED_FACE('',(#48),#16,.T.); #43=ADVANCED_FACE('',(#49),#17,.F.);
+#44=FACE_BOUND('',#50,.T.); #45=FACE_BOUND('',#51,.F.);
+#46=FACE_BOUND('',#52,.F.); #47=FACE_BOUND('',#53,.T.);
+#48=FACE_BOUND('',#54,.T.); #49=FACE_BOUND('',#55,.F.);
+#50=EDGE_LOOP('',(#60)); #51=EDGE_LOOP('',(#61));
+#52=EDGE_LOOP('',(#62)); #53=EDGE_LOOP('',(#63));
+#54=EDGE_LOOP('',(#64,#65,#66,#67)); #55=EDGE_LOOP('',(#68,#69,#70,#71));
+#60=ORIENTED_EDGE('',*,*,#37,.T.); #61=ORIENTED_EDGE('',*,*,#27,.T.);
+#62=ORIENTED_EDGE('',*,*,#38,.T.); #63=ORIENTED_EDGE('',*,*,#28,.T.);
+#64=ORIENTED_EDGE('',*,*,#27,.T.); #65=ORIENTED_EDGE('',*,*,#29,.T.);
+#66=ORIENTED_EDGE('',*,*,#28,.F.); #67=ORIENTED_EDGE('',*,*,#29,.F.);
+#68=ORIENTED_EDGE('',*,*,#37,.T.); #69=ORIENTED_EDGE('',*,*,#39,.T.);
+#70=ORIENTED_EDGE('',*,*,#38,.F.); #71=ORIENTED_EDGE('',*,*,#39,.F.);
+#80=SURFACE_CURVE('',#25,(#82,#83),.PCURVE_S1.);
+#81=SEAM_CURVE('',#26,(#84,#85),.PCURVE_S1.);
+#82=PCURVE('',#15,#86); #83=PCURVE('',#16,#87);
+#84=PCURVE('',#16,#88); #85=PCURVE('',#16,#89);
+#86=DEFINITIONAL_REPRESENTATION('',(#90),#94);
+#87=DEFINITIONAL_REPRESENTATION('',(#91),#94);
+#88=DEFINITIONAL_REPRESENTATION('',(#92),#94);
+#89=DEFINITIONAL_REPRESENTATION('',(#93),#94);
+#90=CIRCLE('',#95,5.); #91=LINE('',#96,#97);
+#92=LINE('',#98,#99); #93=LINE('',#100,#99);
+#94=(GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT() REPRESENTATION_CONTEXT('',''));
+#95=AXIS2_PLACEMENT_2D('',#100,#101);
+#96=CARTESIAN_POINT('',(0.,6.)); #97=VECTOR('',#101,1.);
+#98=CARTESIAN_POINT('',(6.28318530718,0.)); #99=VECTOR('',#102,1.);
+#100=CARTESIAN_POINT('',(0.,0.)); #101=DIRECTION('',(1.,0.)); #102=DIRECTION('',(0.,1.));
+");
+    let read = |s: &str| {
+        let doc = Document::parse(s, &Limits::default()).unwrap();
+        doc.entity(1)
+            .unwrap()
+            .boundary(2, &BoundaryValidationPolicy::default())
+    };
+    let washer = read(&text).unwrap();
+    assert!(washer.report.all_trims_checked());
+    assert_eq!(washer.report.shells[0].euler_characteristic, 0);
+    for (from, to) in [
+        ("6.28318530718", "0."),
+        ("#93=LINE('',#100", "#93=LINE('',#98"),
+        ("#95,5.", "#95,4."),
+        ("(0.,6.)", "(0.,5.)"),
+        ("#101,1.", "#102,1."),
+        (".RADIAN.", ".DEGREE."),
+        ("#44=FACE_BOUND('',#50,.T.", "#44=FACE_BOUND('',#50,.F."),
+    ] {
+        assert!(read(&text.replace(from, to)).is_err(), "accepted {to}");
+    }
+}

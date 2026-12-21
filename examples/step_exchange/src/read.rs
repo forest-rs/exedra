@@ -337,3 +337,23 @@ fn major_arc_retains_its_sweep_and_reports_unchecked_mixed_caps() {
     }
     assert_eq!(arcs, 2);
 }
+
+#[test]
+fn unmarked_polygon_bounds_use_winding_even_with_the_hole_first() {
+    let plate = solid(rectangle(10., 8.), vec![rectangle(2., 2.).reversed()], 6.);
+    let text = export_body(plate.body(), Placement3::IDENTITY, &StepOptions::default())
+        .unwrap()
+        .text;
+    let (_, text) = edit(
+        text.replace("FACE_OUTER_BOUND", "FACE_BOUND"),
+        "ADVANCED_FACE",
+        1,
+        |ids| {
+            let (outer, hole) = ids[1..ids.len() - 1].split_once(',').unwrap();
+            format!("({hole},{outer})")
+        },
+    );
+    let plate = boundary(&text).unwrap();
+    assert_eq!(plate.report.shells[0].euler_characteristic, 0);
+    assert!(plate.report.all_trims_checked());
+}

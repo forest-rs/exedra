@@ -18,7 +18,9 @@ use exedra_analytic::{
 };
 use exedra_math::{add, dot, normalize, scale, sub};
 
+mod pcurve;
 mod round;
+use pcurve::Chart;
 
 /// A closed boundary with local validation evidence. Check the report's
 /// face trim statuses before relying on arrangement checks. Closed incidence
@@ -178,9 +180,8 @@ impl Entity<'_> {
         solid: u64,
         policy: &BoundaryValidationPolicy,
     ) -> core::result::Result<(Body<u64, u64>, Vec<u64>), SolidError> {
-        let unit = self
-            .follow("ADVANCED_BREP_SHAPE_REPRESENTATION", 2)?
-            .metres_per_unit()?;
+        let context = self.follow("ADVANCED_BREP_SHAPE_REPRESENTATION", 2)?;
+        let unit = context.metres_per_unit()?;
         let item = self.arg("ADVANCED_BREP_SHAPE_REPRESENTATION", 1)?;
         if item.kind() != Kind::List {
             return Err(self.problem(Problem::Expected("shape items")).into());
@@ -198,11 +199,15 @@ impl Entity<'_> {
         }
         let mut reader = Reader {
             unit,
+            max_gap: policy.max_gap,
             remaining: policy.max_coedges,
             ..Reader::default()
         };
         for v in faces.children() {
             reader.face(shell.resolve(v)?)?;
+        }
+        if reader.angular_chart {
+            context.require_radians()?;
         }
         // Faces follow shell order. Recover file IDs on
         // failure without keeping a second copy of all the edge roles.
@@ -276,6 +281,8 @@ impl Entity<'_> {
 #[derive(Default)]
 struct Reader {
     unit: f64,
+    max_gap: f64,
+    angular_chart: bool,
     remaining: usize,
     loop_sources: Vec<u64>,
     vertices: BTreeMap<u64, VertexId>,
@@ -368,7 +375,7 @@ impl Reader {
         }
         if n > 1 {
             let i = outer
-                .or_else(|| self.circular_outer(&loops, sense))
+                .or_else(|| self.infer_outer(&loops, sense))
                 .ok_or_else(|| source.problem(Problem::Expected("unambiguous outer bound")))?;
             loops[..=i].rotate_right(1);
         }
@@ -388,6 +395,48 @@ impl Reader {
             role: source.number(),
         });
         Ok(())
+    }
+
+    // Some writers use FACE_BOUND throughout. Only choose a candidate
+    // when exactly one ring winds with the face. Native validation checks
+    // simplicity, separation and nesting independently.
+    fn infer_outer(&self, loops: &[LoopId], sense: Sense) -> Option<usize> {
+        let mut outer = None;
+        for (i, id) in loops.iter().enumerate() {
+            let curves = self.parts.trims[id.index()].curves.as_slice();
+            let uses = &self.parts.loops[id.index()].coedges;
+            let det = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+            let sign = |co: &Coedge| if co.reversed { -1. } else { 1. };
+            let area = match curves {
+                [
+                    TrimCurve::Harmonic {
+                        cosine,
+                        sine,
+                        range,
+                        ..
+                    },
+                ] if range.span() == core::f64::consts::TAU => sign(&uses[0]) * det(*cosine, *sine),
+                [TrimCurve::Line { start: base, .. }, ..] if curves.len() >= 3 => {
+                    let relative = |p: [f64; 2]| [p[0] - base[0], p[1] - base[1]];
+                    let mut sum = 0.;
+                    for (curve, co) in curves.iter().zip(uses) {
+                        let TrimCurve::Line { start, end } = curve else {
+                            return None;
+                        };
+                        sum += sign(co) * det(relative(*start), relative(*end));
+                    }
+                    sum
+                }
+                _ => return None,
+            };
+            if !area.is_finite() || area == 0. {
+                return None;
+            }
+            if area * sense.sign() > 0. && outer.replace(i).is_some() {
+                return None;
+            }
+        }
+        outer
     }
 
     fn boundary_loop(
@@ -417,6 +466,7 @@ impl Reader {
         let mut coedges = Vec::with_capacity(count);
         let mut curves = Vec::with_capacity(count);
 
+        let mut seam = None;
         for item in list.children() {
             let oriented = boundary.resolve(item)?;
             if oriented.arg("ORIENTED_EDGE", 1)?.kind() != Kind::Derived
@@ -431,8 +481,20 @@ impl Reader {
             let edge = self.edge(source_edge, curve, same)?;
             let reversed = oriented.flag("ORIENTED_EDGE", 4)? != forward;
             coedges.push(Coedge { edge, reversed });
+            if matches!(chart, Chart::Seam(..)) && seam.replace(edge).is_some_and(|old| old != edge)
+            {
+                return Err(geometry.problem(Problem::Expected("one cylinder seam")));
+            }
+            self.angular_chart |=
+                matches!(surface, Surface::Cylinder(_)) && !matches!(chart, Chart::Projected);
             let e = &self.parts.edges[edge.index()];
-            curves.push(self.trim(support, surface, e, chart, same)?);
+            let projected = self.project(support, surface, e)?;
+            curves.push(chart.trim(self, surface, e, same, projected)?);
+        }
+        if let Some(id) = seam
+            && coedges.iter().filter(|coedge| coedge.edge == id).count() != 2
+        {
+            return Err(boundary.problem(Problem::Expected("two uses of the seam")));
         }
         if !forward {
             coedges.reverse();
@@ -457,20 +519,8 @@ impl Reader {
         Ok(loop_id)
     }
 
-    fn trim(
-        &self,
-        support: Entity<'_>,
-        surface: &Surface,
-        e: &Edge<u64>,
-        chart: Option<Entity<'_>>,
-        same: bool,
-    ) -> Result<TrimCurve> {
+    fn project(&self, support: Entity<'_>, surface: &Surface, e: &Edge<u64>) -> Result<TrimCurve> {
         let (curve, range) = e.regular().expect("only regular STEP edges");
-        if let Some(chart) = chart
-            && !matches!((surface, curve), (Surface::Plane(_), Curve::Line(_)))
-        {
-            return Err(chart.problem(Problem::Expected("planar line pcurve")));
-        }
         if let Curve::Circle(circle) = curve {
             return round::rim(surface, circle, range, support);
         }
@@ -479,22 +529,8 @@ impl Reader {
                 .parameters(self.parts.vertices[v.index()])
                 .ok_or_else(|| support.problem(Problem::NonFinite))
         };
-        let mut start = project(e.start)?;
+        let start = project(e.start)?;
         let mut end = project(e.end)?;
-        if let Some(chart) = chart {
-            // Preserve the authored chart line, including its offset.
-            // Body validation checks the full correspondence with the 3D line.
-            let (origin, dir) = chart.line::<2>(self.unit, same)?;
-            let t = |[u, v]: [f64; 2]| dot(sub([u, v, 0.], origin), dir);
-            let at = |s| {
-                let [u, v, _] = add(origin, scale(dir, s));
-                [u, v]
-            };
-            if t(start) >= t(end) {
-                return Err(chart.problem(Problem::Expected("forward chart line")));
-            }
-            (start, end) = (at(t(start)), at(t(end)));
-        }
         if matches!(surface, Surface::Cylinder(_)) {
             // An axial line is constant in the angular coordinate. Body
             // validation checks the entire segment against the support.
@@ -506,39 +542,4 @@ impl Reader {
 
 fn index(entity: Entity<'_>, n: usize) -> Result<u32> {
     u32::try_from(n).map_err(|_| entity.problem(Problem::Expected("32-bit table index")))
-}
-
-impl<'a> Entity<'a> {
-    fn edge_geometry(self, support: Self) -> Result<(Self, Option<Self>)> {
-        if self.find("SURFACE_CURVE")?.is_none() {
-            return Ok((self, None));
-        }
-        let line = self.follow("SURFACE_CURVE", 1)?;
-        let associated = self.arg("SURFACE_CURVE", 2)?;
-        if associated.kind() != Kind::List
-            || associated.children().len() != 2
-            || !matches!(
-                self.arg("SURFACE_CURVE", 3)?.text(),
-                ".CURVE_3D." | ".PCURVE_S1." | ".PCURVE_S2."
-            )
-        {
-            return Err(self.problem(Problem::Expected("two planar pcurves")));
-        }
-        let mut chart = None;
-        for item in associated.children() {
-            let p = self.resolve(item)?;
-            if p.follow("PCURVE", 1)?.number() == support.number() {
-                let geometry = p
-                    .follow("PCURVE", 2)?
-                    .single("DEFINITIONAL_REPRESENTATION", 1)?;
-                if chart.replace(geometry).is_some() {
-                    return Err(self.problem(Problem::Ambiguous("pcurve")));
-                }
-            }
-        }
-        Ok((
-            line,
-            Some(chart.ok_or_else(|| self.problem(Problem::Expected("pcurve on face")))?),
-        ))
-    }
 }

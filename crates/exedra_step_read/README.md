@@ -181,8 +181,16 @@ the edge sense, including major arcs. Only a repeated vertex identity denotes
 a full turn. Cylinder charts use radians around the axis and metres along it.
 A periodic wall can use one seam edge twice at distinct chart positions.
 Planar faces with holes require one explicit outer bound, except when all
-loops are single full circles and winding identifies exactly one outer loop.
+loops are polygons or single full circles and winding identifies exactly one
+outer loop.
 The reader preserves separate edges, including complementary half turns.
+
+A surface curve may pair a planar circle with a horizontal line on a cylinder.
+Explicit cylinder charts require SI radians. The reader checks both axial
+lines of a seam curve against the shared edge. Their angles must differ by
+one turn within 1e-12 radians to allow decimal serialization, and each
+line must independently meet the caller's model-space gap limit. The native
+chart uses adjacent periodic copies derived from loop traversal.
 
 For callers matching `SolidError` exhaustively, handle the new
 `SolidError::Boundary { source, error }` case for local validation failures.
