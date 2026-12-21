@@ -1,10 +1,10 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Reconstruct one convex planar solid in the representation's local metres.
+//! Reconstruct a shared analytic boundary in the representation's local metres.
 
 use crate::{DataError, DataProblem as Problem, Entity, Kind, data::Result};
-use alloc::{collections::BTreeMap, vec, vec::Vec};
+use alloc::{collections::BTreeMap, vec::Vec};
 use exedra_analytic::{
     body::{
         Body, BodyError, BodyParts, BoundaryLoop, Coedge, Edge, EdgeId, Face, LoopId, LoopTrims,
@@ -12,10 +12,26 @@ use exedra_analytic::{
     },
     geometry::{Curve, ParameterDomain, ParameterRange, Surface},
     validation::{
-        BoundaryValidationError, BoundaryValidationPolicy, ConvexSolidError, ConvexSolidReport,
+        BoundaryValidationError, BoundaryValidationPolicy, BoundaryValidationReport,
+        ConvexSolidError, ConvexSolidReport,
     },
 };
 use exedra_math::{add, dot, normalize, scale, sub};
+
+mod round;
+
+/// A closed boundary with local validation evidence. Check the report's
+/// face trim statuses before relying on arrangement checks. Closed incidence
+/// alone does not establish outward orientation or absence of intersections.
+#[derive(Debug)]
+pub struct Boundary {
+    /// Local geometry with source face and edge numbers as roles.
+    pub body: Body<u64, u64>,
+    /// Source vertex numbers in native order.
+    pub vertex_sources: Vec<u64>,
+    /// Topology, curve agreement and individual face arrangement results.
+    pub report: BoundaryValidationReport,
+}
 
 /// A checked local body and its STEP correspondence.
 #[derive(Debug)]
@@ -40,6 +56,13 @@ pub enum SolidError {
         /// Native validation failure.
         error: BodyError,
     },
+    /// Oriented incidence or a face arrangement failed.
+    Boundary {
+        /// File-local entity associated with the failed check.
+        source: u64,
+        /// Failed native boundary check.
+        error: BoundaryValidationError,
+    },
     /// Closed topology or convex geometry could not be established.
     Validation {
         /// Offending source entity, or the solid for a whole-body failure.
@@ -54,6 +77,7 @@ impl core::fmt::Display for SolidError {
         match self {
             Self::Data(err) => err.fmt(f),
             Self::Geometry { source, error } => write!(f, "STEP entity #{source}: {error}"),
+            Self::Boundary { source, error } => write!(f, "STEP entity #{source}: {error}"),
             Self::Validation { source, error } => write!(f, "STEP entity #{source}: {error}"),
         }
     }
@@ -65,7 +89,57 @@ impl From<DataError> for SolidError {
     }
 }
 
+fn boundary_source(body: &Body<u64, u64>, solid: u64, error: &BoundaryValidationError) -> u64 {
+    use BoundaryValidationError as E;
+    match error {
+        E::EdgeIncidence { edge, .. } => body.edges()[edge.index()].role,
+        E::Winding { face, .. }
+        | E::PolygonArrangement { face, .. }
+        | E::ChartLoop { face, .. }
+        | E::ChartDomain { face, .. }
+        | E::HoleContainment { face, .. }
+        | E::CylinderWidth { face, .. } => body.faces()[face.index()].role,
+        _ => solid,
+    }
+}
+
 impl Entity<'_> {
+    /// Reconstruct a single closed shell with planes, cylinders, lines
+    /// and circular arcs. Coordinates are local metres. Cylinder U is radians.
+    ///
+    /// Inspect `report.face_trims` for unsupported arrangements. For the
+    /// stronger planar convex certificate use [`Self::convex_solid`].
+    ///
+    /// # Errors
+    /// Refuses unsupported geometry, disconnected or open shells, failed
+    /// correspondence checks and exhausted validation budgets.
+    pub fn boundary(
+        self,
+        solid: u64,
+        policy: &BoundaryValidationPolicy,
+    ) -> core::result::Result<Boundary, SolidError> {
+        let (body, vertex_sources) = self.read_body(solid, policy)?;
+        let report = body
+            .validate_boundary(policy)
+            .map_err(|error| SolidError::Boundary {
+                source: boundary_source(&body, solid, &error),
+                error,
+            })?;
+        if report.shells.len() != 1 {
+            return Err(self
+                .doc
+                .entity(solid)
+                .expect("resolved solid")
+                .problem(Problem::Expected("one connected shell"))
+                .into());
+        }
+        Ok(Boundary {
+            body,
+            vertex_sources,
+            report,
+        })
+    }
+
     /// Import a direct `MANIFOLD_SOLID_BREP` item of this advanced B-rep representation.
     ///
     /// Converts coordinates to metres once. Supply gap and chart tolerances in
@@ -81,6 +155,29 @@ impl Entity<'_> {
         solid: u64,
         policy: &BoundaryValidationPolicy,
     ) -> core::result::Result<ConvexSolid, SolidError> {
+        let (body, vertex_sources) = self.read_body(solid, policy)?;
+        let report = body.validate_convex_solid(policy).map_err(|error| {
+            let source = match &error {
+                ConvexSolidError::Boundary(e) => boundary_source(&body, solid, e),
+                ConvexSolidError::Halfspace { face, .. }
+                | ConvexSolidError::NonconvexFace { face }
+                | ConvexSolidError::UnsupportedFace { face } => body.faces()[face.index()].role,
+                _ => solid,
+            };
+            SolidError::Validation { source, error }
+        })?;
+        Ok(ConvexSolid {
+            body,
+            vertex_sources,
+            report,
+        })
+    }
+
+    fn read_body(
+        self,
+        solid: u64,
+        policy: &BoundaryValidationPolicy,
+    ) -> core::result::Result<(Body<u64, u64>, Vec<u64>), SolidError> {
         let unit = self
             .follow("ADVANCED_BREP_SHAPE_REPRESENTATION", 2)?
             .metres_per_unit()?;
@@ -107,7 +204,7 @@ impl Entity<'_> {
         for v in faces.children() {
             reader.face(shell.resolve(v)?)?;
         }
-        // One boundary per face, in shell order. Recover file IDs on
+        // Faces follow shell order. Recover file IDs on
         // failure without keeping a second copy of all the edge roles.
         let face_source = |index| {
             faces
@@ -131,7 +228,7 @@ impl Entity<'_> {
         )
         .map_err(|error| {
             let source = match error {
-                BodyError::DisconnectedLoop { loop_id, .. } => face_source(loop_id.index()),
+                BodyError::DisconnectedLoop { loop_id, .. } => reader.loop_sources[loop_id.index()],
                 BodyError::EndpointGap { edge, .. } | BodyError::NonFiniteCurve { edge } => {
                     edge_source(edge)
                 }
@@ -144,26 +241,7 @@ impl Entity<'_> {
             };
             SolidError::Geometry { source, error }
         })?;
-        let report = body.validate_convex_solid(policy).map_err(|error| {
-            let source = match &error {
-                ConvexSolidError::Boundary(BoundaryValidationError::EdgeIncidence {
-                    edge, ..
-                }) => edge_source(*edge),
-                ConvexSolidError::Boundary(
-                    BoundaryValidationError::Winding { face, .. }
-                    | BoundaryValidationError::PolygonArrangement { face, .. },
-                )
-                | ConvexSolidError::Halfspace { face, .. }
-                | ConvexSolidError::NonconvexFace { face } => face_source(face.index()),
-                _ => solid,
-            };
-            SolidError::Validation { source, error }
-        })?;
-        Ok(ConvexSolid {
-            body,
-            vertex_sources: reader.vertex_sources,
-            report,
-        })
+        Ok((body, reader.vertex_sources))
     }
 
     fn flag(self, kind: &'static str, index: usize) -> Result<bool> {
@@ -199,6 +277,7 @@ impl Entity<'_> {
 struct Reader {
     unit: f64,
     remaining: usize,
+    loop_sources: Vec<u64>,
     vertices: BTreeMap<u64, VertexId>,
     vertex_sources: Vec<u64>,
     edges: BTreeMap<u64, EdgeId>,
@@ -220,18 +299,25 @@ impl Reader {
         Ok(id)
     }
 
-    fn edge(&mut self, source: Entity<'_>, line: Entity<'_>, same: bool) -> Result<EdgeId> {
+    fn edge(&mut self, source: Entity<'_>, geometry: Entity<'_>, same: bool) -> Result<EdgeId> {
         if let Some(&id) = self.edges.get(&source.number()) {
             return Ok(id);
         }
         let start = self.vertex(source.follow("EDGE_CURVE", 1)?)?;
         let end = self.vertex(source.follow("EDGE_CURVE", 2)?)?;
-        let (origin, direction) = line.line::<3>(self.unit, same)?;
-        let t = |id: VertexId| dot(sub(self.parts.vertices[id.index()], origin), direction);
-        let range = ParameterRange::new(t(start), t(end))
-            .map_err(|_| source.problem(Problem::Expected("increasing edge interval")))?;
-        let curve =
-            Curve::line(origin, direction).map_err(|_| line.problem(Problem::Expected("line")))?;
+        let a = self.parts.vertices[start.index()];
+        let b = self.parts.vertices[end.index()];
+        let (curve, range) = if geometry.find("CIRCLE")?.is_some() {
+            geometry.circle(self.unit, same, a, b, start == end)?
+        } else {
+            let (origin, direction) = geometry.line::<3>(self.unit, same)?;
+            let t = |p| dot(sub(p, origin), direction);
+            let range = ParameterRange::new(t(a), t(b))
+                .map_err(|_| source.problem(Problem::Expected("increasing edge interval")))?;
+            let curve = Curve::line(origin, direction)
+                .map_err(|_| geometry.problem(Problem::Expected("line")))?;
+            (curve, range)
+        };
         let id = EdgeId(index(source, self.parts.edges.len())?);
         self.parts
             .edges
@@ -241,15 +327,77 @@ impl Reader {
     }
 
     fn face(&mut self, source: Entity<'_>) -> Result<()> {
-        let plane = source.follow("ADVANCED_FACE", 2)?;
-        let surface = Surface::plane(plane.follow("PLANE", 1)?.frame(self.unit)?)
-            .map_err(|_| plane.problem(Problem::Axes))?;
+        let support = source.follow("ADVANCED_FACE", 2)?;
+        let surface = if support.find("CYLINDRICAL_SURFACE")?.is_some() {
+            let (frame, radius) = support.round_parameters("CYLINDRICAL_SURFACE", self.unit)?;
+            Surface::cylinder(frame, radius)
+                .map_err(|_| support.problem(Problem::Expected("cylinder")))?
+        } else {
+            Surface::plane(support.follow("PLANE", 1)?.frame(self.unit)?)
+                .map_err(|_| support.problem(Problem::Axes))?
+        };
         let sense = if source.flag("ADVANCED_FACE", 3)? {
             Sense::Forward
         } else {
             Sense::Reverse
         };
-        let bound = source.single("ADVANCED_FACE", 1)?;
+        let bounds = source.arg("ADVANCED_FACE", 1)?;
+        let n = bounds.children().len();
+        if bounds.kind() != Kind::List
+            || n == 0
+            || n > self.remaining
+            || (n > 1 && !matches!(surface, Surface::Plane(_)))
+        {
+            return Err(source.problem(Problem::Expected("supported face bounds within budget")));
+        }
+        let mut loops = Vec::with_capacity(n);
+        let mut outer = None;
+        let mut extent = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+        for value in bounds.children() {
+            let bound = source.resolve(value)?;
+            if bound.find("FACE_OUTER_BOUND")?.is_some() && outer.replace(loops.len()).is_some() {
+                return Err(bound.problem(Problem::Ambiguous("outer bound")));
+            }
+            loops.push(self.boundary_loop(
+                bound,
+                source.number(),
+                support,
+                &surface,
+                &mut extent,
+            )?);
+        }
+        if n > 1 {
+            let i = outer
+                .or_else(|| self.circular_outer(&loops, sense))
+                .ok_or_else(|| source.problem(Problem::Expected("unambiguous outer bound")))?;
+            loops[..=i].rotate_right(1);
+        }
+        let interval = |[lo, hi]: [f64; 2]| {
+            ParameterRange::new(lo, hi)
+                .map_err(|_| source.problem(Problem::Expected("finite face extent")))
+        };
+        let domain = ParameterDomain {
+            u: interval(extent[0])?,
+            v: interval(extent[1])?,
+        };
+        self.parts.faces.push(Face {
+            surface,
+            domain,
+            sense,
+            loops,
+            role: source.number(),
+        });
+        Ok(())
+    }
+
+    fn boundary_loop(
+        &mut self,
+        bound: Entity<'_>,
+        face: u64,
+        support: Entity<'_>,
+        surface: &Surface,
+        extent: &mut [[f64; 2]; 2],
+    ) -> Result<LoopId> {
         let kind = if bound.find("FACE_OUTER_BOUND")?.is_some() {
             "FACE_OUTER_BOUND"
         } else {
@@ -259,8 +407,8 @@ impl Reader {
         let boundary = bound.follow(kind, 1)?;
         let list = boundary.arg("EDGE_LOOP", 1)?;
         let count = list.children().len();
-        if list.kind() != Kind::List || count < 3 {
-            return Err(boundary.problem(Problem::Expected("polygon loop")));
+        if list.kind() != Kind::List || count == 0 {
+            return Err(boundary.problem(Problem::Expected("edge loop")));
         }
         self.remaining = self
             .remaining
@@ -268,8 +416,7 @@ impl Reader {
             .ok_or_else(|| boundary.problem(Problem::Expected("coedge budget")))?;
         let mut coedges = Vec::with_capacity(count);
         let mut curves = Vec::with_capacity(count);
-        let mut min = [f64::INFINITY; 2];
-        let mut max = [f64::NEG_INFINITY; 2];
+
         for item in list.children() {
             let oriented = boundary.resolve(item)?;
             if oriented.arg("ORIENTED_EDGE", 1)?.kind() != Kind::Derived
@@ -280,63 +427,80 @@ impl Reader {
             let source_edge = oriented.follow("ORIENTED_EDGE", 3)?;
             let same = source_edge.flag("EDGE_CURVE", 4)?;
             let geometry = source_edge.follow("EDGE_CURVE", 3)?;
-            let (line, chart) = geometry.lines(plane)?;
-            let edge = self.edge(source_edge, line, same)?;
+            let (curve, chart) = geometry.edge_geometry(support)?;
+            let edge = self.edge(source_edge, curve, same)?;
             let reversed = oriented.flag("ORIENTED_EDGE", 4)? != forward;
             coedges.push(Coedge { edge, reversed });
             let e = &self.parts.edges[edge.index()];
-            let project = |v: VertexId| {
-                surface
-                    .parameters(self.parts.vertices[v.index()])
-                    .ok_or_else(|| plane.problem(Problem::NonFinite))
-            };
-            let mut start = project(e.start)?;
-            let mut end = project(e.end)?;
-            if let Some(chart) = chart {
-                // Preserve the authored chart line, including its offset.
-                // Body validation checks the full correspondence with the 3D line.
-                let (origin, dir) = chart.line::<2>(self.unit, same)?;
-                let t = |[u, v]: [f64; 2]| dot(sub([u, v, 0.], origin), dir);
-                let at = |s| {
-                    let [u, v, _] = add(origin, scale(dir, s));
-                    [u, v]
-                };
-                if t(start) >= t(end) {
-                    return Err(chart.problem(Problem::Expected("forward chart line")));
-                }
-                (start, end) = (at(t(start)), at(t(end)));
-            }
-            for uv in [start, end] {
-                for i in 0..2 {
-                    min[i] = min[i].min(uv[i]);
-                    max[i] = max[i].max(uv[i]);
-                }
-            }
-            curves.push(TrimCurve::Line { start, end });
+            curves.push(self.trim(support, surface, e, chart, same)?);
         }
         if !forward {
             coedges.reverse();
             curves.reverse();
         }
         let loop_id = LoopId(index(boundary, self.parts.loops.len())?);
-        let interval = |i: usize| {
-            ParameterRange::new(min[i], max[i])
-                .map_err(|_| source.problem(Problem::Expected("finite face extent")))
-        };
-        let domain = ParameterDomain {
-            u: interval(0)?,
-            v: interval(1)?,
-        };
+        if matches!(surface, Surface::Cylinder(_)) {
+            round::unwrap_loop(&mut curves, &coedges, boundary)?;
+        }
+        for curve in &curves {
+            let bounds = curve
+                .bounds()
+                .ok_or_else(|| boundary.problem(Problem::NonFinite))?;
+            for (e, [lo, hi]) in extent.iter_mut().zip(bounds) {
+                e[0] = e[0].min(lo);
+                e[1] = e[1].max(hi);
+            }
+        }
         self.parts.loops.push(BoundaryLoop { coedges });
         self.parts.trims.push(LoopTrims { loop_id, curves });
-        self.parts.faces.push(Face {
-            surface,
-            domain,
-            sense,
-            loops: vec![loop_id],
-            role: source.number(),
-        });
-        Ok(())
+        self.loop_sources.push(face);
+        Ok(loop_id)
+    }
+
+    fn trim(
+        &self,
+        support: Entity<'_>,
+        surface: &Surface,
+        e: &Edge<u64>,
+        chart: Option<Entity<'_>>,
+        same: bool,
+    ) -> Result<TrimCurve> {
+        let (curve, range) = e.regular().expect("only regular STEP edges");
+        if let Some(chart) = chart
+            && !matches!((surface, curve), (Surface::Plane(_), Curve::Line(_)))
+        {
+            return Err(chart.problem(Problem::Expected("planar line pcurve")));
+        }
+        if let Curve::Circle(circle) = curve {
+            return round::rim(surface, circle, range, support);
+        }
+        let project = |v: VertexId| {
+            surface
+                .parameters(self.parts.vertices[v.index()])
+                .ok_or_else(|| support.problem(Problem::NonFinite))
+        };
+        let mut start = project(e.start)?;
+        let mut end = project(e.end)?;
+        if let Some(chart) = chart {
+            // Preserve the authored chart line, including its offset.
+            // Body validation checks the full correspondence with the 3D line.
+            let (origin, dir) = chart.line::<2>(self.unit, same)?;
+            let t = |[u, v]: [f64; 2]| dot(sub([u, v, 0.], origin), dir);
+            let at = |s| {
+                let [u, v, _] = add(origin, scale(dir, s));
+                [u, v]
+            };
+            if t(start) >= t(end) {
+                return Err(chart.problem(Problem::Expected("forward chart line")));
+            }
+            (start, end) = (at(t(start)), at(t(end)));
+        }
+        if matches!(surface, Surface::Cylinder(_)) {
+            // An axial line is constant in the angular coordinate. Body
+            // validation checks the entire segment against the support.
+            end[0] = start[0];
+        }
+        Ok(TrimCurve::Line { start, end })
     }
 }
 
@@ -345,7 +509,7 @@ fn index(entity: Entity<'_>, n: usize) -> Result<u32> {
 }
 
 impl<'a> Entity<'a> {
-    fn lines(self, plane: Self) -> Result<(Self, Option<Self>)> {
+    fn edge_geometry(self, support: Self) -> Result<(Self, Option<Self>)> {
         if self.find("SURFACE_CURVE")?.is_none() {
             return Ok((self, None));
         }
@@ -363,7 +527,7 @@ impl<'a> Entity<'a> {
         let mut chart = None;
         for item in associated.children() {
             let p = self.resolve(item)?;
-            if p.follow("PCURVE", 1)?.number() == plane.number() {
+            if p.follow("PCURVE", 1)?.number() == support.number() {
                 let geometry = p
                     .follow("PCURVE", 2)?
                     .single("DEFINITIONAL_REPRESENTATION", 1)?;

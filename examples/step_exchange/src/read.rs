@@ -76,7 +76,15 @@ fn planar_block_retains_source_topology_and_physical_size() {
 }
 
 fn change(kind: &str, field: usize, value: impl FnOnce(&str) -> String) -> (u64, String) {
-    let mut text = block(Placement3::IDENTITY);
+    edit(block(Placement3::IDENTITY), kind, field, value)
+}
+
+fn edit(
+    mut text: String,
+    kind: &str,
+    field: usize,
+    value: impl FnOnce(&str) -> String,
+) -> (u64, String) {
     let doc = Document::parse(&text, &Limits::default()).unwrap();
     let entity = first(&doc, kind);
     let n = entity.number();
@@ -180,4 +188,152 @@ fn surface_curve_checks_both_face_local_lines() {
             }) if source == face
         ));
     }
+}
+
+fn boundary(text: &str) -> Result<exedra_step_read::solid::Boundary, SolidError> {
+    let doc = Document::parse(text, &Limits::default()).unwrap();
+    first(&doc, "ADVANCED_BREP_SHAPE_REPRESENTATION").boundary(
+        first(&doc, "MANIFOLD_SOLID_BREP").number(),
+        &BoundaryValidationPolicy::default(),
+    )
+}
+
+fn cylinder() -> String {
+    export_body(
+        &periodic::cylinder(),
+        Placement3::IDENTITY,
+        &StepOptions::default(),
+    )
+    .unwrap()
+    .text
+}
+
+#[test]
+fn periodic_wall_reuses_one_seam_at_two_chart_positions() {
+    use exedra_analytic::body::TrimCurve;
+    let text = cylinder();
+    let b = boundary(&text).unwrap();
+    assert_eq!(b.vertex_sources.len(), 2);
+    assert_eq!(b.body.edges().len(), 3);
+    assert!(b.report.all_trims_checked());
+    let wall = &b.body.loops()[0].coedges;
+    assert_eq!(wall[1].edge, wall[3].edge);
+    assert_ne!(wall[1].reversed, wall[3].reversed);
+    let angle = |i: usize| {
+        let TrimCurve::Line { start, .. } = b.body.trims()[0].curves[i] else {
+            panic!()
+        };
+        start[0]
+    };
+    assert_eq!((angle(1) - angle(3)).abs(), std::f64::consts::TAU);
+    // Start on the reversed rim instead. The loop's starting edge is arbitrary.
+    let (_, rotated) = edit(text, "EDGE_LOOP", 1, |ids| {
+        let mut edges = ids[1..ids.len() - 1].split(',').collect::<Vec<_>>();
+        edges.rotate_left(2);
+        format!("({})", edges.join(","))
+    });
+    assert!(boundary(&rotated).unwrap().report.all_trims_checked());
+}
+
+fn ring_volume(b: &exedra_step_read::solid::Boundary, tolerance: f64) -> f64 {
+    use exedra_analytic::realize::RealizationPolicy;
+    use exedra_math::{cross, dot};
+    let output = b
+        .body
+        .realize(
+            Placement3::IDENTITY,
+            &RealizationPolicy {
+                tolerance,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mesh = &output.mesh;
+    assert!(
+        mesh.boundary_loops().unwrap().is_empty(),
+        "open display mesh"
+    );
+    let mut seen = vec![false; b.body.faces().len()];
+    let mut volume = 0.;
+    for (face, source) in output.mesh_faces {
+        seen[source.index()] = true;
+        let mut points = mesh.face_loop(face).map(|e| {
+            mesh.vertex_position(mesh.to_vertex(e).unwrap())
+                .unwrap()
+                .map(f64::from)
+        });
+        let [a, b, c] = core::array::from_fn(|_| points.next().unwrap());
+        assert!(points.next().is_none(), "expected a triangle");
+        // In XY an edge of each triangle must strictly separate the
+        // triangle from the bore axis. This also covers vertical walls.
+        let side = [cross(a, b)[2], cross(b, c)[2], cross(c, a)[2]];
+        assert!(
+            side.iter().any(|&x| x < 0.) && side.iter().any(|&x| x > 0.),
+            "triangle covers the bore axis"
+        );
+        volume += dot(a, cross(b, c)) / 6.;
+    }
+    assert!(seen.into_iter().all(|s| s), "missing source face");
+    volume
+}
+
+#[test]
+fn split_rims_retain_the_bore_at_two_display_tolerances() {
+    let ring = solid(disk(0., 0., 5.), vec![disk(0., 0., 2.).reversed()], 6.);
+    let text = export_body(ring.body(), Placement3::IDENTITY, &StepOptions::default())
+        .unwrap()
+        .text;
+    let b = boundary(&text).unwrap();
+    assert_eq!(b.body.edges().len(), 12);
+    assert_eq!(b.report.shells[0].euler_characteristic, 0);
+    assert!(b.report.all_trims_checked());
+    let exact = std::f64::consts::PI * (25. - 4.) * 6. * 1e-9;
+    let error = |tol| (ring_volume(&b, tol) / exact - 1.).abs();
+    let coarse = error(1e-4);
+    let fine = error(1e-5);
+    assert!(fine < coarse && fine < 0.005, "{fine} vs {coarse}");
+    assert!(import(&text, &BoundaryValidationPolicy::default()).is_err());
+    let (_, reordered) = edit(text, "ADVANCED_FACE", 1, |ids| {
+        let (outer, hole) = ids[1..ids.len() - 1].split_once(',').unwrap();
+        format!("({hole},{outer})")
+    });
+    assert!(boundary(&reordered).unwrap().report.all_trims_checked());
+}
+
+#[test]
+fn circular_geometry_errors_retain_source_ids() {
+    let (id, bad) = edit(cylinder(), "CIRCLE", 2, |_| "0.".into());
+    assert!(matches!(boundary(&bad),Err(SolidError::Data(e)) if e.source==id));
+    let (_, bad) = edit(cylinder(), "CYLINDRICAL_SURFACE", 2, |_| "3.".into());
+    let doc = Document::parse(&bad, &Limits::default()).unwrap();
+    let face = first(&doc, "ADVANCED_FACE").number();
+    assert!(matches!(boundary(&bad),Err(SolidError::Geometry{source,..}) if source==face));
+    let (_, bad) = edit(cylinder(), "ADVANCED_FACE", 3, |_| ".F.".into());
+    assert!(matches!(boundary(&bad),Err(SolidError::Boundary{source,..}) if source==face));
+}
+
+#[test]
+fn major_arc_retains_its_sweep_and_reports_unchecked_mixed_caps() {
+    let sweep = 1.5 * std::f64::consts::PI;
+    let outline = Loop::new(vec![
+        Segment::arc([0., -5.], (sweep * 0.25).tan()),
+        Segment::line([0., 0.]),
+        Segment::line([5., 0.]),
+    ])
+    .unwrap();
+    let sector = solid(outline, vec![], 6.);
+    let text = export_body(sector.body(), Placement3::IDENTITY, &StepOptions::default())
+        .unwrap()
+        .text;
+    let b = boundary(&text).unwrap();
+    assert!(!b.report.all_trims_checked());
+    let mut arcs = 0;
+    for edge in b.body.edges() {
+        let (curve, range) = edge.regular().unwrap();
+        if matches!(curve, exedra_analytic::geometry::Curve::Circle(_)) {
+            assert!((range.span() - sweep).abs() < 1e-12, "{range:?}");
+            arcs += 1;
+        }
+    }
+    assert_eq!(arcs, 2);
 }
