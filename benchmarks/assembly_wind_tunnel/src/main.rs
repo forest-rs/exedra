@@ -210,15 +210,19 @@ fn ms(duration: Duration) -> f64 {
 
 // A reflected parent reverses each child's local parity.
 fn winding(count: usize) {
-    let mut assembly = Assembly::new();
-    let part = assembly.add_baked_part("sphere", tree_mesh(), &[]).unwrap();
     let mut mirror = Placement3::IDENTITY;
     mirror.rows[0][0] = -1.;
-    let root = assembly.add_frame(None, "frame", mirror).unwrap();
     let mut poses = scatter(count);
     for pose in poses.iter_mut().step_by(2) {
         *pose = *pose * mirror;
     }
+    if std::env::args().any(|arg| arg == "--indexed") {
+        indexed_winding(poses, mirror);
+        return;
+    }
+    let mut assembly = Assembly::new();
+    let part = assembly.add_baked_part("sphere", tree_mesh(), &[]).unwrap();
+    let root = assembly.add_frame(None, "frame", mirror).unwrap();
     assembly
         .add_placement_set(Some(root), "copies", part, poses)
         .unwrap();
@@ -245,6 +249,62 @@ fn winding(count: usize) {
             .filter(|p| p.reflected == Some(true))
             .count()
     };
+    measure_scans(count, local, shell.pairs_examined, scan);
+}
+
+fn indexed_winding(poses: Vec<Placement3>, mirror: Placement3) {
+    // Use the same sphere as AS-5, but hand the assembly signed buffers
+    // with one reversed triangle. Fixture generation is outside the timers.
+    let mesh = tree_mesh();
+    let points = mesh
+        .attrs()
+        .dense(exedra_mesh::attr::VERTEX_POSITION)
+        .unwrap()
+        .slot_values();
+    let counts = vec![3_i32; mesh.faces().count()];
+    let mut corners: Vec<_> = mesh
+        .faces()
+        .flat_map(|f| mesh.face_loop(f))
+        .map(|c| i32::try_from(mesh.to_vertex(c).unwrap().index()).unwrap())
+        .collect();
+    corners.swap(1, 2);
+    let count = poses.len();
+    let mut tree = Assembly::indexed();
+    let start = Instant::now();
+    let polygons = exedra_mesh::IndexedPolygons::new(points, &counts, &corners).unwrap();
+    let validation = start.elapsed();
+    let part = tree.add_indexed_part("sphere", polygons, &[]).unwrap();
+    let frame = tree.add_frame(None, "frame", mirror).unwrap();
+    if std::env::args().any(|arg| arg == "--instances") {
+        for (i, pose) in poses.into_iter().enumerate() {
+            tree.add_instance(Some(frame), &format!("copy{i}"), part, pose)
+                .unwrap();
+        }
+    } else {
+        tree.add_placement_set(Some(frame), "copies", part, poses)
+            .unwrap();
+    }
+    let start = Instant::now();
+    let result = tree.inspect_winding(1_000_000);
+    let local = start.elapsed();
+    assert_eq!(result.len(), 1, "inspect the shared indexed part once");
+    let shell = result[&part].as_ref().unwrap();
+    assert_eq!(
+        shell.flipped_faces,
+        [0],
+        "identify only the reversed source face"
+    );
+    println!("indexed validation={validation:?}");
+    measure_scans(count, local, shell.pairs_examined, || {
+        let mut mirrored = 0;
+        black_box(&tree).visit_placements(|p| {
+            mirrored += usize::from(p.world.reverses_orientation() == Some(true));
+        });
+        mirrored
+    });
+}
+
+fn measure_scans(count: usize, local: Duration, pairs: usize, scan: impl Fn() -> usize) {
     if std::env::args().any(|arg| arg == "--sample") {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(12) {
@@ -261,6 +321,6 @@ fn winding(count: usize) {
     times.sort_unstable();
     println!(
         "count={count} local={local:?} pairs={} placement_median={:?}",
-        shell.pairs_examined, times[4]
+        pairs, times[4]
     );
 }

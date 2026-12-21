@@ -67,3 +67,9 @@ to repeat the scans for 12 seconds.
 ```sh
 cargo run --release -p assembly_wind_tunnel -- --winding --stress
 ```
+
+Add `--indexed` to AS-5 to borrow signed polygon buffers for the same sphere
+with one reversed face. The check must recover exactly that face. Buffer
+validation is timed separately. Here the scan composes each transform on
+demand, while the compiled snapshot already holds world matrices.
+Add `--instances` to the indexed run to visit separate sibling instances.
