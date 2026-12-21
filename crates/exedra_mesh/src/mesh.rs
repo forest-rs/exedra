@@ -1833,15 +1833,21 @@ impl Mesh {
             }
             FaceTriangulation::Robust => {
                 let mut walk = self.face_loop(face);
-                if let (Some(a), Some(b), Some(c), None) =
-                    (walk.next(), walk.next(), walk.next(), walk.next())
-                {
+                let first = (walk.next(), walk.next(), walk.next(), walk.next());
+                if let (Some(a), Some(b), Some(c), None) = first {
                     if let Some(triangle) = self.triangulate_triangle_robust([a, b, c]) {
                         out.push(triangle);
                         return false;
                     }
                     out.push([a, b, c]);
                     return true;
+                }
+                if let (Some(a), Some(b), Some(c), Some(d)) = first
+                    && walk.next().is_none()
+                    && let Some(pair) = self.convex_quad_triangles([a, b, c, d])
+                {
+                    out.extend(pair);
+                    return false;
                 }
                 if let Some(triangles) = self.triangulate_face_robust(face) {
                     out.extend_from_slice(&triangles);
@@ -1868,16 +1874,20 @@ impl Mesh {
         }
     }
 
-    // A triangle has no interior diagonals or nonadjacent boundary pairs.
-    // Keep the general path's projection, winding, exact orientation and emitted
-    // corner rotation, without allocating a polygon validation/ear-clipping graph.
-    fn triangulate_triangle_robust(&self, corners: [CornerId; 3]) -> Option<[CornerId; 3]> {
-        let mut points = [[0.0; 3]; 3];
+    fn project_corners<const N: usize>(&self, corners: [CornerId; N]) -> Option<[[f64; 2]; N]> {
+        let mut points = [[0.0; 3]; N];
         for (point, corner) in points.iter_mut().zip(corners) {
             *point = *self.vertex_position(self.to_vertex(corner)?)?;
         }
         let (u, v) = dominant_projection(&points)?;
-        let projected = points.map(|p| [f64::from(p[u]), f64::from(p[v])]);
+        Some(points.map(|p| [f64::from(p[u]), f64::from(p[v])]))
+    }
+
+    // A triangle has no interior diagonals or nonadjacent boundary pairs.
+    // Keep the general path's projection, winding, exact orientation and emitted
+    // corner rotation, without allocating a polygon validation/ear-clipping graph.
+    fn triangulate_triangle_robust(&self, corners: [CornerId; 3]) -> Option<[CornerId; 3]> {
+        let projected = self.project_corners(corners)?;
         PolygonInput {
             outer: &projected,
             holes: &[],
@@ -1888,6 +1898,14 @@ impl Mesh {
             return None;
         }
         Some([corners[2], corners[0], corners[1]])
+    }
+
+    // Reuse the polygon path's diagonal and corner order. Concave or nearly
+    // collinear projections still need the full boundary-preserving triangulator.
+    fn convex_quad_triangles(&self, corners: [CornerId; 4]) -> Option<[[CornerId; 3]; 2]> {
+        let projected = self.project_corners(corners)?;
+        let mut fan = strictly_convex_ear_order(&projected)?;
+        Some([fan.next()?, fan.next()?].map(|tri| tri.map(|i| corners[i])))
     }
 
     /// Robust triangulation of one face via plane projection; `None` when
@@ -4544,6 +4562,45 @@ mod tests {
                 assert_eq!(
                     fallback, expected_fallback,
                     "same refusal for plane {plane}, {points:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn quad_enumeration_matches_general_robust_path_and_fallbacks() {
+        let a = [0., 0., 0.];
+        let b = [2., 0., 0.];
+        let c = [2., 2., 0.];
+        let d = [0., 2., 0.];
+        for points in [
+            [a, b, c, d],
+            [a, d, c, b],
+            [a, b, [2., 2., 0.25], d],
+            [a, b, [0.5, 0.5, 0.], d],
+            [a, b, c, [1e-14, 1e-14, 0.]],
+            [a, b, [2., 1e-14, 0.], d],
+            [a, c, b, d],
+            [a, b, b, d],
+            [a, b, [f32::NAN, 1., 0.], d],
+        ] {
+            for axis in 0..3 {
+                let mut builder = MeshBuilder::new();
+                for mut point in points {
+                    point.rotate_left(axis);
+                    builder.push_vertex(point);
+                }
+                builder.add_face(&[0, 1, 2, 3]).unwrap();
+                let built = builder.build().unwrap();
+                let mesh = built.mesh;
+                let face = built.face_ids[0];
+                let reference = mesh.triangulate_face_robust(face);
+                let fallback = reference.is_none();
+                let expected = reference.unwrap_or_else(|| mesh.triangulate_face_fan(face));
+                assert_eq!(
+                    mesh.face_triangles_counted(face, FaceTriangulation::Robust),
+                    (expected, fallback),
+                    "axis {axis}, {points:?}"
                 );
             }
         }
