@@ -135,3 +135,9 @@ and limits](../../crates/exedra_step_read/README.md).
 The `assembly_uses` section counts resolved and failed direct product links,
 with up to eight examples of each. Names retain STEP escaping. The count
 describes source relationships before expansion of repeated assemblies.
+
+The `structure` section checks for broken uses and cycles before walking
+product paths. It counts isolated roots and repeated subassemblies. It
+shows up to eight occurrences when the total fits the 100,000 entry
+budget. Parent indices refer to earlier rows. An expansion limit leaves
+the count available unless the count itself overflowed.

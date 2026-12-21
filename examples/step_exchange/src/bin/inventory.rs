@@ -5,10 +5,29 @@
 
 use exedra_step_read::{
     Document, Limits,
-    assembly::{UseField, UseProblem},
+    assembly::{GraphError, UseField, UseProblem},
 };
 use serde_json::json;
 use std::{collections::BTreeMap, error::Error, fs::File, io::Read, path::Path};
+
+fn structure(doc: &Document<'_>) -> serde_json::Value {
+    let graph = match doc.product_graph() {
+        Ok(graph) => graph,
+        Err(GraphError::Use(e)) => return json!({"status":"invalid_use","source":e.source}),
+        Err(GraphError::Cycle(ids)) => {
+            return json!({"status":"cycle","length":ids.len(),"uses":&ids[..ids.len().min(8)]});
+        }
+    };
+    let sample=graph.occurrences(100_000).ok().map(|items|items.take(8).map(|item|json!({
+        "definition":item.definition.number(),"usage":item.usage.map(|e|e.number()),"parent_index":item.parent
+    })).collect::<Vec<_>>());
+    json!({
+        "status":if sample.is_some() {"ok"}else{"expansion_limit"},
+        "root_count":graph.roots().count(),
+        "roots":graph.roots().take(8).map(|e|e.number()).collect::<Vec<_>>(),
+        "occurrences":graph.occurrence_count(),"examples":sample
+    })
+}
 
 fn inspect(path: &Path) -> Result<serde_json::Value, Box<dyn Error>> {
     let limits = Limits::default();
@@ -71,6 +90,7 @@ fn inspect(path: &Path) -> Result<serde_json::Value, Box<dyn Error>> {
     }
     Ok(json!({
         "schemas":doc.schemas(),
+        "structure":structure(&doc),
         "entities":doc.entities().len(),
         "components":components,
         "assembly_uses":{"resolved":resolved,"failed":failed,"examples":links,"problems":problems},
