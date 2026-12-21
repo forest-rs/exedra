@@ -2217,7 +2217,7 @@ impl Mesh {
         for loop_indices in face_loops {
             builder.add_face(loop_indices)?;
         }
-        Ok(builder.build()?.mesh)
+        builder.build_mesh()
     }
 
     /// Runs cheap core invariant checks.
@@ -2597,8 +2597,24 @@ impl MeshBuilder {
             .map(|(&start, end)| &self.face_corners[start..end])
     }
 
+    /// Builds the mesh with all supplied attributes, skipping the per-face
+    /// edge lists returned by [`Self::build`]. Use this when source IDs are
+    /// unnecessary. Topology, ID assignment and validation are identical.
+    ///
+    /// # Errors
+    /// Returns the same topology errors as [`Self::build`].
+    pub fn build_mesh(&self) -> Result<Mesh, BuildError> {
+        Ok(self.build_inner(false)?.mesh)
+    }
+
     /// Builds the final mesh and provenance mapping.
+    ///
+    /// Use [`Self::build_mesh`] if only the mesh is needed.
     pub fn build(&self) -> Result<MeshBuildResult, BuildError> {
+        self.build_inner(true)
+    }
+
+    fn build_inner(&self, retain_edges: bool) -> Result<MeshBuildResult, BuildError> {
         let mut mesh = Mesh::new();
         mesh.vertices.reserve_slots(self.vertices.len());
         mesh.faces.reserve_slots(self.face_starts.len());
@@ -2609,7 +2625,11 @@ impl MeshBuilder {
         }
 
         let mut face_ids = Vec::with_capacity(self.face_starts.len());
-        let mut face_edge_ids = Vec::with_capacity(self.face_starts.len());
+        let mut face_edge_ids = if retain_edges {
+            Vec::with_capacity(self.face_starts.len())
+        } else {
+            Vec::new()
+        };
         let mut edge_records: Vec<(u32, u32, HalfEdgeId)> =
             Vec::with_capacity(self.face_corners.len());
         let mut endpoints: Vec<(u32, u32)> = Vec::with_capacity(2 * self.face_corners.len());
@@ -2620,7 +2640,7 @@ impl MeshBuilder {
                 edge: HalfEdgeId::INVALID,
                 degree,
             }));
-            let mut loop_half_edges = Vec::with_capacity(loop_indices.len());
+            let start = edge_records.len();
 
             for i in 0..loop_indices.len() {
                 let from = loop_indices[i];
@@ -2643,14 +2663,15 @@ impl MeshBuilder {
                     next: HalfEdgeId::INVALID,
                     twin: HalfEdgeId::INVALID,
                 }));
-                loop_half_edges.push(hid);
                 edge_records.push((from, to, hid));
                 set_endpoint(&mut endpoints, hid, from, to);
             }
 
-            for i in 0..loop_half_edges.len() {
-                let current = loop_half_edges[i];
-                let next = loop_half_edges[(i + 1) % loop_half_edges.len()];
+            // The pairing pass reads these records in insertion order. They
+            // already contain the directed edge IDs needed to link this loop.
+            let edges = &edge_records[start..];
+            for (i, &(_, _, current)) in edges.iter().enumerate() {
+                let next = edges[(i + 1) % edges.len()].2;
                 mesh.half_edges
                     .get_mut(current.as_id())
                     .expect("newly created half-edge must be live")
@@ -2659,9 +2680,11 @@ impl MeshBuilder {
             mesh.faces
                 .get_mut(face.as_id())
                 .expect("newly created face must be live")
-                .edge = loop_half_edges[0];
+                .edge = edges[0].2;
             face_ids.push(face);
-            face_edge_ids.push(loop_half_edges);
+            if retain_edges {
+                face_edge_ids.push(edges.iter().map(|entry| entry.2).collect());
+            }
         }
 
         // Order half-edges by `(a, b, from, to, half-edge)` with `a`/`b` the
@@ -2778,13 +2801,20 @@ impl MeshBuilder {
                     "face slot must exist after build"
                 );
             }
+            let start = self.face_starts[face_index];
+            let end = self
+                .face_starts
+                .get(face_index + 1)
+                .copied()
+                .unwrap_or(edge_records.len());
+            let edges = &edge_records[start..end];
             if let Some(edge_seams) = &attrs.edge_seams {
-                for (half_edge, seam) in face_edge_ids[face_index].iter().zip(edge_seams) {
+                for ((_, _, half_edge), seam) in edges.iter().zip(edge_seams) {
                     let _ = mesh.set_edge_seam(*half_edge, *seam);
                 }
             }
             if let Some(edge_sharpness) = &attrs.edge_sharpness {
-                for (half_edge, sharpness) in face_edge_ids[face_index].iter().zip(edge_sharpness) {
+                for ((_, _, half_edge), sharpness) in edges.iter().zip(edge_sharpness) {
                     let _ = mesh.set_edge_sharpness(*half_edge, *sharpness);
                 }
             }
@@ -4359,7 +4389,11 @@ mod tests {
         builder.add_face(&[0, 1, 2, 3]).expect("quad");
         builder.add_face(&[1, 4, 2]).expect("triangle");
         let result = builder.build().expect("mixed build");
-        let mesh = result.mesh;
+        let mesh = builder.build_mesh().unwrap();
+        assert!(mesh.validate_deep().is_empty());
+        for (&face, edges) in result.face_ids.iter().zip(&result.face_edge_ids) {
+            assert!(mesh.face_loop(face).eq(edges.iter().copied()));
+        }
         assert_eq!(mesh.faces.len(), 2);
         let d0 = mesh
             .faces
@@ -5112,27 +5146,25 @@ mod tests {
 
         let result = builder.build().expect("mesh should build");
         let face = result.face_ids[0];
-        let region = result
-            .mesh
-            .attrs()
-            .dense(crate::attr::FACE_REGION)
-            .expect("FACE_REGION layer must exist")
-            .get(face.as_id())
-            .copied()
-            .expect("face region must exist");
-        assert_eq!(region, 7);
+        let mesh_only = builder.build_mesh().unwrap();
+        for mesh in [&mesh_only, &result.mesh] {
+            let region = mesh
+                .attrs()
+                .dense(crate::attr::FACE_REGION)
+                .expect("FACE_REGION layer must exist")
+                .get(face.as_id())
+                .copied()
+                .expect("face region must exist");
+            assert_eq!(region, 7);
 
-        for (edge_index, half_edge) in result.face_edge_ids[0].iter().enumerate() {
-            let seam = result
-                .mesh
-                .edge_seam(*half_edge)
-                .expect("edge should be live");
-            let sharpness = result
-                .mesh
-                .edge_sharpness(*half_edge)
-                .expect("edge should be live");
-            assert_eq!(seam, [true, false, true, false][edge_index]);
-            assert!((sharpness - [1.0, 0.0, 2.5, 0.5][edge_index]).abs() <= 1.0e-6);
+            for (edge_index, half_edge) in result.face_edge_ids[0].iter().enumerate() {
+                let seam = mesh.edge_seam(*half_edge).expect("edge should be live");
+                let sharpness = mesh
+                    .edge_sharpness(*half_edge)
+                    .expect("edge should be live");
+                assert_eq!(seam, [true, false, true, false][edge_index]);
+                assert!((sharpness - [1.0, 0.0, 2.5, 0.5][edge_index]).abs() <= 1.0e-6);
+            }
         }
     }
 

@@ -297,7 +297,11 @@ fn main() -> Result<(), exedra_mesh::BuildError> {
 
 ## Key APIs
 
-- `Mesh`, `MeshBuilder`, `BuildParams`: construction and ownership.
+- `Mesh`, `MeshBuilder`, `BuildParams` cover construction and ownership.
+  Callers that discard the source mapping can replace `builder.build()?.mesh`
+  with `builder.build_mesh()?` to skip allocating edge lists per face.
+  Existing `build()` calls retain the full mapping. Both routes preserve
+  face regions, edge seams, sharpness and topology checks.
 - `VertexId`, `HalfEdgeId`, `CornerId`, `FaceId`: stable handles.
 - `Mesh::faces_in_region`: allocation-free selection of live faces by authored
   region, including disconnected faces; unassigned faces use region zero.
