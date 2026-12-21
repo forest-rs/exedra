@@ -68,6 +68,15 @@ impl Length {
         self.0.get()
     }
 
+    /// Lowers this exact length directly to floating-point millimeters.
+    ///
+    /// Use this when the geometry calculation works in millimeters. This
+    /// avoids rounding to meters first and then rescaling the result.
+    #[must_use]
+    pub fn as_millimeters(self) -> f64 {
+        self.iota() as f64 / unsigned_iota::MILLIMETER as f64
+    }
+
     /// Lowers this exact length to meters at a floating-point geometry boundary.
     #[must_use]
     pub fn as_meters(self) -> f64 {
@@ -205,6 +214,15 @@ impl Offset {
         self.0
     }
 
+    /// Lowers this exact offset directly to floating-point millimeters.
+    ///
+    /// Use this when the geometry calculation works in millimeters. This
+    /// avoids rounding to meters first and then rescaling the result.
+    #[must_use]
+    pub fn as_millimeters(self) -> f64 {
+        self.iota() as f64 / signed_iota::MILLIMETER as f64
+    }
+
     /// Lowers this exact offset to meters at a floating-point geometry boundary.
     #[must_use]
     pub fn as_meters(self) -> f64 {
@@ -340,6 +358,16 @@ mod tests {
         assert_eq!(offset.iota(), -25 * signed_iota::MILLIMETER);
         assert_eq!(length.as_meters(), 0.025);
         assert_eq!(offset.as_meters(), -0.025);
+    }
+
+    #[test]
+    fn millimeters_include_fractional_sizes_and_signed_coordinates() {
+        let width = Length::micrometers(67_500).unwrap();
+        let setback = Offset::micrometers(-1_250).unwrap();
+        assert_eq!(width.as_millimeters(), 67.5);
+        assert_eq!(setback.as_millimeters(), -1.25);
+        assert_eq!(Offset::ZERO.as_millimeters(), 0.0);
+        assert!(Length::MIN.as_millimeters() > 0.);
     }
 
     #[test]
