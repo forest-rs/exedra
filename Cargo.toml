@@ -136,6 +136,7 @@ exedra_mesh_ops = { default-features = false, path = "crates/exedra_mesh_ops", v
 exedra_primitives = { default-features = false, path = "crates/exedra_primitives", version = "0.1.0" }
 exedra_scene = { default-features = false, path = "crates/exedra_scene", version = "0.1.0" }
 exedra_step = { default-features = false, path = "crates/exedra_step", version = "0.1.0" }
+exedra_step_read = { path = "crates/exedra_step_read" }
 exedra_testkit = { default-features = false, path = "crates/exedra_testkit" }
 exedra_triangulate = { default-features = false, path = "crates/exedra_triangulate", version = "0.1.0" }
 fidget = { default-features = false, version = "0.5.0" }
