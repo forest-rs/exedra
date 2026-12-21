@@ -9,6 +9,14 @@ impl<S: ChangeSink> EditSession<'_, S> {
         self.sink.mark_face_dirty(face);
     }
 
+    /// Reports a surviving face and its corners in loop order.
+    pub(crate) fn mark_face_and_corners_dirty(&mut self, face: FaceId) {
+        self.sink.mark_face_dirty(face);
+        for corner in self.mesh.face_loop(face) {
+            self.sink.mark_corner_dirty(corner);
+        }
+    }
+
     /// Marks a vertex dirty.
     pub(crate) fn mark_vertex_dirty(&mut self, vertex: VertexId) {
         self.sink.mark_vertex_dirty(vertex);
