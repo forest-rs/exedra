@@ -11,6 +11,7 @@ use exedra_assembly::{
 use exedra_compile::{NativeSource, rigid_inverse};
 use exedra_gltf::{GlbDocument, GltfExportOptions, export_glb_with_materials};
 use exedra_math::Placement3;
+use exedra_step_read::solid::SolidError;
 use exedra_step_read::{
     Document, Entity, Limits,
     appearance::{Color, SurfaceColor},
@@ -31,6 +32,40 @@ enum Check {
     Boundary,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Output {
+    Measure,
+    Export,
+    Partial,
+}
+
+struct Refusal {
+    source: u64,
+    stage: &'static str,
+    detail: String,
+}
+
+impl From<SolidError> for Refusal {
+    fn from(error: SolidError) -> Self {
+        let (source, stage) = match &error {
+            SolidError::Data(e) => (e.source, "data"),
+            SolidError::Geometry { source, .. } => (*source, "geometry"),
+            SolidError::Boundary { source, .. } => (*source, "boundary"),
+            SolidError::Validation { source, .. } => (*source, "convex"),
+        };
+        Self {
+            source,
+            stage,
+            detail: error.to_string(),
+        }
+    }
+}
+
+struct Item {
+    solid: u64,
+    part: Option<PartId>,
+}
+
 struct Part {
     solid: u64,
     faces: Vec<u64>,
@@ -41,6 +76,9 @@ struct Scene {
     assembly: Assembly,
     parts: BTreeMap<PartId, Part>,
     materials: BTreeMap<String, Value>,
+    omissions: Vec<Value>,
+    omitted_styles: Vec<Value>,
+    omitted_uses: usize,
 }
 
 impl Scene {
@@ -74,11 +112,13 @@ impl Scene {
 // Keep a product occurrence as a frame when it owns several solids. Each
 // solid gets its own finish, source-face table and reusable native part.
 fn install(
+    doc: &Document<'_>,
     scene: &mut Scene,
     definition: u64,
     rep: Entity<'_>,
     check: Check,
-) -> Result<Vec<PartId>> {
+    partial: bool,
+) -> Result<Vec<Item>> {
     let mut solids = Vec::new();
     for item in rep.shape_items()? {
         let item = item?;
@@ -91,23 +131,51 @@ fn install(
     if solids.len() > 100_000 {
         return Err("more than 100000 solids in a definition".into());
     }
-    let mut ids = Vec::with_capacity(solids.len());
+    let mut items = Vec::with_capacity(solids.len());
     for &solid in &solids {
         let key = if solids.len() == 1 {
             format!("part-{definition}")
         } else {
             format!("part-{definition}-{solid}")
         };
-        let (source, faces) = read_solid(rep, solid, check)?;
+        let body = match read_solid(rep, solid, check) {
+            Ok(body) => body,
+            Err(issue) if partial => {
+                let components: Vec<_> = doc
+                    .entity(issue.source)
+                    .into_iter()
+                    .flat_map(|e| e.components())
+                    .filter_map(|c| c.name())
+                    .collect();
+                scene.omissions.push(json!({
+                    "definition":definition, "representation":rep.number(), "solid":solid,
+                    "stage":issue.stage, "source":issue.source, "components":components, "detail":issue.detail
+                }));
+                items.push(Item { solid, part: None });
+                continue;
+            }
+            Err(issue) => return Err(issue.detail.into()),
+        };
+        // Keep full-width source face numbers outside the authored feature tags.
+        let faces = body.faces().iter().map(|f| f.role).collect();
+        let source =
+            NativeSource::from_body(body.map_roles(|_| Vec::new(), |_| ()), Placement3::IDENTITY)?;
         let id = scene.assembly.add_native_part(&key, source, &["finish"])?;
         scene.assembly.bind_region_slot(id, 0, "finish")?;
         scene.parts.insert(id, Part { solid, faces });
-        ids.push(id);
+        items.push(Item {
+            solid,
+            part: Some(id),
+        });
     }
-    Ok(ids)
+    Ok(items)
 }
 
-fn read_solid(rep: Entity<'_>, solid: u64, check: Check) -> Result<(NativeSource, Vec<u64>)> {
+fn read_solid(
+    rep: Entity<'_>,
+    solid: u64,
+    check: Check,
+) -> std::result::Result<exedra_analytic::body::Body<u64, u64>, Refusal> {
     let policy = BoundaryValidationPolicy::default();
     let body = match check {
         Check::Convex => rep.convex_solid(solid, &policy)?.body,
@@ -120,25 +188,20 @@ fn read_solid(rep: Entity<'_>, solid: u64, check: Check) -> Result<(NativeSource
                 .zip(&boundary.report.face_trims)
             {
                 if let TrimValidation::Unsupported(reason) = status {
-                    return Err(format!(
-                        "unchecked trims on STEP face #{} ({reason:?})",
-                        face.role
-                    )
-                    .into());
+                    return Err(Refusal {
+                        source: face.role,
+                        stage: "unchecked_trims",
+                        detail: format!("unchecked trims on STEP face #{} ({reason:?})", face.role),
+                    });
                 }
             }
             boundary.body
         }
     };
-    // STEP file numbers are u64. Retain a full-width table alongside the
-    // installation rather than narrowing them to authored feature tags.
-    let faces = body.faces().iter().map(|f| f.role).collect();
-    let body = body.map_roles(|_| Vec::new(), |_| ());
-    let source = NativeSource::from_body(body, Placement3::IDENTITY)?;
-    Ok((source, faces))
+    Ok(body)
 }
 
-fn scene(doc: &Document<'_>, check: Check) -> Result<Scene> {
+fn scene(doc: &Document<'_>, check: Check, partial: bool) -> Result<Scene> {
     if let Some((entity, target)) = doc.unresolved().next() {
         return Err(format!(
             "unresolved reference {} in #{}",
@@ -180,10 +243,12 @@ fn scene(doc: &Document<'_>, check: Check) -> Result<Scene> {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
                 let parts = install(
+                    doc,
                     &mut scene,
                     definition,
                     links.geometry(p.representation)?,
                     check,
+                    partial,
                 )
                 .map_err(|e| format!("definition #{definition}: {e}"))?;
                 entry.insert(parts)
@@ -195,7 +260,9 @@ fn scene(doc: &Document<'_>, check: Check) -> Result<Scene> {
         }
         remaining -= parts.len();
         let node = match parts.as_slice() {
-            [id] => scene.assembly.add_instance(parent, &key, *id, local)?,
+            [Item { part: Some(id), .. }] => {
+                scene.assembly.add_instance(parent, &key, *id, local)?
+            }
             [] if !has_children[i] => {
                 return Err(format!("leaf definition #{definition} has no supported solid").into());
             }
@@ -210,33 +277,49 @@ fn scene(doc: &Document<'_>, check: Check) -> Result<Scene> {
                 .assembly
                 .set_metadata(node, "stepUsageName", names[&id])?;
         }
-        for &id in parts.iter() {
-            let part = &scene.parts[&id];
-            let node = if parts.len() == 1 {
+        for item in parts.iter() {
+            let child = if parts.len() == 1 {
                 node
             } else {
-                scene.assembly.add_instance(
-                    Some(node),
-                    &format!("solid-{}", part.solid),
-                    id,
-                    Placement3::IDENTITY,
-                )?
+                let key = format!("solid-{}", item.solid);
+                match item.part {
+                    Some(id) => {
+                        scene
+                            .assembly
+                            .add_instance(Some(node), &key, id, Placement3::IDENTITY)?
+                    }
+                    None => scene
+                        .assembly
+                        .add_frame(Some(node), &key, Placement3::IDENTITY)?,
+                }
             };
             scene
                 .assembly
-                .set_metadata(node, "stepSolid", &part.solid.to_string())?;
-            if let Some(fill) = colors.get(part.solid, usage) {
-                scene.bind_color(node, fill)?;
+                .set_metadata(child, "stepSolid", &item.solid.to_string())?;
+            if item.part.is_none() {
+                scene.assembly.set_metadata(child, "stepOmitted", "true")?;
+                scene.omitted_uses += 1;
+            } else if let Some(fill) = colors.get(item.solid, usage) {
+                scene.bind_color(child, fill)?;
             }
         }
+    }
+    if scene.parts.is_empty() {
+        return Err(format!("no exportable solids ({} omitted)", scene.omissions.len()).into());
     }
     let mapped = scene
         .parts
         .values()
-        .map(|p| p.solid)
+        .map(|item| item.solid)
         .collect::<std::collections::BTreeSet<_>>();
     for fill in colors.assignments() {
         if !mapped.contains(&fill.target) {
+            if partial {
+                scene
+                    .omitted_styles
+                    .push(json!({"style":fill.source,"target":fill.target, "usage":fill.usage}));
+                continue;
+            }
             return Err(format!("unmapped style #{} on item #{}", fill.source, fill.target).into());
         }
     }
@@ -246,19 +329,25 @@ fn scene(doc: &Document<'_>, check: Check) -> Result<Scene> {
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
     let mut check = Check::Convex;
-    let mut measure = true;
+    let mut output_mode = Output::Measure;
     while let Some(arg) = args.peek() {
         if arg == "--boundary" {
             check = Check::Boundary;
         } else if arg == "--export-only" {
-            measure = false;
+            if output_mode != Output::Partial {
+                output_mode = Output::Export;
+            }
+        } else if arg == "--partial" {
+            output_mode = Output::Partial;
         } else {
             break;
         }
         args.next();
     }
     let (Some(input), Some(output), None) = (args.next(), args.next(), args.next()) else {
-        return Err("expected [--boundary] [--export-only] INPUT.step OUTPUT.glb".into());
+        return Err(
+            "expected [--boundary] [--export-only | --partial] INPUT.step OUTPUT.glb".into(),
+        );
     };
     let limits = Limits::default();
     let mut text = String::new();
@@ -266,14 +355,15 @@ fn main() -> Result<()> {
         .take(limits.bytes as u64 + 1)
         .read_to_string(&mut text)?;
     let doc = Document::parse(&text, &limits)?;
-    let (bytes, report) = convert(&doc, check, measure)?;
+    let (bytes, report) = convert(&doc, check, output_mode)?;
     File::create_new(output)?.write_all(&bytes)?;
     println!("{report}");
     Ok(())
 }
 
-fn convert(doc: &Document<'_>, check: Check, measure: bool) -> Result<(Vec<u8>, Value)> {
-    let scene = scene(doc, check)?;
+fn convert(doc: &Document<'_>, check: Check, output: Output) -> Result<(Vec<u8>, Value)> {
+    let measure = output == Output::Measure;
+    let scene = scene(doc, check, output == Output::Partial)?;
     let mut compiler = PartCompiler::new();
     let mut policy = CompilePolicy::default();
     policy.native.tolerance = 0.0001;
@@ -300,6 +390,10 @@ fn convert(doc: &Document<'_>, check: Check, measure: bool) -> Result<(Vec<u8>, 
     };
     let result = json!({
         "validation":validation,
+        "complete":scene.omissions.is_empty() && scene.omitted_styles.is_empty(),
+        "omitted_styles":scene.omitted_styles,
+        "omissions":scene.omissions,
+        "omitted_placements":scene.omitted_uses,
         "clearance_tolerance_mm":measure.then_some(clearance_tolerance*1000.),
         "export_tolerance_mm":policy.native.tolerance*1000.,
         "parts":scene.parts.len(),
