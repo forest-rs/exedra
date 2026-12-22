@@ -19,6 +19,7 @@
 //! denominators are refused.
 
 mod hull;
+mod radial;
 
 pub use hull::{BezierEnclosure, HullSeparation};
 
@@ -775,13 +776,39 @@ impl<'a, const N: usize> PreparedNurbsEnclosure<'a, N> {
         projection: Option<([f64; N], [f64; N])>,
         admit: &mut impl FnMut() -> bool,
     ) -> Result<[I; N], EnclosureError> {
+        let mut out: Option<[I; N]> = None;
+        self.visit_spans(fraction, scratch, projection, admit, |scratch, admit| {
+            let order = self.order();
+            for p in &scratch.row[..order] {
+                if !admit() {
+                    return Err(EnclosureError::WorkLimit);
+                }
+                out = Some(match out {
+                    None => p.point,
+                    Some(previous) => core::array::from_fn(|c| previous[c].union(p.point[c])),
+                });
+            }
+            Ok(())
+        })?;
+        out.ok_or(EnclosureError::NumericLimit)
+    }
+
+    // The first order entries of row enclose the clipped Bezier span.
+    // Visitors can reuse all three rows until the next span is loaded.
+    fn visit_spans<A: FnMut() -> bool>(
+        &self,
+        fraction: [f64; 2],
+        scratch: &mut EnclosureScratch<N>,
+        projection: Option<([f64; N], [f64; N])>,
+        admit: &mut A,
+        mut visit: impl FnMut(&mut EnclosureScratch<N>, &mut A) -> Result<(), EnclosureError>,
+    ) -> Result<(), EnclosureError> {
         let parameter = parameter(self.range, self.reversed, fractions(fraction)?)?;
         let order = self.order();
         if N == 0 || scratch.row.len() < order {
             return Err(EnclosureError::Capacity);
         }
         let curve = self.source.curve();
-        let mut out: Option<[I; N]> = None;
         let start = self
             .spans
             .partition_point(|&k| curve.knots[k + 1] < parameter.lo);
@@ -833,17 +860,9 @@ impl<'a, const N: usize> PreparedNurbsEnclosure<'a, N> {
                     scratch.row[j] = scratch.left[j];
                 }
             }
-            for p in &scratch.row[..order] {
-                if !admit() {
-                    return Err(EnclosureError::WorkLimit);
-                }
-                out = Some(match out {
-                    None => p.point,
-                    Some(previous) => core::array::from_fn(|c| previous[c].union(p.point[c])),
-                });
-            }
+            visit(scratch, admit)?;
         }
-        out.ok_or(EnclosureError::NumericLimit)
+        Ok(())
     }
 }
 

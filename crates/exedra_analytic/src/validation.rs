@@ -227,7 +227,8 @@ impl<F, E> Body<F, E> {
     /// # Errors
     /// Returns a demonstrated topology/arrangement violation or a work refusal.
     /// Geometry admission retains [`Self::validate`]'s independent bounded
-    /// original-source proof limits for partial ruled domains.
+    /// original-source proof limits for partial ruled domains and NURBS edges
+    /// on cylinders and cones.
     pub fn validate_boundary(
         &self,
         policy: &BoundaryValidationPolicy,

@@ -26,8 +26,8 @@ mod tests;
 /// Tolerance, separation and work limits for one checked immutable split.
 ///
 /// Topology budgets cover loop/link/trim inspection and are checked before
-/// cloning output tables. Source limits apply to the cumulative partial
-/// ruled-support proof accounts in [`RuledSplitWork`], including repeated
+/// cloning output tables. Source limits apply to cumulative proof work for
+/// partial ruled domains and NURBS edges on cones and cylinders, including repeated
 /// preparation of the same support. Known preparation requirements are checked
 /// before cloning; later proof operations are admitted before each step while
 /// the result remains private.
@@ -40,7 +40,7 @@ mod tests;
 pub struct RuledSplitPolicy {
     /// Local boundary checks and topology work limits.
     pub validation: BoundaryValidationPolicy,
-    /// Maximum cumulative source controls admitted to partial support proofs.
+    /// Maximum cumulative source controls admitted to source proofs.
     pub max_source_controls: usize,
     /// Maximum cumulative metadata, preparation and enclosure proof work.
     pub max_source_work: u64,
@@ -97,8 +97,8 @@ pub struct RuledRimSplit {
 /// Controls count cumulative preparation admissions, including repeated support
 /// preparation, rather than unique controls or peak scratch capacity.
 ///
-/// Source accounts cover partial ruled-support proofs; general endpoint,
-/// elementary support and trim validation are separate. Admission timing and
+/// Source accounts cover partial ruled domains and NURBS edges on cones and
+/// cylinders. Other support and trim checks are separate. Admission timing and
 /// clone-cost scope follow [`RuledSplitPolicy`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuledSplitWork {
@@ -129,7 +129,7 @@ pub struct RuledSplitReport {
     pub rims: [RuledRimSplit; 2],
     /// New shared edge, canonically directed from V=0 to V=1.
     pub ruling: EdgeId,
-    /// Topology and partial ruled-support proof accounting.
+    /// Topology and original-source proof accounting.
     pub work: RuledSplitWork,
     /// Output local manifold/support and supported trim evidence. Unsupported
     /// arrangements remain explicit; this is not a global solid certificate.
