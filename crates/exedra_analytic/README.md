@@ -37,6 +37,13 @@ curve/vertex/support agreement against an explicit gap tolerance. It does not
 heal geometry or certify trim nesting, global self-intersection, shell containment
 or regular-solid validity. `is_closed` checks oriented edge incidence.
 
+When a cylinder or truncated cone has two complete circular rims, use
+`BodyParts::push_circular_band` to join them with a single generator.
+The circles keep their vertices and edge roles. The caller supplies a role
+for the new seam. Either rim may come first. The operation checks winding
+and requires both starting vertices to share a generator within the gap
+allowance. This is additive. Existing explicitly seamed bodies need no changes.
+
 **Compatibility.** Bodies with spline edges on cylinders or cones that
 previously returned `BodyError::SurfaceGap` can now pass support validation
 without changing any calls. Each active knot span must satisfy a conservative
