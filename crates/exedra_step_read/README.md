@@ -182,7 +182,7 @@ the caller's limits.
 ## Curved boundaries
 
 With `analytic`, use `representation.boundary(item_id, &policy)` for a
-single closed shell that can include cylinders and planar holes. The result
+single closed shell that can include cylinders, truncated cones and planar holes. The result
 keeps the same source correspondence as `convex_solid`. Check
 `report.all_trims_checked()` before relying on face arrangements. For each
 unsupported entry in `report.face_trims`, the face at the same index carries
@@ -197,6 +197,10 @@ Use the edge's stored interval when evaluating it. Its start can be nonzero.
 Ellipses retain the authored major axis. On an oblique cylindrical section
 the height varies sinusoidally with angle. Explicit spline pcurves for such
 sections are outside this subset. Cylinder charts use radians around the axis and metres along it.
+Conical walls require a positive reference radius and a semi-angle strictly
+between zero and π/2 in SI radians. Direct circles and straight generators
+map to angle and axial height. The reader rejects apex singularities and
+explicit cone pcurves, whose second parameter can measure slant distance.
 A periodic wall can use one seam edge twice at distinct chart positions.
 Planar faces with holes require one explicit outer bound, except when all
 loops are polygons or single full circles and winding identifies exactly one

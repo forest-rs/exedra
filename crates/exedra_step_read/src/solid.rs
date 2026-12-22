@@ -106,8 +106,10 @@ fn boundary_source(body: &Body<u64, u64>, solid: u64, error: &BoundaryValidation
 }
 
 impl Entity<'_> {
-    /// Reconstruct a single closed shell with planes, cylinders, lines
-    /// and circular or elliptical arcs. Coordinates are local metres. Cylinder U is radians.
+    /// Reconstruct one closed shell of planes, cylinders and truncated cones
+    /// bounded by lines and circular or elliptical arcs. Coordinates are local
+    /// metres. Cone semi-angles require a radian context. Conical faces accept
+    /// direct circular sections and straight generators away from the apex.
     ///
     /// Inspect `report.face_trims` for unsupported arrangements. For the
     /// stronger planar convex certificate use [`Self::convex_solid`].
@@ -340,6 +342,9 @@ impl Reader {
             let (frame, radius) = support.round_parameters("CYLINDRICAL_SURFACE", self.unit)?;
             Surface::cylinder(frame, radius)
                 .map_err(|_| support.problem(Problem::Expected("cylinder")))?
+        } else if support.find("CONICAL_SURFACE")?.is_some() {
+            self.angular_chart = true;
+            support.cone(self.unit)?
         } else {
             Surface::plane(support.follow("PLANE", 1)?.frame(self.unit)?)
                 .map_err(|_| support.problem(Problem::Axes))?
@@ -502,7 +507,7 @@ impl Reader {
             curves.reverse();
         }
         let loop_id = LoopId(index(boundary, self.parts.loops.len())?);
-        if matches!(surface, Surface::Cylinder(_)) {
+        if matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) {
             round::unwrap_loop(&mut curves, &coedges, boundary)?;
         }
         for curve in &curves {
@@ -541,8 +546,8 @@ impl Reader {
         };
         let start = project(e.start)?;
         let mut end = project(e.end)?;
-        if matches!(surface, Surface::Cylinder(_)) {
-            // An axial line is constant in the angular coordinate. Body
+        if matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) {
+            // A straight generator is constant in the angular coordinate. Body
             // validation checks the entire segment against the support.
             end[0] = start[0];
         }

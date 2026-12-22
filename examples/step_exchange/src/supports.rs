@@ -47,7 +47,7 @@ fn torus_radii(major: f64, minor: f64) -> Revolution {
     )
     .unwrap()
 }
-fn frustum(sweep: f64, decreasing: bool) -> Revolution {
+pub(super) fn frustum(sweep: f64, decreasing: bool) -> Revolution {
     frustum_height(sweep, decreasing, 5.0)
 }
 fn frustum_height(sweep: f64, decreasing: bool, height: f64) -> Revolution {
