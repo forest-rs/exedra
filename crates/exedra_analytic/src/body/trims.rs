@@ -44,9 +44,8 @@ pub enum TrimCurve {
     /// parameter, which edge fractions map onto. It must not jump inside
     /// the range.
     ///
-    /// On a plane, the chart curve of a NURBS edge is the same spline with
-    /// its controls in plane coordinates, so the two are compared control
-    /// by control.
+    /// Planar charts and constant-angle cylinder or cone generators can
+    /// be checked control by control when both splines share a basis.
     Nurbs {
         /// The chart curve.
         curve: NurbsCurve<2>,
@@ -54,6 +53,15 @@ pub enum TrimCurve {
         range: ParameterRange,
     },
 }
+fn fixed_coordinate(curve: &NurbsCurve<2>, axis: usize) -> Option<f64> {
+    let first = curve.points()[0][axis];
+    curve
+        .points()
+        .iter()
+        .all(|uv| uv[axis] == first)
+        .then_some(first)
+}
+
 impl TrimCurve {
     /// Project a NURBS edge onto a plane, preserving knots, weights and
     /// parameter interval. This only constructs a candidate trim. Check its
@@ -69,6 +77,45 @@ impl TrimCurve {
         range: ParameterRange,
     ) -> Result<Self, GeometryError> {
         let surface = Surface::Plane(plane.clone());
+        Self::map_nurbs(nurbs, range, |p| surface.parameters(p))
+    }
+
+    /// Construct a candidate trim along a generator of a cylinder or cone.
+    ///
+    /// Supply the unwrapped angle in radians. A periodic seam can use two
+    /// copies separated by one turn. Mapping each control's axial height
+    /// with the original knots and weights preserves nonuniform traversal.
+    /// Check the result with [`Self::correspondence_bound`] or
+    /// [`Body::try_from_parts`] before using it as a boundary. A curve can
+    /// lie on the support yet follow a different generator or wind around it.
+    ///
+    /// Returns `None` for other surfaces, invalid intervals, nonfinite
+    /// projections or cone controls at or beyond the apex.
+    #[must_use]
+    pub fn from_generator_nurbs(
+        surface: &Surface,
+        angle: f64,
+        nurbs: &crate::geometry::Nurbs,
+        range: ParameterRange,
+    ) -> Option<Self> {
+        if !angle.is_finite() || !matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) {
+            return None;
+        }
+        Self::map_nurbs(nurbs, range, |point| {
+            let height = crate::geometry::frame_coordinates(surface.frame(), point)?[2];
+            if let Surface::Cone(cone) = surface {
+                cone.radius_at(height)?;
+            }
+            Some([angle, height])
+        })
+        .ok()
+    }
+
+    fn map_nurbs(
+        nurbs: &crate::geometry::Nurbs,
+        range: ParameterRange,
+        project: impl Fn([f64; 3]) -> Option<[f64; 2]>,
+    ) -> Result<Self, GeometryError> {
         let [min, max] = range.bounds();
         if !nurbs.domain().contains(min) || !nurbs.domain().contains(max) {
             return Err(GeometryError::Range { min, max });
@@ -77,7 +124,7 @@ impl TrimCurve {
         let points = c
             .points()
             .iter()
-            .map(|&p| surface.parameters(p).ok_or(GeometryError::NonFinite))
+            .map(|&p| project(p).ok_or(GeometryError::NonFinite))
             .collect::<Result<Vec<_>, _>>()?;
         let curve = NurbsCurve::new(
             c.order(),
@@ -267,6 +314,11 @@ impl TrimCurve {
                 // The piece's controls hold it.
                 let piece = curve.segment(range.bounds())?;
                 core::array::from_fn(|i| {
+                    // Padding the angular copy of a seam could make a
+                    // full-period domain look wider than one revolution.
+                    if let Some(value) = fixed_coordinate(curve, i) {
+                        return [value; 2];
+                    }
                     let (lo, hi) = piece
                         .points()
                         .iter()
@@ -368,10 +420,50 @@ impl TrimCurve {
                     .prepare()
                     .range_bounds(range.bounds())
                     .map_or(f64::INFINITY, |b| b.first);
-                [speed * range.span(); 2]
+                core::array::from_fn(|axis| {
+                    if fixed_coordinate(curve, axis).is_some() {
+                        0.
+                    } else {
+                        speed * range.span()
+                    }
+                })
             }
         }
     }
+    // A clamped spline with strictly ordered collinear controls traces its
+    // chord exactly once. B-spline basis functions have nonnegative ordered
+    // two-by-two minors. Positive weights and row normalization preserve their
+    // signs, so the weighted coordinate increases with the parameter. Every
+    // active span contains distinct controls. No sampled flatness test suffices.
+    pub(crate) fn straight_endpoints(&self) -> Option<[[f64; 2]; 2]> {
+        use exedra_math::predicates::{Orientation, orient2d};
+        let (curve, range) = match self {
+            Self::Line { start, end } => return Some([*start, *end]),
+            Self::Nurbs { curve, range } => (curve, range),
+            Self::Harmonic { .. } => return None,
+        };
+        let knots = curve.knots();
+        let [lo, hi] = range.bounds();
+        if range.bounds() != curve.domain()
+            || knots[0] != lo
+            || knots[knots.len() - 1] != hi
+            || crate::geometry::continuous(curve).is_err()
+        {
+            return None;
+        }
+        let pts = curve.points();
+        let (a, b) = (pts[0], pts[pts.len() - 1]);
+        let axis = usize::from(a[0] == b[0]);
+        pts.windows(2)
+            .all(|pair| {
+                let [u, v] = [pair[0][axis], pair[1][axis]];
+                u != v
+                    && (u < v) == (a[axis] < b[axis])
+                    && orient2d(a, b, pair[0]) == Orientation::Collinear
+            })
+            .then_some([a, b])
+    }
+
     fn coefficients(&self) -> Option<Harmonic<2>> {
         match *self {
             Self::Nurbs { .. } => None,
@@ -621,12 +713,10 @@ fn correspondence_roundoff(
     1024.0 * f64::EPSILON * (placement + uv_scale * surface_scale + edge_scale)
 }
 
-/// The farthest a NURBS trim, mapped through its face's surface, strays
-/// from its NURBS edge. On a plane the mapped trim is a NURBS curve whose
-/// controls are the trim's mapped through the plane; with the same order,
-/// knots, weights and range as the edge's, the difference of the two curves
-/// is the NURBS curve of their controls' differences, which no point of it
-/// exceeds. Any other pairing is not certified.
+// A plane is affine in the chart. At constant U, cylinders and cones
+// are affine in height as well. With identical bases the difference is
+// a rational convex combination of control residuals. Constant angle
+// must hold on the whole net, even when the endpoints agree modulo a turn.
 fn nurbs_gap(
     surface: &Surface,
     trim: &NurbsCurve<2>,
@@ -634,9 +724,14 @@ fn nurbs_gap(
     curve: &Curve,
     range: ParameterRange,
 ) -> f64 {
-    let (Surface::Plane(_), Curve::Nurbs(edge)) = (surface, curve) else {
+    let Curve::Nurbs(edge) = curve else {
         return f64::INFINITY;
     };
+    match surface {
+        Surface::Plane(_) => {}
+        Surface::Cylinder(_) | Surface::Cone(_) if fixed_coordinate(trim, 0).is_some() => {}
+        _ => return f64::INFINITY,
+    }
     let edge = edge.curve();
     if trim_range != range
         || trim.order() != edge.order()
@@ -946,6 +1041,45 @@ pub(crate) mod tests {
         assert_eq!(copied.faces()[0].role, 42);
         assert_eq!(copied.edges()[EdgeId(2).index()].role, "edge");
     }
+    #[test]
+    fn cone_generator_requires_the_same_unwrapped_angle_on_every_control() {
+        let frame = Placement3::rotate_y_then_translate(0.6, 1., -2., 3.);
+        let cone = Surface::cone(frame, 2., -0.5).unwrap();
+        let knots = vec![0., 0., 0., 1., 1., 1.];
+        let edge = Curve::nurbs(
+            NurbsCurve::new(
+                3,
+                knots.clone(),
+                [[2., 0., 0.], [1.875, 0., 0.25], [1., 0., 2.]]
+                    .map(|p| frame.transform_point(p))
+                    .to_vec(),
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let Curve::Nurbs(n) = &edge else {
+            unreachable!()
+        };
+        let interval = ParameterRange::new(0.1, 0.7).unwrap();
+        for angle in [-TAU, 0., TAU] {
+            let trim = TrimCurve::from_generator_nurbs(&cone, angle, n, interval).unwrap();
+            assert!(trim.correspondence_bound(&cone, &edge, interval).unwrap() < 1e-10);
+        }
+        // Each control maps to the right position, but the middle one
+        // introduces a spurious turn in the interpolated angular coordinate.
+        let bad = TrimCurve::Nurbs {
+            curve: NurbsCurve::new(3, knots, vec![[0., 0.], [TAU, 0.25], [0., 2.]], None).unwrap(),
+            range: interval,
+        };
+        assert!(bad.correspondence_bound(&cone, &edge, interval).is_none());
+        assert!(TrimCurve::from_generator_nurbs(&cone, f64::NAN, n, interval).is_none());
+        assert!(
+            TrimCurve::from_generator_nurbs(&Surface::plane(frame).unwrap(), 0., n, interval)
+                .is_none()
+        );
+    }
+
     #[test]
     fn correspondence_checks_whole_curve_despite_equal_endpoints() {
         let mut p = cylinder_parts();

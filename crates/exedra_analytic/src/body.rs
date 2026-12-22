@@ -1832,13 +1832,39 @@ pub(crate) mod tests {
         let mut trimmed = parts(2.);
         trimmed.trims = trims::tests::cylinder_parts().trims;
         assert!(matches!(
-            Body::try_from_parts(trimmed, &ValidationPolicy { max_gap: 1e-9 }),
+            Body::try_from_parts(trimmed.clone(), &ValidationPolicy { max_gap: 1e-9 }),
             Err(BodyError::TrimCorrespondence {
                 face: FaceId(0),
                 coedge: 1,
                 ..
             })
         ));
+        let (Curve::Nurbs(n), range) = trimmed.edges[2].regular().unwrap() else {
+            unreachable!()
+        };
+        for (i, angle) in [(1, core::f64::consts::TAU), (3, 0.)] {
+            let trim = TrimCurve::from_generator_nurbs(&trimmed.faces[0].surface, angle, n, range)
+                .unwrap();
+            assert_eq!(trim.derivative_bounds()[0], 0.);
+            assert!((trim.evaluate(0.5).unwrap()[1] - 1.5).abs() > 0.5);
+            trimmed.trims[0].curves[i] = trim;
+        }
+        let with_seam = Body::try_from_parts(trimmed, &ValidationPolicy { max_gap: 1e-9 }).unwrap();
+        assert!(
+            with_seam
+                .validate_boundary(&crate::validation::BoundaryValidationPolicy::default())
+                .unwrap()
+                .all_trims_checked()
+        );
+        let output = with_seam
+            .realize(
+                Placement3::IDENTITY,
+                &crate::realize::RealizationPolicy::default(),
+            )
+            .unwrap();
+        assert!(output.report.within_tolerance());
+        assert!(output.mesh.boundary_loops().unwrap().is_empty());
+
         // For this weighted quadratic the radial departure is
         // 0.06 t(1-t)/(1+4t-3t²), at most 0.007. Its original
         // control net alone cannot certify the requested gap.

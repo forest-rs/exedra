@@ -196,41 +196,8 @@ fn one_turn(curves: &[TrimCurve], uses: &[Coedge]) -> bool {
     wrapped
 }
 
-// A clamped spline with strictly ordered collinear controls traces its
-// chord exactly once. B-spline basis functions have nonnegative ordered
-// two-by-two minors. Positive weights and row normalization preserve their
-// signs, so the weighted coordinate increases with the parameter. Every
-// active span contains distinct controls. No sampled flatness test suffices.
-fn straight_spline(trim: &TrimCurve) -> bool {
-    use exedra_math::predicates::{Orientation, orient2d};
-    let TrimCurve::Nurbs { curve, range } = trim else {
-        return false;
-    };
-    let knots = curve.knots();
-    let [lo, hi] = range.bounds();
-    if range.bounds() != curve.domain()
-        || knots[0] != lo
-        || knots[knots.len() - 1] != hi
-        || crate::geometry::continuous(curve).is_err()
-    {
-        return false;
-    }
-    let pts = curve.points();
-    let (a, b) = (pts[0], pts[pts.len() - 1]);
-    let axis = usize::from(a[0] == b[0]);
-    pts.windows(2).all(|pair| {
-        let [u, v] = [pair[0][axis], pair[1][axis]];
-        u != v
-            && (u < v) == (a[axis] < b[axis])
-            && orient2d(a, b, pair[0]) == Orientation::Collinear
-    })
-}
-
 fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape> {
-    if curves
-        .iter()
-        .all(|curve| matches!(curve, TrimCurve::Line { .. }) || (planar && straight_spline(curve)))
-    {
+    if curves.iter().all(|c| c.straight_endpoints().is_some()) {
         if curves.len() < 3 {
             return None;
         }
@@ -767,7 +734,10 @@ fn graph(curve: &TrimCurve, reversed: bool) -> Option<Graph> {
 // arbitrary starting edge. Bound each piece's height relative to the
 // first graph over the whole period, independent of subdivision density.
 fn rim_graphs(curves: &[TrimCurve], uses: &[Coedge]) -> Option<[Graph; 2]> {
-    let axial = |c: &TrimCurve| matches!(c, TrimCurve::Line {start,end} if start[0] == end[0]);
+    let axial = |c: &TrimCurve| {
+        c.straight_endpoints()
+            .is_some_and(|[start, end]| start[0] == end[0])
+    };
     let seam = curves.iter().position(axial)?;
     let mut edges = curves
         .iter()
@@ -963,14 +933,24 @@ fn straight_spline_proof_requires_monotone_controls_and_the_whole_clamped_interv
         .unwrap(),
         range,
     };
-    assert!(straight_spline(&trim([1., 1.], ParameterRange::UNIT)));
-    assert!(!straight_spline(&trim(
-        [1., 1_f64.next_up()],
-        ParameterRange::UNIT
-    )));
-    assert!(!straight_spline(&trim([2.5, 2.5], ParameterRange::UNIT)));
-    assert!(!straight_spline(&trim(
-        [1., 1.],
-        ParameterRange::new(0.2, 0.8).unwrap()
-    )));
+    assert!(
+        trim([1., 1.], ParameterRange::UNIT)
+            .straight_endpoints()
+            .is_some()
+    );
+    assert!(
+        trim([1., 1_f64.next_up()], ParameterRange::UNIT)
+            .straight_endpoints()
+            .is_none()
+    );
+    assert!(
+        trim([2.5, 2.5], ParameterRange::UNIT)
+            .straight_endpoints()
+            .is_none()
+    );
+    assert!(
+        trim([1., 1.], ParameterRange::new(0.2, 0.8).unwrap())
+            .straight_endpoints()
+            .is_none()
+    );
 }
