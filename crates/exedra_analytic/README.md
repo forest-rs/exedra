@@ -552,3 +552,10 @@ choose the seam copy for this use. The original source, interval and support
 must agree when the body is validated. Keep using `from_generator_nurbs`
 for edges running along a fixed angle. Ambiguous sweeps near a complete
 revolution, possible reversals and passage through the axis are refused.
+
+`TrimProof::CylindricalGraphs` also covers full cylinder bands with two
+axial seams and piecewise rims containing projected splines. Each rim
+must traverse the whole turn in order. Every piece contributes its full
+height enclosure to the separation check. Overlapping bounds can yield
+`SeparationUnresolved` even for valid faces. This is an extension of the
+existing proof kind. Callers matching it must allow non-harmonic rims.
