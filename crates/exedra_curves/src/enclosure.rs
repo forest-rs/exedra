@@ -408,12 +408,18 @@ fn rational_blend<const N: usize>(
     if alpha.lo == 1. && alpha.hi == 1. {
         return Ok(b);
     }
-    let weight = checked(a.weight.lerp(b.weight, alpha))?
-        .intersect(weights)
-        .ok_or(EnclosureError::NumericLimit)?;
-    let beta = checked(alpha * b.weight / weight)?
-        .intersect(I::UNIT)
-        .ok_or(EnclosureError::NumericLimit)?;
+    // A common positive weight cancels exactly.
+    let (weight, beta) = if weights.lo == weights.hi {
+        (weights, alpha)
+    } else {
+        let weight = checked(a.weight.lerp(b.weight, alpha))?
+            .intersect(weights)
+            .ok_or(EnclosureError::NumericLimit)?;
+        let beta = checked(alpha * b.weight / weight)?
+            .intersect(I::UNIT)
+            .ok_or(EnclosureError::NumericLimit)?;
+        (weight, beta)
+    };
     let mut point = [I::ZERO; N];
     for (c, value) in point.iter_mut().enumerate() {
         *value = checked(a.point[c].lerp(b.point[c], beta))?;
