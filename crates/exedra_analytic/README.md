@@ -74,7 +74,7 @@ cycle of contiguous intervals on a common basis with exactly one wrap.
 Nearby endpoints alone do not qualify.
 
 `TrimProof::PlanarEllipses` also covers a single planar outline of lines
-and elliptic arcs with optional full elliptic holes. For validation only,
+and elliptic arcs with optional polygonal or full elliptic holes. For validation only,
 long arcs are divided into at most four positive-weight rational quadratics.
 Each piece counts toward the pair budget. Source edges and sample intervals
 remain unchanged. For nonadjacent pieces, only the region within half the
@@ -84,8 +84,9 @@ must meet only at shared ends. Two arcs on the same basis can share a corner
 across the angle cut when their directed parameters wrap by exactly one turn.
 Under these checks each arc can straighten continuously to its chord without
 changing winding.
-For holes, the entire filled ellipse must remain clear of each control
-triangle before the chord polygon can establish containment. Hole winding,
+Each polygonal hole edge must clear the region swept by every arc as it
+straightens. For an elliptic hole the entire filled ellipse must clear each
+control triangle. The chord polygon can then establish containment. Hole winding,
 mutual separation and nesting are checked independently.
 The proof never fits circles to the vertices. An inconclusive bound leaves
 the outline unchecked.

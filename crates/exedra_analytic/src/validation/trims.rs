@@ -444,16 +444,16 @@ pub(super) fn check<F, E>(
             return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));
         };
         if let Some(outline) = &outer {
-            let Shape::Ellipse {
-                center,
-                cosine,
-                sine,
-                ..
-            } = &s
-            else {
-                return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));
+            let clear = match &s {
+                Shape::Ellipse {
+                    center,
+                    cosine,
+                    sine,
+                    ..
+                } => outline.clears_ellipse(*center, *cosine, *sine, policy.chart_separation),
+                Shape::Polygon(points) => outline.clears_polygon(points, policy.chart_separation),
             };
-            if !outline.clears_ellipse(*center, *cosine, *sine, policy.chart_separation) {
+            if !clear {
                 return Ok(TrimValidation::Unsupported(
                     UnsupportedTrim::SeparationUnresolved,
                 ));
@@ -487,7 +487,11 @@ pub(super) fn check<F, E>(
             &profile_policy(policy),
         )
         .map_err(|error| Error::PolygonArrangement { face, error })?;
-        return Ok(TrimValidation::Certified(TrimProof::Polygon));
+        return Ok(TrimValidation::Certified(if outer.is_some() {
+            TrimProof::PlanarEllipses
+        } else {
+            TrimProof::Polygon
+        }));
     }
     // Every polygon must be simple even when the other loops are elliptic.
     for s in &shapes {

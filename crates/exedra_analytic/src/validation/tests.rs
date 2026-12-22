@@ -266,6 +266,36 @@ fn double_face(points: Vec<[f64; 2]>, holes: Vec<Vec<[f64; 2]>>) -> Body {
     Body::try_from_parts(parts, &ValidationPolicy { max_gap: 1e-9 }).unwrap()
 }
 #[test]
+fn polygon_holes_must_clear_the_arc_as_well_as_its_chord() {
+    let quarter = core::f64::consts::FRAC_PI_2;
+    let sector = |x: f64| {
+        let hole = vec![[x, 0.8], [x, 1.2], [x + 0.4, 1.2], [x + 0.4, 0.8]];
+        let mut body = double_face(
+            vec![[2., 0.], [2. * libm::cos(quarter), 2.], [0., 0.]],
+            vec![hole],
+        );
+        let (curve, range) = body.parts.edges[0].regular_mut().unwrap();
+        *curve = Curve::circle(Placement3::IDENTITY, 2.).unwrap();
+        *range = ParameterRange::new(0., quarter).unwrap();
+        body.validate_boundary(&BoundaryValidationPolicy::default())
+    };
+    let report = sector(0.2).unwrap();
+    assert_eq!(
+        report.face_trims,
+        [TrimValidation::Certified(TrimProof::PlanarEllipses); 2]
+    );
+    // This square lies entirely beyond the chord but crosses the circle.
+    assert_eq!(
+        sector(1.6).unwrap().face_trims,
+        [TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved); 2]
+    );
+    assert!(matches!(
+        sector(3.),
+        Err(BoundaryValidationError::PolygonArrangement { .. })
+    ));
+}
+
+#[test]
 fn self_crossing_polygon_is_rejected_independently_of_incidence() {
     let body = double_face(vec![[0.0, 0.0], [5.0, 0.0], [0.0, 4.0], [4.0, 4.0]], vec![]);
     assert!(body.is_closed());
