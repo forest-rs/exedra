@@ -48,7 +48,10 @@ Current scope:
   returned bound with the required tolerance. For a separate check of
   how a spline winds around an axis, call `angular_traversal`. A proven
   direction survives crossings of the angle cut. Only a turn count of
-  `Some(0)` certifies that the sweep is shorter than one revolution;
+  `Some(0)` certifies that the sweep is shorter than one revolution.
+  An ambiguous crossing of a diameter can resolve on a later span.
+  Use `ProjectionEnclosure::bounds` for the signed coordinate interval
+  along an axis. Existing calls need no changes;
 - `path`: the owned `Path3` and borrowed `CurvePathView` sweep paths of
   lines, arcs and cubics that Exedra's geometry heads share, with their
   closure and join intent;

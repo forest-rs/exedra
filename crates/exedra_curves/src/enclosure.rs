@@ -183,6 +183,13 @@ pub struct ProjectionEnclosure<const N: usize = 3> {
     length: I,
 }
 impl<const N: usize> ProjectionEnclosure<N> {
+    /// Inclusive lower and upper bounds of the signed dot product
+    /// `(point - target) · direction`. The direction is not normalized.
+    #[must_use]
+    pub const fn bounds(self) -> [f64; 2] {
+        [self.value.lo, self.value.hi]
+    }
+
     /// Encloses convex combinations from two sources projected using the same
     /// target and direction. Mismatched projections are refused.
     pub fn affine_blend(self, other: Self, fraction: [f64; 2]) -> Result<Self, EnclosureError> {
@@ -1351,6 +1358,8 @@ mod tests {
         let projection = prepared
             .project([0., 1.], [0., 1., 0.], [1., -1., 0.], &mut scratch, || true)
             .unwrap();
+        let [lo, hi] = projection.bounds();
+        assert!(lo <= 1. && hi >= 1. && hi - lo < 1e-12);
         let lower = projection.distance_lower().unwrap();
         assert!(lower > 0.7 && lower <= libm::sqrt(0.5));
         assert_eq!(
