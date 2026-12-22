@@ -81,6 +81,61 @@ pub enum TrimCurve {
     },
 }
 impl TrimCurve {
+    /// Construct a candidate chart for a circle or ellipse on a plane or
+    /// cylinder. The chart follows the curve's canonical angular interval.
+    /// Cylinder U can be shifted by whole periods to join adjacent trims.
+    ///
+    /// Returns `None` for unsupported families or an undefined projection.
+    /// This operation assumes the curve lies on the support. Pass the result
+    /// to [`Body::try_from_parts`] to check the entire correspondence.
+    #[must_use]
+    pub fn from_conic(surface: &Surface, curve: &Curve, range: ParameterRange) -> Option<Self> {
+        use crate::geometry::frame_coordinates;
+        let (frame, [a, b]) = curve.harmonic()?;
+        let mut axes = surface.frame();
+        let center = frame_coordinates(axes, frame.rows.map(|r| r[3]))?;
+        for row in &mut axes.rows {
+            row[3] = 0.;
+        }
+        let x = frame_coordinates(axes, frame.rows.map(|r| r[0] * a))?;
+        let y = frame_coordinates(axes, frame.rows.map(|r| r[1] * b))?;
+        match surface {
+            Surface::Plane(_) => Some(Self::Harmonic {
+                origin: [center[0], center[1]],
+                linear: [0.; 2],
+                cosine: [x[0], x[1]],
+                sine: [y[0], y[1]],
+                range,
+            }),
+            Surface::Cylinder(_) => {
+                // An oblique section has circular radial projection. Its
+                // unwrapped angle advances at unit speed while height varies.
+                let radial = libm::hypot(x[0], x[1]);
+                if radial == 0. || !radial.is_finite() {
+                    return None;
+                }
+                let det = x[0] / radial * y[1] - x[1] / radial * y[0];
+                if det == 0. || !det.is_finite() {
+                    return None;
+                }
+                let angle = libm::atan2(x[1], x[0]);
+                let direction = det.signum();
+                if matches!(curve, Curve::Circle(_)) {
+                    let [start, end] = range.bounds().map(|t| [angle + direction * t, center[2]]);
+                    return Some(Self::Line { start, end });
+                }
+                Some(Self::Harmonic {
+                    origin: [angle, center[2]],
+                    linear: [direction, 0.],
+                    cosine: [0., x[2]],
+                    sine: [0., y[2]],
+                    range,
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// Evaluates at a canonical edge fraction in `[0,1]` without chart wrapping.
     #[must_use]
     pub fn evaluate(&self, fraction: f64) -> Option<[f64; 2]> {
@@ -909,6 +964,13 @@ pub(crate) mod tests {
             range: ParameterRange::new(0.0, TAU).unwrap(),
         };
         let surface = Surface::cylinder(Placement3::IDENTITY, 1.0).unwrap();
+        let range = ParameterRange::new(0., TAU).unwrap();
+        let derived = TrimCurve::from_conic(&surface, &curve, range).unwrap();
+        for f in [0., 0.25, 0.5, 0.75, 1.] {
+            let [u, v] = derived.evaluate(f).unwrap();
+            let [a, b] = trim.evaluate(f).unwrap();
+            assert!((a - u).abs() + (b - v).abs() < 1e-12);
+        }
         assert!(
             composed(&surface, &trim).unwrap().gap(&curve_coefficients(
                 &curve,
