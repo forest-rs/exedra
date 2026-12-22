@@ -15,11 +15,14 @@ all-features = true
 
 [features]
 default = ["read", "write"]
+mesh = ["dep:exedra_math", "dep:exedra_mesh"]
 read = []
 write = ["dep:exedra_io"]
 
 [dependencies]
 exedra_io = { optional = true, workspace = true }
+exedra_math = { features = ["libm"], optional = true, workspace = true }
+exedra_mesh = { features = ["libm"], optional = true, workspace = true }
 
 [lints]
 workspace = true

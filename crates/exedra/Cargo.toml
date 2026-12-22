@@ -76,7 +76,7 @@ exedra_curves = { optional = true, workspace = true }
 exedra_edit = { optional = true, workspace = true }
 exedra_implicit = { optional = true, workspace = true }
 exedra_io_gltf = { optional = true, workspace = true }
-exedra_io_stl = { features = ["read", "write"], optional = true, workspace = true }
+exedra_io_stl = { features = ["mesh", "read", "write"], optional = true, workspace = true }
 exedra_isosurface = { optional = true, workspace = true }
 exedra_mesh.workspace = true
 exedra_mesh_ops = { optional = true, workspace = true }

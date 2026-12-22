@@ -26,10 +26,10 @@ exedra = "0.1"
 Its default features provide the mesh kernel, constructive recipes,
 independent compilation and queries, and direct mesh operations. The
 analytic, implicit, isosurface and primitive namespaces, assemblies, command
-execution, glTF and STEP export, LayerStack scenes and interchange are opt-in
+execution, STL exchange, glTF and STEP export, LayerStack scenes and interchange are opt-in
 features. Features gate namespaces rather than every dependency: compilation
 and constructive evaluation already build the analytic, implicit, isosurface
-and primitive crates, so only `assembly`, `edit`, `gltf`, `step`, `scene` and
+and primitive crates, so only `assembly`, `edit`, `gltf`, `step`, `stl`, `scene` and
 `serde` add crates to a default build. Disable default features and select
 `libm` for a `no_std` application.
 

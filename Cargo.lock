@@ -501,6 +501,8 @@ name = "exedra_io_stl"
 version = "0.1.0"
 dependencies = [
  "exedra_io",
+ "exedra_math",
+ "exedra_mesh",
 ]
 
 [[package]]

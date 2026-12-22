@@ -25,7 +25,7 @@ exedra = "0.1"
 It enables `std`, `compile`, and `mesh_ops`; `compile` also enables
 `constructive`. `assembly` selects the same compilation service. The
 `assembly`, `edit`, `analytic`, `implicit`, `isosurface`, `primitives`,
-`gltf`, `step`, `scene`, and `serde` features are opt-in. `gltf` and `serde`
+`gltf`, `step`, `stl`, `scene`, and `serde` features are opt-in. `gltf` and `serde`
 also select `std`, `step` selects `analytic`, and `isosurface` selects
 `implicit`.
 
@@ -34,7 +34,7 @@ constructive evaluation themselves depend on `exedra_analytic`,
 `exedra_implicit`, `exedra_isosurface`, `exedra_primitives` and their support
 crates, so a default build already compiles them; on top of the defaults,
 selecting those namespaces adds no crates, and only `assembly`, `edit`, `gltf`,
-`step`, `scene`, and `serde` do.
+`step`, `stl`, `scene`, and `serde` do.
 
 The backends differ only in trigonometry, which neither rounds correctly.
 Every geometry crate uses `libm` for it whenever its `libm` feature is
@@ -73,6 +73,7 @@ their own operations and conversions directly.
   and `analytic` share.
 - `exedra::implicit`: implicit fields written once as formulas.
 - `exedra::isosurface`: surface meshes extracted from implicit fields.
+- `exedra::io::stl` reads and writes raw facets and indexed triangles.
 - `exedra::gltf`: glTF and GLB export.
 - `exedra::step`: exact native analytic STEP exchange with explicit units and reports.
 - `exedra::scene`: caller-owned native Layerstack composition, generation and publication.
@@ -80,6 +81,13 @@ their own operations and conversions directly.
 The primitive, analytic, implicit, isosurface, and export namespaces are opt-in. Use the
 namespace that owns an operation instead of expecting the facade to add
 behavior between domains.
+
+## Exchange namespaces
+
+The `gltf`, `step` and `stl` features enable `exedra::io::gltf`,
+`exedra::io::step` and `exedra::io::stl`, respectively. Existing imports through
+`exedra::gltf` or `exedra::step` continue to work. Direct glTF users should update the
+unpublished crate name from `exedra_gltf` to `exedra_io_gltf`.
 
 ## Compilation and structure
 
@@ -152,10 +160,3 @@ This crate requires Rust 1.89 or later.
 ## License
 
 Apache-2.0 OR MIT
-
-## Exchange namespaces
-
-The `gltf`, `step` and `stl` features enable `exedra::io::gltf`,
-`exedra::io::step` and `exedra::io::stl`, respectively. Existing imports through `exedra::gltf` or `exedra::step`
-continue to work. Direct glTF users should update the unpublished crate
-name from `exedra_gltf` to `exedra_io_gltf`.

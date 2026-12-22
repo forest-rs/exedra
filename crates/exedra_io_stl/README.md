@@ -1,6 +1,6 @@
 # `exedra_io_stl`
 
-Allocation-free STL exchange. Both `read` and `write` are enabled by default.
+Allocation-free raw STL exchange. Both `read` and `write` are enabled by default.
 Positions are in the caller's units. STL declares no physical scale.
 Facets preserve their order, winding, authored normals and raw attribute
 words. No automatic repair, normal inference or color interpretation occurs.
@@ -27,3 +27,29 @@ must match. Trailing data or additional solids are rejected at exhaustion.
 `write_ascii` requires zero attribute words to prevent silent data loss.
 It emits a single named solid using scientific notation. Both writers stop
 before emitting an invalid facet. A callback error may interrupt a facet.
+
+## Indexed triangles
+
+Enable `mesh` with either direction for indexed geometry. Through the
+`exedra` facade, `stl` selects both directions and `mesh`. Existing
+callers need no changes.
+
+`Document::indexed(IndexOptions::default())` welds exact matches
+directly into one position table and an array of index triples. Set
+`scale` to the number of destination units per input unit. For example,
+use 0.001 to convert millimetres to metres. Positions are scaled in
+`f64` then rounded to `f32`, so rounding can itself merge nearby points.
+`weld_tolerance` applies after scaling and uses the earliest matching
+representative. Inspect the resulting triangles before any repair.
+
+Use `write_binary_indexed` or `write_ascii_indexed` for borrowed position
+and triangle buffers. These writers accept signed or unsigned indices and
+compute normals in `f64` from the supplied winding. They refuse degenerate
+triangles and emit zero binary attribute words. Use raw facets instead to
+preserve declared normals and attributes.
+
+STL has no shared vertex or part identifiers. Flattening two individually
+closed solids that touch along a face can produce reversed duplicates and
+non-manifold edges even with exact welding. Keep separate parts in distinct
+streams when their identity matters. Inspect the combined triangles with
+`exedra_mesh::indexed_mesh_facts` before treating them as one shell.

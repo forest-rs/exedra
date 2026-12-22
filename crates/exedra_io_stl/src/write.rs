@@ -15,6 +15,22 @@ pub enum EncodeError {
         /// Zero-based facet number.
         facet: usize,
     },
+    /// A referenced vertex is missing.
+    #[cfg(feature = "mesh")]
+    InvalidIndex {
+        /// Zero-based facet number.
+        facet: usize,
+        /// Position in this triangle.
+        corner: usize,
+        /// Original source index before conversion.
+        index: i64,
+    },
+    /// A triangle has no numerically resolvable normal.
+    #[cfg(feature = "mesh")]
+    Degenerate {
+        /// Zero-based facet number.
+        facet: usize,
+    },
     /// The binary count cannot fit the 32-bit header.
     TooManyFacets,
     /// The source returned a different number of records than promised.
@@ -46,7 +62,7 @@ pub fn write_binary<E>(
     binary(header, facets.into_iter().map(Ok), write)
 }
 
-pub(super) fn binary<E>(
+fn binary<E>(
     header: &[u8; 80],
     facets: impl ExactSizeIterator<Item = Result<Facet, EncodeError>>,
     mut write: impl FnMut(&[u8]) -> Result<(), E>,
@@ -100,6 +116,14 @@ pub(super) fn binary<E>(
 pub fn write_ascii<E>(
     name: &str,
     facets: impl IntoIterator<Item = Facet>,
+    write: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<usize, WriteError<EncodeError, E>> {
+    ascii(name, facets.into_iter().map(Ok), write)
+}
+
+fn ascii<E>(
+    name: &str,
+    facets: impl Iterator<Item = Result<Facet, EncodeError>>,
     mut write: impl FnMut(&[u8]) -> Result<(), E>,
 ) -> Result<usize, WriteError<EncodeError, E>> {
     use core::fmt::Write;
@@ -111,7 +135,8 @@ pub fn write_ascii<E>(
     emit(name.as_bytes())?;
     emit(b"\n")?;
     let mut count = 0;
-    for f in facets {
+    for facet in facets {
+        let f = facet.map_err(WriteError::Format)?;
         if f.attribute != 0 {
             return Err(WriteError::Format(EncodeError::Attribute { facet: count }));
         }
@@ -155,4 +180,71 @@ impl fmt::Write for TextRecord {
         self.len += s.len();
         Ok(())
     }
+}
+
+/// Stream triangles from signed or unsigned indices directly to binary STL.
+/// The normal follows the supplied vertex order. Attribute words are zero.
+///
+/// # Errors
+/// Also rejects out-of-bounds indices, nonfinite points and triangles with
+/// no resolvable normal. Earlier triangles may already have been delivered.
+#[cfg(feature = "mesh")]
+pub fn write_binary_indexed<I: Copy + Into<i64>, E>(
+    header: &[u8; 80],
+    positions: &[[f32; 3]],
+    triangles: &[[I; 3]],
+    write: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<usize, WriteError<EncodeError, E>> {
+    binary(header, indexed(positions, triangles), write)
+}
+
+/// Stream indexed geometry to ASCII STL with a normal derived from winding.
+/// The same checks apply as in [`write_binary_indexed`] and [`write_ascii`].
+#[cfg(feature = "mesh")]
+pub fn write_ascii_indexed<I: Copy + Into<i64>, E>(
+    name: &str,
+    positions: &[[f32; 3]],
+    triangles: &[[I; 3]],
+    write: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<usize, WriteError<EncodeError, E>> {
+    ascii(name, indexed(positions, triangles), write)
+}
+
+#[cfg(feature = "mesh")]
+fn indexed<I: Copy + Into<i64>>(
+    positions: &[[f32; 3]],
+    triangles: &[[I; 3]],
+) -> impl ExactSizeIterator<Item = Result<Facet, EncodeError>> {
+    use exedra_math::{cross, normalize, sub};
+    triangles.iter().enumerate().map(|(facet, triangle)| {
+        let mut vertices = [[0.; 3]; 3];
+        for (corner, &label) in triangle.iter().enumerate() {
+            let index = label.into();
+            let &point = usize::try_from(index)
+                .ok()
+                .and_then(|i| positions.get(i))
+                .ok_or(EncodeError::InvalidIndex {
+                    facet,
+                    corner,
+                    index,
+                })?;
+            if !point.iter().all(|x| x.is_finite()) {
+                return Err(EncodeError::NonFinite { facet });
+            }
+            vertices[corner] = point;
+        }
+        let [a, b, c] = vertices.map(|p| p.map(f64::from));
+        let direction =
+            normalize(cross(sub(b, a), sub(c, a))).ok_or(EncodeError::Degenerate { facet })?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "unit normal components always fit the STL range"
+        )]
+        let normal = direction.map(|x| x as f32);
+        Ok(Facet {
+            normal,
+            vertices,
+            attribute: 0,
+        })
+    })
 }
