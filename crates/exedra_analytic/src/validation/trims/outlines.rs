@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Sufficient test for one planar outline with lines and elliptic arcs.
-//! A positive-weight rational quadratic lies in its control triangle. Prove
-//! those hulls disjoint except at shared ends. Then each arc can be deformed
-//! to its chord inside the hull without changing the winding.
+//! A rational quadratic with middle weight in (0, 1] stays within half
+//! the altitude of its control triangle from the chord. Prove those
+//! regions disjoint except at shared ends. Each arc can then deform
+//! to its chord without changing the winding.
 
 use super::{Coedge, TrimCurve, dot, minimum_scale, norm, sub};
 use crate::geometry::ParameterRange;
@@ -147,7 +148,12 @@ impl Hull {
         let separates = |axis| {
             let interval = |points: [Point; 3]| {
                 let [x, y, z] = points.map(|q| dot(q, axis));
-                [x.min(y).min(z), x.max(y).max(z)]
+                // The middle coefficient is at most 1/2 because
+                // 2 w t (1-t) <= t² + (1-t)² for w <= 1. The chord
+                // and the entire deformation to it obey the same bound.
+                let lo = x.min(z);
+                let hi = x.max(z);
+                [lo.min(lo.midpoint(y)), hi.max(hi.midpoint(y))]
             };
             let [lo, hi] = interval(a);
             let [min, max] = interval(b);
@@ -211,6 +217,37 @@ impl Outline {
     }
 }
 
+// At an angular cut, sin(t + TAU) and sin(t) can round differently. Only
+// identify the two hull corners when the directed arcs use the very same
+// ellipse and the parameters differ by one period in both directions.
+fn wraps(a: &TrimCurve, b: &TrimCurve) -> bool {
+    let TrimCurve::Harmonic {
+        origin,
+        linear,
+        cosine,
+        sine,
+        range,
+    } = *a
+    else {
+        return false;
+    };
+    let TrimCurve::Harmonic { range: next, .. } = *b else {
+        return false;
+    };
+    let end = range.bounds()[1];
+    let start = next.bounds()[0];
+    end == start + core::f64::consts::TAU
+        && end - core::f64::consts::TAU == start
+        && *b
+            == (TrimCurve::Harmonic {
+                origin,
+                linear,
+                cosine,
+                sine,
+                range: next,
+            })
+}
+
 pub(super) fn check(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option<Outline> {
     if curves.len() < 3
         || !curves.iter().any(|c| matches!(c, TrimCurve::Line { .. }))
@@ -223,8 +260,18 @@ pub(super) fn check(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option<O
     // The caller has bounded all chart operands' arithmetic error by
     // gap/4. Leave an extra gap at each nonincident hull pair.
     let mut hulls = Vec::with_capacity(curves.len());
-    for (curve, coedge) in curves.iter().zip(uses) {
+    for (i, (curve, coedge)) in curves.iter().zip(uses).enumerate() {
         append(&mut hulls, curve, coedge.reversed, gap)?;
+        let j = (i + 1) % curves.len();
+        let (a, b) = if coedge.reversed { (j, i) } else { (i, j) };
+        if coedge.reversed == uses[j].reversed && wraps(&curves[a], &curves[b]) {
+            let end = &mut hulls.last_mut()?.end;
+            let start = curves[j].evaluate(if coedge.reversed { 1. } else { 0. })?;
+            if norm(sub(*end, start)) > gap * 0.25 {
+                return None;
+            }
+            *end = start;
+        }
     }
     let n = hulls.len();
     for (i, h) in hulls.iter().enumerate() {
@@ -294,6 +341,56 @@ mod tests {
             1e-8,
         )
         .map(|o| o.winding)
+    }
+
+    #[test]
+    fn adjacent_arcs_can_cross_the_angular_cut_in_either_direction() {
+        use core::f64::consts::{FRAC_PI_2, TAU};
+        let arc = |a, b| TrimCurve::Harmonic {
+            origin: [0.; 2],
+            linear: [0.; 2],
+            cosine: [2., 0.],
+            sine: [0., 1.],
+            range: ParameterRange::new(a, b).unwrap(),
+        };
+        let first = arc(TAU - FRAC_PI_2, TAU);
+        let second = arc(0., FRAC_PI_2);
+        let chord = TrimCurve::Line {
+            start: second.evaluate(1.).unwrap(),
+            end: first.evaluate(0.).unwrap(),
+        };
+        let mut curves = [second, chord, first];
+        assert_eq!(check(&curves, false), Some(1.));
+        curves.reverse();
+        assert_eq!(check(&curves, true), Some(-1.));
+        // A small gap or a different basis cannot establish a common phase.
+        curves[2] = arc(f64::EPSILON, FRAC_PI_2);
+        assert_eq!(check(&curves, true), None);
+        curves[2] = arc(0., FRAC_PI_2);
+        if let TrimCurve::Harmonic { cosine, .. } = &mut curves[2] {
+            cosine[0] = cosine[0].next_up();
+        }
+        assert_eq!(check(&curves, true), None);
+    }
+
+    #[test]
+    fn control_triangle_can_extend_past_a_clear_neighbor() {
+        // A quarter ellipse reaches x + 2y = 2 sqrt(2). Its tangent
+        // intersection reaches 4. The truncated hull reaches only 3.
+        let arc = Hull::new(&outline(&[[0., 0.]])[0], false, 1e-8).unwrap();
+        let line = |c| {
+            Hull::new(
+                &TrimCurve::Line {
+                    start: [0., 0.5 * c],
+                    end: [c, 0.],
+                },
+                false,
+                1e-8,
+            )
+            .unwrap()
+        };
+        assert!(arc.separated(&line(3.1), 1e-8));
+        assert!(!arc.separated(&line(2.8), 1e-8));
     }
 
     #[test]

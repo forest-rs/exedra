@@ -77,9 +77,13 @@ Nearby endpoints alone do not qualify.
 and elliptic arcs with optional full elliptic holes. For validation only,
 long arcs are divided into at most four positive-weight rational quadratics.
 Each piece counts toward the pair budget. Source edges and sample intervals
-remain unchanged. The control triangles must be separated from nonadjacent
-segments and meet adjacent segments only at shared ends. Under these checks
-each arc can straighten continuously to its chord without changing winding.
+remain unchanged. For nonadjacent pieces, only the region within half the
+control triangle's altitude from its chord needs to clear the other piece.
+The middle control's contribution never exceeds one half. Adjacent triangles
+must meet only at shared ends. Two arcs on the same basis can share a corner
+across the angle cut when their directed parameters wrap by exactly one turn.
+Under these checks each arc can straighten continuously to its chord without
+changing winding.
 For holes, the entire filled ellipse must remain clear of each control
 triangle before the chord polygon can establish containment. Hole winding,
 mutual separation and nesting are checked independently.
