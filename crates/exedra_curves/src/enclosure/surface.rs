@@ -1,0 +1,212 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Bound the original tensor product directly in source knot coordinates.
+
+use super::{
+    EnclosureError as Error, EnclosureScratch, I, PointEnclosure, RationalControl, alpha,
+    rational_blend,
+};
+use crate::{NurbsSurface, nurbs::span_at};
+
+type Control = RationalControl<3>;
+
+/// One nonempty knot span restricted to the requested closed interval.
+#[derive(Clone, Copy)]
+struct Piece<'a> {
+    knots: &'a [f64],
+    index: usize,
+    parameter: I,
+}
+
+fn pieces(
+    knots: &[f64],
+    order: usize,
+    [lo, hi]: [f64; 2],
+) -> impl Iterator<Item = Piece<'_>> + Clone {
+    let first = span_at(knots, order, lo);
+    let last = span_at(knots, order, hi);
+    (first..=last).filter_map(move |index| {
+        let (a, b) = (knots[index], knots[index + 1]);
+        (a < b).then_some(Piece {
+            knots,
+            index,
+            parameter: I {
+                lo: lo.max(a),
+                hi: hi.min(b),
+            },
+        })
+    })
+}
+
+impl Piece<'_> {
+    fn reduce(self, d: &mut [Control], admit: &mut impl FnMut() -> bool) -> Result<Control, Error> {
+        let n = d.len();
+        for r in 1..n {
+            for j in (r..n).rev() {
+                let (a, b) = (d[j - 1], d[j]);
+                let t = alpha(
+                    self.parameter,
+                    self.knots[j + self.index + 1 - n],
+                    self.knots[j + self.index + 1 - r],
+                )?;
+                // For fixed positive weights each coordinate is monotone
+                // in the blend parameter. Enclose both extremes separately
+                // to avoid scaling a large common offset by the interval width.
+                let mut blend = |u| {
+                    if !admit() {
+                        return Err(Error::WorkLimit);
+                    }
+                    rational_blend(a, b, I::p(u), a.weight.union(b.weight))
+                };
+                let mut c = blend(t.lo)?;
+                if t.hi != t.lo {
+                    let other = blend(t.hi)?;
+                    c.weight = c.weight.union(other.weight);
+                    c.point = core::array::from_fn(|i| c.point[i].union(other.point[i]));
+                }
+                d[j] = c;
+            }
+        }
+        Ok(d[n - 1])
+    }
+}
+
+impl NurbsSurface {
+    /// Enclose the exact surface over a closed rectangle of knot parameters
+    /// `[[u_min,u_max], [v_min,v_max]]`. Either interval may be a point.
+    /// Knot limits follow [`Self::evaluate`]. A rectangle that crosses a
+    /// jump includes both sides.
+    ///
+    /// Uses the original controls, including when one parameter is fixed.
+    /// No curve extraction or allocation is needed. Size `scratch` for the
+    /// larger order. Admission precedes each control load and rational blend.
+    /// Bounds need not be tight. Subdivide the rectangle for tighter bounds.
+    ///
+    /// # Errors
+    /// Returns an error for invalid or out-of-domain intervals, insufficient
+    /// scratch, rejected work or unresolved arithmetic. No partial box is returned.
+    pub fn enclose(
+        &self,
+        range: [[f64; 2]; 2],
+        scratch: &mut EnclosureScratch,
+        mut admit: impl FnMut() -> bool,
+    ) -> Result<PointEnclosure, Error> {
+        for ([lo, hi], [a, b]) in range.into_iter().zip(self.domain()) {
+            if !(a <= lo && lo <= hi && hi <= b) {
+                return Err(Error::InvalidInput);
+            }
+        }
+        let [nu, nv] = self.orders().map(|n| n as usize);
+        if scratch.row.len() < nu.max(nv) {
+            return Err(Error::Capacity);
+        }
+        let [ku, kv] = self.knots();
+        let stride = self.dimensions()[1];
+        let rows = &mut scratch.left[..nu];
+        let row = &mut scratch.row[..nv];
+        let spans_v = pieces(kv, nv, range[1]);
+        let mut bounds: Option<[I; 3]> = None;
+        for u in pieces(ku, nu, range[0]) {
+            for v in spans_v.clone() {
+                for (i, out) in rows.iter_mut().enumerate() {
+                    let start = (u.index + 1 - nu + i) * stride + (v.index + 1 - nv);
+                    for (j, slot) in row.iter_mut().enumerate() {
+                        if !admit() {
+                            return Err(Error::WorkLimit);
+                        }
+                        *slot = Control {
+                            point: self.points()[start + j].map(I::p),
+                            weight: I::p(self.weights().map_or(1., |w| w[start + j])),
+                        };
+                    }
+                    *out = v.reduce(row, &mut admit)?;
+                }
+                let point = u.reduce(rows, &mut admit)?.point;
+                bounds = Some(bounds.map_or(point, |prev| {
+                    core::array::from_fn(|i| prev[i].union(point[i]))
+                }));
+            }
+        }
+        Ok(PointEnclosure {
+            coordinates: bounds.ok_or(Error::InvalidInput)?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn a_point_uses_its_own_side_of_a_break_and_a_box_visits_both() {
+        let s = NurbsSurface::new(
+            [2, 2],
+            [vec![0., 0., 1., 1., 2., 2.], vec![0., 0., 1., 1.]],
+            [0., 1., 5., 6.]
+                .into_iter()
+                .flat_map(|x| [[x, 0., 0.], [x, 1., 1.]])
+                .collect(),
+            None,
+        )
+        .unwrap();
+        let mut scratch = EnclosureScratch::new(2).unwrap();
+        let query = [[1., 1.], [0., 0.]];
+        let b = s.enclose(query, &mut scratch, || true).unwrap().bounds();
+        assert_eq!(b, [[5., 0., 0.]; 2]);
+        let [lo, hi] = s
+            .enclose([[0.5, 1.], [0., 0.]], &mut scratch, || true)
+            .unwrap()
+            .bounds();
+        assert!(lo[0] <= 0.5 && hi[0] >= 5.);
+        assert!(matches!(
+            s.enclose(query, &mut EnclosureScratch::new(1).unwrap(), || true),
+            Err(Error::Capacity)
+        ));
+        assert!(matches!(
+            s.enclose([[1., 0.], [0., 1.]], &mut scratch, || true),
+            Err(Error::InvalidInput)
+        ));
+    }
+
+    #[test]
+    fn positive_weights_keep_rational_interior_extrema_inside_the_box() {
+        let s = NurbsSurface::new(
+            [3, 2],
+            [vec![0., 0., 0., 1., 1., 1.], vec![0., 0., 1., 1.]],
+            [0., 5., 0.]
+                .into_iter()
+                .flat_map(|z| [[100000., 0., z], [100000., 2., z]])
+                .collect(),
+            Some(vec![1., 1., 2., 2., 1., 1.]),
+        )
+        .unwrap();
+        let mut scratch = EnclosureScratch::new(3).unwrap();
+        let query = [[0.25, 0.75], [0.1, 0.9]];
+        let mut work = 0;
+        let [lo, hi] = s
+            .enclose(query, &mut scratch, || {
+                work += 1;
+                true
+            })
+            .unwrap()
+            .bounds();
+        assert!(lo[2] <= 30. / 11. && hi[2] >= 10. / 3.);
+        assert!(lo[1] <= 0.2 && hi[1] >= 1.8);
+        assert_eq!(lo[0], hi[0]);
+        let mut left = work - 1;
+        assert!(matches!(
+            s.enclose(query, &mut scratch, || {
+                left -= 1;
+                left >= 0
+            }),
+            Err(Error::WorkLimit)
+        ));
+        let [lo, hi] = s
+            .enclose([[0.5; 2]; 2], &mut scratch, || true)
+            .unwrap()
+            .bounds();
+        assert!(lo[2] <= 10. / 3. && hi[2] >= 10. / 3. && hi[2] - lo[2] < 1e-12);
+    }
+}

@@ -21,6 +21,7 @@
 mod angular;
 mod hull;
 mod radial;
+mod surface;
 
 pub use angular::{AngularDirection, AngularTraversal};
 pub use hull::{BezierEnclosure, HullSeparation};
