@@ -26,6 +26,7 @@
 //!   `curves::profile` the line, arc and rational Bezier profiles both
 //!   `constructive` and `analytic` accept; either feature enables it.
 //! - `step` exchanges supported retained analytic boundaries (opt-in).
+//! - `stl` exposes borrowed STL input and streaming output through `io::stl`.
 //! - `gltf` exports compiled geometry and caller-prepared structure (opt-in).
 //! - `serde` exposes recipe interchange and forwards to optional Assembly interchange.
 //!
@@ -51,7 +52,7 @@
 //! primitive crates, so a default build compiles them although their
 //! `analytic`, `implicit`, `isosurface`, and `primitives` namespaces stay hidden
 //! until selected. On top of the defaults, only `assembly`, `edit`, `gltf`,
-//! `step`, `scene`, and `serde` add crates.
+//! `step`, `stl`, `scene`, and `serde` add crates.
 //!
 //! `gltf` selects `compile` and `std`; `serde` selects `constructive` and `std`.
 //! Neither selects `assembly`. Select `assembly,gltf` for the optional Assembly
@@ -180,7 +181,7 @@ pub use exedra_isosurface as isosurface;
 pub use exedra_primitives as primitives;
 
 /// Format-specific exchange. Enable each format independently.
-#[cfg(any(feature = "gltf", feature = "step"))]
+#[cfg(any(feature = "gltf", feature = "step", feature = "stl"))]
 pub mod io {
     /// glTF and GLB exchange.
     #[cfg(feature = "gltf")]
@@ -189,6 +190,10 @@ pub mod io {
     /// STEP export from retained analytic boundaries.
     #[cfg(feature = "step")]
     pub use exedra_step as step;
+
+    /// STL facet exchange.
+    #[cfg(feature = "stl")]
+    pub use exedra_io_stl as stl;
 }
 
 /// glTF and GLB export from compiled geometry and caller-prepared structure.

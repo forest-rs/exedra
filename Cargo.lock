@@ -322,6 +322,7 @@ dependencies = [
  "exedra_edit",
  "exedra_implicit",
  "exedra_io_gltf",
+ "exedra_io_stl",
  "exedra_isosurface",
  "exedra_mesh",
  "exedra_mesh_ops",
@@ -493,6 +494,13 @@ dependencies = [
  "exedra_math",
  "exedra_mesh",
  "serde_json",
+]
+
+[[package]]
+name = "exedra_io_stl"
+version = "0.1.0"
+dependencies = [
+ "exedra_io",
 ]
 
 [[package]]

@@ -155,7 +155,7 @@ Apache-2.0 OR MIT
 
 ## Exchange namespaces
 
-The `gltf` and `step` features respectively enable `exedra::io::gltf` and
-`exedra::io::step`. Existing imports through `exedra::gltf` or `exedra::step`
+The `gltf`, `step` and `stl` features enable `exedra::io::gltf`,
+`exedra::io::step` and `exedra::io::stl`, respectively. Existing imports through `exedra::gltf` or `exedra::step`
 continue to work. Direct glTF users should update the unpublished crate
 name from `exedra_gltf` to `exedra_io_gltf`.

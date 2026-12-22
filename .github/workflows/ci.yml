@@ -27,6 +27,7 @@ env:
     -p exedra_io_gltf
     -p exedra_implicit
     -p exedra_io
+    -p exedra_io_stl
     -p exedra_isosurface
     -p exedra_math
     -p exedra_measurements
@@ -50,6 +51,7 @@ env:
     -p exedra_curves
     -p exedra_implicit
     -p exedra_io
+    -p exedra_io_stl
     -p exedra_isosurface
     -p exedra_math
     -p exedra_measurements

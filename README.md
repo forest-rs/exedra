@@ -109,6 +109,8 @@ Analytic geometry and exchange crates:
 - **[exedra_io_gltf](crates/exedra_io_gltf/)** - Deterministic glTF export of
   compiled geometry with caller-owned hierarchy, materials, instance metadata,
   and face-region provenance.
+- **[exedra_io_stl](crates/exedra_io_stl/)** - Borrowed STL inspection
+  and streaming facet output.
 
 Implicit surface crates:
 

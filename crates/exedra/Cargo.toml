@@ -54,6 +54,7 @@ compile = ["dep:exedra_compile", "constructive"]
 scene = ["dep:exedra_scene", "compile"]
 gltf = ["dep:exedra_io_gltf", "compile", "exedra_assembly?/gltf", "std"]
 step = ["dep:exedra_step", "analytic"]
+stl = ["dep:exedra_io_stl"]
 implicit = ["dep:exedra_implicit"]
 isosurface = ["dep:exedra_isosurface", "implicit"]
 edit = ["dep:exedra_edit"]
@@ -75,6 +76,7 @@ exedra_curves = { optional = true, workspace = true }
 exedra_edit = { optional = true, workspace = true }
 exedra_implicit = { optional = true, workspace = true }
 exedra_io_gltf = { optional = true, workspace = true }
+exedra_io_stl = { features = ["read", "write"], optional = true, workspace = true }
 exedra_isosurface = { optional = true, workspace = true }
 exedra_mesh.workspace = true
 exedra_mesh_ops = { optional = true, workspace = true }
