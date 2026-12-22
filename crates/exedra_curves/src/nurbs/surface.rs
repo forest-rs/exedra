@@ -183,7 +183,9 @@ impl NurbsSurface {
     }
 
     /// Hold U fixed and extract the rational curve along V. Preserves
-    /// the V knots and order without fitting or sampling. Uses the same
+    /// the V knots and order without fitting or sampling. At a clamped
+    /// U endpoint the original points and weights are copied exactly.
+    /// Other sections incur floating-point rounding. Uses the same
     /// one-sided limits as [`Self::evaluate`]. Returns `None` outside the
     /// U domain or when the resulting controls are unrepresentable.
     #[must_use]
@@ -204,6 +206,25 @@ impl NurbsSurface {
         let dims = self.dimensions();
         let steps = [dims[1], 1];
         let count = dims[varying];
+        // At a clamped end a single basis function is one. Avoid even
+        // the round trip through homogeneous coordinates on this row.
+        let end = if span.knots[0] == t {
+            Some(0)
+        } else if span.knots.last() == Some(&t) {
+            Some(dims[fixed] - 1)
+        } else {
+            None
+        };
+        if let Some(end) = end {
+            let indices = (0..count).map(|i| end * steps[fixed] + i * steps[varying]);
+            return NurbsCurve::new(
+                self.orders[varying],
+                self.knots[varying].clone(),
+                indices.clone().map(|j| self.points[j]).collect(),
+                self.weights().map(|w| indices.map(|j| w[j]).collect()),
+            )
+            .ok();
+        }
         let mut points = Vec::with_capacity(count);
         let mut weights = self.weights.as_ref().map(|_| Vec::with_capacity(count));
         with_scratch(span.order, |row| {
@@ -359,6 +380,24 @@ mod tests {
         for (x, y) in a.into_iter().zip(b) {
             assert!((x - y).abs() < 1e-9 * (1. + y.abs()), "{a:?} != {b:?}");
         }
+    }
+
+    #[test]
+    fn clamped_sections_preserve_original_controls_exactly() {
+        let points = vec![[0.1; 3], [0.2; 3], [0.3; 3], [0.4; 3]];
+        let weights = vec![3., 3., 3., 3.];
+        let s = NurbsSurface::new(
+            [2, 2],
+            [vec![1., 1., 2., 2.], vec![-1., -1., 3., 3.]],
+            points.clone(),
+            Some(weights),
+        )
+        .unwrap();
+        assert_eq!(s.iso_u(1.).unwrap().points(), &points[..2]);
+        assert_eq!(s.iso_u(2.).unwrap().points(), &points[2..]);
+        assert_eq!(s.iso_v(-1.).unwrap().points(), &[points[0], points[2]]);
+        assert_eq!(s.iso_v(3.).unwrap().points(), &[points[1], points[3]]);
+        assert_eq!(s.iso_v(3.).unwrap().weights().unwrap(), &[3., 3.]);
     }
 
     #[test]
