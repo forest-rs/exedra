@@ -4,6 +4,16 @@
 #![no_std]
 #![doc = include_str!("../README.md")]
 
+#[cfg(all(feature = "read", feature = "mesh"))]
+extern crate alloc;
+
+#[cfg(all(feature = "read", feature = "mesh"))]
+mod indexed;
+#[cfg(all(feature = "read", feature = "mesh"))]
+pub use indexed::{IndexError, IndexOptions, IndexedMesh};
+#[cfg(all(feature = "write", feature = "mesh"))]
+pub use write::{write_ascii_indexed, write_binary_indexed};
+
 #[cfg(feature = "read")]
 mod read;
 #[cfg(feature = "read")]

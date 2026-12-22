@@ -274,6 +274,12 @@ jobs:
             cargo check -p exedra --locked --no-default-features --features "$features"
             cargo test -p exedra --locked --no-default-features --features "$features" --doc
           done
+          cargo check -p exedra --locked --no-default-features --features libm,stl --target x86_64-unknown-none
+          cargo tree -p exedra_io_stl --locked --edges normal --prefix none > stl-dependencies.txt
+          if grep -E '^exedra_(mesh|analytic|compile) ' stl-dependencies.txt; then
+            echo "Raw STL exchange must stay independent of geometry."
+            exit 1
+          fi
           cargo tree -p exedra_io_gltf --locked --no-default-features --features read --edges normal --prefix none > inspect-dependencies.txt
           if grep -E '^exedra_(compile|constructive|mesh) ' inspect-dependencies.txt; then
             echo "GLB inspection must stay independent of geometry."
