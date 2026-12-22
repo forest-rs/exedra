@@ -1,0 +1,14 @@
+[package]
+name = "exedra_io"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared contracts for Exedra geometry exchange"
+readme = "README.md"
+keywords = ["geometry", "export", "no_std"]
+categories = ["encoding", "no-std"]
+
+[lints]
+workspace = true

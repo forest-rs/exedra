@@ -391,3 +391,43 @@ fn self_intersecting_cubes() -> Mesh {
     }
     builder.build().expect("two closed shells").mesh
 }
+
+#[test]
+fn streaming_glb_matches_owned_bytes_and_stops_on_sink_failure() {
+    let compiled = compiled();
+    for nodes in [vec![], vec![drawable("piece", &compiled)]] {
+        let scene = GltfScene {
+            nodes,
+            ..GltfScene::default()
+        };
+        let expected = export_glb(&scene, &compiled).unwrap();
+        let mut output = vec![0; expected.bytes.len()];
+        let mut remaining = output.as_mut_slice();
+        let stats = write_glb(
+            &scene,
+            &compiled,
+            GltfExportOptions::default(),
+            None,
+            exedra_io::slice_sink(&mut remaining),
+        )
+        .unwrap();
+        assert_eq!(remaining.len(), 0);
+        assert_eq!(expected.bytes, output);
+        assert_eq!(expected.stats, stats);
+        let mut calls = 0;
+        assert_eq!(
+            write_glb(
+                &scene,
+                &compiled,
+                GltfExportOptions::default(),
+                None,
+                |_| {
+                    calls += 1;
+                    Err(17)
+                }
+            ),
+            Err(WriteError::Sink(17))
+        );
+        assert_eq!(calls, 1);
+    }
+}

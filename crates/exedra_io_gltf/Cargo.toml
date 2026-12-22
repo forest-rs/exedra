@@ -25,6 +25,7 @@ read = ["dep:serde_json"]
 write = [
     "dep:exedra_compile",
     "dep:exedra_constructive",
+    "dep:exedra_io",
     "dep:exedra_math",
     "dep:exedra_mesh",
     "dep:serde_json",
@@ -33,6 +34,7 @@ write = [
 [dependencies]
 exedra_compile = { features = ["std"], optional = true, workspace = true }
 exedra_constructive = { features = ["std"], optional = true, workspace = true }
+exedra_io = { optional = true, workspace = true }
 exedra_math = { features = ["std"], optional = true, workspace = true }
 exedra_mesh = { features = ["libm", "std"], optional = true, workspace = true }
 serde_json = { optional = true, workspace = true }
