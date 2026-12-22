@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use crate::materials::TEXTURE_SLOTS;
-use crate::{GltfError, GltfStats, MaterialResolver, push_view};
+use super::materials::TEXTURE_SLOTS;
+use super::{GltfError, GltfStats, MaterialResolver, push_view};
 
 #[derive(Default)]
 pub(crate) struct TextureTables {
