@@ -7,7 +7,7 @@ use super::{
     Body, Chains, FaceId, RealizationError, RealizationPolicy, VertexSource, distance, emit,
     placement_roundoff,
 };
-use crate::body::{Face, Sense};
+use crate::body::{Face, Sense, TrimCurve};
 use crate::geometry::Surface;
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -84,6 +84,41 @@ fn deviation(points: &[[f64; 2]], triangle: [u32; 3], h: [f64; 3]) -> f64 {
             + h[2] * width[1] * width[1]);
     if error == 0.0 { 0.0 } else { error.next_up() }
 }
+
+// The alternate angular correspondence requires every horizontal slice to
+// run from the same left to right limits. Inspect whole unwrapped trims.
+fn cone_rectangle<F, E>(body: &Body<F, E>, face: &Face<F>) -> bool {
+    let (Surface::Cone(cone), [ring]) = (&face.surface, face.loops.as_slice()) else {
+        return false;
+    };
+    let uses = &body.boundary_loop(*ring).expect("validated loop").coedges;
+    if uses.len() != 4 {
+        return false;
+    }
+    let Some(trims) = body.trims().iter().find(|t| t.loop_id == *ring) else {
+        return false;
+    };
+    let mut sides = [[[0.; 2]; 2]; 4];
+    for ((side, coedge), curve) in sides.iter_mut().zip(uses).zip(&trims.curves) {
+        let TrimCurve::Line { start, end } = *curve else {
+            return false;
+        };
+        *side = if coedge.reversed {
+            [end, start]
+        } else {
+            [start, end]
+        };
+    }
+    sides.iter().enumerate().all(|(i, &[a, b])| {
+        let [next, c] = sides[(i + 1) % 4];
+        b == next
+            && face.domain.v.contains(a[1])
+            && cone.radius_at(a[1]).is_some()
+            && ((a[0] == b[0] && a[1] != b[1] && b[1] == c[1])
+                || (a[1] == b[1] && a[0] != b[0] && b[0] == c[0]))
+    })
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     reason = "finite positive segment counts are checked against the u32 policy limit before conversion"
@@ -110,6 +145,14 @@ pub(super) fn prepare_counts<F, E>(
             return Err(RealizationError::UnsupportedSurfaceTrim { face: id });
         }
         let h = hessian(face);
+        // On a cone rectangle a boundary step with r_max * du² <=
+        // tolerance spends at most tolerance/8, below the interior target.
+        // Retain the general boundary margin on arbitrary chart polygons.
+        let factor = if cone_rectangle(body, face) {
+            1.0
+        } else {
+            16.0
+        };
         for &loop_id in &face.loops {
             for (j, coedge) in body
                 .boundary_loop(loop_id)
@@ -123,7 +166,7 @@ pub(super) fn prepare_counts<F, E>(
                     .expect("explicit trim")
                     .derivative_bounds();
                 let metric = h[0] * d[0] * d[0] + 2.0 * h[1] * d[0] * d[1] + h[2] * d[1] * d[1];
-                let required = libm::ceil(libm::sqrt(16.0 * metric / policy.tolerance)).max(1.0);
+                let required = libm::ceil(libm::sqrt(factor * metric / policy.tolerance)).max(1.0);
                 if !required.is_finite() || required > f64::from(policy.max_edge_segments) {
                     return Err(RealizationError::SurfaceSampling {
                         face: id,
@@ -151,11 +194,10 @@ fn uv_average(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
     core::array::from_fn(|i| 0.5 * a[i] + 0.5 * b[i])
 }
 
-// In a periodic cylinder chart the interpolation bound depends on
-// angular width alone. Walk the rims in increasing U, avoiding diagonals
-// across a long arc. Both copies of the axial seam must use the same
-// two vertices. The general triangulator handles all other boundaries.
-fn cylinder_strip(points: &[[f64; 2]], vertices: &[u32]) -> Option<Vec<[u32; 3]>> {
+// Walk two rims in increasing U to avoid diagonals across a long arc.
+// For a periodic cylinder require the same two vertices at both copies
+// of the seam. A verified cone rectangle can also have distinct sides.
+fn angular_strip(points: &[[f64; 2]], seam: Option<&[u32]>) -> Option<Vec<[u32; 3]>> {
     use exedra_math::predicates::{Orientation, orient2d};
     let n = points.len();
     if n < 6 || n > u32::MAX as usize {
@@ -173,9 +215,9 @@ fn cylinder_strip(points: &[[f64; 2]], vertices: &[u32]) -> Option<Vec<[u32; 3]>
     if u(left) > u(right) {
         core::mem::swap(&mut left, &mut right);
     }
-    if vertices[left] != vertices[next(right)]
-        || vertices[right] != vertices[next(left)]
-        || points[left][1] <= points[next(left)][1]
+    if seam.is_some_and(|vertices| {
+        vertices[left] != vertices[next(right)] || vertices[right] != vertices[next(left)]
+    }) || points[left][1] <= points[next(left)][1]
         || points[right][1] >= points[next(right)][1]
     {
         return None;
@@ -263,8 +305,11 @@ pub(super) fn emit_face<F, E>(
         indices.extend(mapped);
         rings.push(points);
     }
-    let strip = if matches!(face.surface, Surface::Cylinder(_)) && rings.len() == 1 {
-        cylinder_strip(&rings[0], &indices)
+    let rectangle = cone_rectangle(body, face);
+    let strip = if rectangle {
+        angular_strip(&rings[0], None)
+    } else if matches!(face.surface, Surface::Cylinder(_)) && rings.len() == 1 {
+        angular_strip(&rings[0], Some(&indices))
     } else {
         None
     };
@@ -283,7 +328,17 @@ pub(super) fn emit_face<F, E>(
         .triangles
     };
     let mut points: Vec<_> = rings.into_iter().flatten().collect();
-    let h = hessian(face);
+    let mut h = hessian(face);
+    if rectangle {
+        // At a fixed height, cone radius is the barycentric average of
+        // the vertex radii. Weight the angle by those radii. The normalized
+        // weights w_i = lambda_i * r_i / r(v) sum to one.
+        // Interpolating the radial unit vector then costs at most
+        // r_max * width_u² / 8. This correspondence is continuous across
+        // shared edges and fixes the two angular endpoints at every height,
+        // so each horizontal slice still covers the entire chart interval.
+        h[1] = 0.;
+    }
     let target = policy.tolerance * 0.25;
     // All chart boundary samples stay authoritative. Only interior edges split;
     // every incident triangle sees the same split in a deterministic batch.
@@ -546,7 +601,7 @@ fn cylinder_strip_follows_unequal_rims_and_refuses_crossings() {
     ];
     let mut ids = [0, 1, 2, 0, 3, 4, 3];
     for _ in 0..points.len() {
-        let triangles = cylinder_strip(&points, &ids).unwrap();
+        let triangles = angular_strip(&points, Some(&ids)).unwrap();
         assert_eq!(triangles.len(), points.len() - 2);
         for t in triangles {
             let [a, b, c] = t.map(|i| ids[i as usize]);
@@ -556,21 +611,88 @@ fn cylinder_strip_follows_unequal_rims_and_refuses_crossings() {
         ids.rotate_left(1);
     }
     points[1][1] = 4.;
-    assert!(cylinder_strip(&points, &ids).is_none());
+    assert!(angular_strip(&points, Some(&ids)).is_none());
     points[1][1] = 0.1;
     ids[3] = 5;
-    assert!(cylinder_strip(&points, &ids).is_none());
+    assert!(angular_strip(&points, Some(&ids)).is_none());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::body::{
-        BodyParts, BoundaryLoop, Coedge, Edge, EdgeId, Face, LoopId, LoopTrims, TrimCurve,
-        ValidationPolicy, VertexId,
+        BodyParts, BoundaryLoop, Coedge, Edge, EdgeId, Face, LoopId, LoopTrims, ValidationPolicy,
+        VertexId,
     };
     use crate::geometry::{Curve, ParameterDomain, ParameterRange};
     use alloc::vec;
+    #[test]
+    fn rounded_cone_seam_preserves_closed_mesh_and_radial_error() {
+        // The reference circles are just far enough off axis to rule
+        // out the stricter 3D strip. Their checked charts are rectangular.
+        let mut parts = crate::body::trims::tests::cylinder_parts();
+        parts.faces[0].surface = Surface::cone(Placement3::IDENTITY, 2., -0.5).unwrap();
+        parts.vertices[1][0] = 0.5;
+        *parts.edges[1].regular_mut().unwrap().0 =
+            Curve::circle(Placement3::translate(1e-10, 0., 3.), 0.5).unwrap();
+        *parts.edges[2].regular_mut().unwrap().0 =
+            Curve::line([2., 0., 0.], [-1.5, 0., 3.]).unwrap();
+        let TrimCurve::Harmonic { cosine, sine, .. } = &mut parts.trims[2].curves[0] else {
+            unreachable!()
+        };
+        *cosine = [0.5, 0.];
+        *sine = [0., 0.5];
+        let body = Body::try_from_parts(parts, &ValidationPolicy { max_gap: 1e-9 }).unwrap();
+        assert!(cone_rectangle(&body, &body.faces()[0]));
+
+        // A gap small enough for trim validation still disqualifies the
+        // angular correspondence. The sides must meet exactly in the chart.
+        let mut near = body.clone().into_parts();
+        let TrimCurve::Line { start, end } = &mut near.trims[0].curves[1] else {
+            unreachable!()
+        };
+        start[0] -= 1e-14;
+        end[0] -= 1e-14;
+        let near = Body::try_from_parts(near, &ValidationPolicy { max_gap: 1e-9 }).unwrap();
+        assert!(!cone_rectangle(&near, &near.faces()[0]));
+
+        let result = body
+            .realize(Placement3::IDENTITY, &RealizationPolicy::default())
+            .unwrap();
+        let report = &result.report;
+        assert!(report.within_tolerance());
+        assert!(report.work.trim_triangle_tests > 0);
+        assert_eq!(report.work.trim_generated_vertices, 0);
+        assert!(result.mesh.boundary_loops().unwrap().is_empty());
+        for &(face, source) in &result.mesh_faces {
+            if source != FaceId(0) {
+                continue;
+            }
+            let mut points = result.mesh.face_loop(face).map(|e| {
+                result
+                    .mesh
+                    .vertex_position(result.mesh.to_vertex(e).unwrap())
+                    .unwrap()
+                    .map(f64::from)
+            });
+            let [a, b, c] = core::array::from_fn(|_| points.next().unwrap());
+            for t in [0., 0.25, 0.5, 0.75, 1.] {
+                for u in [0., 0.5, 1.] {
+                    let [x, y, z] = core::array::from_fn(|i| {
+                        t * a[i] + (1. - t) * (u * b[i] + (1. - u) * c[i])
+                    });
+                    let error = (libm::hypot(x, y) - (2. - 0.5 * z)).abs();
+                    assert!(
+                        error
+                            <= report.max_surface_deviation
+                                + 2. * report.max_vertex_displacement
+                                + 2. * report.geometry_gap
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn split_cylinder_seams_keep_optimized_sampling_and_authoritative_vertices() {
         let mut parts = crate::body::trims::tests::cylinder_parts();

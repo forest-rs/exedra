@@ -181,7 +181,9 @@ pub struct RealizationReport {
     pub max_curve_deviation: f64,
     /// Largest conservative supporting-surface interpolation bound, including
     /// explicit-chart Hessian bounds or specialized grid alignment arithmetic,
-    /// before placement and narrowing.
+    /// before placement and narrowing. This is a geometric bound. Rectangular
+    /// cone charts can use a radius-weighted angle at each height instead of
+    /// linearly interpolating both parameters.
     pub max_surface_deviation: f64,
     /// Largest emitted vertex displacement, including placement and narrowing.
     pub max_vertex_displacement: f64,
