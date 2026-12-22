@@ -217,8 +217,8 @@ the height varies sinusoidally with angle. Explicit spline pcurves for such
 sections are outside this subset. Cylinder charts use radians around the axis and metres along it.
 Conical walls require a positive reference radius and a semi-angle strictly
 between zero and π/2 in SI radians. Direct circles and straight generators
-map to angle and axial height. The reader rejects apex singularities and
-explicit cone pcurves, whose second parameter can measure slant distance.
+map to angle and axial height. Explicit cone pcurves remain unsupported because
+their second parameter can measure slant distance.
 A periodic wall can use one seam edge twice at distinct chart positions.
 
 A cylinder or truncated cone can also supply two independent bounds, each
@@ -228,11 +228,16 @@ two additional coedges. The bounds can occur in either order. The reader
 checks both windings, any explicit parameter curves and the full rim
 correspondence. It does not split circles to align different starting angles.
 
-**Migration.** Explicit edges retain their `EDGE_CURVE` numbers. On these
-newly supported faces the generated edge carries its owning `ADVANCED_FACE`
-number. Use `Boundary::inferred_seams()` to distinguish these edges when
-mapping selections or reporting source geometry. The original vertex and
-face numbers are unchanged.
+A pointed cone can instead supply one full circle and an optional
+`VERTEX_LOOP`. An explicit vertex must agree with the cone apex within
+the gap allowance. Otherwise, when the loop is absent, the reader computes
+the apex from the support. The tip consumes one collapsed coedge in addition
+to the two seam uses. It has one physical vertex and no curve.
+
+**Migration.** Explicit edges and vertices retain their STEP numbers.
+A generated seam, collapsed edge or implicit apex carries the number of
+the owning `ADVANCED_FACE`. Use `Boundary::inferred_seams()` to identify
+generated seams and `Edge::is_collapsed()` to identify a cone tip.
 
 Planar faces with holes require one explicit outer bound, except when all
 loops are polygons or single full circles and winding identifies exactly one

@@ -29,10 +29,11 @@ use pcurve::Chart;
 #[derive(Debug)]
 pub struct Boundary {
     /// A face or explicit edge carries its own STEP number. An inferred
-    /// seam carries the number of the face that required it.
+    /// seam or collapsed cone tip carries the number of its face.
     /// See [`Self::inferred_seams`].
     pub body: Body<u64, u64>,
-    /// Source vertex numbers in native order.
+    /// Source vertex numbers in native order. An implicit cone apex
+    /// carries the number of its owning face.
     pub vertex_sources: Vec<u64>,
     /// Topology, curve agreement and individual face arrangement results.
     pub report: BoundaryValidationReport,
@@ -48,7 +49,8 @@ impl Boundary {
                 .iter()
                 .flat_map(|id| &self.body.loops()[id.index()].coedges)
                 .filter_map(|co| {
-                    (!co.reversed && self.body.edges()[co.edge.index()].role == face.role)
+                    let edge = &self.body.edges()[co.edge.index()];
+                    (!co.reversed && !edge.is_collapsed() && edge.role == face.role)
                         .then_some((co.edge, face.role))
                 })
         })
@@ -283,6 +285,15 @@ impl Entity<'_> {
         Ok((body, reader.vertex_sources))
     }
 
+    fn bound_loop(self) -> Result<(bool, Self)> {
+        let kind = if self.find("FACE_OUTER_BOUND")?.is_some() {
+            "FACE_OUTER_BOUND"
+        } else {
+            "FACE_BOUND"
+        };
+        Ok((self.flag(kind, 2)?, self.follow(kind, 1)?))
+    }
+
     fn flag(self, kind: &'static str, index: usize) -> Result<bool> {
         match self.arg(kind, index)?.text() {
             ".T." => Ok(true),
@@ -415,7 +426,15 @@ impl Reader {
         if n > self.remaining {
             return Err(source.problem(Problem::Expected("coedge budget")));
         }
-        if n == 2 && matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) {
+        // A single circular section on a cone can bound the region
+        // up to its apex. Leave multi-edge loops to the usual trim reader.
+        let pointed = n == 1 && matches!(surface, Surface::Cone(_)) && {
+            let (_, boundary) = source
+                .resolve(bounds.children().next().unwrap())?
+                .bound_loop()?;
+            boundary.arg("EDGE_LOOP", 1)?.children().len() == 1
+        };
+        if pointed || (n == 2 && matches!(surface, Surface::Cylinder(_) | Surface::Cone(_))) {
             return self.circular_band(source, support, surface, sense, bounds);
         }
         if n > 1 && !matches!(surface, Surface::Plane(_)) {
@@ -518,11 +537,19 @@ impl Reader {
             .ok_or_else(|| source.problem(Problem::Expected("coedge budget")))?;
         let mut outer = false;
         let mut rim = |value| {
+            let Some(value) = value else {
+                return self.cone_tip(source, &surface, sense, None);
+            };
             let bound = source.resolve(value)?;
             if bound.find("FACE_OUTER_BOUND")?.is_some() && core::mem::replace(&mut outer, true) {
                 return Err(bound.problem(Problem::Ambiguous("outer bound")));
             }
-            let (forward, boundary, list) = self.edge_loop(bound)?;
+            let (forward, boundary) = bound.bound_loop()?;
+            if boundary.find("VERTEX_LOOP")?.is_some() {
+                let point = boundary.follow("VERTEX_LOOP", 1)?;
+                return self.cone_tip(source, &surface, sense, Some(point));
+            }
+            let list = self.edge_list(boundary)?;
             if list.children().len() != 1 {
                 return Err(boundary.problem(Problem::Expected("one closed circle per rim")));
             }
@@ -548,7 +575,7 @@ impl Reader {
             Ok(co)
         };
         let mut values = bounds.children();
-        let rims = [rim(values.next().unwrap())?, rim(values.next().unwrap())?];
+        let rims = [rim(values.next())?, rim(values.next())?];
         let role = source.number();
         self.parts
             .push_circular_band(
@@ -571,11 +598,15 @@ impl Reader {
                         self.parts.edges[e.index()].role,
                         "rim winding consistent with the face",
                     ),
+                    Error::Correspondence(e) if self.parts.edges[e.index()].is_collapsed() => (
+                        self.vertex_sources[self.parts.edges[e.index()].start.index()],
+                        "vertex on the cone apex within tolerance",
+                    ),
                     Error::Correspondence(e) => (
                         self.parts.edges[e.index()].role,
                         "circular rims sharing a generator within tolerance",
                     ),
-                    Error::Height => (role, "distinct regular rim heights"),
+                    Error::Height => (role, "distinct rim heights"),
                     Error::InvalidInput => (role, "valid circular band policy"),
                     Error::Capacity => (role, "32-bit table index"),
                 };
@@ -588,14 +619,43 @@ impl Reader {
         Ok(())
     }
 
-    fn edge_loop<'a>(&mut self, bound: Entity<'a>) -> Result<(bool, Entity<'a>, crate::Value<'a>)> {
-        let kind = if bound.find("FACE_OUTER_BOUND")?.is_some() {
-            "FACE_OUTER_BOUND"
-        } else {
-            "FACE_BOUND"
+    fn cone_tip(
+        &mut self,
+        source: Entity<'_>,
+        surface: &Surface,
+        sense: Sense,
+        point: Option<Entity<'_>>,
+    ) -> Result<Coedge> {
+        let Surface::Cone(cone) = surface else {
+            return Err(source.problem(Problem::Expected("cone for a vertex loop")));
         };
-        let forward = bound.flag(kind, 2)?;
-        let boundary = bound.follow(kind, 1)?;
+        self.remaining = self
+            .remaining
+            .checked_sub(1)
+            .ok_or_else(|| source.problem(Problem::Expected("coedge budget")))?;
+        let vertex = if let Some(point) = point {
+            self.vertex(point)?
+        } else {
+            let id = VertexId(index(source, self.parts.vertices.len())?);
+            let apex = cone
+                .apex_point()
+                .ok_or_else(|| source.problem(Problem::Expected("finite apex")))?;
+            self.parts.vertices.push(apex);
+            self.vertex_sources.push(source.number());
+            id
+        };
+        let edge = EdgeId(index(source, self.parts.edges.len())?);
+        self.parts
+            .edges
+            .push(Edge::collapsed(vertex, source.number()));
+        // STEP semi-angles are positive, so the apex is the lower rim.
+        Ok(Coedge {
+            edge,
+            reversed: sense == Sense::Reverse,
+        })
+    }
+
+    fn edge_list<'a>(&mut self, boundary: Entity<'a>) -> Result<crate::Value<'a>> {
         let list = boundary.arg("EDGE_LOOP", 1)?;
         let count = list.children().len();
         if list.kind() != Kind::List || count == 0 {
@@ -605,7 +665,7 @@ impl Reader {
             .remaining
             .checked_sub(count)
             .ok_or_else(|| boundary.problem(Problem::Expected("coedge budget")))?;
-        Ok((forward, boundary, list))
+        Ok(list)
     }
 
     fn edge_use<'a>(
@@ -636,7 +696,8 @@ impl Reader {
         surface: &Surface,
         extent: &mut [[f64; 2]; 2],
     ) -> Result<LoopId> {
-        let (forward, boundary, list) = self.edge_loop(bound)?;
+        let (forward, boundary) = bound.bound_loop()?;
+        let list = self.edge_list(boundary)?;
         let count = list.children().len();
         let mut coedges = Vec::with_capacity(count);
         let mut curves = Vec::with_capacity(count);
