@@ -693,3 +693,114 @@ fn linked_breps_leave_assembly_frames_intact_and_diagnose_competing_geometry() {
         11
     );
 }
+
+#[cfg(feature = "analytic")]
+#[test]
+fn ring_torus_checks_both_periods_and_keeps_the_seam_edges() {
+    use exedra_analytic::realize::RealizationPolicy;
+    use exedra_math::Placement3;
+    let text = file(
+        "
+#1=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#2),#3);
+#2=MANIFOLD_SOLID_BREP('',#6);
+#3=(GLOBAL_UNIT_ASSIGNED_CONTEXT((#4,#5)) REPRESENTATION_CONTEXT('',''));
+#4=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+#5=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
+#6=CLOSED_SHELL('',(#7));
+#7=ADVANCED_FACE('',(#8),#9,.T.);
+#8=FACE_OUTER_BOUND('',#10,.T.);
+#9=TOROIDAL_SURFACE('',#11,6.,2.);
+#10=EDGE_LOOP('',(#21,#22,#23,#24));
+#11=AXIS2_PLACEMENT_3D('',#12,#13,#14);
+#12=CARTESIAN_POINT('',(0.,0.,0.)); #13=DIRECTION('',(0.,0.,1.));
+#14=DIRECTION('',(1.,0.,0.)); #15=CARTESIAN_POINT('',(6.,0.,0.));
+#16=AXIS2_PLACEMENT_3D('',#15,#17,#14); #17=DIRECTION('',(0.,-1.,0.));
+#18=CARTESIAN_POINT('',(8.,0.,0.)); #19=VERTEX_POINT('',#18);
+#21=ORIENTED_EDGE('',*,*,#25,.T.); #22=ORIENTED_EDGE('',*,*,#26,.T.);
+#23=ORIENTED_EDGE('',*,*,#25,.F.); #24=ORIENTED_EDGE('',*,*,#26,.F.);
+#25=EDGE_CURVE('',#19,#19,#29,.T.); #26=EDGE_CURVE('',#19,#19,#30,.T.);
+#27=CIRCLE('',#11,8.); #28=CIRCLE('',#16,2.);
+#29=SEAM_CURVE('',#27,(#31,#32),.PCURVE_S1.);
+#30=SEAM_CURVE('',#28,(#33,#34),.PCURVE_S2.);
+#31=PCURVE('',#9,#35); #32=PCURVE('',#9,#36);
+#33=PCURVE('',#9,#37); #34=PCURVE('',#9,#38);
+#35=DEFINITIONAL_REPRESENTATION('',(#39),#3);
+#36=DEFINITIONAL_REPRESENTATION('',(#40),#3);
+#37=DEFINITIONAL_REPRESENTATION('',(#41),#3);
+#38=DEFINITIONAL_REPRESENTATION('',(#42),#3);
+#39=LINE('',#43,#46); #40=LINE('',#44,#46);
+#41=LINE('',#45,#47); #42=LINE('',#43,#47);
+#43=CARTESIAN_POINT('',(0.,0.));
+#44=CARTESIAN_POINT('',(0.,6.28318530718));
+#45=CARTESIAN_POINT('',(6.28318530718,0.));
+#46=VECTOR('',#48,1.); #47=VECTOR('',#49,1.);
+#48=DIRECTION('',(1.,0.)); #49=DIRECTION('',(0.,1.));",
+    );
+    let read = |s: &str| {
+        Document::parse(s, &Limits::default())
+            .unwrap()
+            .entity(1)
+            .unwrap()
+            .boundary(
+                2,
+                &exedra_analytic::validation::BoundaryValidationPolicy::default(),
+            )
+    };
+    let direct = text
+        .replace("#19,#29,", "#19,#27,")
+        .replace("#19,#30,", "#19,#28,");
+    // Split the parallel into a quarter turn and its complementary major
+    // arc. Both occurrences must still share every sample across the seam.
+    let split = direct
+        .replace("#21,#22,#23,#24", "#21,#53,#22,#54,#23,#24")
+        .replace(
+            "#19,#19,#27,.T.);",
+            "#19,#51,#27,.T.);
+#50=CARTESIAN_POINT('',(0.,8.,0.)); #51=VERTEX_POINT('',#50);
+#52=EDGE_CURVE('',#51,#19,#27,.T.);
+#53=ORIENTED_EDGE('',*,*,#52,.T.); #54=ORIENTED_EDGE('',*,*,#52,.F.);",
+        );
+    for (src, vertices, edges) in [
+        (&text, &[19][..], &[25, 26][..]),
+        (&direct, &[19][..], &[25, 26][..]),
+        (&split, &[19, 51][..], &[25, 52, 26][..]),
+    ] {
+        let b = read(src).unwrap();
+        assert!(b.report.all_trims_checked());
+        assert_eq!(b.report.shells[0].euler_characteristic, 0);
+        assert_eq!(b.vertex_sources, vertices);
+        assert_eq!(
+            b.body.edges().iter().map(|e| e.role).collect::<Vec<_>>(),
+            edges
+        );
+        let f = &b.body.faces()[0];
+        assert_eq!(f.role, 7);
+        for interval in [f.domain.u, f.domain.v] {
+            assert_eq!(interval.span(), core::f64::consts::TAU);
+        }
+        let policy = RealizationPolicy {
+            tolerance: 1e-5,
+            ..Default::default()
+        };
+        let result = b.body.realize(Placement3::IDENTITY, &policy).unwrap();
+        assert!(result.report.within_tolerance());
+        assert!(result.mesh.boundary_loops().unwrap().is_empty());
+    }
+    for (old, new) in [
+        ("#11,6.,2.", "#11,2.,2."),
+        ("#11,6.,2.", "#11,6.,-2."),
+        ("#11,6.,2.", "#11,6.,1.9"),
+        ("6.28318530718,0.", "0.,0."),
+        ("0.,6.28318530718", "0.,0."),
+        ("#43,#46", "#43,#47"),
+        ("#45,#47", "#45,#46"),
+        ("(0.,1.)", "(0.,-1.)"),
+        (".RADIAN.", ".DEGREE."),
+        ("#25,.F.", "#25,.T."),
+        ("#10,.T.", "#10,.F."),
+    ] {
+        let changed = text.replace(old, new);
+        assert_ne!(changed, text);
+        assert!(read(&changed).is_err(), "accepted {new}");
+    }
+}
