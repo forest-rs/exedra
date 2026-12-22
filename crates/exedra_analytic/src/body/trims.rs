@@ -82,9 +82,10 @@ pub enum TrimCurve {
 }
 impl TrimCurve {
     /// Construct a candidate chart for a circle or ellipse on a plane or
-    /// cylinder, or a circular cross-section of a cone. The chart follows
-    /// the curve's canonical angular interval. On periodic supports U can
-    /// be shifted by whole periods to join adjacent trims.
+    /// cylinder, a circular cross-section of a cone, or a parallel or
+    /// meridian of a ring torus. The chart follows the curve's canonical
+    /// angular interval. Each periodic coordinate can be shifted by whole
+    /// periods to join adjacent trims.
     ///
     /// Returns `None` for unsupported families or an undefined projection.
     /// This operation assumes the curve lies on the support. Pass the result
@@ -108,6 +109,35 @@ impl TrimCurve {
                 sine: [y[0], y[1]],
                 range,
             }),
+            Surface::Torus(t) if matches!(curve, Curve::Circle(_)) => {
+                // A parallel lies in a plane perpendicular to the axis.
+                // A meridian spans a radial direction and the axis itself.
+                // Use the better conditioned projection to propose the chart.
+                // Full harmonic correspondence is checked by the body.
+                let (axis, fixed, x, y) = if libm::hypot(x[2], y[2]) < 0.5 * a {
+                    let v = libm::atan2(center[2], a - t.major_radius());
+                    (0, v, [x[0], x[1]], [y[0], y[1]])
+                } else {
+                    let r = libm::hypot(center[0], center[1]);
+                    if r == 0. || !r.is_finite() {
+                        return None;
+                    }
+                    let radial = |p: [f64; 3]| p[0] * (center[0] / r) + p[1] * (center[1] / r);
+                    let u = libm::atan2(center[1], center[0]);
+                    (1, u, [radial(x), x[2]], [radial(y), y[2]])
+                };
+                let det = (x[0] / a) * (y[1] / a) - (x[1] / a) * (y[0] / a);
+                if !det.is_finite() || det == 0. {
+                    return None;
+                }
+                let phase = libm::atan2(x[1], x[0]);
+                let [start, end] = range.bounds().map(|angle| {
+                    let mut uv = [fixed; 2];
+                    uv[axis] = phase + det.signum() * angle;
+                    uv
+                });
+                Some(Self::Line { start, end })
+            }
             Surface::Cone(_) if !matches!(curve, Curve::Circle(_)) => None,
             Surface::Cylinder(_) | Surface::Cone(_) => {
                 // An oblique section has circular radial projection. Its
@@ -138,6 +168,44 @@ impl TrimCurve {
         }
     }
 
+    /// Bound the model-space distance between this trim on `surface` and a
+    /// regular 3D curve over its edge interval. Both follow the same normalized
+    /// fraction from start to end. This checks the entire correspondence,
+    /// including arithmetic allowance, independently of any loop or face.
+    ///
+    /// Use this to check alternative parameter curves before choosing a chart
+    /// copy for a periodic seam. Returns `None` for an unsupported pairing,
+    /// invalid interval or unrepresentable bound. Domain containment, vertex
+    /// gaps and loop closure remain checks for [`Body::try_from_parts`].
+    #[must_use]
+    pub fn correspondence_bound(
+        &self,
+        surface: &Surface,
+        curve: &Curve,
+        range: ParameterRange,
+    ) -> Option<f64> {
+        let gap = match (self, curve) {
+            (
+                Self::Nurbs {
+                    curve: trim,
+                    range: interval,
+                },
+                Curve::Nurbs(n),
+            ) => {
+                let [lo, hi] = n.curve().domain();
+                let [a, b] = range.bounds();
+                if a < lo || b > hi {
+                    return None;
+                }
+                nurbs_gap(surface, trim, *interval, curve, range)
+            }
+            (_, Curve::Nurbs(_)) => return None,
+            _ => composed(surface, self)?.gap(&curve_coefficients(curve, range)),
+        };
+        let bound = gap + correspondence_roundoff(surface, self, Some((curve, range)));
+        bound.is_finite().then_some(bound)
+    }
+
     /// Evaluates at a canonical edge fraction in `[0,1]` without chart wrapping.
     #[must_use]
     pub fn evaluate(&self, fraction: f64) -> Option<[f64; 2]> {
@@ -146,7 +214,7 @@ impl TrimCurve {
         }
         let p = match *self {
             Self::Line { start, end } => core::array::from_fn(|i| {
-                if fraction == 0.0 {
+                if fraction == 0.0 || start[i] == end[i] {
                     start[i]
                 } else if fraction == 1.0 {
                     end[i]
@@ -396,46 +464,26 @@ impl<F, E> Body<F, E> {
                     }
                 }
                 let edge = &self.edges()[coedge.edge.index()];
-                let bound = match (&edge.geometry, trim) {
-                    (
-                        super::EdgeGeometry::Curve { curve, range },
-                        TrimCurve::Nurbs {
-                            curve: trim,
-                            range: trim_range,
-                        },
-                    ) => nurbs_gap(&face.surface, trim, *trim_range, curve, *range),
-                    (_, TrimCurve::Nurbs { .. }) => f64::INFINITY,
-                    _ => match (&edge.geometry, composed(&face.surface, trim)) {
-                        // A NURBS edge corresponds only to a NURBS trim.
-                        (
-                            super::EdgeGeometry::Curve {
-                                curve: Curve::Nurbs(_),
-                                ..
-                            },
-                            _,
-                        ) => f64::INFINITY,
-                        (super::EdgeGeometry::Curve { curve, range }, Some(actual)) => {
-                            actual.gap(&curve_coefficients(curve, *range))
-                        }
-                        (super::EdgeGeometry::Collapsed, Some(actual)) => {
-                            actual.gap(&Harmonic::point(self.vertices()[edge.start.index()]))
-                        }
-                        // Cone pole position is meaningful although its normal isn't.
-                        (super::EdgeGeometry::Collapsed, None) => match (&face.surface, trim) {
-                            (Surface::Cone(cone), TrimCurve::Line { start, end })
-                                if start[1] == end[1]
-                                    && Some(start[1]) == cone.apex_parameter() =>
-                            {
-                                cone.apex_point().map_or(f64::INFINITY, |p| {
-                                    norm(sub(p, self.vertices()[edge.start.index()]))
-                                })
-                            }
-                            _ => f64::INFINITY,
-                        },
-                        _ => f64::INFINITY,
-                    },
+                let bound = if let Some((curve, range)) = edge.regular() {
+                    trim.correspondence_bound(&face.surface, curve, range)
+                        .unwrap_or(f64::INFINITY)
+                } else {
+                    let point = self.vertices()[edge.start.index()];
+                    let gap = if let Some(actual) = composed(&face.surface, trim) {
+                        actual.gap(&Harmonic::point(point))
+                    } else if let (Surface::Cone(cone), TrimCurve::Line { start, end }) =
+                        (&face.surface, trim)
+                        && start[1] == end[1]
+                        && Some(start[1]) == cone.apex_parameter()
+                    {
+                        // The cone pole position is meaningful although its normal isn't.
+                        cone.apex_point()
+                            .map_or(f64::INFINITY, |p| norm(sub(p, point)))
+                    } else {
+                        f64::INFINITY
+                    };
+                    gap + correspondence_roundoff(&face.surface, trim, None)
                 };
-                let bound = bound + correspondence_roundoff(&face.surface, trim, edge.regular());
                 if !bound.is_finite() || bound > policy.max_gap {
                     return Err(BodyError::TrimCorrespondence {
                         face: face_id,
@@ -783,6 +831,33 @@ pub(crate) mod tests {
     use crate::body::{BodyParts, EdgeId};
     use alloc::vec;
     use core::f64::consts::TAU;
+    #[test]
+    fn torus_circles_keep_phase_and_direction_in_both_parameters() {
+        let frame = Placement3::from_axes([0., 1., 0.], [0., 0., 1.], [1., 0., 0.], [5., 7., -3.]);
+        let surface = Surface::torus(frame, 4., 1.).unwrap();
+        let range = ParameterRange::new(1.4, 5.8).unwrap();
+        for (axis, origin, x, y, radius) in [
+            (0, [0., 0., 0.], [0., 1., 0.], [1., 0., 0.], 3.),
+            (0, [0., 0., 1.], [0., 1., 0.], [-1., 0., 0.], 4.),
+            (1, [0., -4., 0.], [0., 0., 1.], [0., -1., 0.], 1.),
+            (1, [-4., 0., 0.], [0., 0., 1.], [1., 0., 0.], 1.),
+        ] {
+            let basis = Placement3::from_axes(x, y, exedra_math::cross(x, y), origin);
+            let circle = Curve::circle(frame * basis, radius).unwrap();
+            let trim = TrimCurve::from_conic(&surface, &circle, range).unwrap();
+            assert!(trim.correspondence_bound(&surface, &circle, range).unwrap() < 1e-9);
+            let shifted = Surface::torus(frame, 4.1, 1.).unwrap();
+            assert!(trim.correspondence_bound(&shifted, &circle, range).unwrap() >= 0.09);
+            let at = |f| trim.evaluate(f).unwrap();
+            assert_eq!(at(0.)[1 - axis], at(1.)[1 - axis]);
+            for f in [0., 0.125, 0.5, 0.75, 1.] {
+                let p = surface.evaluate(at(f)).unwrap().point;
+                let q = circle.evaluate(range.at(f).unwrap()).unwrap().point;
+                assert!(norm(sub(p, q)) < 1e-13);
+            }
+        }
+    }
+
     pub(crate) fn cylinder_parts() -> BodyParts {
         let mut parts = crate::body::tests::cylinder_parts();
         let line = |start, end| TrimCurve::Line { start, end };
