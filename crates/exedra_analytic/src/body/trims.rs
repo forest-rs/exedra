@@ -82,8 +82,9 @@ pub enum TrimCurve {
 }
 impl TrimCurve {
     /// Construct a candidate chart for a circle or ellipse on a plane or
-    /// cylinder. The chart follows the curve's canonical angular interval.
-    /// Cylinder U can be shifted by whole periods to join adjacent trims.
+    /// cylinder, or a circular cross-section of a cone. The chart follows
+    /// the curve's canonical angular interval. On periodic supports U can
+    /// be shifted by whole periods to join adjacent trims.
     ///
     /// Returns `None` for unsupported families or an undefined projection.
     /// This operation assumes the curve lies on the support. Pass the result
@@ -107,7 +108,8 @@ impl TrimCurve {
                 sine: [y[0], y[1]],
                 range,
             }),
-            Surface::Cylinder(_) => {
+            Surface::Cone(_) if !matches!(curve, Curve::Circle(_)) => None,
+            Surface::Cylinder(_) | Surface::Cone(_) => {
                 // An oblique section has circular radial projection. Its
                 // unwrapped angle advances at unit speed while height varies.
                 let radial = libm::hypot(x[0], x[1]);

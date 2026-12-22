@@ -1,7 +1,7 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Conic edges and their trims on planar and cylindrical faces.
+//! Conic edges and their trims on planar, conical and cylindrical faces.
 
 use super::*;
 use core::f64::consts::{PI, TAU};
@@ -12,6 +12,18 @@ fn column(frame: Placement3, i: usize) -> [f64; 3] {
 }
 
 impl Entity<'_> {
+    pub(super) fn cone(self, unit: f64) -> Result<Surface> {
+        const KIND: &str = "CONICAL_SURFACE";
+        let (frame, radius) = self.round_parameters(KIND, unit)?;
+        let angle = self.arg(KIND, 3)?.text().parse::<f64>().unwrap_or(0.);
+        if !(angle > 0. && angle < core::f64::consts::FRAC_PI_2) {
+            return Err(self.problem(Problem::Expected("cone semi-angle in (0, pi/2)")));
+        }
+        // The native chart uses axial height, not slant distance.
+        let (sin, cos) = exedra_math::Real::sin_cos(angle);
+        Surface::cone(frame, radius, sin / cos).map_err(|_| self.problem(Problem::Expected("cone")))
+    }
+
     pub(super) fn round_parameters(
         self,
         kind: &'static str,
@@ -105,11 +117,11 @@ pub(super) fn angles(curve: &TrimCurve) -> [f64; 2] {
             range,
             ..
         } => range.bounds().map(|t| origin[0] + linear[0] * t),
-        _ => unreachable!("cylinder charts have affine U"),
+        _ => unreachable!("revolution charts have affine U"),
     }
 }
 
-// Select the adjacent copy of each trim on the unrolled cylinder. A shared
+// Select the adjacent copy of each trim on the unrolled surface. A shared
 // seam edge gets two independent chart lines, one at each end of the period.
 pub(super) fn unwrap_loop(
     curves: &mut [TrimCurve],
@@ -143,7 +155,7 @@ pub(super) fn unwrap_loop(
             }
             b += shift;
             if (a + shift - u).abs() > PI {
-                return Err(source.problem(Problem::Expected("one cylinder period")));
+                return Err(source.problem(Problem::Expected("one angular period")));
             }
         }
         previous = Some(b);

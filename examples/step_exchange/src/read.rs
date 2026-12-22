@@ -438,3 +438,45 @@ fn oblique_bores_keep_split_ellipses_and_a_clear_axis() {
         assert!(matches!(boundary(&bad),Err(SolidError::Data(e)) if e.source==id));
     }
 }
+
+#[test]
+fn hollow_frusta_keep_the_taper_and_axial_height_in_metres() {
+    use exedra_analytic::geometry::Surface;
+    for decreasing in [false, true] {
+        let source = supports::frustum(std::f64::consts::TAU, decreasing);
+        let text = export_body(
+            source.body(),
+            Placement3::IDENTITY,
+            &StepOptions {
+                units: LengthUnit::Millimetre,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .text;
+        let b = boundary(&text).unwrap();
+        assert!(b.report.all_trims_checked());
+        let mut radii = Vec::new();
+        for face in b.body.faces() {
+            if let Surface::Cone(c) = &face.surface {
+                assert!((face.domain.v.span() - 0.005).abs() < 1e-12);
+                let [a, b] = face.domain.v.bounds().map(|v| c.radius_at(v).unwrap());
+                assert!(b > a);
+                radii.push([a, b]);
+            }
+        }
+        radii.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert_eq!(radii.len(), 2);
+        for (r, mm) in radii.iter().flatten().zip([5., 6., 8., 12.]) {
+            assert!((r * 1000. - mm).abs() < 1e-9);
+        }
+        let volume = bored_volume(&b, 0.00002, |[x, y, z]| [x, z, y]);
+        let expected = std::f64::consts::PI * 5. * (304. - 91.) / 3.;
+        assert!((volume * 1e9 / expected - 1.).abs() < 0.005);
+        for invalid in ["0.", "-0.2", "1.5707963267948966", "1.E400"] {
+            let (id, bad) = edit(text.clone(), "CONICAL_SURFACE", 3, |_| invalid.into());
+            assert!(matches!(boundary(&bad), Err(SolidError::Data(e)) if e.source == id));
+        }
+        assert!(boundary(&text.replace(".RADIAN.", ".DEGREE.")).is_err());
+    }
+}
