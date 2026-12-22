@@ -14,6 +14,8 @@ Exedra Analytic has not had a published release yet.
 
 ### Added
 
+- Added `Body::mass_properties` to measure volume, area and centroid directly
+  on checked planar, cylindrical and conical boundaries.
 - Added boundary bodies with planar, cylindrical, conical, spherical, toroidal
   and ruled surfaces, bounded by line, circle, ellipse and NURBS edges.
 - Added extrusions and pockets from line, arc and rational Bezier profiles,

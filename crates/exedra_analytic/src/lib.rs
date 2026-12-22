@@ -30,6 +30,7 @@ pub mod geometry;
 pub mod halfspace;
 pub mod loft;
 pub mod machining;
+pub mod measure;
 #[cfg(test)]
 mod nurbs_tests;
 mod operation_trims;
