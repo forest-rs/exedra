@@ -1,0 +1,292 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Monotone angular projections of bounded spatial splines.
+
+use super::{Curve, ParameterRange, Surface, TrimCurve};
+use crate::geometry::{Nurbs, SourceBudget};
+use alloc::boxed::Box;
+use core::f64::consts::TAU;
+use exedra_curves::enclosure::{
+    AngularDirection, EnclosureScratch, PreparedNurbsEnclosure, SourceRange,
+};
+use exedra_math::Placement3;
+
+/// A spline projected onto a cylinder or cone in its original parameter.
+///
+/// Construct with [`TrimCurve::from_revolved_nurbs`]. The private proof
+/// data binds this projection to its source, frame and support dimensions.
+/// Moving it to a different edge or surface requires a fresh projection.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectedRim {
+    source: Nurbs,
+    range: ParameterRange,
+    frame: Placement3,
+    radial: [f64; 2],
+    angles: [f64; 2],
+    height: [f64; 2],
+    speed: [f64; 2],
+    gap: f64,
+    target: f64,
+}
+
+fn radial(surface: &Surface) -> Option<[f64; 2]> {
+    match surface {
+        Surface::Cylinder(c) => Some([c.radius(), 0.]),
+        Surface::Cone(c) => Some([c.radius(), c.slope()]),
+        _ => None,
+    }
+}
+
+fn parameters(point: [f64; 3], frame: Placement3) -> Option<[f64; 2]> {
+    // Use precisely the dot products bounded by the radial and angular
+    // queries, including axial height for cones (no nearest-point shift).
+    let [x, y, z] = super::super::coordinates(frame, point);
+    ((x != 0. || y != 0.) && [x, y, z].into_iter().all(f64::is_finite))
+        .then(|| [libm::atan2(y, x), z])
+}
+
+impl TrimCurve {
+    /// Project a bounded NURBS edge with strictly monotone angular travel
+    /// of less than one revolution onto a cylinder or cone. The first
+    /// angle is principal. Adjust the returned [`Self::ProjectedRim`]'s
+    /// `turns` by whole revolutions to join a neighboring chart.
+    ///
+    /// Evaluates the original spline at each fraction. No sampled fit or
+    /// linear interpolation of the angle is used. `max_gap` is in model
+    /// units. A successful result checks correspondence at that tolerance,
+    /// independently of face closure, winding and rim separation.
+    ///
+    /// Returns `None` on unsupported geometry, inconclusive bounds, invalid
+    /// tolerance or exhaustion of the 65,536 control or 1,000,000 work
+    /// limits. For constant angles use [`Self::from_generator_nurbs`].
+    #[must_use]
+    pub fn from_revolved_nurbs(
+        surface: &Surface,
+        curve: &Curve,
+        range: ParameterRange,
+        max_gap: f64,
+    ) -> Option<Self> {
+        let Curve::Nurbs(n) = curve else { return None };
+        if !max_gap.is_finite() || max_gap < 0. {
+            return None;
+        }
+        let [radius, slope] = radial(surface)?;
+        let frame = surface.frame();
+        let mut budget = SourceBudget::default();
+        let source = PreparedNurbsEnclosure::prepare(
+            n.curve().view(),
+            SourceRange {
+                parameters: range.bounds(),
+                reversed: false,
+            },
+            budget.source(curve)?,
+        )
+        .ok()?;
+        let mut scratch = EnclosureScratch::new(source.order()).ok()?;
+        let mut admit = || budget.enclosure();
+        let travel = source
+            .angular_traversal(frame, &mut scratch, &mut admit)
+            .ok()??;
+        if travel.complete_turns != Some(0) {
+            return None;
+        }
+        let gap = source
+            .refined_radial_gap_upper(frame, radius, slope, max_gap, &mut scratch, &mut admit)
+            .ok()?;
+        if gap > max_gap {
+            return None;
+        }
+        let height = source
+            .project(
+                [0., 1.],
+                frame.rows.map(|r| r[3]),
+                frame.rows.map(|r| r[2]),
+                &mut scratch,
+                &mut admit,
+            )
+            .ok()?
+            .bounds();
+        // For the checked rigid frame, ||A^T|| < 1 + 8e-12 by the row
+        // sums of A^T A. The radial gap includes frame residual plus
+        // stretch times local radial error, with stretch > 1/2.
+        let h = if slope < 0. { height[1] } else { height[0] };
+        let minimum = (radius + (slope * h).next_down()).next_down();
+        let rho = (minimum - 2. * gap).next_down();
+        if rho <= 0. || !rho.is_finite() {
+            return None;
+        }
+        let speed = (source.speed_upper(admit).ok()? * (1. + 8e-12)).next_up();
+        let speed = [(speed / rho).next_up(), speed];
+        if !speed.into_iter().all(f64::is_finite) {
+            return None;
+        }
+        let [a, b] = range
+            .bounds()
+            .map(|t| parameters(n.curve().view().evaluate(t), frame));
+        let start = a?[0];
+        let mut end = b?[0];
+        match travel.direction {
+            AngularDirection::Increasing if end < start => end += TAU,
+            AngularDirection::Decreasing if end > start => end -= TAU,
+            _ => {}
+        }
+        // Keep the angle cut outside the sweep with a margin at both
+        // ends. A nearly complete revolution can be indistinguishable
+        // from a tiny arc after evaluating translated endpoints.
+        let scale = frame
+            .rows
+            .map(|r| r[3])
+            .into_iter()
+            .chain(n.curve().points().iter().flatten().copied())
+            .map(f64::abs)
+            .fold(rho, f64::max);
+        let guard = 1024. * f64::EPSILON * (scale / rho) * f64::from(n.curve().order());
+        let sweep = (end - start).abs();
+        if sweep <= guard || TAU - sweep <= guard {
+            return None;
+        }
+        let trim = Self::ProjectedRim {
+            rim: Box::new(ProjectedRim {
+                source: n.clone(),
+                range,
+                frame,
+                radial: [radius, slope],
+                angles: [start, end],
+                height,
+                speed,
+                gap,
+                target: max_gap,
+            }),
+            turns: 0,
+        };
+        (trim.correspondence_bound(surface, curve, range)? <= max_gap).then_some(trim)
+    }
+}
+
+impl ProjectedRim {
+    /// Requested model-space tolerance used when deriving the projection.
+    /// Replay this value when rebuilding the same chart from its edge.
+    #[must_use]
+    pub const fn target(&self) -> f64 {
+        self.target
+    }
+
+    pub(super) fn gap(&self, surface: &Surface, n: &Nurbs, range: ParameterRange) -> Option<f64> {
+        (self.frame == surface.frame()
+            && self.radial == radial(surface)?
+            && self.range == range
+            && &self.source == n)
+            .then_some(self.gap)
+    }
+
+    pub(super) fn evaluate(&self, fraction: f64, turns: i32) -> Option<[f64; 2]> {
+        let t = self.range.at(fraction)?;
+        let [u, v] = parameters(self.source.curve().view().evaluate(t), self.frame)?;
+        // The continuous angle lies within pi of the sweep midpoint.
+        // This choice is independent of query order, including reversal.
+        let [a, b] = self.angles;
+        let middle = (a + b) * 0.5;
+        let angle = u + TAU * libm::round((middle - u) / TAU);
+        Some([angle + f64::from(turns) * TAU, v])
+    }
+
+    pub(super) fn bounds(&self, turns: i32) -> [[f64; 2]; 2] {
+        let [a, b] = self.angles.map(|u| u + f64::from(turns) * TAU);
+        [[a.min(b), a.max(b)], self.height]
+    }
+
+    pub(super) fn speed(&self) -> [f64; 2] {
+        self.speed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use core::f64::consts::{FRAC_1_SQRT_2, PI};
+    use exedra_curves::NurbsCurve;
+    use exedra_math::{norm, sub};
+
+    fn quarter(frame: Placement3, height: f64, reverse: bool) -> Curve {
+        let mut controls =
+            [[2., 0., 0.], [2., 2., height], [0., 2., 0.]].map(|p| frame.transform_point(p));
+        if reverse {
+            controls.reverse();
+        }
+        Curve::nurbs(
+            NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 1., 1., 1.],
+                controls.to_vec(),
+                Some(vec![1., FRAC_1_SQRT_2, 1.]),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn projected_angle_tracks_source_speed_across_the_cut_in_either_direction() {
+        let a = FRAC_1_SQRT_2;
+        let rotated = Placement3::from_axes([-a, a, 0.], [-a, -a, 0.], [0., 0., 1.], [0.; 3]);
+        let surface = Surface::cylinder(Placement3::IDENTITY, 2.).unwrap();
+        for reverse in [false, true] {
+            let source = quarter(rotated, 1., reverse);
+            let range = ParameterRange::new(0.1, 0.9).unwrap();
+            let mut trim = TrimCurve::from_revolved_nurbs(&surface, &source, range, 1e-9).unwrap();
+            let mid = trim.evaluate(0.5).unwrap();
+            assert!((mid[0] - if reverse { -PI } else { PI }).abs() < 1e-14);
+            assert!((mid[1] - (libm::sqrt(2.) - 1.)).abs() < 1e-14);
+            let [u, v] = trim.bounds().unwrap();
+            assert!(u[1] - u[0] < PI && v[1] >= mid[1]);
+            let [du, dv] = trim.derivative_bounds();
+            let mut prev = trim.evaluate(0.).unwrap();
+            for i in 1..=100 {
+                let t = f64::from(i) / 100.;
+                let uv = trim.evaluate(t).unwrap();
+                assert_eq!(uv[0] < prev[0], reverse);
+                assert!((uv[0] - prev[0]).abs() <= du / 100.);
+                assert!((uv[1] - prev[1]).abs() <= dv / 100.);
+                let point = source.evaluate(range.at(t).unwrap()).unwrap().point;
+                assert!(norm(sub(surface.evaluate(uv).unwrap().point, point)) < 1e-13);
+                prev = uv;
+            }
+            let TrimCurve::ProjectedRim { turns, .. } = &mut trim else {
+                unreachable!()
+            };
+            *turns = -1;
+            assert_eq!(trim.evaluate(0.5).unwrap()[0], mid[0] - TAU);
+            assert!(trim.correspondence_bound(&surface, &source, range).unwrap() < 1e-9);
+            assert_eq!(
+                trim.correspondence_bound(&surface, &quarter(rotated, 0., reverse), range),
+                None
+            );
+            assert_eq!(
+                trim.correspondence_bound(&surface, &source, ParameterRange::UNIT),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_cone_parallel_keeps_axial_height_and_rejects_a_bowed_interior() {
+        let frame = Placement3::rotate_y_then_translate(0.5, 2., 0., 3.);
+        let cone = Surface::cone(frame, 2., -0.5).unwrap();
+        let arc = quarter(frame, 0., false);
+        let project =
+            |curve| TrimCurve::from_revolved_nurbs(&cone, curve, ParameterRange::UNIT, 1e-9);
+        let trim = project(&arc).unwrap();
+        assert!(trim.evaluate(0.35).unwrap()[1].abs() < 1e-14);
+        assert!(project(&quarter(frame, 0.1, false)).is_none());
+        assert_eq!(
+            trim.correspondence_bound(
+                &Surface::cylinder(frame, 2.).unwrap(),
+                &arc,
+                ParameterRange::UNIT
+            ),
+            None
+        );
+    }
+}

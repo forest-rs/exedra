@@ -534,3 +534,21 @@ Check the candidate with `TrimCurve::correspondence_bound` or
 constant angles only. Curves winding around the support require a different
 projection. The same ordered-control proof applies to generator trims for
 polygon validation and rectangular chart sampling.
+
+### Projected spline rims
+
+Use `TrimCurve::from_revolved_nurbs` for a NURBS edge moving around a
+cylinder or cone at a strictly ordered angle through less than one turn.
+It retains the original spatial spline and active interval. Each query
+projects the source point onto the frame axes, keeping axial height and
+choosing the continuous angle closest to the middle of the sweep.
+Queries may arrive in any order. The surface gap, angular direction and
+speed bounds apply to the entire active interval. A successful projection
+alone says nothing about crossings with another boundary.
+
+Migration for exhaustive matches on `TrimCurve` requires handling the new
+`ProjectedRim { rim, turns }` variant. Shift `turns` by whole revolutions to
+choose the seam copy for this use. The original source, interval and support
+must agree when the body is validated. Keep using `from_generator_nurbs`
+for edges running along a fixed angle. Ambiguous sweeps near a complete
+revolution, possible reversals and passage through the axis are refused.

@@ -15,7 +15,7 @@ mod planar;
 pub(crate) mod ruled;
 pub(crate) mod trims;
 pub use cylindrical::{CylindricalBand, CylindricalBandError};
-pub use trims::{LoopTrims, TrimCurve};
+pub use trims::{LoopTrims, ProjectedRim, TrimCurve};
 
 use crate::geometry::{Curve, ParameterDomain, ParameterRange, Surface, SurfaceEvaluation};
 use alloc::vec::Vec;

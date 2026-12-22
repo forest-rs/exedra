@@ -204,8 +204,16 @@ fn preflight<F, E>(
     for trims in body.trims() {
         words = words.saturating_add(2).saturating_add(trims.curves.len());
         items = items.saturating_add(trims.curves.len());
-        for curve in &trims.curves {
+        for (i, curve) in trims.curves.iter().enumerate() {
             let (extra_words, curve_scalars) = match curve {
+                TrimCurve::ProjectedRim { .. } => {
+                    let use_ = body.loops()[trims.loop_id.index()].coedges[i];
+                    let (source, _) = body.edges()[use_.edge.index()]
+                        .regular()
+                        .expect("validated projected rim");
+                    charge_projection(&mut boundary_checks, source, limits)?;
+                    (1, 1)
+                }
                 TrimCurve::Line { .. } => (0, 4),
                 TrimCurve::Harmonic { .. } => (0, 10),
                 TrimCurve::Nurbs { curve, .. } => {
@@ -227,6 +235,23 @@ fn preflight<F, E>(
         return Err(ArchiveError::Budget("decoded items"));
     }
     Ok((words, scalars))
+}
+// A short archive can reference one costly spline from many trims.
+// Admit each use before reconstructing its proof and retained source.
+fn charge_projection(
+    checks: &mut usize,
+    curve: &Curve,
+    limits: &ArchiveLimits,
+) -> Result<(), ArchiveError> {
+    if let Curve::Nurbs(n) = curve {
+        let c = n.curve();
+        let work = c
+            .points()
+            .len()
+            .saturating_mul((c.order() as usize).saturating_pow(2));
+        charge_boundary_checks(checks, work, limits)?;
+    }
+    Ok(())
 }
 fn charge_boundary_checks(
     checks: &mut usize,
@@ -294,6 +319,7 @@ fn capture_body<F, E>(
                 .map(|tag| tag.0),
         );
     }
+    let mut version = 1;
     out.count(body.trims().len())?;
     for trims in body.trims() {
         out.words.push(trims.loop_id.0);
@@ -317,6 +343,11 @@ fn capture_body<F, E>(
                         out.scalars.extend(values);
                     }
                 }
+                TrimCurve::ProjectedRim { rim, turns } => {
+                    version = 2;
+                    out.words.extend([3, turns.cast_unsigned()]);
+                    out.scalars.push(rim.target());
+                }
                 TrimCurve::Nurbs { curve, range } => {
                     out.words.push(2);
                     out.nurbs(curve)?;
@@ -336,7 +367,7 @@ fn capture_body<F, E>(
         "preflight scalar count must match encoder output"
     );
     let archive = NativeArchive {
-        version: 1,
+        version,
         topology: out.words,
         geometry: out.scalars,
     };
@@ -344,7 +375,7 @@ fn capture_body<F, E>(
     Ok(archive)
 }
 fn check_limits(archive: &NativeArchive, limits: &ArchiveLimits) -> Result<(), ArchiveError> {
-    if archive.version != 1 {
+    if !matches!(archive.version, 1 | 2) {
         return Err(ArchiveError::Version(archive.version));
     }
     if archive.topology.len() > limits.topology_words {
@@ -553,7 +584,7 @@ pub(super) fn restore_streams(
     policy: &ValidationPolicy,
     limits: &ArchiveLimits,
 ) -> Result<NativeSource, ArchiveError> {
-    if version != 1 {
+    if !matches!(version, 1 | 2) {
         return Err(ArchiveError::Version(version));
     }
     if words.len() > limits.topology_words {
@@ -642,6 +673,7 @@ pub(super) fn restore_streams(
         loops.push(BoundaryLoop { coedges });
     }
     let mut faces = Vec::new();
+    let mut owners = (version == 2).then(|| alloc::vec![None; loops.len()]);
     let mut boundary_checks = 0;
     input.record = "face";
     input.index = 0;
@@ -668,6 +700,9 @@ pub(super) fn restore_streams(
                             loop_id,
                         },
                     ));
+                }
+                if let Some(table) = &mut owners {
+                    table[loop_id.index()] = Some(index);
                 }
                 charge_boundary_checks(
                     &mut boundary_checks,
@@ -704,7 +739,8 @@ pub(super) fn restore_streams(
             ));
         }
         let mut curves = Vec::new();
-        for _ in 0..input.count("trim curve count", 1, 4)? {
+        let minimum_values = if version == 1 { 4 } else { 1 };
+        for i in 0..input.count("trim curve count", 1, minimum_values)? {
             curves.push(match input.word("trim curve kind")? {
                 0 => TrimCurve::Line {
                     start: input.values("trim start")?,
@@ -721,6 +757,27 @@ pub(super) fn restore_streams(
                     curve: input.nurbs()?,
                     range: input.range()?,
                 },
+                3 if version == 2 => {
+                    let copy = input.word("rim turns")?.cast_signed();
+                    let [target] = input.values("rim target")?;
+                    let owner = owners
+                        .as_ref()
+                        .and_then(|table| table[loop_id.index()])
+                        .ok_or_else(|| input.error("projected rim face"))?;
+                    let (curve, range) = loops[loop_id.index()]
+                        .coedges
+                        .get(i)
+                        .and_then(|co| edges[co.edge.index()].regular())
+                        .ok_or_else(|| input.error("projected rim edge"))?;
+                    charge_projection(&mut boundary_checks, curve, limits)?;
+                    let mut trim =
+                        TrimCurve::from_revolved_nurbs(&faces[owner].surface, curve, range, target)
+                            .ok_or_else(|| input.error("projected rim correspondence"))?;
+                    if let TrimCurve::ProjectedRim { turns, .. } = &mut trim {
+                        *turns = copy;
+                    }
+                    trim
+                }
                 _ => return Err(input.error("trim curve kind")),
             });
         }
