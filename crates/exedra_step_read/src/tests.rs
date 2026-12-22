@@ -629,6 +629,20 @@ fn washer_checks_both_seam_lines_and_each_rim_chart() {
     let washer = read(&text).unwrap();
     assert!(washer.report.all_trims_checked());
     assert_eq!(washer.report.shells[0].euler_characteristic, 0);
+    // Declaring a 0.01 mm uncertainty does not authorize a 0.001 mm gap
+    // between the upper circle and its parameter curve on the cap.
+    let offset = text.replace("#95,5.", "#95,4.999").replace(
+        "#3=(GLOBAL_UNIT_ASSIGNED_CONTEXT",
+        "#110=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.01),#4,'distance',$);
+         #3=(GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#110)) GLOBAL_UNIT_ASSIGNED_CONTEXT",
+    );
+    let doc = Document::parse(&offset, &Limits::default()).unwrap();
+    let rep = doc.entity(1).unwrap();
+    let declared = rep.length_uncertainty().unwrap().unwrap();
+    let mut policy = BoundaryValidationPolicy::default();
+    assert!(rep.boundary(2, &policy).is_err());
+    policy.max_gap = declared.metres;
+    rep.boundary(2, &policy).unwrap();
     for (from, to) in [
         ("6.28318530718", "0."),
         ("#93=LINE('',#100", "#93=LINE('',#98"),
