@@ -18,6 +18,7 @@ first release.
 - [exedra_implicit](crates/exedra_implicit/CHANGELOG.md)
 - [exedra_io](crates/exedra_io/CHANGELOG.md)
 - [exedra_io_gltf](crates/exedra_io_gltf/CHANGELOG.md)
+- [exedra_io_stl](crates/exedra_io_stl/CHANGELOG.md)
 - [exedra_isosurface](crates/exedra_isosurface/CHANGELOG.md)
 - [exedra_math](crates/exedra_math/CHANGELOG.md)
 - [exedra_measurements](crates/exedra_measurements/CHANGELOG.md)

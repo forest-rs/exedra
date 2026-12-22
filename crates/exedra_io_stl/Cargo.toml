@@ -1,0 +1,25 @@
+[package]
+name = "exedra_io_stl"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Borrowed STL input and streaming output for Exedra"
+readme = "README.md"
+keywords = ["geometry", "mesh", "stl", "no_std"]
+categories = ["encoding", "graphics", "no-std"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["read", "write"]
+read = []
+write = ["dep:exedra_io"]
+
+[dependencies]
+exedra_io = { optional = true, workspace = true }
+
+[lints]
+workspace = true
