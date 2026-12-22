@@ -663,3 +663,119 @@ fn legacy_native_line_crossing_near_a_corner_is_not_hidden_by_vertex_gap_slack()
         Err(ConvexSolidError::UnsupportedFace { .. })
     ));
 }
+
+// Two cylinders meet along a wavy ring. Both walls share each
+// authoritative 3D half-rim, traversed in opposite directions.
+fn wavy_ring(peak: f64) -> Body {
+    use crate::body::{LoopTrims, TrimCurve, VertexId};
+    use core::f64::consts::{FRAC_1_SQRT_2, TAU};
+    use exedra_curves::NurbsCurve;
+    let mut p = crate::body::trims::tests::cylinder_parts();
+    let u = ParameterRange::UNIT;
+    let seam = |z, a, b| {
+        Edge::new(
+            Curve::line([2., 0., z], [0., 0., 1.5]).unwrap(),
+            u,
+            VertexId(a),
+            VertexId(b),
+            (),
+        )
+    };
+    p.vertices.extend([[2., 0., 1.5], [-2., 0., 1.5]]);
+    p.edges[2] = seam(0., 0, 2);
+    p.edges.push(seam(1.5, 2, 1));
+    let mut half = |sign: f64, h, a, b| {
+        let points = [
+            [1., 0., 1.5],
+            [1., 1., h],
+            [0., 1., 1.5],
+            [-1., 1., h],
+            [-1., 0., 1.5],
+        ]
+        .map(|[x, y, z]| [sign * 2. * x, sign * 2. * y, z]);
+        let curve = Curve::nurbs(
+            NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 0.5, 0.5, 1., 1., 1.],
+                points.to_vec(),
+                Some(vec![1., FRAC_1_SQRT_2, 1., FRAC_1_SQRT_2, 1.]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let trim = TrimCurve::from_revolved_nurbs(&p.faces[0].surface, &curve, u, 1e-9).unwrap();
+        p.edges
+            .push(Edge::new(curve, u, VertexId(a), VertexId(b), ()));
+        trim
+    };
+    let first = half(1., 1.75, 2, 3);
+    let second = half(-1., peak, 3, 2);
+    let co = |edge, reversed| Coedge {
+        edge: EdgeId(edge),
+        reversed,
+    };
+    let line = |start, end| TrimCurve::Line { start, end };
+    p.loops[0].coedges = vec![
+        co(0, false),
+        co(2, false),
+        co(5, true),
+        co(4, true),
+        co(2, true),
+    ];
+    p.trims[0].curves = vec![
+        line([0., 0.], [TAU, 0.]),
+        line([TAU, 0.], [TAU, 1.5]),
+        second.clone(),
+        first.clone(),
+        line([0., 0.], [0., 1.5]),
+    ];
+    p.loops.push(BoundaryLoop {
+        coedges: vec![
+            co(4, false),
+            co(5, false),
+            co(3, false),
+            co(1, true),
+            co(3, true),
+        ],
+    });
+    p.trims.push(LoopTrims {
+        loop_id: LoopId(3),
+        curves: vec![
+            first,
+            second,
+            line([TAU, 1.5], [TAU, 3.]),
+            line([0., 3.], [TAU, 3.]),
+            line([0., 1.5], [0., 3.]),
+        ],
+    });
+    p.faces[0].domain.v = ParameterRange::new(0., peak.max(3.)).unwrap();
+    p.faces.push(Face {
+        loops: vec![LoopId(3)],
+        ..p.faces[0].clone()
+    });
+    Body::try_from_parts(p, &ValidationPolicy { max_gap: 1e-9 }).unwrap()
+}
+
+#[test]
+fn whole_height_bounds_check_both_uses_and_refuse_a_crossing_between_knots() {
+    let report = wavy_ring(2.)
+        .validate_boundary(&BoundaryValidationPolicy::default())
+        .unwrap();
+    assert!(report.all_trims_checked(), "{:?}", report.face_trims);
+    assert_eq!(report.shells[0].euler_characteristic, 2);
+    for i in [0, 3] {
+        assert_eq!(
+            report.face_trims[i],
+            TrimValidation::Certified(TrimProof::CylindricalGraphs)
+        );
+    }
+    // Identical knot heights, but one intermediate point rises above
+    // the upper cap. A separation proof cannot use only knot values.
+    let crossing = wavy_ring(6.)
+        .validate_boundary(&BoundaryValidationPolicy::default())
+        .unwrap();
+    assert_eq!(
+        crossing.face_trims[3],
+        TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved)
+    );
+}

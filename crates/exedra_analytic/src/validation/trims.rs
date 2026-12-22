@@ -688,6 +688,27 @@ struct Graph {
     direction: f64,
 }
 fn graph(curve: &TrimCurve, reversed: bool) -> Option<Graph> {
+    if let TrimCurve::ProjectedRim { .. } = curve {
+        // The projection proves a single-valued height over the whole
+        // angular interval. Enclose it by a constant graph plus a band.
+        let [start, end] = if reversed { [1., 0.] } else { [0., 1.] };
+        let start = curve.evaluate(start)?[0];
+        let end = curve.evaluate(end)?[0];
+        if start == end {
+            return None;
+        }
+        let [lo, hi] = curve.bounds()?[1];
+        let constant = 0.5 * lo + 0.5 * hi;
+        return Some(Graph {
+            deviation: (hi - constant).max(constant - lo).next_up(),
+            start,
+            end,
+            constant,
+            cosine: 0.,
+            sine: 0.,
+            direction: (end - start).signum(),
+        });
+    }
     if let TrimCurve::Line { start, end } = *curve {
         if start[1] != end[1] || start[0] == end[0] {
             return None;
@@ -761,7 +782,7 @@ fn rim_graphs(curves: &[TrimCurve], uses: &[Coedge]) -> Option<[Graph; 2]> {
             }
             let difference = (next.constant - result.constant).abs()
                 + libm::hypot(next.cosine - result.cosine, next.sine - result.sine);
-            result.deviation = result.deviation.max(difference);
+            result.deviation = result.deviation.max(difference + next.deviation);
             result.end = next.end;
         }
         None

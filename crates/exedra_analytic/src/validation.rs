@@ -57,7 +57,8 @@ pub enum TrimProof {
     /// segments, elliptic arcs and optional full elliptic holes,
     /// checked using whole-curve bounds.
     PlanarEllipses,
-    /// One cylinder chart bounded by two separated harmonic graphs and two seams.
+    /// One cylinder chart bounded by two separated height graphs and two seams.
+    /// The graphs may combine harmonic segments and monotone spline projections.
     CylindricalGraphs,
 }
 
