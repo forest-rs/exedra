@@ -176,9 +176,13 @@ the STEP number in its role. Mixed line and arc outlines can pass local
 checks while their arrangement remains unknown. Even a fully checked set of
 faces leaves global self-intersection and outward orientation unproved.
 
-A direct circle starts at its edge's first vertex. Its positive sweep follows
-the edge sense, including major arcs. Only a repeated vertex identity denotes
-a full turn. Cylinder charts use radians around the axis and metres along it.
+Direct circles and ellipses use increasing angular intervals along the edge
+sense, including major arcs. Only a repeated vertex identity denotes a full
+turn. Split circular arcs now share a basis derived from the directed normal.
+Use the edge's stored interval when evaluating it. Its start can be nonzero.
+Ellipses retain the authored major axis. On an oblique cylindrical section
+the height varies sinusoidally with angle. Explicit spline pcurves for such
+sections are outside this subset. Cylinder charts use radians around the axis and metres along it.
 A periodic wall can use one seam edge twice at distinct chart positions.
 Planar faces with holes require one explicit outer bound, except when all
 loops are polygons or single full circles and winding identifies exactly one

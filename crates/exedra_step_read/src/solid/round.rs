@@ -1,11 +1,10 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Circular edges and their trims on planar and cylindrical faces.
+//! Conic edges and their trims on planar and cylindrical faces.
 
 use super::*;
 use core::f64::consts::{PI, TAU};
-use exedra_analytic::geometry::Circle;
 use exedra_math::{Placement3, cross};
 
 fn column(frame: Placement3, i: usize) -> [f64; 3] {
@@ -30,7 +29,7 @@ impl Entity<'_> {
         Ok(radius)
     }
 
-    pub(super) fn circle(
+    pub(super) fn conic(
         self,
         unit: f64,
         same: bool,
@@ -38,65 +37,75 @@ impl Entity<'_> {
         b: [f64; 3],
         closed: bool,
     ) -> Result<(Curve, ParameterRange)> {
-        let (frame, radius) = self.round_parameters("CIRCLE", unit)?;
-        // Put parameter zero at the start vertex and increase along the
-        // canonical edge. Keep the authored centre, radius and support plane.
+        let ellipse = self.find("ELLIPSE")?.is_some();
+        let kind = if ellipse { "ELLIPSE" } else { "CIRCLE" };
+        let (frame, major) = self.round_parameters(kind, unit)?;
         let center = column(frame, 3);
         let z = scale(column(frame, 2), if same { 1. } else { -1. });
-        let y = normalize(cross(z, sub(a, center))).ok_or_else(|| self.problem(Problem::Axes))?;
-        let frame = Placement3::from_axes(cross(y, z), y, z, center);
-        let invalid = || self.problem(Problem::Expected("circular edge interval"));
-        let curve = Curve::circle(frame, radius).map_err(|_| invalid())?;
-        let span = if closed {
-            TAU
+        // Circles have no distinguished major axis. Use a common basis
+        // across independently authored arcs, even when their reference
+        // directions differ. For a closed circle keep the seam at zero.
+        let x = if ellipse {
+            column(frame, 0)
+        } else if closed {
+            sub(a, center)
+        } else if z[0].abs() < 0.9 {
+            [1., 0., 0.]
         } else {
-            // Use the same principal-angle projection as a cylindrical trim.
-            let [u, _] = Surface::cylinder(frame, radius)
+            [0., 1., 0.]
+        };
+        let y = normalize(cross(z, x)).ok_or_else(|| self.problem(Problem::Axes))?;
+        let frame = Placement3::from_axes(cross(y, z), y, z, center);
+        let invalid = || self.problem(Problem::Expected("conic edge interval"));
+        let curve = if ellipse {
+            let minor = self
+                .arg(kind, 3)?
+                .text()
+                .parse::<f64>()
                 .map_err(|_| invalid())?
-                .parameters(b)
-                .ok_or_else(invalid)?;
-            let sweep = if u < 0. { u + TAU } else { u };
-            if sweep >= TAU {
+                * unit;
+            Curve::ellipse(frame, major, minor)
+                .map_err(|_| self.problem(Problem::Expected("ordered positive ellipse radii")))?
+        } else {
+            Curve::circle(frame, major).map_err(|_| invalid())?
+        };
+        let angle = |p| {
+            let u = match &curve {
+                Curve::Circle(c) => c.parameter(p),
+                Curve::Ellipse(e) => e.parameter(p),
+                _ => unreachable!(),
+            }
+            .ok_or_else(invalid)?;
+            Ok::<_, DataError>(if u < 0. { u + TAU } else { u })
+        };
+        let start = if closed && !ellipse { 0. } else { angle(a)? };
+        let end = if closed {
+            start + TAU
+        } else {
+            let end = angle(b)?;
+            let end = if end < start { end + TAU } else { end };
+            if end - start >= TAU {
                 return Err(invalid());
             }
-            sweep
+            end
         };
-        Ok((curve, ParameterRange::new(0., span).map_err(|_| invalid())?))
+        Ok((
+            curve,
+            ParameterRange::new(start, end).map_err(|_| invalid())?,
+        ))
     }
 }
 
-pub(super) fn rim(
-    surface: &Surface,
-    circle: &Circle,
-    range: ParameterRange,
-    source: Entity<'_>,
-) -> Result<TrimCurve> {
-    let frame = circle.frame();
-    let center = column(frame, 3);
-    let x = scale(column(frame, 0), circle.radius());
-    let support = surface.frame();
-    let project = |p| {
-        surface
-            .parameters(p)
-            .ok_or_else(|| source.problem(Problem::NonFinite))
-    };
-    if matches!(surface, Surface::Cylinder(_)) {
-        let start = project(add(center, x))?;
-        let aligned = dot(column(support, 2), column(frame, 2)) > 0.;
-        let du = if aligned { range.span() } else { -range.span() };
-        Ok(TrimCurve::Line {
-            start,
-            end: [start[0] + du, start[1]],
-        })
-    } else {
-        let uv = |v| [dot(column(support, 0), v), dot(column(support, 1), v)];
-        Ok(TrimCurve::Harmonic {
-            origin: project(center)?,
-            linear: [0.; 2],
-            cosine: uv(x),
-            sine: uv(scale(column(frame, 1), circle.radius())),
+pub(super) fn angles(curve: &TrimCurve) -> [f64; 2] {
+    match curve {
+        TrimCurve::Line { start, end } => [start[0], end[0]],
+        TrimCurve::Harmonic {
+            origin,
+            linear,
             range,
-        })
+            ..
+        } => range.bounds().map(|t| origin[0] + linear[0] * t),
+        _ => unreachable!("cylinder charts have affine U"),
     }
 }
 
@@ -109,16 +118,12 @@ pub(super) fn unwrap_loop(
 ) -> Result<()> {
     let mut previous: Option<f64> = None;
     for (curve, coedge) in curves.iter_mut().zip(coedges) {
-        let TrimCurve::Line { start, end } = curve else {
-            unreachable!("linear cylinder trims")
-        };
-        let (a, b) = if coedge.reversed {
-            (end, start)
-        } else {
-            (start, end)
-        };
+        let [mut a, mut b] = angles(curve);
+        if coedge.reversed {
+            core::mem::swap(&mut a, &mut b);
+        }
         if let Some(u) = previous {
-            let delta = u - a[0];
+            let delta = u - a;
             // A reversed rim can start a full turn away from its
             // principal angle and another turn across the branch cut.
             let shift = if delta.abs() > 3. * PI {
@@ -128,13 +133,20 @@ pub(super) fn unwrap_loop(
             } else {
                 0.
             };
-            a[0] += shift;
-            b[0] += shift;
-            if (a[0] - u).abs() > PI {
+            match curve {
+                TrimCurve::Line { start, end } => {
+                    start[0] += shift;
+                    end[0] += shift;
+                }
+                TrimCurve::Harmonic { origin, .. } => origin[0] += shift,
+                _ => unreachable!(),
+            }
+            b += shift;
+            if (a + shift - u).abs() > PI {
                 return Err(source.problem(Problem::Expected("one cylinder period")));
             }
         }
-        previous = Some(b[0]);
+        previous = Some(b);
     }
     Ok(())
 }

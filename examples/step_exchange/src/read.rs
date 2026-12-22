@@ -235,7 +235,11 @@ fn periodic_wall_reuses_one_seam_at_two_chart_positions() {
     assert!(boundary(&rotated).unwrap().report.all_trims_checked());
 }
 
-fn ring_volume(b: &exedra_step_read::solid::Boundary, tolerance: f64) -> f64 {
+fn bored_volume(
+    b: &exedra_step_read::solid::Boundary,
+    tolerance: f64,
+    project: impl Fn([f64; 3]) -> [f64; 3],
+) -> f64 {
     use exedra_analytic::realize::RealizationPolicy;
     use exedra_math::{cross, dot};
     let output = b
@@ -248,6 +252,10 @@ fn ring_volume(b: &exedra_step_read::solid::Boundary, tolerance: f64) -> f64 {
             },
         )
         .unwrap();
+    assert!(
+        output.report.within_tolerance(),
+        "display deviation exceeded"
+    );
     let mesh = &output.mesh;
     assert!(
         mesh.boundary_loops().unwrap().is_empty(),
@@ -264,9 +272,10 @@ fn ring_volume(b: &exedra_step_read::solid::Boundary, tolerance: f64) -> f64 {
         });
         let [a, b, c] = core::array::from_fn(|_| points.next().unwrap());
         assert!(points.next().is_none(), "expected a triangle");
-        // In XY an edge of each triangle must strictly separate the
-        // triangle from the bore axis. This also covers vertical walls.
-        let side = [cross(a, b)[2], cross(b, c)[2], cross(c, a)[2]];
+        // Project along the bore axis. Its image must be outside
+        // every triangle, including the walls of the bore.
+        let [x, y, z] = [a, b, c].map(&project);
+        let side = [cross(x, y)[2], cross(y, z)[2], cross(z, x)[2]];
         assert!(
             side.iter().any(|&x| x < 0.) && side.iter().any(|&x| x > 0.),
             "triangle covers the bore axis"
@@ -288,7 +297,7 @@ fn split_rims_retain_the_bore_at_two_display_tolerances() {
     assert_eq!(b.report.shells[0].euler_characteristic, 0);
     assert!(b.report.all_trims_checked());
     let exact = std::f64::consts::PI * (25. - 4.) * 6. * 1e-9;
-    let error = |tol| (ring_volume(&b, tol) / exact - 1.).abs();
+    let error = |tol| (bored_volume(&b, tol, |p| p) / exact - 1.).abs();
     let coarse = error(1e-4);
     let fine = error(1e-5);
     assert!(fine < coarse && fine < 0.005, "{fine} vs {coarse}");
@@ -356,4 +365,76 @@ fn unmarked_polygon_bounds_use_winding_even_with_the_hole_first() {
     let plate = boundary(&text).unwrap();
     assert_eq!(plate.report.shells[0].euler_characteristic, 0);
     assert!(plate.report.all_trims_checked());
+}
+
+#[test]
+fn oblique_bores_keep_split_ellipses_and_a_clear_axis() {
+    use exedra_analytic::{
+        bore::{Bore, BorePolicy},
+        geometry::Curve,
+        validation::{TrimProof, TrimValidation},
+    };
+    let plate = solid(rectangle(20., 15.), vec![], 10.);
+    let bored = plate
+        .with_through_bore(
+            Bore::new([0.; 3], [0.5, 0.25, 1.], 2.).unwrap(),
+            &BorePolicy {
+                separation: 1e-6,
+                geometry_gap: 1e-9,
+                min_axis_dot: 0.1,
+            },
+        )
+        .unwrap();
+    for (units, frame, scale) in [
+        (LengthUnit::Millimetre, Placement3::IDENTITY, 0.001),
+        (
+            LengthUnit::Metre,
+            Placement3::from_axes([0., 0., -1.], [0., 1., 0.], [1., 0., 0.], [100., -30., 7.]),
+            1.,
+        ),
+    ] {
+        let text = export_body(
+            bored.body(),
+            frame,
+            &StepOptions {
+                units,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .text;
+        let b = boundary(&text).unwrap();
+        assert!(b.report.all_trims_checked(), "{:?}", b.report.face_trims);
+        assert!(
+            b.report
+                .face_trims
+                .contains(&TrimValidation::Certified(TrimProof::CylindricalGraphs))
+        );
+        assert_eq!(b.report.shells[0].euler_characteristic, 0);
+        let doc = Document::parse(&text, &Limits::default()).unwrap();
+        let count = |kind: &str| {
+            doc.entities()
+                .filter(|e| e.components().any(|v| v.name() == Some(kind)))
+                .count()
+        };
+        assert_eq!(b.body.edges().len(), count("EDGE_CURVE"));
+        assert!(
+            b.body
+                .edges()
+                .iter()
+                .filter(|edge| matches!(edge.regular(), Some((Curve::Ellipse(_), _))))
+                .count()
+                > 2
+        );
+        let volume = bored_volume(&b, 0.01 * scale, |point| {
+            let local = exedra_math::sub(point, frame.rows.map(|r| r[3] * scale));
+            let [x, y, z] =
+                core::array::from_fn(|i| exedra_math::dot(local, frame.rows.map(|r| r[i])));
+            [x - 0.5 * z, y - 0.25 * z, 0.]
+        });
+        let relative = volume / (bored.volume() * scale.powi(3)) - 1.;
+        assert!(relative.abs() < 1e-4, "volume error {relative}");
+        let (id, bad) = edit(text, "ELLIPSE", 3, |_| "42.".into());
+        assert!(matches!(boundary(&bad),Err(SolidError::Data(e)) if e.source==id));
+    }
 }
