@@ -45,7 +45,10 @@ Current scope:
   knot span using the same scratch storage and work callback. Existing
   calls need no changes. Use `refined_radial_gap_upper` to bisect spans
   whose first bound exceeds a caller-supplied target. Always compare the
-  returned bound with the required tolerance;
+  returned bound with the required tolerance. For a separate check of
+  how a spline winds around an axis, call `angular_traversal`. A proven
+  direction survives crossings of the angle cut. Only a turn count of
+  `Some(0)` certifies that the sweep is shorter than one revolution;
 - `path`: the owned `Path3` and borrowed `CurvePathView` sweep paths of
   lines, arcs and cubics that Exedra's geometry heads share, with their
   closure and join intent;

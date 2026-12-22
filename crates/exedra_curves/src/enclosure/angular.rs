@@ -1,0 +1,426 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Angular order of projected rational Bezier controls.
+
+use super::{
+    EnclosureError, EnclosureScratch, I, PreparedNurbsEnclosure, RationalControl, checked,
+    projected,
+};
+use exedra_math::Placement3;
+
+/// Strict direction of the continuous angle in source traversal order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AngularDirection {
+    /// From positive X towards positive Y.
+    Increasing,
+    /// From positive Y towards positive X.
+    Decreasing,
+}
+
+/// Proof about the continuous polar angle, independent of the angle cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AngularTraversal {
+    /// Direction along the requested traversal, accounting for reversal.
+    pub direction: AngularDirection,
+    /// Whole revolutions in the absolute angular travel, or `None` if an
+    /// endpoint is too close to a half-turn boundary to prove the count.
+    /// `Some(0)` certifies a strictly sub-turn sweep.
+    pub complete_turns: Option<usize>,
+}
+
+fn direction(a: [I; 2], b: [I; 2]) -> Result<Option<AngularDirection>, EnclosureError> {
+    let det = checked(a[0] * b[1] - a[1] * b[0])?;
+    Ok(if det.lo > 0. {
+        Some(AngularDirection::Increasing)
+    } else if det.hi < 0. {
+        Some(AngularDirection::Decreasing)
+    } else {
+        None
+    })
+}
+
+impl AngularDirection {
+    fn opposite(self) -> Self {
+        match self {
+            Self::Increasing => Self::Decreasing,
+            Self::Decreasing => Self::Increasing,
+        }
+    }
+}
+
+// A single continuous sweep of less than pi in the projected plane.
+struct Sweep {
+    first: [I; 2],
+    last: [I; 2],
+    sense: AngularDirection,
+}
+
+fn ordered_span(
+    controls: &[RationalControl<3>],
+    project: impl Fn([I; 3]) -> Result<[I; 2], EnclosureError>,
+    admit: &mut impl FnMut() -> bool,
+) -> Result<Option<Sweep>, EnclosureError> {
+    let mut ray = |control: &RationalControl<3>| {
+        if !admit() {
+            return Err(EnclosureError::WorkLimit);
+        }
+        project(control.point)
+    };
+    // A validated curve has order at least two.
+    let first = ray(&controls[0])?;
+    let mut last = ray(&controls[1])?;
+    let Some(sense) = direction(first, last)? else {
+        return Ok(None);
+    };
+    // Keep the entire control fan in one open semicircle.
+    // Ordered adjacent rays then order every pair. In the
+    // derivative of polar angle, each pair i < j contributes
+    // det(P_i,P_j) times a positive multiple of (j-i).
+    for control in &controls[2..] {
+        let next = ray(control)?;
+        if direction(last, next)? != Some(sense) || direction(first, next)? != Some(sense) {
+            return Ok(None);
+        }
+        last = next;
+    }
+    Ok(Some(Sweep { first, last, sense }))
+}
+
+impl PreparedNurbsEnclosure<'_, 3> {
+    /// Prove strict angular travel about a frame's axis without sampling.
+    ///
+    /// Uses dot products of the offset from the frame origin with the X and
+    /// Y columns. Use a rigid frame for a physical axis. The angle can cross
+    /// the principal branch cut and may travel more than a full turn.
+    /// This proves no distance to a supporting surface or loop closure.
+    ///
+    /// Returns `Ok(None)` if control directions cannot certify one strict
+    /// sense throughout, including possible axis contact, reversals, jumps
+    /// or an individual span too wide for an open half-plane. A successful
+    /// direction proof may still leave the revolution count unresolved.
+    /// For higher than linear degree, an inconclusive control order
+    /// triggers one midpoint split before giving up on that span.
+    /// Uses the supplied scratch without allocating.
+    ///
+    /// # Errors
+    /// Fails on nonfinite frames, arithmetic limits, inadequate scratch or
+    /// denied work. Each projected control is charged before use.
+    pub fn angular_traversal(
+        &self,
+        frame: Placement3,
+        scratch: &mut EnclosureScratch<3>,
+        mut admit: impl FnMut() -> bool,
+    ) -> Result<Option<AngularTraversal>, EnclosureError> {
+        if !frame.rows.iter().flatten().all(|v| v.is_finite()) {
+            return Err(EnclosureError::InvalidInput);
+        }
+        let column = |i: usize| frame.rows.map(|r| r[i]);
+        let project = |p| {
+            Ok([
+                projected(p, column(3), column(0))?,
+                projected(p, column(3), column(1))?,
+            ])
+        };
+        // The clipped span hull can extend past the requested endpoint by
+        // rounding. Count turns relative to the actual source endpoints.
+        let first = if self.reversed { 1. } else { 0. };
+        let start = project(self.enclose([first; 2], scratch, &mut admit)?.coordinates)?;
+        let end = project(
+            self.enclose([1. - first; 2], scratch, &mut admit)?
+                .coordinates,
+        )?;
+        let knots = self.source.curve().knots;
+        let mut previous = None;
+        let mut sense = None;
+        let mut halves = Some(0_usize);
+        let mut resolved = true;
+        self.visit_spans([0., 1.], scratch, None, &mut admit, |k, scratch, admit| {
+            // A knot of full multiplicity can disconnect two ordered arcs.
+            if previous.is_some_and(|j| k - j >= self.order()) {
+                resolved = false;
+            }
+            previous = Some(k);
+            if !resolved || knots[k + 1] <= self.range[0] || knots[k] >= self.range[1] {
+                return Ok(());
+            }
+            let order = self.order();
+            let mut sweep = ordered_span(&scratch.row[..order], project, admit)?;
+            if sweep.is_none() && order > 2 {
+                scratch.split(order, I::p(0.5), self.weights, admit)?;
+                let left = ordered_span(&scratch.left[..order], project, admit)?;
+                let right = ordered_span(&scratch.right[..order], project, admit)?;
+                // Each half advances less than pi. If both go the same
+                // way, the outer rays distinguish a combined sweep below
+                // pi from a longer one, even on an outward-clipped span.
+                if let (Some(a), Some(b)) = (left, right)
+                    && a.sense == b.sense
+                    && direction(a.first, b.last)? == Some(a.sense)
+                {
+                    sweep = Some(Sweep { last: b.last, ..a });
+                }
+            }
+            let Some(span) = sweep else {
+                resolved = false;
+                return Ok(());
+            };
+            let step = span.sense;
+            if *sense.get_or_insert(step) != step {
+                resolved = false;
+                return Ok(());
+            }
+            // Each span advances less than pi. A change of half-plane
+            // relative to the initial ray therefore crosses one half-turn.
+            if let Some(n) = halves {
+                let exit = if knots[k + 1] >= self.range[1] {
+                    end
+                } else {
+                    span.last
+                };
+                let current_side = if n % 2 == 0 { step } else { step.opposite() };
+                halves = direction(start, exit)?.map(|side| n + usize::from(side != current_side));
+            }
+            Ok(())
+        })?;
+        Ok(sense
+            .filter(|_| resolved)
+            .map(|direction| AngularTraversal {
+                direction: if self.reversed {
+                    direction.opposite()
+                } else {
+                    direction
+                },
+                complete_turns: halves.map(|n| n / 2),
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        NurbsCurve,
+        enclosure::{PreparationLimits, SourceRange},
+    };
+    use alloc::vec;
+
+    fn prepare(curve: &NurbsCurve<3>, range: SourceRange) -> PreparedNurbsEnclosure<'_, 3> {
+        PreparedNurbsEnclosure::prepare(
+            curve.view(),
+            range,
+            PreparationLimits {
+                max_controls: 16,
+                max_work: 1000,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_cut_crossing_is_distinct_from_a_full_turn() {
+        let mut scratch = EnclosureScratch::new(2).unwrap();
+        // Start at zero, visit the second and third quadrants, and
+        // finish immediately before, on, or after the starting ray.
+        for (y, turns) in [(-1e-7, Some(0)), (0., None), (1e-7, Some(1))] {
+            let c = NurbsCurve::new(
+                2,
+                vec![0., 0., 1., 2., 3., 3.],
+                vec![[1., 0., 0.], [-1., 1., 1.], [-1., -1., 2.], [1., y, 3.]],
+                Some(vec![1., 0.25, 1.5, 1.]),
+            )
+            .unwrap();
+            for reversed in [false, true] {
+                let source = prepare(
+                    &c,
+                    SourceRange {
+                        parameters: [0., 3.],
+                        reversed,
+                    },
+                );
+                let proof = source
+                    .angular_traversal(Placement3::IDENTITY, &mut scratch, || true)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    proof.direction,
+                    if reversed {
+                        AngularDirection::Decreasing
+                    } else {
+                        AngularDirection::Increasing
+                    }
+                );
+                assert_eq!(proof.complete_turns, turns);
+            }
+            let clipped = prepare(
+                &c,
+                SourceRange {
+                    parameters: [0.75, 2.],
+                    reversed: false,
+                },
+            );
+            assert_eq!(
+                clipped
+                    .angular_traversal(Placement3::IDENTITY, &mut scratch, || true)
+                    .unwrap()
+                    .unwrap()
+                    .complete_turns,
+                Some(0)
+            );
+        }
+    }
+
+    #[test]
+    fn count_accumulates_across_turns_and_detects_a_late_reversal() {
+        // Three edges per revolution. No intermediate vertex is on
+        // the starting ray or its opposite.
+        for (last, expected) in [(0.1, Some(2)), (-0.1, Some(1))] {
+            let points = vec![
+                [1., 0., 0.],
+                [-1., 1., 1.],
+                [-1., -1., 2.],
+                [1., 0.1, 3.],
+                [-1., 1., 4.],
+                [-1., -1., 5.],
+                [1., last, 6.],
+                [1., -1., 7.],
+            ];
+            let curve = NurbsCurve::new(
+                2,
+                vec![0., 0., 1., 2., 3., 4., 5., 6., 7., 7.],
+                points,
+                None,
+            )
+            .unwrap();
+            let mut scratch = EnclosureScratch::new(2).unwrap();
+            let mut check = |end| {
+                prepare(
+                    &curve,
+                    SourceRange {
+                        parameters: [0., end],
+                        reversed: false,
+                    },
+                )
+                .angular_traversal(Placement3::IDENTITY, &mut scratch, || true)
+                .unwrap()
+            };
+            assert_eq!(check(6.).unwrap().complete_turns, expected);
+            assert_eq!(check(7.), None);
+        }
+    }
+
+    #[test]
+    fn rejects_retracing_axis_contact_and_a_knot_jump() {
+        let mut scratch = EnclosureScratch::new(4).unwrap();
+        for curve in [
+            // Each half is ordered, but together they exceed half a turn.
+            NurbsCurve::new(
+                4,
+                vec![0., 0., 0., 0., 1., 1., 1., 1.],
+                vec![[1., 0., 0.], [1., 2., 0.], [-2., 1., 0.], [-1., -1., 0.]],
+                None,
+            )
+            .unwrap(),
+            NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![[1., 0., 0.], [0., 1., 0.], [1., 0.1, 0.]],
+                None,
+            )
+            .unwrap(),
+            NurbsCurve::line([1., 0., 0.], [-1., 0., 1.]).unwrap(),
+            NurbsCurve::new(
+                2,
+                vec![0., 0., 0.5, 0.5, 1., 1.],
+                vec![[1., 0., 0.], [0., 1., 0.], [1., 0., 0.], [0., 1., 0.]],
+                None,
+            )
+            .unwrap(),
+        ] {
+            let source = prepare(&curve, SourceRange::UNIT);
+            assert_eq!(
+                source.angular_traversal(Placement3::IDENTITY, &mut scratch, || true),
+                Ok(None)
+            );
+        }
+    }
+
+    #[test]
+    fn a_reversed_control_pair_need_not_reverse_the_curve() {
+        let mut scratch = EnclosureScratch::new(4).unwrap();
+        for (y, expected) in [(0.5, true), (-0.75, false)] {
+            // At x=1 the angle follows y. With y=0.5 the derivative
+            // has Bernstein controls [3, -1.5, 3] and minimum 0.75.
+            // With y=-0.75 the derivative at the midpoint is negative.
+            let curve = NurbsCurve::new(
+                4,
+                vec![0., 0., 0., 0., 1., 1., 1., 1.],
+                vec![[1., 0., 0.], [1., 1., 1.], [1., y, 2.], [1., 1.5, 3.]],
+                None,
+            )
+            .unwrap();
+            let source = prepare(&curve, SourceRange::UNIT);
+            let mut work = 0;
+            let proof = source
+                .angular_traversal(Placement3::IDENTITY, &mut scratch, || {
+                    work += 1;
+                    true
+                })
+                .unwrap();
+            assert_eq!(
+                proof,
+                expected.then_some(AngularTraversal {
+                    direction: AngularDirection::Increasing,
+                    complete_turns: Some(0)
+                })
+            );
+            assert_eq!(
+                source.angular_traversal(Placement3::IDENTITY, &mut scratch, || {
+                    work -= 1;
+                    work > 0
+                }),
+                Err(EnclosureError::WorkLimit)
+            );
+        }
+    }
+
+    #[test]
+    fn weighted_arc_in_a_rotated_frame_charges_every_query_step() {
+        let frame = Placement3::rotate_y_then_translate(0.3, -2., 8., 5.);
+        let curve = NurbsCurve::new(
+            3,
+            vec![0., 0., 0., 1., 1., 1.],
+            [[1., 0., 2.], [1., 1., -1.], [0., 1., 5.]]
+                .map(|p| frame.transform_point(p))
+                .to_vec(),
+            Some(vec![1., core::f64::consts::FRAC_1_SQRT_2, 1.]),
+        )
+        .unwrap();
+        let source = prepare(
+            &curve,
+            SourceRange {
+                parameters: [0.125, 0.875],
+                reversed: false,
+            },
+        );
+        let mut scratch = EnclosureScratch::new(3).unwrap();
+        let mut run = |limit| {
+            let mut steps = 0;
+            let result = source.angular_traversal(frame, &mut scratch, || {
+                steps += 1;
+                steps <= limit
+            });
+            (result, steps)
+        };
+        let (result, work) = run(1000);
+        assert_eq!(
+            result,
+            Ok(Some(AngularTraversal {
+                direction: AngularDirection::Increasing,
+                complete_turns: Some(0)
+            }))
+        );
+        for limit in 0..work {
+            assert_eq!(run(limit), (Err(EnclosureError::WorkLimit), limit + 1));
+        }
+    }
+}

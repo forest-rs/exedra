@@ -110,6 +110,11 @@ fn prepared_native_source_enclosures_reuse_all_query_storage() {
                         .project(range, [1., 2., 3.], [0., 1., 0.], &mut scratch, || true)
                         .unwrap(),
                 );
+                let frame = exedra_math::Placement3::rotate_y_then_translate(0., -1., 100., 0.);
+                let traversal = prepared
+                    .angular_traversal(frame, &mut scratch, || true)
+                    .unwrap();
+                assert_eq!(traversal.unwrap().complete_turns, Some(0));
                 std::hint::black_box(prepared.speed_upper(|| true).unwrap());
                 std::hint::black_box(
                     prepared
