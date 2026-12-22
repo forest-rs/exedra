@@ -501,3 +501,13 @@ realization, archive and STEP paths, and installs through
 for a weighted crown, rectangular hole, construction UVs, STEP export and
 remeshing through the compiler.
 
+
+### Planar spline trims
+
+`TrimCurve::from_planar_nurbs` exposes the projection used for native
+edits. Existing callers need no migration. Planar polygon checks now also
+recognize whole clamped splines with strictly ordered, exactly collinear
+controls. This can upgrade a previously unsupported arrangement to a
+polygon certificate. The body retains the original parameterization and
+weights. Near-collinearity, possible backtracking and general curved
+splines do not qualify for this proof.

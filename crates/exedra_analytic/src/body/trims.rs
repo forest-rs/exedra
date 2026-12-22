@@ -9,32 +9,6 @@ use alloc::vec::Vec;
 use exedra_curves::NurbsCurve;
 use exedra_math::{Placement3, add, norm, scale, sub};
 
-/// The chart curve of a NURBS edge on a plane: the same spline, its
-/// controls in the plane's coordinates.
-pub(crate) fn planar_nurbs(
-    surface: &Surface,
-    nurbs: &crate::geometry::Nurbs,
-    range: ParameterRange,
-) -> Result<TrimCurve, GeometryError> {
-    let Surface::Plane(_) = surface else {
-        return Err(GeometryError::NonFinite);
-    };
-    let c = nurbs.curve();
-    let points = c
-        .points()
-        .iter()
-        .map(|&p| surface.parameters(p).ok_or(GeometryError::NonFinite))
-        .collect::<Result<Vec<_>, _>>()?;
-    let curve = NurbsCurve::new(
-        c.order(),
-        c.knots().to_vec(),
-        points,
-        c.weights().map(<[f64]>::to_vec),
-    )
-    .map_err(GeometryError::Nurbs)?;
-    Ok(TrimCurve::Nurbs { curve, range })
-}
-
 /// A parameter curve in one owning face's chart.
 ///
 /// Fractions always follow the shared edge's canonical start-to-end direction;
@@ -81,6 +55,40 @@ pub enum TrimCurve {
     },
 }
 impl TrimCurve {
+    /// Project a NURBS edge onto a plane, preserving knots, weights and
+    /// parameter interval. This only constructs a candidate trim. Check its
+    /// agreement with the 3D curve using [`Self::correspondence_bound`] or
+    /// [`Body::try_from_parts`].
+    ///
+    /// # Errors
+    /// Returns an error for an out-of-domain interval
+    /// or unrepresentable projected control points.
+    pub fn from_planar_nurbs(
+        plane: &crate::geometry::Plane,
+        nurbs: &crate::geometry::Nurbs,
+        range: ParameterRange,
+    ) -> Result<Self, GeometryError> {
+        let surface = Surface::Plane(plane.clone());
+        let [min, max] = range.bounds();
+        if !nurbs.domain().contains(min) || !nurbs.domain().contains(max) {
+            return Err(GeometryError::Range { min, max });
+        }
+        let c = nurbs.curve();
+        let points = c
+            .points()
+            .iter()
+            .map(|&p| surface.parameters(p).ok_or(GeometryError::NonFinite))
+            .collect::<Result<Vec<_>, _>>()?;
+        let curve = NurbsCurve::new(
+            c.order(),
+            c.knots().to_vec(),
+            points,
+            c.weights().map(<[f64]>::to_vec),
+        )
+        .map_err(GeometryError::Nurbs)?;
+        Ok(Self::Nurbs { curve, range })
+    }
+
     /// Construct a candidate chart for a circle or ellipse on a plane or
     /// cylinder, a circular cross-section of a cone, or a parallel or
     /// meridian of a ring torus. The chart follows the curve's canonical

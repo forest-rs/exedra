@@ -15,7 +15,6 @@ mod planar;
 pub(crate) mod ruled;
 pub(crate) mod trims;
 pub use cylindrical::{CylindricalBand, CylindricalBandError};
-pub(crate) use trims::planar_nurbs;
 pub use trims::{LoopTrims, TrimCurve};
 
 use crate::geometry::{Curve, ParameterDomain, ParameterRange, Surface, SurfaceEvaluation};
