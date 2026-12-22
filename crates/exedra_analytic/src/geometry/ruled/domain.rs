@@ -4,8 +4,8 @@
 //! One checked boundary description on the unchanged original support.
 use super::{Curve, CurveSpan, ParameterDomain, ParameterRange, Ruled, SourceBudget};
 use exedra_curves::enclosure::{
-    EnclosureScratch, PointEnclosure, PreparationLimits, PreparedNurbsEnclosure, SourceRange,
-    line_enclosure, line_restriction_error,
+    EnclosureScratch, PointEnclosure, PreparedNurbsEnclosure, SourceRange, line_enclosure,
+    line_restriction_error,
 };
 
 pub(crate) struct RuledBoundaries {
@@ -82,7 +82,7 @@ struct Source<'a> {
 }
 impl<'a> Source<'a> {
     fn prepare(original: &'a CurveSpan, work: &mut SourceBudget) -> Option<Self> {
-        let preparation = work.source(original)?;
+        let limits = work.source(original.curve())?;
         let nurbs = match original.curve() {
             Curve::Line(_) => None,
             Curve::Nurbs(n) => {
@@ -92,10 +92,7 @@ impl<'a> Source<'a> {
                         parameters: original.range().bounds(),
                         reversed: original.reversed(),
                     },
-                    PreparationLimits {
-                        max_controls: original_control_count(original),
-                        max_work: preparation,
-                    },
+                    limits,
                 )
                 .ok()?;
                 Some(prepared)
@@ -168,12 +165,6 @@ impl<'a> Source<'a> {
                 .ok()
             }
         }
-    }
-}
-fn original_control_count(source: &CurveSpan) -> usize {
-    match source.curve() {
-        Curve::Nurbs(n) => n.curve().points().len(),
-        _ => 2,
     }
 }
 impl Ruled {

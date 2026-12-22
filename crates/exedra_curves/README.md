@@ -40,7 +40,9 @@ Current scope:
 - `enclosure`: outward-rounded hulls of planar rational Bezier pieces,
   halved with their shared ends kept, for proving pieces apart, and boxes
   about a NURBS source's points over parameter intervals, for distance and
-  support bounds;
+  support bounds. `PreparedNurbsEnclosure::radial_gap_upper` bounds a
+  bounded 3D spline's distance to a cylinder or cone over every active
+  knot span using the same scratch storage and work callback;
 - `path`: the owned `Path3` and borrowed `CurvePathView` sweep paths of
   lines, arcs and cubics that Exedra's geometry heads share, with their
   closure and join intent;

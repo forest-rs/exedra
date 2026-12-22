@@ -37,6 +37,14 @@ curve/vertex/support agreement against an explicit gap tolerance. It does not
 heal geometry or certify trim nesting, global self-intersection, shell containment
 or regular-solid validity. `is_closed` checks oriented edge incidence.
 
+**Compatibility.** Bodies with spline edges on cylinders or cones that
+previously returned `BodyError::SurfaceGap` can now pass support validation
+without changing any calls. Each active knot span must satisfy a conservative
+radial bound on the regular, positive-radius support. Unresolved bounds and
+exhausted source budgets still refuse the body. Callers requiring UV
+correspondence must continue to supply explicit trims. A successful radial
+check cannot establish parameter speed, seam selection or loop arrangement.
+
 `BodyParts::trims` stores optional `LoopTrims` records, with a parameter curve
 for each coedge occurrence in a uniquely owned loop. A seam's two occurrences
 can have different chart coordinates while retaining the same shared edge.
@@ -113,8 +121,8 @@ separate from topology limits; controls count cumulative preparation admissions,
 not unique geometry or peak scratch. The report separates metadata eligibility,
 preparation bounds and actual enclosure callback work. The complete immutable
 result still clones input-sized geometry and caller metadata. These source
-counters concern partial ruled-support proofs; general endpoint, elementary
-support and trim validation retain their own existing scope and input-size cost.
+counters cover partial ruled domains and spline edges on cones and cylinders.
+Other support, endpoint and trim checks retain their own scope and input-size cost.
 Zero source work does not mean zero general geometry evaluation.
 
 The first subset requires four distinct boundary edges, full V `[0,1]`, retained

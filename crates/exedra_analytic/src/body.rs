@@ -515,7 +515,9 @@ impl<F, E> Body<F, E> {
     /// Circular support bounds may cover the full supporting circle, giving
     /// a conservative refusal for a short arc on a nearly coincident support.
     /// Detached entries are permitted so edits can preserve existing IDs.
-    /// Partial-U/full-V ruled rectangles use original-source enclosure proofs,
+    /// NURBS edges on cylinders and cones use a whole-span radial bound.
+    /// This supplies no trim parameters or seam correspondence. These proofs
+    /// and partial-U/full-V ruled rectangles share an original-source budget
     /// admitting at most 65,536 cumulative source control records and 1,000,000
     /// preparation/metadata/enclosure work units in this validation call.
     /// These limits do not bound retained geometry size or caller metadata.
@@ -1055,6 +1057,32 @@ fn support_gap_in(
     boundaries: Option<&crate::geometry::RuledBoundaries>,
     source_budget: &mut crate::geometry::SourceBudget,
 ) -> f64 {
+    if let Curve::Nurbs(n) = curve {
+        use exedra_curves::enclosure::{EnclosureScratch, PreparedNurbsEnclosure, SourceRange};
+
+        let radial = match surface {
+            Surface::Cylinder(c) => Some((c.radius(), 0.)),
+            Surface::Cone(c) => Some((c.radius(), c.slope())),
+            _ => None,
+        };
+        if let Some((radius, slope)) = radial {
+            let Some(limits) = source_budget.source(curve) else {
+                return f64::INFINITY;
+            };
+            let traversal = SourceRange {
+                parameters: range.bounds(),
+                reversed: false,
+            };
+            return PreparedNurbsEnclosure::prepare(n.curve().view(), traversal, limits)
+                .and_then(|source| {
+                    let mut scratch = EnclosureScratch::new(source.order())?;
+                    source.radial_gap_upper(surface.frame(), radius, slope, &mut scratch, || {
+                        source_budget.enclosure()
+                    })
+                })
+                .unwrap_or(f64::INFINITY);
+        }
+    }
     let Surface::Ruled(ruled) = surface else {
         return support_gap(curve, range, surface);
     };
@@ -1771,6 +1799,53 @@ pub(crate) mod tests {
             ],
         }
     }
+    #[test]
+    fn spline_seam_checks_both_occurrences_and_the_whole_edge() {
+        let parts = |middle| {
+            let mut parts = cylinder_parts();
+            let seam = crate::geometry::NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![parts.vertices[0], [middle, 0., 0.25], parts.vertices[1]],
+                Some(vec![1., 3., 2.]),
+            )
+            .unwrap();
+            parts.edges[2].geometry = EdgeGeometry::Curve {
+                curve: Curve::nurbs(seam).unwrap(),
+                range: ParameterRange::UNIT,
+            };
+            parts
+        };
+        let body = Body::try_from_parts(parts(2.), &POLICY).unwrap();
+        assert!(body.parts.trims.is_empty());
+        // A nonuniform seam lies on the cylinder but its height does not
+        // follow the linear trim's parameter speed.
+        let mut trimmed = parts(2.);
+        trimmed.trims = trims::tests::cylinder_parts().trims;
+        assert!(matches!(
+            Body::try_from_parts(trimmed, &ValidationPolicy { max_gap: 1e-9 }),
+            Err(BodyError::TrimCorrespondence {
+                face: FaceId(0),
+                coedge: 1,
+                ..
+            })
+        ));
+        let mut budget = crate::geometry::SourceBudget::new(5, 1000);
+        assert!(matches!(
+            body.validate_with_source_budget(&POLICY, &mut budget),
+            Err(BodyError::SurfaceGap {
+                face: FaceId(0),
+                edge: EdgeId(2),
+                ..
+            })
+        ));
+        assert_eq!(budget.refusal.unwrap().required, 6);
+        assert!(matches!(
+            Body::try_from_parts(parts(2.01), &POLICY),
+            Err(BodyError::SurfaceGap { face: FaceId(0), edge: EdgeId(2), bound, .. }) if bound.is_finite() && bound >= 0.005
+        ));
+    }
+
     #[test]
     fn one_periodic_face_reuses_its_seam_edge_and_closed_circle_endpoints() {
         let body = Body::try_from_parts(cylinder_parts(), &POLICY).unwrap();

@@ -187,7 +187,21 @@ pub(super) fn split<F: Clone, E: Clone>(
                 _ => None,
             })
     });
-    if !source_budget.preflight(output_domains) {
+    let ruled_sources = output_domains
+        .filter(|(_, domain)| domain.u != ParameterRange::UNIT)
+        .flat_map(|(ruled, _)| ruled.curves().iter().map(CurveSpan::curve));
+    // Both rims have planar neighbors, so radial supports and every occurrence
+    // of their spline edges survive unchanged into output validation.
+    let radial_sources = body
+        .faces()
+        .iter()
+        .filter(|face| matches!(face.surface, Surface::Cylinder(_) | Surface::Cone(_)))
+        .flat_map(|face| &face.loops)
+        .flat_map(|id| &body.loops()[id.index()].coedges)
+        .filter_map(|coedge| body.edges()[coedge.edge.index()].regular())
+        .map(|(curve, _)| curve)
+        .filter(|curve| matches!(curve, Curve::Nurbs(_)));
+    if !source_budget.preflight(ruled_sources.chain(radial_sources)) {
         return Err(
             source_refusal(&source_budget).unwrap_or(Error::UnsupportedFace {
                 face: face_id,
