@@ -40,7 +40,10 @@ or regular-solid validity. `is_closed` checks oriented edge incidence.
 **Compatibility.** Bodies with spline edges on cylinders or cones that
 previously returned `BodyError::SurfaceGap` can now pass support validation
 without changing any calls. Each active knot span must satisfy a conservative
-radial bound on the regular, positive-radius support. Unresolved bounds and
+radial bound on the regular, positive-radius support. If the first finite
+bound exceeds `ValidationPolicy::max_gap`, validation checks both halves
+of that span once within the same work budget. The reported gap includes
+the tighter proof. The caller's threshold stays fixed. Unresolved bounds and
 exhausted source budgets still refuse the body. Callers requiring UV
 correspondence must continue to supply explicit trims. A successful radial
 check cannot establish parameter speed, seam selection or loop arrangement.
