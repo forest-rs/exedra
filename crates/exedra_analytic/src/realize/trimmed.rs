@@ -283,18 +283,22 @@ pub(super) fn emit_face<F, E>(
 ) -> Result<f64, RealizationError> {
     let face = &body.faces()[id.index()];
     let initial_vertices = emitted.len();
-    let mut rings = Vec::with_capacity(face.loops.len());
-    let mut indices = Vec::new();
+    // The triangulator numbers the outer ring followed by each hole.
+    // Emit directly in that order and reuse the buffers for refinement.
+    let coedges = |loop_id| &body.boundary_loop(loop_id).expect("validated loop").coedges;
+    let boundary = face
+        .loops
+        .iter()
+        .flat_map(|&ring| coedges(ring))
+        .map(|edge| chains.get(edge.edge).len() - 1)
+        .fold(0_usize, usize::saturating_add);
+    super::check_table_capacity::<[f64; 2]>("face parameters", boundary)?;
+    let mut points = Vec::with_capacity(boundary);
+    let mut indices = Vec::with_capacity(boundary);
+    let mut holes = Vec::with_capacity(face.loops.len() - 1);
     for &loop_id in &face.loops {
-        let mut points = Vec::new();
-        let mut mapped = Vec::new();
-        for (occurrence, coedge) in body
-            .boundary_loop(loop_id)
-            .expect("validated loop")
-            .coedges
-            .iter()
-            .enumerate()
-        {
+        let start = points.len();
+        for (occurrence, coedge) in coedges(loop_id).iter().enumerate() {
             let chain = chains.get(coedge.edge);
             let trim = body
                 .trim_curve(loop_id, occurrence)
@@ -309,23 +313,24 @@ pub(super) fn emit_face<F, E>(
                     .evaluate(j as f64 / (chain.len() - 1) as f64)
                     .ok_or(RealizationError::UnsupportedSurfaceTrim { face: id })?;
                 points.push(uv);
-                mapped.push(chain[j]);
+                indices.push(chain[j]);
             }
         }
         // The triangulator always consumes forward-chart CCW outers/CW holes.
         if face.sense == Sense::Reverse {
-            points.reverse();
-            mapped.reverse();
+            points[start..].reverse();
+            indices[start..].reverse();
         }
-        indices.extend(mapped);
-        rings.push(points);
+        if start > 0 {
+            holes.push(start..points.len());
+        }
     }
     let rectangle = matches!(face.surface, Surface::Cone(_) | Surface::Torus(_))
         && rectangular_chart(body, face);
     let strip = if rectangle && matches!(face.surface, Surface::Cone(_)) {
-        angular_strip(&rings[0], None)
-    } else if matches!(face.surface, Surface::Cylinder(_)) && rings.len() == 1 {
-        angular_strip(&rings[0], Some(&indices))
+        angular_strip(&points, None)
+    } else if matches!(face.surface, Surface::Cylinder(_)) && holes.is_empty() {
+        angular_strip(&points, Some(&indices))
     } else {
         None
     };
@@ -342,11 +347,11 @@ pub(super) fn emit_face<F, E>(
         h[1] = 0.;
     }
     let mut cover = if matches!(face.surface, Surface::Torus(_))
-        && rings.len() == 1
-        && let Some(corners) = rectangle::corners(&rings[0])
+        && holes.is_empty()
+        && let Some(corners) = rectangle::corners(&points)
     {
         rectangle::fill(
-            &mut rings[0],
+            &mut points,
             corners,
             h,
             policy,
@@ -370,10 +375,11 @@ pub(super) fn emit_face<F, E>(
     } else if let Some(triangles) = strip {
         triangles
     } else {
-        let holes: Vec<_> = rings.iter().skip(1).map(Vec::as_slice).collect();
+        let outer = &points[..holes.first().map_or(points.len(), |range| range.start)];
+        let holes: Vec<_> = holes.into_iter().map(|r| &points[r]).collect();
         triangulate_preserving_boundary(
             &PolygonInput {
-                outer: &rings[0],
+                outer,
                 holes: &holes,
             },
             &TriParams::constrained_delaunay(),
@@ -381,7 +387,6 @@ pub(super) fn emit_face<F, E>(
         .map_err(|error| RealizationError::Arrangement { face: id, error })?
         .triangles
     };
-    let mut points: Vec<_> = rings.into_iter().flatten().collect();
     let target = policy.tolerance * 0.25;
     // All chart boundary samples stay authoritative. Only interior edges split;
     // every incident triangle sees the same split in a deterministic batch.
@@ -524,6 +529,17 @@ pub(super) fn emit_face<F, E>(
         }
         parameter_normals.push(normal);
     }
+    let records = normals.len().saturating_add(cover.len());
+    let normal_corners = records.saturating_mul(3);
+    if normal_corners > u32::MAX as usize {
+        return Err(RealizationError::Budget {
+            storage: "trim corner normals",
+            required: normal_corners,
+            maximum: u32::MAX,
+        });
+    }
+    super::check_table_capacity::<TriangleNormals>("trim triangle normals", records)?;
+    normals.reserve(cover.len());
     let mut bound = 0.0_f64;
     for t in cover {
         bound = bound.max(deviation(&points, t, h));
@@ -557,18 +573,6 @@ pub(super) fn emit_face<F, E>(
         if face.sense == Sense::Reverse {
             corner_normals.swap(1, 2);
         }
-        let normal_corners = normals.len().saturating_add(1).saturating_mul(3);
-        if normal_corners > u32::MAX as usize {
-            return Err(RealizationError::Budget {
-                storage: "trim corner normals",
-                required: normal_corners,
-                maximum: u32::MAX,
-            });
-        }
-        super::check_table_capacity::<TriangleNormals>(
-            "trim triangle normals",
-            normals.len().saturating_add(1),
-        )?;
         normals.push(TriangleNormals {
             triangle: crate::usize_to_u32(triangles.len()),
             normals: corner_normals,
