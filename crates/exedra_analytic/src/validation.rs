@@ -55,7 +55,7 @@ pub enum TrimProof {
     /// Straight chart loops checked for winding, crossings, separation and nesting.
     Polygon,
     /// Planar polygons and full ellipses, or one outline with straight
-    /// segments, elliptic arcs and optional full elliptic holes,
+    /// segments, elliptic arcs and optional polygonal or full elliptic holes,
     /// checked using whole-curve bounds.
     PlanarEllipses,
     /// One cylinder chart bounded by two separated height graphs and two seams.

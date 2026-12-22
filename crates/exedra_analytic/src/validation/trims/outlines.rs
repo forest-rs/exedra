@@ -186,6 +186,22 @@ impl Outline {
         self.hulls.iter().map(|h| h.start).collect()
     }
 
+    // A polygon hole must stay disjoint from the entire deformation to
+    // the chord polygon. Containment and nesting are checked separately.
+    pub(super) fn clears_polygon(&self, points: &[Point], gap: f64) -> bool {
+        points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .all(|(&start, &end)| {
+                let segment = Hull {
+                    start,
+                    control: [start[0].midpoint(end[0]), start[1].midpoint(end[1])],
+                    end,
+                };
+                self.hulls.iter().all(|h| h.separated(&segment, 2. * gap))
+            })
+    }
+
     // Require the entire filled ellipse to stay outside each control
     // triangle. Straightening the outline then preserves containment.
     pub(super) fn clears_ellipse(
