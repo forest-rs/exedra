@@ -229,3 +229,13 @@ This crate requires Rust 1.89 or later.
 ## License
 
 Apache-2.0 OR MIT
+
+### Projected rim compatibility
+
+The writer keeps version 1 for existing trim families. A body with a
+projected spline rim uses version 2. Update readers before sharing these
+bodies with older clients. Each rim stores its signed chart turn and target
+tolerance. Restore derives the projection again from the stored edge,
+interval and face surface, then checks the whole body against the caller's
+policy. The file cannot relax that policy. Each reconstruction also charges
+control count times order squared against `max_boundary_checks`.

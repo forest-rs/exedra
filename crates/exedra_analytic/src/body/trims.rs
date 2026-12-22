@@ -3,6 +3,9 @@
 
 //! Explicit parameter correspondence, independent of construction provenance.
 
+mod rim;
+pub use rim::ProjectedRim;
+
 use super::{Body, BodyError, FaceId, LoopId, ValidationPolicy, ValidationReport};
 use crate::geometry::{Curve, GeometryError, ParameterRange, Surface};
 use alloc::vec::Vec;
@@ -39,6 +42,13 @@ pub enum TrimCurve {
         sine: [f64; 2],
         /// Increasing angular interval, in radians.
         range: ParameterRange,
+    },
+    /// An angularly ordered spline on a cylinder or cone.
+    ProjectedRim {
+        /// Source and checked projection for the principal starting angle.
+        rim: alloc::boxed::Box<ProjectedRim>,
+        /// Whole revolutions added to the angle of this chart copy.
+        turns: i32,
     },
     /// A rational B-spline in the chart over the increasing `range` of its
     /// parameter, which edge fractions map onto. It must not jump inside
@@ -254,6 +264,7 @@ impl TrimCurve {
                 }
                 nurbs_gap(surface, trim, *interval, curve, range)
             }
+            (Self::ProjectedRim { rim, .. }, Curve::Nurbs(n)) => rim.gap(surface, n, range)?,
             (_, Curve::Nurbs(_)) => return None,
             _ => composed(surface, self)?.gap(&curve_coefficients(curve, range)),
         };
@@ -268,6 +279,7 @@ impl TrimCurve {
             return None;
         }
         let p = match *self {
+            Self::ProjectedRim { ref rim, turns } => rim.evaluate(fraction, turns)?,
             Self::Line { start, end } => core::array::from_fn(|i| {
                 if fraction == 0.0 || start[i] == end[i] {
                     start[i]
@@ -307,6 +319,7 @@ impl TrimCurve {
     #[must_use]
     pub fn bounds(&self) -> Option<[[f64; 2]; 2]> {
         let result = match *self {
+            Self::ProjectedRim { ref rim, turns } => rim.bounds(turns),
             Self::Line { start, end } => {
                 core::array::from_fn(|i| [start[i].min(end[i]), start[i].max(end[i])])
             }
@@ -404,6 +417,7 @@ impl TrimCurve {
     #[must_use]
     pub fn derivative_bounds(&self) -> [f64; 2] {
         match *self {
+            Self::ProjectedRim { ref rim, .. } => rim.speed(),
             Self::Line { start, end } => core::array::from_fn(|i| (end[i] - start[i]).abs()),
             Self::Harmonic {
                 linear,
@@ -440,7 +454,7 @@ impl TrimCurve {
         let (curve, range) = match self {
             Self::Line { start, end } => return Some([*start, *end]),
             Self::Nurbs { curve, range } => (curve, range),
-            Self::Harmonic { .. } => return None,
+            Self::Harmonic { .. } | Self::ProjectedRim { .. } => return None,
         };
         let knots = curve.knots();
         let [lo, hi] = range.bounds();
@@ -466,7 +480,7 @@ impl TrimCurve {
 
     fn coefficients(&self) -> Option<Harmonic<2>> {
         match *self {
-            Self::Nurbs { .. } => None,
+            Self::Nurbs { .. } | Self::ProjectedRim { .. } => None,
             Self::Line { start, end } => Some(Harmonic {
                 origin: start,
                 linear: core::array::from_fn(|i| end[i] - start[i]),
@@ -633,6 +647,12 @@ fn correspondence_roundoff(
     edge: Option<(&Curve, ParameterRange)>,
 ) -> f64 {
     let uv_scale = match *trim {
+        TrimCurve::ProjectedRim { ref rim, turns } => rim
+            .bounds(turns)
+            .into_iter()
+            .flatten()
+            .map(f64::abs)
+            .fold(1., f64::max),
         TrimCurve::Line { start, end } => start
             .into_iter()
             .chain(end)

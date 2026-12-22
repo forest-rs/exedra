@@ -45,6 +45,8 @@ pub struct ArchiveLimits {
     /// Maximum face/coedge support checks during boundary validation, counting
     /// every face-loop reference's coedges even when loops are shared or repeated.
     /// Checked from loop lengths before visiting the expanded boundary uses.
+    /// Projected spline trims additionally charge control count times order
+    /// squared per use before reconstructing their correspondence.
     pub max_boundary_checks: usize,
 }
 impl Default for ArchiveLimits {
@@ -147,7 +149,7 @@ impl core::error::Error for ArchiveError {}
 /// face-local trim records in table order; no display data is present.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeArchive {
-    /// Encoding version; currently `1`.
+    /// Encoding version. Bodies with projected spline rims require `2`.
     pub version: u32,
     /// Integer table lengths, IDs, senses, feature tags and support discriminants.
     pub topology: Vec<u32>,
@@ -246,7 +248,7 @@ pub fn read_native_body(
     let Value::UInt(version) = read(FORMAT)? else {
         return Err(ArchiveError::Attribute(FORMAT));
     };
-    if version != 1 {
+    if !matches!(version, 1 | 2) {
         return Err(ArchiveError::Version(version));
     }
     let Value::TypedArray(topology) = read(TOPOLOGY)? else {
@@ -473,6 +475,104 @@ mod recovery_tests {
             Placement3::rotate_y_then_translate(0.3, -0.0, 3.0, 7.0),
         )
         .unwrap()
+    }
+    #[test]
+    fn projected_rims_restore_from_edges_and_cannot_overrule_the_gap_policy() {
+        use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, TAU};
+        use exedra_analytic::geometry::NurbsCurve;
+        let surface = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        let mut curves = Vec::new();
+        let mut edges = Vec::new();
+        for height in [-1., 1.] {
+            let curve = Curve::nurbs(
+                NurbsCurve::new(
+                    3,
+                    vec![0., 0., 0., 1., 1., 1.],
+                    vec![[1., 0., 0.], [1., 1., height], [0., 1., 0.]],
+                    Some(vec![1., FRAC_1_SQRT_2, 1.]),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let mut trim =
+                TrimCurve::from_revolved_nurbs(&surface, &curve, ParameterRange::UNIT, 1e-7)
+                    .unwrap();
+            if let TrimCurve::ProjectedRim { turns, .. } = &mut trim {
+                *turns = -1;
+            }
+            curves.push(trim);
+            edges.push(Edge::new(
+                curve,
+                ParameterRange::UNIT,
+                VertexId(0),
+                VertexId(1),
+                (),
+            ));
+        }
+        let policy = ValidationPolicy { max_gap: 1e-9 };
+        let body = Body::try_from_parts(
+            BodyParts {
+                vertices: vec![[1., 0., 0.], [0., 1., 0.]],
+                edges,
+                loops: vec![BoundaryLoop {
+                    coedges: vec![
+                        Coedge {
+                            edge: EdgeId(0),
+                            reversed: false,
+                        },
+                        Coedge {
+                            edge: EdgeId(1),
+                            reversed: true,
+                        },
+                    ],
+                }],
+                faces: vec![Face {
+                    surface,
+                    domain: ParameterDomain {
+                        u: ParameterRange::new(-TAU, FRAC_PI_2 - TAU).unwrap(),
+                        v: ParameterRange::new(-1., 1.).unwrap(),
+                    },
+                    sense: Sense::Forward,
+                    loops: vec![LoopId(0)],
+                    role: vec![],
+                }],
+                trims: vec![LoopTrims {
+                    loop_id: LoopId(0),
+                    curves,
+                }],
+            },
+            &policy,
+        )
+        .unwrap();
+        let source = NativeSource::from_body(body, Placement3::IDENTITY).unwrap();
+        let limits = ArchiveLimits::default();
+        let mut archive = NativeArchive::capture(&source, &limits).unwrap();
+        assert_eq!(archive.version, 2);
+        let restored = archive.restore(&policy, &limits).unwrap();
+        assert_eq!(restored.fingerprint(), source.fingerprint());
+        assert_eq!(restored.to_body(), source.to_body());
+        assert!(
+            archive
+                .restore(&ValidationPolicy { max_gap: 0. }, &limits)
+                .is_err()
+        );
+        let limited = ArchiveLimits {
+            max_boundary_checks: 55,
+            ..limits
+        };
+        assert!(matches!(
+            archive.restore(&policy, &limited),
+            Err(ArchiveError::Budget("boundary checks"))
+        ));
+        assert!(matches!(
+            NativeArchive::capture(&source, &limited),
+            Err(ArchiveError::Budget("boundary checks"))
+        ));
+        archive.version = 1;
+        assert!(archive.restore(&policy, &limits).is_err());
+        archive.version = 2;
+        *archive.geometry.last_mut().unwrap() = -1.;
+        assert!(archive.restore(&policy, &limits).is_err());
     }
     #[test]
     fn explicit_trim_archive_preserves_bits_and_all_truncations_refuse() {

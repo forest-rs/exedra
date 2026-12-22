@@ -943,6 +943,13 @@ impl Identity {
                         self.values(*sine);
                         self.values(range.bounds());
                     }
+                    exedra_analytic::body::TrimCurve::ProjectedRim { rim, turns } => {
+                        // The validated source edge, interval and owning surface
+                        // are already part of the body fingerprint. The proof
+                        // bound depends on the requested refinement threshold.
+                        self.word(3);
+                        self.values([f64::from(*turns), rim.target()]);
+                    }
                     exedra_analytic::body::TrimCurve::Nurbs { curve, range } => {
                         self.word(2);
                         self.nurbs(curve);
