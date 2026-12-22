@@ -31,8 +31,8 @@ impl<'a> Entity<'a> {
     /// No geometry or product graph is required and no tolerance is changed.
     ///
     /// Returns `Ok(None)` when there is no assignment or it contains only
-    /// other quantities, such as angles. Uses the measure's own SI metre or
-    /// millimetre unit independently of the coordinate scale.
+    /// other quantities, such as angles. Resolves the measure's own length
+    /// unit, including conversion factors, independently of the coordinate scale.
     ///
     /// # Errors
     /// Reports missing references, malformed assignments, unsupported units
@@ -103,27 +103,12 @@ impl<'a> Entity<'a> {
         {
             return Err(invalid());
         }
-        let value = args
-            .next()
-            .filter(|v| v.kind() == Kind::Typed && v.children().len() == 1)
-            .ok_or_else(invalid)?;
-        let unit = self.resolve(args.next().ok_or_else(invalid)?)?;
-        let length = matches!(
-            value.name(),
-            Some("LENGTH_MEASURE" | "POSITIVE_LENGTH_MEASURE" | "NON_NEGATIVE_LENGTH_MEASURE")
-        );
-        if length != unit.find("LENGTH_UNIT")?.is_some() {
-            return Err(self.problem(Problem::LengthUnit));
-        }
-        if !length {
+        let Some((magnitude, unit)) =
+            self.length_measure(args.next().unwrap(), args.next().unwrap())?
+        else {
             return Ok(None);
-        }
-        let magnitude = value
-            .children()
-            .next()
-            .and_then(|v| v.text().parse::<f64>().ok())
-            .ok_or_else(|| self.problem(Problem::Expected("numeric length uncertainty")))?;
-        let metres = magnitude * unit.si_length_scale()?;
+        };
+        let metres = magnitude * unit.length_scale()?;
         if !metres.is_finite() {
             return Err(self.problem(Problem::NonFinite));
         }

@@ -107,7 +107,13 @@ an alignment between them.
 This pass accepts one `SHAPE_REPRESENTATION` or
 `ADVANCED_BREP_SHAPE_REPRESENTATION` per simple product definition and one
 explicit context-dependent transformation per usage. Each representation
-must declare a single SI length unit in metres or millimetres. Both frames
+must declare a single length unit. The reader accepts metres, millimetres
+and up to 16 nested conversion factors ending in either unit. For example,
+an inch can be defined as 25.4 millimetres. The numeric definition determines
+the scale regardless of the unit name. Each conversion requires length
+dimensions and a finite positive length measure.
+
+Both frames
 of an `ITEM_DEFINED_TRANSFORMATION` must be explicit `AXIS2_PLACEMENT_3D`
 items of the corresponding child and parent representations, in that order.
 The child frame is inverted before applying the parent frame. Both origins
@@ -127,8 +133,7 @@ placement resolves frames only. It does not construct or validate a solid.
 `Entity::length_uncertainty()` is an optional query on either shape
 representation above. It returns the declared magnitude in metres together
 with the source context, measure and unit entities. The measure may use a
-different SI unit from the coordinates. The reader supports metres and
-millimetres here too.
+different length unit from the coordinates. Both use the same conversion rules.
 
 `Ok(None)` means the representation context declares no length uncertainty.
 An invalid declaration or several competing lengths return a `DataError`.

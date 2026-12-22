@@ -8,6 +8,7 @@ mod graph;
 mod links;
 mod placement;
 mod uncertainty;
+mod units;
 use crate::{Document, Entity, Kind, Value};
 use core::ops::Range;
 pub use graph::{ExpansionLimit, GraphError, Occurrence, ProductGraph};
