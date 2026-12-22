@@ -209,7 +209,7 @@ pub(crate) fn with_scratch<const N: usize, R>(
     }
 }
 
-fn span_at(knots: &[f64], order: usize, t: f64) -> usize {
+pub(crate) fn span_at(knots: &[f64], order: usize, t: f64) -> usize {
     let p = order - 1;
     let n = knots.len() - order;
     // Knots `p + 1 .. n` at or before `t`: the span starts at the last.

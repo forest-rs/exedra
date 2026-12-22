@@ -12,6 +12,12 @@ outside the knot domain. At interior knots they take the right limit.
 the converse. The curve keeps the varying axis’s original knot vector.
 At a collapsed boundary it may evaluate to a single point throughout.
 
+For conservative position bounds use `surface.enclose(rect, scratch, admit)`.
+It visits all touched nonempty knot spans using outward arithmetic on the
+original net. Allocate `enclosure::EnclosureScratch` for the higher order
+once and reuse it. A rejected work request returns an error without a
+partial answer. Subdividing a rectangle can tighten a broad enclosure.
+
 **Migration.** Surface evaluation is additive. Curve APIs and their
 parameter clamping rules are unchanged.
 
