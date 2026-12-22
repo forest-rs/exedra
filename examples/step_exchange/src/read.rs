@@ -322,7 +322,7 @@ fn circular_geometry_errors_retain_source_ids() {
 }
 
 #[test]
-fn major_arc_retains_its_sweep_and_reports_unchecked_mixed_caps() {
+fn major_arc_retains_its_sweep_with_checked_mixed_caps() {
     let sweep = 1.5 * std::f64::consts::PI;
     let outline = Loop::new(vec![
         Segment::arc([0., -5.], (sweep * 0.25).tan()),
@@ -335,7 +335,14 @@ fn major_arc_retains_its_sweep_and_reports_unchecked_mixed_caps() {
         .unwrap()
         .text;
     let b = boundary(&text).unwrap();
-    assert!(!b.report.all_trims_checked());
+    assert!(b.report.all_trims_checked());
+    // Each cap uses four arc pieces and two sides. Three rectangular
+    // walls contribute four segments each. Charge the expanded pairs.
+    let required = 2 * 6 * 6 + 3 * 4 * 4;
+    assert_eq!(b.report.pair_test_bound, required);
+    assert!(matches!(b.body.validate_boundary(&BoundaryValidationPolicy{
+        max_pair_tests:required-1,..Default::default()
+    }),Err(BoundaryValidationError::WorkLimit{required:Some(n),..}) if n==required));
     let mut arcs = 0;
     for edge in b.body.edges() {
         let (curve, range) = edge.regular().unwrap();

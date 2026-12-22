@@ -268,6 +268,41 @@ fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape
     })
 }
 
+// A planar outer loop that mixes lines and arcs may need several
+// control triangles per arc. Charge those pieces before constructing
+// any hulls. Inferred charts use the canonical edge interval.
+pub(super) fn outer_work<F, E>(
+    body: &Body<F, E>,
+    id: LoopId,
+    chart: Option<&LoopTrims>,
+) -> Option<usize> {
+    let uses = &body.loops()[id.index()].coedges;
+    let mut has_line = false;
+    let count = uses.iter().enumerate().try_fold(0_usize, |n, (i, co)| {
+        let span = if let Some(record) = chart {
+            match &record.curves[i] {
+                TrimCurve::Harmonic { range, .. } => Some(range.span()),
+                TrimCurve::Line { .. } => {
+                    has_line = true;
+                    None
+                }
+                _ => None,
+            }
+        } else {
+            match body.edges()[co.edge.index()].regular() {
+                Some((Curve::Circle(_) | Curve::Ellipse(_), range)) => Some(range.span()),
+                Some((Curve::Line(_), _)) => {
+                    has_line = true;
+                    None
+                }
+                _ => None,
+            }
+        };
+        n.checked_add(span.map_or(1, outlines::pieces) as usize)
+    })?;
+    Some(if has_line { count } else { uses.len() })
+}
+
 pub(super) fn check<F, E>(
     body: &Body<F, E>,
     face: FaceId,

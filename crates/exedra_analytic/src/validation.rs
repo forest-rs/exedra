@@ -54,7 +54,7 @@ pub enum TrimProof {
     /// Straight chart loops checked for winding, crossings, separation and nesting.
     Polygon,
     /// Planar polygons and full ellipses, or one outline with straight
-    /// segments, short elliptic arcs and optional full elliptic holes,
+    /// segments, elliptic arcs and optional full elliptic holes,
     /// checked using whole-curve bounds.
     PlanarEllipses,
     /// One cylinder chart bounded by two separated harmonic graphs and two seams.
@@ -107,7 +107,8 @@ pub struct BoundaryValidationReport {
     pub face_trims: Vec<TrimValidation>,
     /// Actual used regular and collapsed edge occurrences.
     pub coedges: usize,
-    /// Conservative trim-pair count admitted before checking any arrangement.
+    /// Conservative trim-pair count admitted before checking any arrangement,
+    /// including subdivisions used to bound long planar arcs.
     pub pair_test_bound: usize,
 }
 impl BoundaryValidationReport {
@@ -292,12 +293,26 @@ impl<F, E> Body<F, E> {
             )
             .map_err(Error::Geometry)?;
         let shells = topology::check(self)?;
+        // One indexed view avoids rescanning/cloning every explicit trim table
+        // for each face and occurrence in patterned machined bodies.
+        let mut trim_index = alloc::vec![None; self.loops().len()];
+        for record in self.trims() {
+            trim_index[record.loop_id.index()] = Some(record);
+        }
         let pair_test_bound = self.faces().iter().try_fold(0_usize, |sum, face| {
             let n = face
                 .loops
                 .iter()
-                .map(|id| self.loops()[id.index()].coedges.len().max(4))
-                .sum::<usize>();
+                .enumerate()
+                .try_fold(0_usize, |n, (i, &id)| {
+                    let count =
+                        if i == 0 && matches!(face.surface, crate::geometry::Surface::Plane(_)) {
+                            trims::outer_work(self, id, trim_index[id.index()])?
+                        } else {
+                            self.loops()[id.index()].coedges.len()
+                        };
+                    n.checked_add(count.max(4))
+                })?;
             n.checked_mul(n).and_then(|n| sum.checked_add(n))
         });
         if pair_test_bound.is_none_or(|n| n > policy.max_pair_tests) {
@@ -305,12 +320,6 @@ impl<F, E> Body<F, E> {
                 required: pair_test_bound,
                 maximum: policy.max_pair_tests,
             });
-        }
-        // One indexed view avoids rescanning/cloning every explicit trim table
-        // for each face and occurrence in patterned machined bodies.
-        let mut trim_index = alloc::vec![None; self.loops().len()];
-        for record in self.trims() {
-            trim_index[record.loop_id.index()] = Some(record);
         }
         let face_trims = (0..self.faces().len())
             .map(|i| trims::check(self, FaceId(crate::usize_to_u32(i)), policy, &trim_index))
