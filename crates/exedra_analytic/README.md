@@ -37,6 +37,10 @@ curve/vertex/support agreement against an explicit gap tolerance. It does not
 heal geometry or certify trim nesting, global self-intersection, shell containment
 or regular-solid validity. `is_closed` checks oriented edge incidence.
 
+**Migration.** The additive `geometry::NurbsSurface` re-export makes an
+untrimmed control net available for evaluation without constructing a
+body. Existing `Surface` variants keep their validation and trim contracts.
+
 Use `BodyParts::push_circular_band` to join two complete circular rims.
 It adds one straight generator on a cylinder or cone, or a great-circle
 meridian on a sphere. The circles keep their vertices and edge roles.

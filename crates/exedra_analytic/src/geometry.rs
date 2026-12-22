@@ -14,6 +14,8 @@
 
 /// Rational B-spline curves, as [`Curve::Nurbs`] and NURBS trims hold them.
 pub use exedra_curves::NurbsCurve;
+/// Tensor-product spline data for independent evaluation before trimming.
+pub use exedra_curves::{NurbsSurface, NurbsSurfaceError, SurfacePartials};
 use exedra_math::{FrameError, Placement3};
 
 pub mod intersection;

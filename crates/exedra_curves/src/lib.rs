@@ -31,6 +31,8 @@
 //!   repeated evaluation. A [`Nurbs`] borrows its
 //!   caller's buffers, so rebuilding curves allocates nothing; a
 //!   [`NurbsCurve`] owns its own, for curves kept as values.
+//! - **Spline surfaces** ([`NurbsSurface`]): the tensor product of two
+//!   spline bases, with points and partial derivatives through order two.
 //! - **Frames** ([`rotation_minimizing_frames`],
 //!   [`rotation_minimizing_frames_along`]): the double-reflection transport
 //!   shared with Exedra's sweeps ([`path::double_reflection`]),
@@ -203,7 +205,10 @@ pub use measure::{
     AdaptiveReport, Interval, Tolerance, adaptive_stations, adaptive_stations_into, chain_lengths,
     chain_lengths_into, chain_station_at_length,
 };
-pub use nurbs::{Nurbs, NurbsCurve, NurbsError, NurbsSamples, PreparedNurbs, ValidNurbs};
+pub use nurbs::{
+    Nurbs, NurbsCurve, NurbsError, NurbsSamples, NurbsSurface, NurbsSurfaceError, PreparedNurbs,
+    SurfacePartials, ValidNurbs,
+};
 pub use query::{ChordBound, Closest, RangeBounds};
 pub use sample::{
     ControlOutOfRange, Span, Station, sample, sample_derivative, sample_derivative_into,

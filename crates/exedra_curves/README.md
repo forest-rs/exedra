@@ -2,6 +2,16 @@
 
 Deterministic curve geometry for the Exedra workspace and its consumers.
 
+The same spline basis also evaluates tensor-product surfaces.
+`NurbsSurface::new` takes two orders, two expanded knot vectors, and
+one flat control net with V varying fastest. `evaluate` returns a point.
+`evaluation` also returns the first and second partials, even at singular
+points where the partials cannot define a normal. Both reject parameters
+outside the knot domain. At interior knots they take the right limit.
+
+**Migration.** Surface evaluation is additive. Curve APIs and their
+parameter clamping rules are unchanged.
+
 Current scope:
 
 - `CubicBasis`: Bezier, uniform B-spline, Catmull-Rom and Hermite as
