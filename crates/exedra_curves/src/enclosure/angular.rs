@@ -23,8 +23,8 @@ pub enum AngularDirection {
 pub struct AngularTraversal {
     /// Direction along the requested traversal, accounting for reversal.
     pub direction: AngularDirection,
-    /// Whole revolutions in the absolute angular travel, or `None` if an
-    /// endpoint is too close to a half-turn boundary to prove the count.
+    /// Whole revolutions in the absolute angular travel, or `None` if
+    /// ambiguous span endpoints leave several counts possible.
     /// `Some(0)` certifies a strictly sub-turn sweep.
     pub complete_turns: Option<usize>,
 }
@@ -133,7 +133,7 @@ impl PreparedNurbsEnclosure<'_, 3> {
         let knots = self.source.curve().knots;
         let mut previous = None;
         let mut sense = None;
-        let mut halves = Some(0_usize);
+        let (mut least, mut most) = (0_usize, 0_usize);
         let mut resolved = true;
         self.visit_spans([0., 1.], scratch, None, &mut admit, |k, scratch, admit| {
             // A knot of full multiplicity can disconnect two ordered arcs.
@@ -169,16 +169,19 @@ impl PreparedNurbsEnclosure<'_, 3> {
                 resolved = false;
                 return Ok(());
             }
-            // Each span advances less than pi. A change of half-plane
-            // relative to the initial ray therefore crosses one half-turn.
-            if let Some(n) = halves {
-                let exit = if knots[k + 1] >= self.range[1] {
-                    end
-                } else {
-                    span.last
-                };
-                let current_side = if n % 2 == 0 { step } else { step.opposite() };
-                halves = direction(start, exit)?.map(|side| n + usize::from(side != current_side));
+            // Each span advances by less than pi. Keep both possible
+            // half-turn counts at an ambiguous ray. A later endpoint
+            // can resolve the parity, even after an exact antipodal knot.
+            most += 1;
+            let exit = if knots[k + 1] >= self.range[1] {
+                end
+            } else {
+                span.last
+            };
+            if let Some(side) = direction(start, exit)? {
+                let parity = usize::from(side != step);
+                least += usize::from(least % 2 != parity);
+                most -= usize::from(most % 2 != parity);
             }
             Ok(())
         })?;
@@ -190,7 +193,7 @@ impl PreparedNurbsEnclosure<'_, 3> {
                 } else {
                     direction
                 },
-                complete_turns: halves.map(|n| n / 2),
+                complete_turns: (least / 2 == most / 2).then_some(least / 2),
             }))
     }
 }
@@ -214,6 +217,42 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn antipodal_knots_do_not_hide_subsequent_turns() {
+        let c = NurbsCurve::new(
+            2,
+            vec![0., 0., 1., 2., 3., 4., 5., 5.],
+            vec![
+                [1., 0., 0.],
+                [0., 1., 0.],
+                [-1., 0., 0.],
+                [0., -1., 0.],
+                [1., 0., 0.],
+                [0., 1., 0.],
+            ],
+            None,
+        )
+        .unwrap();
+        let mut scratch = EnclosureScratch::new(2).unwrap();
+        for (end, expected) in [(2., Some(0)), (3., Some(0)), (4., None), (5., Some(1))] {
+            let source = prepare(
+                &c,
+                SourceRange {
+                    parameters: [0., end],
+                    reversed: false,
+                },
+            );
+            assert_eq!(
+                source
+                    .angular_traversal(Placement3::IDENTITY, &mut scratch, || true)
+                    .unwrap()
+                    .unwrap()
+                    .complete_turns,
+                expected
+            );
+        }
     }
 
     #[test]
