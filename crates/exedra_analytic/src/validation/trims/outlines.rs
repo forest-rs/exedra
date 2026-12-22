@@ -65,6 +65,16 @@ fn append(hulls: &mut Vec<Hull>, curve: &TrimCurve, reversed: bool, gap: f64) ->
     Some(())
 }
 
+fn projection(points: [Point; 3], axis: Point) -> [f64; 2] {
+    let [x, y, z] = points.map(|q| dot(q, axis));
+    // The middle coefficient is at most 1/2 because
+    // 2 w t (1-t) <= t² + (1-t)² for w <= 1. The chord
+    // and the entire deformation to it obey the same bound.
+    let lo = x.min(z);
+    let hi = x.max(z);
+    [lo.min(lo.midpoint(y)), hi.max(hi.midpoint(y))]
+}
+
 impl Hull {
     fn new(curve: &TrimCurve, reversed: bool, margin: f64) -> Option<Self> {
         let mut start = curve.evaluate(0.)?;
@@ -146,17 +156,8 @@ impl Hull {
         let a = points(self);
         let b = points(other);
         let separates = |axis| {
-            let interval = |points: [Point; 3]| {
-                let [x, y, z] = points.map(|q| dot(q, axis));
-                // The middle coefficient is at most 1/2 because
-                // 2 w t (1-t) <= t² + (1-t)² for w <= 1. The chord
-                // and the entire deformation to it obey the same bound.
-                let lo = x.min(z);
-                let hi = x.max(z);
-                [lo.min(lo.midpoint(y)), hi.max(hi.midpoint(y))]
-            };
-            let [lo, hi] = interval(a);
-            let [min, max] = interval(b);
+            let [lo, hi] = projection(a, axis);
+            let [min, max] = projection(b, axis);
             hi + gap < min || max + gap < lo
         };
         // A line has a degenerate control triangle. Two collinear segments
@@ -202,8 +203,8 @@ impl Outline {
             })
     }
 
-    // Require the entire filled ellipse to stay outside each control
-    // triangle. Straightening the outline then preserves containment.
+    // Require the entire filled ellipse to clear each swept region.
+    // Straightening the outline then preserves containment.
     pub(super) fn clears_ellipse(
         &self,
         center: Point,
@@ -225,8 +226,8 @@ impl Outline {
                     let unit = axis.map(|x| x / length);
                     let radius = libm::hypot(dot(unit, cosine), dot(unit, sine));
                     let limit = radius + 2. * gap;
-                    let d = p.map(|v| dot(unit, v));
-                    d.iter().all(|&t| t > limit) || d.iter().all(|&t| t < -limit)
+                    let [lo, hi] = projection(p, unit);
+                    lo > limit || hi < -limit
                 })
             })
         })
@@ -438,6 +439,9 @@ mod tests {
         let outer = super::check(&curves, &uses, 1e-8).unwrap();
         let axes = ([0.08, 0.03], [-0.03, 0.08]);
         assert!(outer.clears_ellipse([0.3, 0.3], axes.0, axes.1, 1e-8));
+        // Inside the tangent triangle, beyond the swept region. A later
+        // containment check still has to reject this as an outside hole.
+        assert!(outer.clears_ellipse([1.8, 0.9], axes.0, axes.1, 1e-8));
         // The x=1.2 point on the ellipse has y=0.8. Its chord is at y=0.4.
         assert!(!outer.clears_ellipse([1.2, 0.8], axes.0, axes.1, 1e-8));
     }

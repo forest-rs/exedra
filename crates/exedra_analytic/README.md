@@ -84,9 +84,9 @@ must meet only at shared ends. Two arcs on the same basis can share a corner
 across the angle cut when their directed parameters wrap by exactly one turn.
 Under these checks each arc can straighten continuously to its chord without
 changing winding.
-Each polygonal hole edge must clear the region swept by every arc as it
-straightens. For an elliptic hole the entire filled ellipse must clear each
-control triangle. The chord polygon can then establish containment. Hole winding,
+Each polygonal hole edge or filled elliptic hole must clear the region
+swept by every arc as it straightens. The chord polygon can then establish
+containment. Hole winding,
 mutual separation and nesting are checked independently.
 The proof never fits circles to the vertices. An inconclusive bound leaves
 the outline unchecked.
