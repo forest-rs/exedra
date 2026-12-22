@@ -732,6 +732,78 @@ fn circular_rims_keep_orientation_and_require_a_common_generator() {
 
 #[cfg(feature = "analytic")]
 #[test]
+fn cone_tips_preserve_vertex_loops_and_identify_generated_geometry() {
+    use exedra_analytic::validation::BoundaryValidationPolicy;
+    // Radius and height are both 4 mm. The reference axis points
+    // from the rim away from the tip, so the apex has negative height.
+    let text = file(
+        "
+#1=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#2),#3);
+#2=MANIFOLD_SOLID_BREP('',#6);
+#3=(GLOBAL_UNIT_ASSIGNED_CONTEXT((#4,#5)) REPRESENTATION_CONTEXT('',''));
+#4=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+#5=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
+#6=CLOSED_SHELL('',(#7,#8));
+#7=ADVANCED_FACE('',(#9),#10,.T.);
+#8=ADVANCED_FACE('',(#11,#12),#13,.T.);
+#9=FACE_OUTER_BOUND('',#14,.T.); #10=PLANE('',#15);
+#11=FACE_BOUND('',#16,.T.); #12=FACE_OUTER_BOUND('',#17,.T.);
+#13=CONICAL_SURFACE('',#15,4.,0.7853981633974483);
+#14=EDGE_LOOP('',(#18)); #16=VERTEX_LOOP('',#19); #17=EDGE_LOOP('',(#20));
+#18=ORIENTED_EDGE('',*,*,#21,.T.); #20=ORIENTED_EDGE('',*,*,#21,.F.);
+#21=EDGE_CURVE('',#22,#22,#23,.T.); #23=CIRCLE('',#15,4.);
+#22=VERTEX_POINT('',#24); #24=CARTESIAN_POINT('',(4.,0.,0.));
+#19=VERTEX_POINT('',#25); #25=CARTESIAN_POINT('',(0.,0.,-4.));
+#15=AXIS2_PLACEMENT_3D('',#26,#27,#28);
+#26=CARTESIAN_POINT('',(0.,0.,0.)); #27=DIRECTION('',(0.,0.,1.)); #28=DIRECTION('',(1.,0.,0.));
+",
+    );
+    let read = |s: &str, max_coedges| {
+        let doc = Document::parse(s, &Limits::default()).unwrap();
+        doc.entity(1).unwrap().boundary(
+            2,
+            &BoundaryValidationPolicy {
+                max_coedges,
+                ..Default::default()
+            },
+        )
+    };
+    for (src, tip) in [(&text, 19), (&text.replace("#11,#12", "#12"), 8)] {
+        let b = read(src, 5).unwrap();
+        assert!(b.report.all_trims_checked());
+        assert_eq!(b.report.shells[0].euler_characteristic, 2);
+        let apex = b.body.edges().iter().find(|e| e.is_collapsed()).unwrap();
+        assert_eq!(apex.role, 8);
+        assert_eq!(b.vertex_sources[apex.start.index()], tip);
+        assert_eq!(
+            b.inferred_seams().map(|(_, face)| face).collect::<Vec<_>>(),
+            [8]
+        );
+        let m = b
+            .body
+            .mass_properties(&BoundaryValidationPolicy::default())
+            .unwrap();
+        assert!((m.centroid[2] + 0.001).abs() < 1e-14);
+        assert!((m.volume - core::f64::consts::PI * 64e-9 / 3.).abs() < 1e-18);
+        let mesh = b
+            .body
+            .realize(
+                exedra_math::Placement3::IDENTITY,
+                &exedra_analytic::realize::RealizationPolicy::default(),
+            )
+            .unwrap();
+        assert!(mesh.mesh.boundary_loops().unwrap().is_empty());
+        assert!(read(src, 4).is_err());
+    }
+    let bad = text.replace("-4.", "-3.9");
+    assert!(matches!(
+        read(&bad, 5),
+        Err(solid::SolidError::Data(DataError { source: 19, .. }))
+    ));
+}
+
+#[cfg(feature = "analytic")]
+#[test]
 fn washer_checks_both_seam_lines_and_each_rim_chart() {
     use exedra_analytic::validation::BoundaryValidationPolicy;
     let text = washer_file();
