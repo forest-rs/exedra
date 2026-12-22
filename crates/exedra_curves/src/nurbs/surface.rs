@@ -7,7 +7,7 @@
 use super::{
     NurbsError, de_boor_levels, rational, span_at, validate_axis, validate_controls, with_scratch,
 };
-use crate::WeightedPoint;
+use crate::{NurbsCurve, WeightedPoint};
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -161,32 +161,71 @@ impl NurbsSurface {
         })
     }
 
-    fn spans(&self, uv: [f64; 2]) -> Option<[Span<'_>; 2]> {
-        let domain = self.domain();
-        if !uv
-            .into_iter()
-            .zip(domain)
-            .all(|(t, [a, b])| a <= t && t <= b)
-        {
+    fn span(&self, axis: usize, t: f64) -> Option<Span<'_>> {
+        let knots = self.knots[axis].as_slice();
+        let order = self.orders[axis] as usize;
+        if !(knots[order - 1] <= t && t <= knots[knots.len() - order]) {
             return None;
         }
-        Some(core::array::from_fn(|i| {
-            let knots = self.knots[i].as_slice();
-            let order = self.orders[i] as usize;
-            Span {
-                knots,
-                k: span_at(knots, order, uv[i]),
-                t: uv[i],
-                order,
-            }
-        }))
+        Some(Span {
+            knots,
+            k: span_at(knots, order, t),
+            t,
+            order,
+        })
     }
 
-    fn load(&self, index: usize, row: &mut [H]) {
+    fn load(&self, index: usize, step: usize, row: &mut [H]) {
         for (i, slot) in row.iter_mut().enumerate() {
-            let j = index + i;
+            let j = index + i * step;
             *slot = H::new(self.points[j], self.weights.as_ref().map_or(1., |w| w[j]));
         }
+    }
+
+    /// Hold U fixed and extract the rational curve along V. Preserves
+    /// the V knots and order without fitting or sampling. Uses the same
+    /// one-sided limits as [`Self::evaluate`]. Returns `None` outside the
+    /// U domain or when the resulting controls are unrepresentable.
+    #[must_use]
+    pub fn iso_u(&self, u: f64) -> Option<NurbsCurve> {
+        self.isocurve(0, u)
+    }
+
+    /// Hold V fixed and extract the curve along U. See [`Self::iso_u`]
+    /// for the corresponding operation and limits on the other axis.
+    #[must_use]
+    pub fn iso_v(&self, v: f64) -> Option<NurbsCurve> {
+        self.isocurve(1, v)
+    }
+
+    fn isocurve(&self, fixed: usize, t: f64) -> Option<NurbsCurve> {
+        let span = self.span(fixed, t)?;
+        let varying = 1 - fixed;
+        let dims = self.dimensions();
+        let steps = [dims[1], 1];
+        let count = dims[varying];
+        let mut points = Vec::with_capacity(count);
+        let mut weights = self.weights.as_ref().map(|_| Vec::with_capacity(count));
+        with_scratch(span.order, |row| {
+            for i in 0..count {
+                let index = span.first() * steps[fixed] + i * steps[varying];
+                self.load(index, steps[fixed], row);
+                let h = span.value(row);
+                if let Some(w) = &mut weights {
+                    w.push(h.weight);
+                    points.push(h.point());
+                } else {
+                    points.push(h.weighted);
+                }
+            }
+        });
+        NurbsCurve::new(
+            self.orders[varying],
+            self.knots[varying].clone(),
+            points,
+            weights,
+        )
+        .ok()
     }
 
     /// Position inside the closed domain, or `None` outside it or on arithmetic
@@ -195,12 +234,13 @@ impl NurbsSurface {
     /// 16 need no heap scratch.
     #[must_use]
     pub fn evaluate(&self, uv: [f64; 2]) -> Option<[f64; 3]> {
-        let [u, v] = self.spans(uv)?;
+        let u = self.span(0, uv[0])?;
+        let v = self.span(1, uv[1])?;
         let stride = self.dimensions()[1];
         let point = with_scratch(u.order + v.order, |scratch| {
             let (rows, row) = scratch.split_at_mut(u.order);
             for (i, h) in rows.iter_mut().enumerate() {
-                self.load((u.first() + i) * stride + v.first(), row);
+                self.load((u.first() + i) * stride + v.first(), 1, row);
                 *h = v.value(row);
             }
             u.value(rows).point()
@@ -214,14 +254,15 @@ impl NurbsSurface {
     /// scratch points, on the stack up to 16.
     #[must_use]
     pub fn evaluation(&self, uv: [f64; 2]) -> Option<SurfacePartials> {
-        let [u, v] = self.spans(uv)?;
+        let u = self.span(0, uv[0])?;
+        let v = self.span(1, uv[1])?;
         let stride = self.dimensions()[1];
         with_scratch(3 * u.order + v.order, |scratch| {
             let (rows, rest) = scratch.split_at_mut(u.order);
             let (dv, rest) = rest.split_at_mut(u.order);
             let (dvv, row) = rest.split_at_mut(u.order);
             for i in 0..u.order {
-                self.load((u.first() + i) * stride + v.first(), row);
+                self.load((u.first() + i) * stride + v.first(), 1, row);
                 [rows[i], dv[i], dvv[i]] = v.jet(row);
             }
             let [h, hu, huu] = u.jet(rows);
@@ -336,6 +377,10 @@ mod tests {
         assert_eq!(e.duv, [0., 0., 1.]);
         assert_eq!([e.duu, e.dvv], [[0.; 3]; 2]);
         assert_eq!(s.evaluate([3., 3.]), Some([2., 4., 8.]));
+        assert!(s.iso_u(0.).is_none());
+        assert!(s.iso_v(f64::NAN).is_none());
+        assert_eq!(s.iso_u(1.).unwrap().weights(), None);
+        assert_eq!(s.iso_v(2.).unwrap().view().evaluate(2.), e.point);
         assert!(s.evaluate([0., 0.]).is_none());
         assert!(s.evaluation([2., f64::NAN]).is_none());
     }
@@ -370,6 +415,18 @@ mod tests {
             let c = curve.evaluation(u);
             for v in [0., 0.4, 1.] {
                 let e = s.evaluation([u, v]).unwrap();
+                let along_v = s.iso_u(u).unwrap();
+                let along_u = s.iso_v(v).unwrap();
+                assert_eq!(along_u.knots(), s.knots()[0]);
+                assert_eq!(along_v.knots(), s.knots()[1]);
+                let a = along_u.view().evaluation(u);
+                let b = along_v.view().evaluation(v);
+                close(a.point, e.point);
+                close(b.point, e.point);
+                close(a.first, e.du);
+                close(b.first, e.dv);
+                close(a.second, e.duu);
+                close(b.second, e.dvv);
                 let t = 2. * v / (1. + v);
                 let dt = 2. / ((1. + v) * (1. + v));
                 for (a, b) in [(e.point, c.point), (e.du, c.first), (e.duu, c.second)] {
