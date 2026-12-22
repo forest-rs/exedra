@@ -60,8 +60,9 @@ impl<F, E> Body<F, E> {
     /// Measures one closed, outward-oriented shell without tessellation.
     ///
     /// Supports planar faces with straight segments and elliptic or circular
-    /// arcs, and cylinders or cones with explicit circular rims and straight
-    /// generators. Oppositely wound holes contribute with their own sign.
+    /// arcs, cylinders or cones with explicit circular rims and straight
+    /// generators, and full-turn spherical zones bounded by parallels and
+    /// meridians. Oppositely wound holes contribute with their own sign.
     /// The surface integrals use the same native charts as [`Self::validate_boundary`].
     /// Evaluation uses f64 arithmetic and inherits the input's allowed geometric
     /// gaps. The policy bounds validation work and geometric agreement.
@@ -109,12 +110,6 @@ impl<F, E> Body<F, E> {
                 return Err(Error::UncheckedTrim { face, reason });
             }
             let unsupported = || Error::UnsupportedFace { face };
-            let band = match &f.surface {
-                Surface::Plane(_) => None,
-                Surface::Cylinder(c) => Some((c.radius(), 0.)),
-                Surface::Cone(c) => Some((c.radius(), c.slope())),
-                _ => return Err(unsupported()),
-            };
             let frame = f.surface.frame();
             let offset = sub(frame.rows.map(|r| r[3]), origin);
             let mut local = Integrals::default();
@@ -129,18 +124,19 @@ impl<F, E> Body<F, E> {
                         &inferred
                     };
                     let direction = if co.reversed { -1. } else { 1. };
-                    if let Some((radius, slope)) = band {
-                        local.band(
-                            frame,
-                            offset,
-                            radius,
-                            slope,
-                            f.domain.v.bounds()[0],
-                            trim,
-                            direction,
-                        )
-                    } else {
-                        local.plane(frame, offset, trim, direction)
+                    let base = f.domain.v.bounds()[0];
+                    match &f.surface {
+                        Surface::Plane(_) => local.plane(frame, offset, trim, direction),
+                        Surface::Cylinder(c) => {
+                            local.band(frame, offset, c.radius(), 0., base, trim, direction)
+                        }
+                        Surface::Cone(c) => {
+                            local.band(frame, offset, c.radius(), c.slope(), base, trim, direction)
+                        }
+                        Surface::Sphere(s) => {
+                            local.zone(frame, offset, s.radius(), base, trim, direction)
+                        }
+                        _ => None,
                     }
                     .ok_or_else(unsupported)?;
                 }
@@ -262,6 +258,55 @@ impl Integrals {
             add(scale(x, first[0]), scale(y, first[1])),
         );
         self.record(direction * area, flux * area, scale(moment, flux));
+        Some(())
+    }
+
+    // On a sphere the area element is r² du dt with t = sin(latitude).
+    // Integrate from the bottom latitude to each oriented horizontal rim.
+    // Over a full turn the transverse normal averages to zero and its
+    // two transverse squared components each average to (1 - t²) / 2.
+    fn zone(
+        &mut self,
+        frame: Placement3,
+        offset: [f64; 3],
+        radius: f64,
+        base: f64,
+        trim: &TrimCurve,
+        direction: f64,
+    ) -> Option<()> {
+        let TrimCurve::Line { start, end } = *trim else {
+            return None;
+        };
+        let angle = end[0] - start[0];
+        if angle == 0. {
+            return Some(());
+        }
+        if angle.abs() != TAU || start[1] != end[1] {
+            return None;
+        }
+        let v = start[1];
+        let a = libm::sin(base);
+        let b = libm::sin(v);
+        // A difference of sines loses the area of shallow polar caps.
+        let height = 2. * libm::cos((base + v) / 2.) * libm::sin((v - base) / 2.);
+        let area = -direction * angle * radius * radius * height;
+        let mean = (a + b) / 2.;
+        let square = (a * a + a * b + b * b) / 3.;
+        let axis = frame.rows.map(|r| r[2]);
+        let axial = dot(offset, axis);
+        let transverse = sub(offset, scale(axis, axial));
+        let flux = area * (radius + axial * mean);
+        // For x = offset + r n, integrate x (x · n) using the first
+        // and second normal moments above.
+        let weighted_normal = add(
+            scale(axis, radius * mean + axial * square),
+            scale(transverse, (1. - square) / 2.),
+        );
+        self.record(
+            area,
+            flux,
+            add(scale(offset, flux), scale(weighted_normal, area * radius)),
+        );
         Some(())
     }
 

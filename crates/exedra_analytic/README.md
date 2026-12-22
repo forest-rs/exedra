@@ -37,14 +37,16 @@ curve/vertex/support agreement against an explicit gap tolerance. It does not
 heal geometry or certify trim nesting, global self-intersection, shell containment
 or regular-solid validity. `is_closed` checks oriented edge incidence.
 
-When a cylinder or truncated cone has two complete circular rims, use
-`BodyParts::push_circular_band` to join them with a single generator.
-The circles keep their vertices and edge roles. The caller supplies a role
-for the new seam. Either rim may come first. The operation checks winding
-and requires both starting vertices to share a generator within the gap
-allowance. At the tip of a cone, use a collapsed edge at the apex in
+Use `BodyParts::push_circular_band` to join two complete circular rims.
+It adds one straight generator on a cylinder or cone, or a great-circle
+meridian on a sphere. The circles keep their vertices and edge roles.
+The caller supplies a role for the new seam. Either rim may come first.
+The operation checks winding and requires both starting vertices to share
+the seam within the gap allowance.
+
+For a cone tip or spherical cap, use a collapsed edge at the pole in
 place of one circle. Its trim runs from smaller to larger angles before
-applying the coedge reversal. This is additive. Existing explicitly seamed bodies need no changes.
+applying the coedge reversal. Existing explicitly seamed bodies need no changes.
 
 **Compatibility.** Bodies with spline edges on cylinders or cones that
 previously returned `BodyError::SurfaceGap` can now pass support validation
@@ -504,7 +506,8 @@ centroid. For an assembly, weight each placed centroid by that part's mass.
 The calculation validates the boundary and integrates the retained charts
 directly. Mesh resolution has no effect. Planar faces can use line segments,
 circular arcs and elliptic arcs. Cylinder and cone faces need explicit chart
-segments along circular rims and straight generators. An unsupported trim,
+segments along circular rims and straight generators. Spherical caps and
+zones need full-turn parallels and constant-longitude meridians. An unsupported trim,
 a missing curved-face chart or a second shell gives a structured error.
 Callers remain responsible for excluding global self-intersections. The
 result inherits the model's allowed gaps and f64 rounding.
