@@ -162,3 +162,44 @@ pub(super) fn unwrap_loop(
     }
     Ok(())
 }
+
+// A vertex and its incident curves may have independently rounded coordinates.
+// Derive a shared chart corner without changing either 3D curve. The body
+// checks the full correspondence of both trims, including their endpoints.
+pub(super) fn join_projected(
+    surface: &Surface,
+    edges: &[Edge<u64>],
+    uses: &[Coedge],
+    curves: &mut [TrimCurve],
+) {
+    let geometry = |i: usize| edges[uses[i].edge.index()].regular().unwrap().0;
+    for i in 0..uses.len() {
+        let j = (i + 1) % uses.len();
+        let (line, rim) = match (geometry(i), geometry(j)) {
+            (Curve::Line(_), Curve::Circle(_)) => (i, j),
+            (Curve::Circle(_), Curve::Line(_)) => (j, i),
+            _ => continue,
+        };
+        // At a join we need the end of i and the start of j in traversal order.
+        let at_start = |k: usize| (k == j) != uses[k].reversed;
+        let Some(p) = curves[rim].evaluate(if at_start(rim) { 0. } else { 1. }) else {
+            continue;
+        };
+        let TrimCurve::Line { start, end } = &mut curves[line] else {
+            continue;
+        };
+        let corner = if at_start(line) { start } else { end };
+        if matches!(surface, Surface::Plane(_)) {
+            *corner = p;
+        } else if (corner[0] - p[0]).abs() < PI {
+            // On a surface of revolution the generator fixes the angle,
+            // while the circle fixes the height. Keep the unwrapped turn.
+            corner[1] = p[1];
+            let angle = corner[0];
+            if let TrimCurve::Line { start, end } = &mut curves[rim] {
+                let u = if at_start(rim) { start } else { end };
+                u[0] = angle;
+            }
+        }
+    }
+}

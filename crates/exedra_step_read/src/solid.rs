@@ -473,6 +473,7 @@ impl Reader {
         let mut curves = Vec::with_capacity(count);
 
         let mut seam = None;
+        let mut projected_only = true;
         for item in list.children() {
             let oriented = boundary.resolve(item)?;
             if oriented.arg("ORIENTED_EDGE", 1)?.kind() != Kind::Derived
@@ -484,6 +485,7 @@ impl Reader {
             let same = source_edge.flag("EDGE_CURVE", 4)?;
             let geometry = source_edge.follow("EDGE_CURVE", 3)?;
             let (curve, chart) = geometry.edge_geometry(support)?;
+            projected_only &= matches!(chart, Chart::Projected);
             let edge = self.edge(source_edge, curve, same)?;
             let reversed = oriented.flag("ORIENTED_EDGE", 4)? != forward;
             coedges.push(Coedge { edge, reversed });
@@ -509,6 +511,9 @@ impl Reader {
         let loop_id = LoopId(index(boundary, self.parts.loops.len())?);
         if matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) {
             round::unwrap_loop(&mut curves, &coedges, boundary)?;
+        }
+        if projected_only {
+            round::join_projected(surface, &self.parts.edges, &coedges, &mut curves);
         }
         for curve in &curves {
             let mut bounds = curve

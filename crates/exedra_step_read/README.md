@@ -206,6 +206,11 @@ Planar faces with holes require one explicit outer bound, except when all
 loops are polygons or single full circles and winding identifies exactly one
 outer loop.
 The reader preserves separate edges, including complementary half turns.
+When a loop has no authored pcurves, a line meeting a circle uses the arc
+endpoint in the plane. On a cylinder or cone, the generator supplies the
+angle and the circle supplies the height. This handles separately rounded
+STEP coordinates. The 3D edges and vertices stay unchanged. The caller’s
+gap limit applies to the full derived trims, and chart closure remains strict.
 
 A surface curve may pair a planar circle with a horizontal line on a cylinder.
 Explicit cylinder charts require SI radians. The reader checks both axial
