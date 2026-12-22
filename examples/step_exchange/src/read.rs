@@ -480,3 +480,33 @@ fn hollow_frusta_keep_the_taper_and_axial_height_in_metres() {
         assert!(boundary(&text.replace(".RADIAN.", ".DEGREE.")).is_err());
     }
 }
+
+#[test]
+fn projected_line_arc_joins_respect_the_original_geometry_gap() {
+    let outline = Loop::new(vec![
+        Segment::arc([0., 5.], (std::f64::consts::FRAC_PI_8).tan()),
+        Segment::line([0., 0.]),
+        Segment::line([5., 0.]),
+    ])
+    .unwrap();
+    let sector = solid(outline, vec![], 6.);
+    let text = export_body(
+        sector.body(),
+        Placement3::IDENTITY,
+        &StepOptions {
+            units: LengthUnit::Millimetre,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .text;
+    let rounded = |radius: &str| edit(text.clone(), "CIRCLE", 2, |_| radius.into()).1;
+    // The independently rounded radius differs by 0.1 nm from the vertices.
+    let b = boundary(&rounded("5.0000001")).unwrap();
+    assert!(b.report.geometry.max_trim_gap > 9e-11);
+    assert!(b.report.geometry.max_trim_gap <= BoundaryValidationPolicy::default().max_gap);
+    assert!(matches!(
+        boundary(&rounded("5.00001")),
+        Err(SolidError::Geometry { .. })
+    ));
+}
