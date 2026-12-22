@@ -106,10 +106,12 @@ fn boundary_source(body: &Body<u64, u64>, solid: u64, error: &BoundaryValidation
 }
 
 impl Entity<'_> {
-    /// Reconstruct one closed shell of planes, cylinders and truncated cones
+    /// Reconstruct one closed shell of planes, cylinders, truncated cones and ring tori
     /// bounded by lines and circular or elliptical arcs. Coordinates are local
     /// metres. Cone semi-angles require a radian context. Conical faces accept
     /// direct circular sections and straight generators away from the apex.
+    /// Toroidal faces accept circles of constant U or V. Explicit parameter
+    /// lines on either periodic axis require a radian context.
     ///
     /// Inspect `report.face_trims` for unsupported arrangements. For the
     /// stronger planar convex certificate use [`Self::convex_solid`].
@@ -342,6 +344,17 @@ impl Reader {
             let (frame, radius) = support.round_parameters("CYLINDRICAL_SURFACE", self.unit)?;
             Surface::cylinder(frame, radius)
                 .map_err(|_| support.problem(Problem::Expected("cylinder")))?
+        } else if support.find("TOROIDAL_SURFACE")?.is_some() {
+            let (frame, major) = support.round_parameters("TOROIDAL_SURFACE", self.unit)?;
+            let minor = support
+                .arg("TOROIDAL_SURFACE", 3)?
+                .text()
+                .parse::<f64>()
+                .unwrap_or(0.)
+                * self.unit;
+            Surface::torus(frame, major, minor).map_err(|_| {
+                support.problem(Problem::Expected("ring torus with major > minor > 0"))
+            })?
         } else if support.find("CONICAL_SURFACE")?.is_some() {
             self.angular_chart = true;
             support.cone(self.unit)?
@@ -472,7 +485,7 @@ impl Reader {
         let mut coedges = Vec::with_capacity(count);
         let mut curves = Vec::with_capacity(count);
 
-        let mut seam = None;
+        let mut seams = [None; 2];
         let mut projected_only = true;
         for item in list.children() {
             let oriented = boundary.resolve(item)?;
@@ -489,30 +502,37 @@ impl Reader {
             let edge = self.edge(source_edge, curve, same)?;
             let reversed = oriented.flag("ORIENTED_EDGE", 4)? != forward;
             coedges.push(Coedge { edge, reversed });
-            if matches!(chart, Chart::Seam(..)) && seam.replace(edge).is_some_and(|old| old != edge)
-            {
-                return Err(geometry.problem(Problem::Expected("one cylinder seam")));
-            }
             self.angular_chart |=
-                matches!(surface, Surface::Cylinder(_)) && !matches!(chart, Chart::Projected);
+                surface.periods()[0].is_some() && !matches!(chart, Chart::Projected);
             let e = &self.parts.edges[edge.index()];
             let projected = self.project(support, surface, e)?;
+            if matches!(chart, Chart::Seam(..)) {
+                let axis = match projected {
+                    TrimCurve::Line { start, end } if start[0] != end[0] => 1,
+                    _ => 0,
+                };
+                if seams[axis].replace(edge).is_some_and(|old| old != edge) {
+                    return Err(geometry.problem(Problem::Expected("one seam per parameter")));
+                }
+            }
             curves.push(chart.trim(self, surface, e, same, projected)?);
         }
-        if let Some(id) = seam
-            && coedges.iter().filter(|coedge| coedge.edge == id).count() != 2
-        {
-            return Err(boundary.problem(Problem::Expected("two uses of the seam")));
+        for id in seams.into_iter().flatten() {
+            if coedges.iter().filter(|coedge| coedge.edge == id).count() != 2 {
+                return Err(boundary.problem(Problem::Expected("two uses of the seam")));
+            }
         }
         if !forward {
             coedges.reverse();
             curves.reverse();
         }
         let loop_id = LoopId(index(boundary, self.parts.loops.len())?);
-        if matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) {
-            round::unwrap_loop(&mut curves, &coedges, boundary)?;
+        for (axis, period) in surface.periods().iter().enumerate() {
+            if period.is_some() {
+                round::unwrap_loop(&mut curves, &coedges, boundary, axis)?;
+            }
         }
-        if projected_only {
+        if projected_only || matches!(surface, Surface::Torus(_)) {
             round::join_projected(surface, &self.parts.edges, &coedges, &mut curves);
         }
         for curve in &curves {
@@ -524,7 +544,7 @@ impl Reader {
             {
                 // U is affine. Padding a full revolution's endpoints would
                 // incorrectly declare a domain wider than one period.
-                let [a, b] = round::angles(curve);
+                let [a, b] = round::angles(curve, 0);
                 bounds[0] = [a.min(b), a.max(b)];
             }
             for (e, [lo, hi]) in extent.iter_mut().zip(bounds) {
@@ -543,6 +563,9 @@ impl Reader {
         if matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
             return TrimCurve::from_conic(surface, curve, range)
                 .ok_or_else(|| support.problem(Problem::Expected("conic on support")));
+        }
+        if matches!(surface, Surface::Torus(_)) {
+            return Err(support.problem(Problem::Expected("circular torus section")));
         }
         let project = |v: VertexId| {
             surface

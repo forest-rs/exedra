@@ -1,7 +1,7 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Conic edges and their trims on planar, conical and cylindrical faces.
+//! Conic edges and their trims on planar and periodic faces.
 
 use super::*;
 use core::f64::consts::{PI, TAU};
@@ -108,15 +108,15 @@ impl Entity<'_> {
     }
 }
 
-pub(super) fn angles(curve: &TrimCurve) -> [f64; 2] {
+pub(super) fn angles(curve: &TrimCurve, axis: usize) -> [f64; 2] {
     match curve {
-        TrimCurve::Line { start, end } => [start[0], end[0]],
+        TrimCurve::Line { start, end } => [start[axis], end[axis]],
         TrimCurve::Harmonic {
             origin,
             linear,
             range,
             ..
-        } => range.bounds().map(|t| origin[0] + linear[0] * t),
+        } => range.bounds().map(|t| origin[axis] + linear[axis] * t),
         _ => unreachable!("revolution charts have affine U"),
     }
 }
@@ -127,10 +127,11 @@ pub(super) fn unwrap_loop(
     curves: &mut [TrimCurve],
     coedges: &[Coedge],
     source: Entity<'_>,
+    axis: usize,
 ) -> Result<()> {
     let mut previous: Option<f64> = None;
     for (curve, coedge) in curves.iter_mut().zip(coedges) {
-        let [mut a, mut b] = angles(curve);
+        let [mut a, mut b] = angles(curve, axis);
         if coedge.reversed {
             core::mem::swap(&mut a, &mut b);
         }
@@ -147,10 +148,10 @@ pub(super) fn unwrap_loop(
             };
             match curve {
                 TrimCurve::Line { start, end } => {
-                    start[0] += shift;
-                    end[0] += shift;
+                    start[axis] += shift;
+                    end[axis] += shift;
                 }
-                TrimCurve::Harmonic { origin, .. } => origin[0] += shift,
+                TrimCurve::Harmonic { origin, .. } => origin[axis] += shift,
                 _ => unreachable!(),
             }
             b += shift;
@@ -175,6 +176,37 @@ pub(super) fn join_projected(
     let geometry = |i: usize| edges[uses[i].edge.index()].regular().unwrap().0;
     for i in 0..uses.len() {
         let j = (i + 1) % uses.len();
+        if matches!(surface, Surface::Torus(_)) {
+            // At a corner, one circle fixes U and the other fixes V.
+            // Do not change the branch or close a missing turn.
+            let TrimCurve::Line { start: a, end: b } = curves[i] else {
+                continue;
+            };
+            let TrimCurve::Line { start: c, end: d } = curves[j] else {
+                continue;
+            };
+            let end_i = if uses[i].reversed { a } else { b };
+            let start_j = if uses[j].reversed { d } else { c };
+            for axis in 0..2 {
+                if (end_i[axis] - start_j[axis]).abs() >= PI {
+                    continue;
+                }
+                let (k, fixed) = match (a[axis] == b[axis], c[axis] == d[axis]) {
+                    (true, false) => (j, a[axis]),
+                    (false, true) => (i, c[axis]),
+                    _ => continue,
+                };
+                if let TrimCurve::Line { start, end } = &mut curves[k] {
+                    let corner = if (k == j) != uses[k].reversed {
+                        start
+                    } else {
+                        end
+                    };
+                    corner[axis] = fixed;
+                }
+            }
+            continue;
+        }
         let (line, rim) = match (geometry(i), geometry(j)) {
             (Curve::Line(_), Curve::Circle(_)) => (i, j),
             (Curve::Circle(_), Curve::Line(_)) => (j, i),

@@ -182,7 +182,8 @@ the caller's limits.
 ## Curved boundaries
 
 With `analytic`, use `representation.boundary(item_id, &policy)` for a
-single closed shell that can include cylinders, truncated cones and planar holes. The result
+single closed shell that can include cylinders, truncated cones, ring tori
+and planar holes. The result
 keeps the same source correspondence as `convex_solid`. Check
 `report.all_trims_checked()` before relying on face arrangements. For each
 unsupported entry in `report.face_trims`, the face at the same index carries
@@ -222,3 +223,21 @@ chart uses adjacent periodic copies derived from loop traversal.
 For callers matching `SolidError` exhaustively, handle the new
 `SolidError::Boundary { source, error }` case for local validation failures.
 The stricter `convex_solid` still requires a convex planar certificate.
+
+
+### Toroidal faces
+
+A ring torus requires finite radii with `major > minor > 0`. The reader
+accepts a single boundary loop of parallels and meridians, including
+split arcs. Both chart coordinates are periodic in radians. The reader
+unwraps each along loop traversal. A full torus can repeat two different
+seam edges in the same face, once per direction. The repeated uses share
+the original edge and vertices.
+
+Explicit parameter lines require a radian context. Each line must run in
+the direction of the 3D circle. The reader checks both copies of a seam
+against the entire edge and requires a separation of one turn within
+1e-12 radians. It derives the joined chart from the 3D circles so rounded
+decimal periods do not accumulate. Native validation checks the resulting
+trims again. This leaves the source curves unchanged. Horn and spindle
+tori, oblique sections and general surface intersections remain unsupported.

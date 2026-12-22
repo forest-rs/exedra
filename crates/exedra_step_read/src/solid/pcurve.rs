@@ -159,6 +159,38 @@ impl Chart<'_> {
                 end[1] = v;
                 Ok(TrimCurve::Line { start, end })
             }
+            (_, Surface::Torus(_), Curve::Circle(_), TrimCurve::Line { start, end }) => {
+                let fixed = usize::from(start[0] != end[0]);
+                let moving = 1 - fixed;
+                let check = |p: Entity<'_>| {
+                    let (origin, dir) = p.line::<2>(1., same)?;
+                    if dir[fixed] != 0. || (end[moving] - start[moving]) * dir[moving] <= 0. {
+                        return Err(p.problem(Problem::Expected("directed torus parameter line")));
+                    }
+                    let (mut start, mut end) = (start, end);
+                    start[fixed] = origin[fixed];
+                    end[fixed] = origin[fixed];
+                    let candidate = TrimCurve::Line { start, end };
+                    if !candidate
+                        .correspondence_bound(surface, curve, range)
+                        .is_some_and(|gap| gap <= reader.max_gap)
+                    {
+                        return Err(p.problem(Problem::Expected("torus pcurve on edge")));
+                    }
+                    Ok(origin[fixed])
+                };
+                let a = check(chart)?;
+                if let Self::Seam(_, other) = self {
+                    let b = check(other)?;
+                    if ((a - b).abs() - TAU).abs() > 1e-12 {
+                        return Err(other.problem(Problem::Expected("seam one turn apart")));
+                    }
+                }
+                // The two serialized seam copies can differ by a rounded
+                // period. After checking both, use the projected chart to
+                // keep a full turn exactly one period wide.
+                Ok(TrimCurve::Line { start, end })
+            }
             (_, Surface::Cylinder(_), Curve::Line(_), TrimCurve::Line { mut start, mut end }) => {
                 let axial = |p: Entity<'_>| {
                     let ([u, _, _], [du, dv, _]) = p.line::<2>(1., same)?;
