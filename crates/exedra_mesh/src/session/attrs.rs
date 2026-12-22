@@ -5,15 +5,15 @@ use super::*;
 use crate::attributes::{AttrKey, Domain, LayerValue};
 
 impl<S: ChangeSink> EditSession<'_, S> {
-    pub(crate) fn set_corner_uvs_impl(
+    pub(crate) fn set_corner_values_impl<T: LayerValue + Copy>(
         &mut self,
-        set: crate::uv_mapping::UvSet,
-        values: &[(CornerId, [f32; 2])],
+        key: AttrKey<T>,
+        values: &[(CornerId, T)],
+        new_layer_propagation: Option<crate::attributes::Propagation>,
     ) {
         if values.is_empty() {
             return;
         }
-        let key = set.key();
         if self
             .mesh
             .attrs()
@@ -23,18 +23,22 @@ impl<S: ChangeSink> EditSession<'_, S> {
             self.mesh
                 .attrs_mut()
                 .define_sparse(key)
-                .expect("validated UV key");
-            if set == crate::uv_mapping::UvSet::Secondary {
+                .expect("validated corner attribute");
+            if let Some(rule) = new_layer_propagation {
                 self.mesh
-                    .set_layer_propagation(key, crate::attributes::Propagation::Interpolate)
-                    .expect("UV values support interpolation");
+                    .set_layer_propagation(key, rule)
+                    .expect("supported corner propagation rule");
             }
         }
         if let Some(layer) = self.mesh.attrs_mut().sparse_mut(key) {
-            layer.set_sorted(values.iter().map(|&(corner, uv)| (corner.index(), uv)));
+            layer.set_sorted(
+                values
+                    .iter()
+                    .map(|&(corner, value)| (corner.index(), value)),
+            );
         } else if let Some(layer) = self.mesh.attrs_mut().dense_mut(key) {
-            for &(corner, uv) in values {
-                let _ = layer.set(corner.into(), uv);
+            for &(corner, value) in values {
+                let _ = layer.set(corner.into(), value);
             }
         }
         for &(corner, _) in values {
