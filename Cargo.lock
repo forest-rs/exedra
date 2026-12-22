@@ -480,11 +480,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "exedra_io"
+version = "0.1.0"
+
+[[package]]
 name = "exedra_io_gltf"
 version = "0.1.0"
 dependencies = [
  "exedra_compile",
  "exedra_constructive",
+ "exedra_io",
  "exedra_math",
  "exedra_mesh",
  "serde_json",

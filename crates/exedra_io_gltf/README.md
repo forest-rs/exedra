@@ -16,6 +16,11 @@ disable default features and select only the required direction.
 
 ## Export
 
+Use `write_glb` to send a checked GLB to a file, a bounded buffer or another
+destination. It emits the header, JSON and optional binary chunk directly.
+This avoids the final contiguous GLB allocation. The JSON and geometry
+buffers still live in memory. Existing `export_glb` callers need no changes.
+
 glTF 2.0 export from independent compiled geometry and caller-owned structure.
 Supply one-shot `GltfScene` records or implement `GltfSource` in an adapter.
 Nodes carry parent/local placements, geometry references, resolved material keys

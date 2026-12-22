@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use crate::GltfError;
+pub use exedra_io::WriteError;
 mod attributes;
 mod input;
 mod instancing;
@@ -410,10 +411,41 @@ pub fn export_glb_with_materials(
     finish_glb(build_export(source, compiled, options, Some(materials))?)
 }
 
+/// Deliver a GLB directly to a caller's destination.
+///
+/// This prepares the JSON and geometry buffers and validates the complete
+/// container length before calling `write`. It avoids assembling a second
+/// contiguous copy of the GLB. Pass `None` for preview materials.
+///
+/// # Errors
+/// Invalid scenes fail before the first callback. A sink failure stops
+/// delivery immediately and may leave a partial container.
+pub fn write_glb<E>(
+    source: &impl GltfSource,
+    compiled: &impl AsRef<CompiledParts>,
+    options: GltfExportOptions<'_>,
+    materials: Option<&dyn MaterialResolver>,
+    write: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<GltfStats, WriteError<GltfError, E>> {
+    let built = build_export(source, compiled, options, materials).map_err(WriteError::Format)?;
+    let chunks = pack_glb(built.document, built.buffer).map_err(WriteError::Format)?;
+    chunks
+        .slices()
+        .try_for_each(write)
+        .map_err(WriteError::Sink)?;
+    Ok(built.stats)
+}
+
 fn finish_glb(built: BuiltExport) -> Result<GlbExport, GltfError> {
-    let stats = built.stats;
-    let bytes = pack_glb(built.document, built.buffer)?;
-    Ok(GlbExport { bytes, stats })
+    let chunks = pack_glb(built.document, built.buffer)?;
+    let mut bytes = Vec::with_capacity(chunks.len as usize);
+    for chunk in chunks.slices() {
+        bytes.extend_from_slice(chunk);
+    }
+    Ok(GlbExport {
+        bytes,
+        stats: built.stats,
+    })
 }
 
 #[derive(Debug)]
@@ -1174,7 +1206,25 @@ fn append_child(node: &mut Value, child: usize) {
     }
 }
 
-fn pack_glb(mut document: Map<String, Value>, mut buffer: Vec<u8>) -> Result<Vec<u8>, GltfError> {
+struct GlbChunks {
+    len: u32,
+    header: [u8; 20],
+    json: Vec<u8>,
+    bin_header: [u8; 8],
+    buffer: Vec<u8>,
+}
+
+impl GlbChunks {
+    fn slices(&self) -> impl Iterator<Item = &[u8]> {
+        let binary =
+            (!self.buffer.is_empty()).then_some([self.bin_header.as_slice(), &self.buffer]);
+        [self.header.as_slice(), &self.json]
+            .into_iter()
+            .chain(binary.into_iter().flatten())
+    }
+}
+
+fn pack_glb(mut document: Map<String, Value>, mut buffer: Vec<u8>) -> Result<GlbChunks, GltfError> {
     if !buffer.is_empty() {
         document.insert("buffers".into(), json!([{ "byteLength": buffer.len() }]));
     }
@@ -1202,19 +1252,21 @@ fn pack_glb(mut document: Map<String, Value>, mut buffer: Vec<u8>) -> Result<Vec
     let json_len = u32::try_from(json.len()).map_err(|_| GltfError::GlbTooLarge)?;
     let buffer_len = u32::try_from(buffer.len()).map_err(|_| GltfError::GlbTooLarge)?;
 
-    let mut glb = Vec::with_capacity(total_len as usize);
-    glb.extend_from_slice(b"glTF");
-    glb.extend_from_slice(&2_u32.to_le_bytes());
-    glb.extend_from_slice(&total_len.to_le_bytes());
-    glb.extend_from_slice(&json_len.to_le_bytes());
-    glb.extend_from_slice(b"JSON");
-    glb.extend_from_slice(&json);
-    if !buffer.is_empty() {
-        glb.extend_from_slice(&buffer_len.to_le_bytes());
-        glb.extend_from_slice(b"BIN\0");
-        glb.extend_from_slice(&buffer);
-    }
-    Ok(glb)
+    let mut header = [0; 20];
+    header[..4].copy_from_slice(b"glTF");
+    header[4..8].copy_from_slice(&2_u32.to_le_bytes());
+    header[16..].copy_from_slice(b"JSON");
+    header[8..12].copy_from_slice(&total_len.to_le_bytes());
+    header[12..16].copy_from_slice(&json_len.to_le_bytes());
+    let mut bin_header = *b"\0\0\0\0BIN\0";
+    bin_header[..4].copy_from_slice(&buffer_len.to_le_bytes());
+    Ok(GlbChunks {
+        len: total_len,
+        header,
+        json,
+        bin_header,
+        buffer,
+    })
 }
 
 #[derive(Clone, Debug)]
