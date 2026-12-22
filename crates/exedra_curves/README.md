@@ -42,7 +42,10 @@ Current scope:
   about a NURBS source's points over parameter intervals, for distance and
   support bounds. `PreparedNurbsEnclosure::radial_gap_upper` bounds a
   bounded 3D spline's distance to a cylinder or cone over every active
-  knot span using the same scratch storage and work callback;
+  knot span using the same scratch storage and work callback. Existing
+  calls need no changes. Use `refined_radial_gap_upper` to bisect spans
+  whose first bound exceeds a caller-supplied target. Always compare the
+  returned bound with the required tolerance;
 - `path`: the owned `Path3` and borrowed `CurvePathView` sweep paths of
   lines, arcs and cubics that Exedra's geometry heads share, with their
   closure and join intent;

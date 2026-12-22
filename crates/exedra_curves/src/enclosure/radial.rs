@@ -32,9 +32,35 @@ impl PreparedNurbsEnclosure<'_, 3> {
         radius: f64,
         slope: f64,
         scratch: &mut EnclosureScratch<3>,
+        admit: impl FnMut() -> bool,
+    ) -> Result<f64, EnclosureError> {
+        self.refined_radial_gap_upper(frame, radius, slope, f64::MAX, scratch, admit)
+    }
+
+    /// Like [`Self::radial_gap_upper`], with a second pass on spans whose
+    /// first finite bound exceeds `target` in world units.
+    ///
+    /// Bisects each such span once, reusing the same scratch. Both halves
+    /// must be checked. The result is an upper bound and can still exceed
+    /// `target`. Compare it with the required tolerance before accepting
+    /// the curve. A span already within target incurs no extra work charges.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::radial_gap_upper`]. A negative
+    /// or nonfinite target is invalid. Exhausting the work budget during
+    /// refinement returns [`EnclosureError::WorkLimit`].
+    pub fn refined_radial_gap_upper(
+        &self,
+        frame: Placement3,
+        radius: f64,
+        slope: f64,
+        target: f64,
+        scratch: &mut EnclosureScratch<3>,
         mut admit: impl FnMut() -> bool,
     ) -> Result<f64, EnclosureError> {
-        if !radius.is_finite()
+        if !target.is_finite()
+            || target < 0.
+            || !radius.is_finite()
             || radius <= 0.
             || !slope.is_finite()
             || !frame.rows.iter().flatten().all(|v| v.is_finite())
@@ -55,7 +81,8 @@ impl PreparedNurbsEnclosure<'_, 3> {
         let stretch = checked(I::p(diagonal) + I::p(cross.hi.max(-cross.lo)))?.sqrt();
         let mut maximum = None;
         self.visit_spans([0., 1.], scratch, None, &mut admit, |scratch, admit| {
-            let controls = &mut scratch.row[..self.order()];
+            let order = self.order();
+            let controls = &mut scratch.row[..order];
             let mut error = 0_f64;
             let mut minimum = f64::INFINITY;
             let degree = self.source.curve().order - 1;
@@ -82,25 +109,57 @@ impl PreparedNurbsEnclosure<'_, 3> {
                 }
                 minimum = minimum.min(r.lo);
                 control.point = [q[0], q[1], r];
-                if i != 0 {
-                    binomial =
-                        checked(binomial * I::p(f64::from(degree - i + 1)) / I::p(f64::from(i)))?;
+                // Only the convolution uses binomial-scaled weights.
+                // Retain the original rational weights for de Casteljau.
+                binomial = next_binomial(binomial, degree, i)?;
+                let mut scaled = *control;
+                scaled.weight = checked(control.weight * binomial)?;
+                scratch.left[i as usize] = scaled;
+            }
+            let bound_for = |row: &[RationalControl<3>], admit: &mut _| {
+                let residual = squared_residual_over_radius(row, admit)?;
+                // (rho/r)² >= 1-residual/minimum. Divide by 1+rho/r
+                // to bound radial displacement rather than its square.
+                let ratio_squared = checked(I::ONE - I::p(residual) / I::p(minimum))?;
+                if ratio_squared.lo <= 0. {
+                    return Err(EnclosureError::NumericLimit);
                 }
-                control.weight = checked(control.weight * binomial)?;
+                let gap = checked(I::p(residual) / (I::ONE + ratio_squared.sqrt()))?;
+                Ok(checked(I::p(error) + stretch * gap)?.hi)
+            };
+            let mut bound = bound_for(&scratch.left[..order], admit)?;
+            if bound > target {
+                // The local coordinates and radius are affine in the source
+                // point. The parent's frame error and minimum radius remain
+                // conservative on each rational subcurve.
+                scratch.split(order, I::p(0.5), self.weights, admit)?;
+                let mut binomial = I::ONE;
+                for i in 0..=degree {
+                    if !admit() {
+                        return Err(EnclosureError::WorkLimit);
+                    }
+                    binomial = next_binomial(binomial, degree, i)?;
+                    for row in [&mut scratch.left, &mut scratch.right] {
+                        let weight = &mut row[i as usize].weight;
+                        *weight = checked(*weight * binomial)?;
+                    }
+                }
+                let left = bound_for(&scratch.left[..order], admit)?;
+                let right = bound_for(&scratch.right[..order], admit)?;
+                bound = bound.min(left.max(right));
             }
-            let residual = squared_residual_over_radius(controls, admit)?;
-            // |rho²-r²|/r <= residual implies (rho/r)² >= 1-residual/minimum.
-            // Pay for the actual radial displacement, dividing by 1+rho/r.
-            let ratio_squared = checked(I::ONE - I::p(residual) / I::p(minimum))?;
-            if ratio_squared.lo <= 0. {
-                return Err(EnclosureError::NumericLimit);
-            }
-            let gap = checked(I::p(residual) / (I::ONE + ratio_squared.sqrt()))?;
-            let bound = checked(I::p(error) + stretch * gap)?.hi;
             maximum = Some(bound.max(maximum.unwrap_or(0.)));
             Ok(())
         })?;
         maximum.ok_or(EnclosureError::NumericLimit)
+    }
+}
+
+fn next_binomial(previous: I, degree: u32, i: u32) -> Result<I, EnclosureError> {
+    if i == 0 {
+        Ok(I::ONE)
+    } else {
+        checked(previous * I::p(f64::from(degree - i + 1)) / I::p(f64::from(i)))
     }
 }
 
@@ -254,6 +313,65 @@ mod tests {
                 .unwrap();
             assert!(bound >= x - scale && bound <= 1.001 * (x - scale));
         }
+    }
+
+    #[test]
+    fn targeted_bisection_preserves_weights_and_charges_both_halves() {
+        // Unequal endpoint weights move the maximum into the second half.
+        // At t = 2/3 the displacement from the cylinder is exactly 0.0075.
+        let curve = NurbsCurve::new(
+            3,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![[1., 0., 0.], [1.015, 0., 0.5], [1., 0., 1.]],
+            Some(vec![4., 2., 1.]),
+        )
+        .unwrap();
+        let source = prepare(
+            &curve,
+            SourceRange {
+                parameters: [0.1, 0.9],
+                reversed: true,
+            },
+        );
+        let mut scratch = EnclosureScratch::new(3).unwrap();
+        let bytes = scratch.capacity_bytes();
+        let mut coarse_work = 0;
+        let coarse = source
+            .radial_gap_upper(Placement3::IDENTITY, 1., 0., &mut scratch, || {
+                coarse_work += 1;
+                true
+            })
+            .unwrap();
+        let mut run = |target, budget| {
+            let mut work = 0;
+            let gap = source.refined_radial_gap_upper(
+                Placement3::IDENTITY,
+                1.,
+                0.,
+                target,
+                &mut scratch,
+                || {
+                    work += 1;
+                    work <= budget
+                },
+            );
+            (gap, work)
+        };
+        assert_eq!(run(coarse, coarse_work), (Ok(coarse), coarse_work));
+        let (gap, work) = run(0.0085, 500);
+        let gap = gap.unwrap();
+        assert!(
+            coarse > 0.0085 && (0.0075..=0.0085).contains(&gap),
+            "{coarse} {gap}"
+        );
+        assert_eq!(run(0., work), (Ok(gap), work));
+        for limit in coarse_work..work {
+            assert_eq!(run(0., limit), (Err(EnclosureError::WorkLimit), limit + 1));
+        }
+        for bad in [f64::NAN, -1., f64::INFINITY] {
+            assert_eq!(run(bad, 0), (Err(EnclosureError::InvalidInput), 0));
+        }
+        assert_eq!(scratch.capacity_bytes(), bytes);
     }
 
     #[test]

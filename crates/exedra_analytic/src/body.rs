@@ -516,7 +516,8 @@ impl<F, E> Body<F, E> {
     /// a conservative refusal for a short arc on a nearly coincident support.
     /// Detached entries are permitted so edits can preserve existing IDs.
     /// NURBS edges on cylinders and cones use a whole-span radial bound.
-    /// This supplies no trim parameters or seam correspondence. These proofs
+    /// Each span whose finite bound exceeds the allowed gap is bisected
+    /// once. This supplies no trim parameters or seam correspondence. These proofs
     /// and partial-U/full-V ruled rectangles share an original-source budget
     /// admitting at most 65,536 cumulative source control records and 1,000,000
     /// preparation/metadata/enclosure work units in this validation call.
@@ -750,6 +751,7 @@ impl<F, E> Body<F, E> {
                                     &face.surface,
                                     face.domain,
                                     ruled_boundaries.as_ref(),
+                                    policy.max_gap,
                                     source_budget,
                                 )
                             }
@@ -760,6 +762,7 @@ impl<F, E> Body<F, E> {
                                 &face.surface,
                                 face.domain,
                                 ruled_boundaries.as_ref(),
+                                policy.max_gap,
                                 source_budget,
                             )
                         }
@@ -1055,6 +1058,7 @@ fn support_gap_in(
     surface: &Surface,
     domain: ParameterDomain,
     boundaries: Option<&crate::geometry::RuledBoundaries>,
+    max_gap: f64,
     source_budget: &mut crate::geometry::SourceBudget,
 ) -> f64 {
     if let Curve::Nurbs(n) = curve {
@@ -1076,9 +1080,14 @@ fn support_gap_in(
             return PreparedNurbsEnclosure::prepare(n.curve().view(), traversal, limits)
                 .and_then(|source| {
                     let mut scratch = EnclosureScratch::new(source.order())?;
-                    source.radial_gap_upper(surface.frame(), radius, slope, &mut scratch, || {
-                        source_budget.enclosure()
-                    })
+                    source.refined_radial_gap_upper(
+                        surface.frame(),
+                        radius,
+                        slope,
+                        max_gap,
+                        &mut scratch,
+                        || source_budget.enclosure(),
+                    )
                 })
                 .unwrap_or(f64::INFINITY);
         }
@@ -1830,6 +1839,13 @@ pub(crate) mod tests {
                 ..
             })
         ));
+        // For this weighted quadratic the radial departure is
+        // 0.06 t(1-t)/(1+4t-3t²), at most 0.007. Its original
+        // control net alone cannot certify the requested gap.
+        let loose = ValidationPolicy { max_gap: 0.008 };
+        let bowed = Body::try_from_parts(parts(2.01), &loose).unwrap();
+        let gap = bowed.validate(&loose).unwrap().max_gap;
+        assert!((0.0067..=loose.max_gap).contains(&gap));
         let mut budget = crate::geometry::SourceBudget::new(5, 1000);
         assert!(matches!(
             body.validate_with_source_budget(&POLICY, &mut budget),
