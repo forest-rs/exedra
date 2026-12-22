@@ -4,6 +4,17 @@
 `exedra_io_gltf` in manifests and imports. The facade exposes the same
 types through `exedra::io::gltf` and the existing `exedra::gltf` path.
 
+## Features
+
+Both directions are enabled by default. For a smaller dependency graph,
+disable default features and select only the required direction.
+
+- `read` provides `GlbDocument` for inspecting the container and JSON of
+  binary glTF. It does not import mesh geometry or instantiate scenes.
+  This feature by itself requires only `serde_json`.
+- `write` exports compiled geometry to glTF and GLB.
+
+## Export
 
 glTF 2.0 export from independent compiled geometry and caller-owned structure.
 Supply one-shot `GltfScene` records or implement `GltfSource` in an adapter.
@@ -263,7 +274,7 @@ support the extension. Both sets are checked per primitive, because a viewer
 without the extension samples the reference's own set. Used extensions are listed in `extensionsUsed`; none
 are required, except `KHR_texture_transform` when
 `GltfExportOptions::require_texture_transform` is set. Exedra has no material
-model of its own: projecting OpenPBR or another model onto these extensions is
+model of its own: projecting `OpenPBR` or another model onto these extensions is
 the caller's conversion.
 
 Existing untextured resolver closures need no changes. Implement the optional

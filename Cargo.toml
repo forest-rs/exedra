@@ -127,7 +127,7 @@ exedra_curves = { default-features = false, path = "crates/exedra_curves", versi
 exedra_edit = { default-features = false, path = "crates/exedra_edit", version = "0.1.0" }
 exedra_fidget = { default-features = false, path = "crates/exedra_fidget", version = "0.1.0" }
 exedra_implicit = { default-features = false, path = "crates/exedra_implicit", version = "0.1.0" }
-exedra_io_gltf = { default-features = false, path = "crates/exedra_io_gltf", version = "0.1.0" }
+exedra_io_gltf = { path = "crates/exedra_io_gltf", version = "0.1.0" }
 exedra_isosurface = { default-features = false, path = "crates/exedra_isosurface", version = "0.1.0" }
 exedra_math = { default-features = false, path = "crates/exedra_math", version = "0.1.0" }
 exedra_measurements = { default-features = false, path = "crates/exedra_measurements", version = "0.1.0" }

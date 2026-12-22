@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use super::*;
+use crate::GlbDocument;
+use exedra_compile::CompilationMismatch;
 use exedra_compile::{CompilePolicy, PartCompiler, PartInput, PartSource};
 use exedra_mesh::{BuildParams, Mesh};
 use std::sync::Arc;
