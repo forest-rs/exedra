@@ -60,7 +60,17 @@ chart polygons use profile crossing/separation/nesting checks. Planar full
 ellipses and annuli use whole-curve separation and containment bounds. A full
 ellipse can be a single turn, two exactly complementary half turns, or a
 cycle of contiguous intervals on a common basis with exactly one wrap.
-Nearby endpoints alone do not qualify. Cylindrical walls can have multiple
+Nearby endpoints alone do not qualify.
+
+`TrimProof::PlanarEllipses` also covers a single planar outline of lines
+and short elliptic arcs when each arc fits a well-conditioned positive-weight
+rational quadratic. The control triangles must be separated from nonadjacent
+segments and meet adjacent segments only at shared ends. Under these checks
+each arc can straighten continuously to its chord without changing winding.
+The proof never fits circles to the vertices. An inconclusive bound leaves
+the outline unchecked.
+
+Cylindrical walls can have multiple
 edges per rim. Each piece contributes a whole-period bound on its departure
 from the first piece. The separation check includes both rims' deviations.
 An inconclusive bound leaves separation unverified. The policy uses native

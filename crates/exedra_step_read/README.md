@@ -186,8 +186,8 @@ single closed shell that can include cylinders, truncated cones and planar holes
 keeps the same source correspondence as `convex_solid`. Check
 `report.all_trims_checked()` before relying on face arrangements. For each
 unsupported entry in `report.face_trims`, the face at the same index carries
-the STEP number in its role. Mixed line and arc outlines can pass local
-checks while their arrangement remains unknown. Even a fully checked set of
+the STEP number in its role. Single outlines with short arcs can pass whole-curve separation checks.
+Mixed loops with holes or long arcs can still have unknown arrangements. Even a fully checked set of
 faces leaves global self-intersection and outward orientation unproved.
 
 Direct circles and ellipses use increasing angular intervals along the edge

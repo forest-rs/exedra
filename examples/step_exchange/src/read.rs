@@ -503,6 +503,7 @@ fn projected_line_arc_joins_respect_the_original_geometry_gap() {
     let rounded = |radius: &str| edit(text.clone(), "CIRCLE", 2, |_| radius.into()).1;
     // The independently rounded radius differs by 0.1 nm from the vertices.
     let b = boundary(&rounded("5.0000001")).unwrap();
+    assert!(b.report.all_trims_checked());
     assert!(b.report.geometry.max_trim_gap > 9e-11);
     assert!(b.report.geometry.max_trim_gap <= BoundaryValidationPolicy::default().max_gap);
     assert!(matches!(
