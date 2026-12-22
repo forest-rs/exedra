@@ -516,7 +516,7 @@ for a weighted crown, rectangular hole, construction UVs, STEP export and
 remeshing through the compiler.
 
 
-### Planar spline trims
+### Spline trims
 
 `TrimCurve::from_planar_nurbs` exposes the projection used for native
 edits. Existing callers need no migration. Planar polygon checks now also
@@ -525,3 +525,12 @@ controls. This can upgrade a previously unsupported arrangement to a
 polygon certificate. The body retains the original parameterization and
 weights. Near-collinearity, possible backtracking and general curved
 splines do not qualify for this proof.
+
+For a cylinder or cone generator, use `TrimCurve::from_generator_nurbs` with
+the unwrapped angle of each occurrence. A seam has two chart copies one
+turn apart. Each copy preserves the edge's knots, weights and axial speed.
+Check the candidate with `TrimCurve::correspondence_bound` or
+`Body::try_from_parts`. Existing callers need no changes. This check covers
+constant angles only. Curves winding around the support require a different
+projection. The same ordered-control proof applies to generator trims for
+polygon validation and rectangular chart sampling.

@@ -9,7 +9,7 @@ use super::{
     Body, Chains, FaceId, RealizationError, RealizationPolicy, VertexSource, distance, emit,
     placement_roundoff,
 };
-use crate::body::{Face, Sense, TrimCurve};
+use crate::body::{Face, Sense};
 use crate::geometry::Surface;
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -101,7 +101,7 @@ fn rectangular_chart<F, E>(body: &Body<F, E>, face: &Face<F>) -> bool {
     let mut previous = None;
     let mut turns = 0;
     for (coedge, curve) in uses.iter().zip(&trims.curves).cycle().take(uses.len() + 1) {
-        let TrimCurve::Line { start, end } = *curve else {
+        let Some([start, end]) = curve.straight_endpoints() else {
             return false;
         };
         let (a, b) = if coedge.reversed {
@@ -668,8 +668,8 @@ fn cylinder_strip_follows_unequal_rims_and_refuses_crossings() {
 mod tests {
     use super::*;
     use crate::body::{
-        BodyParts, BoundaryLoop, Coedge, Edge, EdgeId, Face, LoopId, LoopTrims, ValidationPolicy,
-        VertexId,
+        BodyParts, BoundaryLoop, Coedge, Edge, EdgeId, Face, LoopId, LoopTrims, TrimCurve,
+        ValidationPolicy, VertexId,
     };
     use crate::geometry::{Curve, ParameterDomain, ParameterRange};
     use alloc::vec;
