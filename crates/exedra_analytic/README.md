@@ -9,6 +9,11 @@ is not a general B-rep kernel; the scope is recorded in
 `geometry` provides checked f64 lines, circles, ellipses and NURBS curves, and
 planes, cylinders, regular cones, spheres, ring tori and ruled patches, with
 first and second derivatives in their native parameter units.
+Use `Circle::parameter` and `Ellipse::parameter` to locate projected points.
+`TrimCurve::from_conic` constructs a candidate planar or cylindrical chart
+for a bounded interval. Body validation checks correspondence independently.
+These additions require no changes to existing callers.
+
 Rotational angles are radians; axial height and plane coordinates are model
 lengths. A cone uses `radius + slope * height` and excludes its apex and the
 nonpositive-radius nappe.
@@ -53,11 +58,13 @@ without inventing extra physical edges. Its report identifies connected shells,
 their Euler characteristics, and the arrangement status of every face. Straight
 chart polygons use profile crossing/separation/nesting checks. Planar full
 ellipses and annuli use whole-curve separation and containment bounds. A full
-ellipse may be a single turn or two exactly complementary half turns on
-`[0, π]` with a shared center and matching oriented axes. Nearby endpoints
-alone do not qualify. Cylindrical walls use the complete difference between
-their harmonic rim functions. An inconclusive separation bound yields an
-unsupported result. Native chart units and work limits are explicit in the policy.
+ellipse can be a single turn, two exactly complementary half turns, or a
+cycle of contiguous intervals on a common basis with exactly one wrap.
+Nearby endpoints alone do not qualify. Cylindrical walls can have multiple
+edges per rim. Each piece contributes a whole-period bound on its departure
+from the first piece. The separation check includes both rims' deviations.
+An inconclusive bound leaves separation unverified. The policy uses native
+chart units and explicit work limits.
 
 `Body::validate_convex_solid` additionally establishes the bounded single-shell
 planar convex subset: convex polygon faces, sphere topology, distinct geometric

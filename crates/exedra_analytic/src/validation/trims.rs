@@ -130,59 +130,70 @@ fn geometry_chart<F, E>(
                     start: surface.parameters(curve.evaluate(range.bounds()[0])?.point)?,
                     end: surface.parameters(curve.evaluate(range.bounds()[1])?.point)?,
                 }),
-                Curve::Circle(c) => {
-                    let frame = c.frame();
-                    let radius = c.radius();
-                    harmonic_chart(
-                        surface,
-                        frame.rows.map(|r| r[3]),
-                        frame.rows.map(|r| r[0] * radius),
-                        frame.rows.map(|r| r[1] * radius),
-                        range,
-                    )
-                }
-                Curve::Ellipse(e) => {
-                    let frame = e.frame();
-                    harmonic_chart(
-                        surface,
-                        frame.rows.map(|r| r[3]),
-                        frame.rows.map(|r| r[0] * e.semi_major()),
-                        frame.rows.map(|r| r[1] * e.semi_minor()),
-                        range,
-                    )
+                Curve::Circle(_) | Curve::Ellipse(_) => {
+                    TrimCurve::from_conic(surface, curve, range)
                 }
                 Curve::Nurbs(n) => crate::body::planar_nurbs(surface, n, range).ok(),
             }
         })
         .collect()
 }
-fn harmonic_chart(
-    surface: &Surface,
-    center: [f64; 3],
-    a: [f64; 3],
-    b: [f64; 3],
-    range: crate::geometry::ParameterRange,
-) -> Option<TrimCurve> {
-    let origin = surface.parameters(center)?;
-    let vector = |v: [f64; 3]| {
-        let frame = surface.frame();
-        let zero = exedra_math::Placement3::from_axes(
-            frame.rows.map(|r| r[0]),
-            frame.rows.map(|r| r[1]),
-            frame.rows.map(|r| r[2]),
-            [0.0; 3],
-        );
-        let p = crate::geometry::frame_coordinates(zero, v)?;
-        Some([p[0], p[1]])
-    };
-    Some(TrimCurve::Harmonic {
+// A cycle of directed intervals on one basis must advance monotonically,
+// with exactly one wrap. Check shared parameters, not sampled positions.
+fn one_turn(curves: &[TrimCurve], uses: &[Coedge]) -> bool {
+    let TrimCurve::Harmonic {
         origin,
-        linear: [0.0; 2],
-        cosine: vector(a)?,
-        sine: vector(b)?,
-        range,
-    })
+        linear,
+        cosine,
+        sine,
+        ..
+    } = curves[0]
+    else {
+        return false;
+    };
+    let reversed = uses[0].reversed;
+    let mut wrapped = false;
+    let mut previous = None;
+    for (curve, co) in curves
+        .iter()
+        .zip(uses)
+        .chain(core::iter::once((&curves[0], &uses[0])))
+    {
+        let TrimCurve::Harmonic { range, .. } = *curve else {
+            return false;
+        };
+        if co.reversed != reversed
+            || *curve
+                != (TrimCurve::Harmonic {
+                    origin,
+                    linear,
+                    cosine,
+                    sine,
+                    range,
+                })
+        {
+            return false;
+        }
+        let [lo, hi] = range.bounds();
+        let (start, end) = if reversed { (hi, lo) } else { (lo, hi) };
+        if let Some(last) = previous
+            && last != start
+        {
+            let (a, b) = if reversed {
+                (last, start)
+            } else {
+                (start, last)
+            };
+            if wrapped || a + core::f64::consts::TAU != b {
+                return false;
+            }
+            wrapped = true;
+        }
+        previous = Some(end);
+    }
+    wrapped
 }
+
 fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape> {
     if curves
         .iter()
@@ -203,7 +214,7 @@ fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape
                 .collect(),
         ));
     }
-    if !planar || !(1..=2).contains(&curves.len()) {
+    if !planar || curves.is_empty() {
         return None;
     }
     let TrimCurve::Harmonic {
@@ -219,7 +230,14 @@ fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape
     if linear != [0.0; 2] {
         return None;
     }
-    if let [_, second] = curves {
+    if curves.len() == 1 {
+        if range.span() != core::f64::consts::TAU {
+            return None;
+        }
+    } else if !one_turn(curves, coedges) {
+        let [_, second] = curves else {
+            return None;
+        };
         // A half turn negates both basis vectors. Reversing just the
         // second traversal substitutes pi - t, negating cosine again.
         // Require exact coefficients: endpoint proximity alone cannot
@@ -238,8 +256,6 @@ fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape
         if range.bounds() != [0.0, core::f64::consts::PI] || *second != complementary {
             return None;
         }
-    } else if range.span() != core::f64::consts::TAU {
-        return None;
     }
     inverse(cosine, sine, [1.0, 0.0])?;
     Some(Shape::Ellipse {
@@ -587,6 +603,7 @@ fn segment_distance(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> f64 {
 // supplies the angular phase exactly, including a reversed canonical rim.
 #[derive(Copy, Clone)]
 struct Graph {
+    deviation: f64,
     start: f64,
     end: f64,
     constant: f64,
@@ -601,6 +618,7 @@ fn graph(curve: &TrimCurve, reversed: bool) -> Option<Graph> {
         }
         let (start, end) = if reversed { (end, start) } else { (start, end) };
         return Some(Graph {
+            deviation: 0.,
             start: start[0],
             end: end[0],
             constant: start[1],
@@ -630,6 +648,7 @@ fn graph(curve: &TrimCurve, reversed: bool) -> Option<Graph> {
     let start = origin[0] + linear[0] * if reversed { hi } else { lo };
     let end = origin[0] + linear[0] * if reversed { lo } else { hi };
     Some(Graph {
+        deviation: 0.,
         start,
         end,
         constant: origin[1],
@@ -637,6 +656,39 @@ fn graph(curve: &TrimCurve, reversed: bool) -> Option<Graph> {
         sine: b,
         direction: (end - start).signum(),
     })
+}
+// Start just past a seam, so neither rim is split by the loop's
+// arbitrary starting edge. Bound each piece's height relative to the
+// first graph over the whole period, independent of subdivision density.
+fn rim_graphs(curves: &[TrimCurve], uses: &[Coedge]) -> Option<[Graph; 2]> {
+    let axial = |c: &TrimCurve| matches!(c, TrimCurve::Line {start,end} if start[0] == end[0]);
+    let seam = curves.iter().position(axial)?;
+    let mut edges = curves
+        .iter()
+        .zip(uses)
+        .cycle()
+        .skip(seam + 1)
+        .take(curves.len());
+    let mut rim = || {
+        let (first, co) = edges.next()?;
+        let mut result = graph(first, co.reversed)?;
+        for (curve, co) in edges.by_ref() {
+            if axial(curve) {
+                return Some(result);
+            }
+            let next = graph(curve, co.reversed)?;
+            if next.direction != result.direction || next.start != result.end {
+                return None;
+            }
+            let difference = (next.constant - result.constant).abs()
+                + libm::hypot(next.cosine - result.cosine, next.sine - result.sine);
+            result.deviation = result.deviation.max(difference);
+            result.end = next.end;
+        }
+        None
+    };
+    let rims = [rim()?, rim()?];
+    edges.next().is_none().then_some(rims)
 }
 fn cylinder_graphs<F, E>(
     body: &Body<F, E>,
@@ -646,26 +698,9 @@ fn cylinder_graphs<F, E>(
 ) -> Result<Option<TrimValidation>, Error> {
     let f = &body.faces()[face.index()];
     let ring = &body.loops()[f.loops[0].index()];
-    if curves.len() != 4 {
+    let Some(rims) = rim_graphs(curves, &ring.coedges) else {
         return Ok(None);
-    }
-    let mut rims = Vec::with_capacity(2);
-    let mut seams = 0;
-    for (curve, co) in curves.iter().zip(&ring.coedges) {
-        if let Some(g) = graph(curve, co.reversed) {
-            rims.push(g);
-        } else if let TrimCurve::Line { start, end } = *curve {
-            if start[0] != end[0] {
-                return Ok(None);
-            }
-            seams += 1;
-        } else {
-            return Ok(None);
-        }
-    }
-    if rims.len() != 2 || seams != 2 {
-        return Ok(None);
-    }
+    };
     if rims[0].direction == rims[1].direction {
         return Err(Error::Winding {
             face,
@@ -694,6 +729,12 @@ fn cylinder_graphs<F, E>(
     } else {
         (rims[1], rims[0])
     };
+    let error = error + lower.deviation + upper.deviation;
+    if !error.is_finite() {
+        return Ok(Some(TrimValidation::Unsupported(
+            UnsupportedTrim::NumericLimit,
+        )));
+    }
     let minimum = upper.constant
         - lower.constant
         - libm::hypot(upper.cosine - lower.cosine, upper.sine - lower.sine)
@@ -743,4 +784,62 @@ fn split_ellipse_requires_complementary_halves() {
     assert_eq!(pair(false, false, arc(-2., 1., PI)), None);
     assert_eq!(pair(false, false, arc(-2., -1., PI.next_up())), None);
     assert_eq!(pair(false, false, arc(-2., -1.0000000000000002, PI)), None);
+}
+
+#[test]
+fn one_turn_requires_an_exact_partition_in_traversal_order() {
+    use crate::{body::EdgeId, geometry::ParameterRange};
+    use core::f64::consts::TAU;
+    let arc = |a, b| TrimCurve::Harmonic {
+        origin: [0.; 2],
+        linear: [0.; 2],
+        cosine: [2., 0.],
+        sine: [0., 1.],
+        range: ParameterRange::new(a, b).unwrap(),
+    };
+    let mut arcs = [arc(2., 4.), arc(4., TAU + 1.), arc(1., 2.)];
+    let mut uses = [Coedge {
+        edge: EdgeId(0),
+        reversed: false,
+    }; 3];
+    assert!(one_turn(&arcs, &uses));
+    arcs.reverse();
+    uses.fill(Coedge {
+        edge: EdgeId(0),
+        reversed: true,
+    });
+    assert!(one_turn(&arcs, &uses));
+    arcs[0] = arc(1., 2.0_f64.next_up());
+    assert!(!one_turn(&arcs, &uses));
+    let turns = [arc(0., TAU), arc(0., TAU)];
+    assert!(!one_turn(&turns, &uses[..2]));
+}
+
+#[test]
+fn split_wall_bounds_include_every_piece_and_refuse_backtracking() {
+    use crate::{body::EdgeId, geometry::ParameterRange};
+    use core::f64::consts::{PI, TAU};
+    let line = |start, end| TrimCurve::Line { start, end };
+    let mut curves = [
+        line([0., 0.], [PI, 0.]),
+        TrimCurve::Harmonic {
+            origin: [0., 0.],
+            linear: [1., 0.],
+            cosine: [0., 0.],
+            sine: [0., -2.],
+            range: ParameterRange::new(PI, TAU).unwrap(),
+        },
+        line([TAU, 0.], [TAU, 1.]),
+        line([TAU, 1.], [0., 1.]),
+        line([0., 1.], [0., 0.]),
+    ];
+    let uses = [Coedge {
+        edge: EdgeId(0),
+        reversed: false,
+    }; 5];
+    let [upper, lower] = rim_graphs(&curves, &uses).unwrap();
+    assert_eq!(upper.constant, 1.);
+    assert_eq!(lower.deviation, 2.);
+    curves[1] = line([PI, 0.], [0., 0.]);
+    assert!(rim_graphs(&curves, &uses).is_none());
 }

@@ -130,6 +130,16 @@ pub struct Circle {
 }
 
 impl Circle {
+    /// Principal angle of the point in this circle's frame, in radians.
+    ///
+    /// Returns `None` on the axis or on non-finite arithmetic. As with
+    /// [`Ellipse::parameter`], this does not check membership of the curve.
+    #[must_use]
+    pub fn parameter(&self, point: [f64; 3]) -> Option<f64> {
+        let [x, y, _] = frame_coordinates(self.frame, point)?;
+        (x != 0. || y != 0.).then(|| libm::atan2(y, x))
+    }
+
     /// The circle's rigid frame.
     #[must_use]
     pub const fn frame(&self) -> Placement3 {
