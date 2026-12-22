@@ -29,10 +29,10 @@ use pcurve::Chart;
 #[derive(Debug)]
 pub struct Boundary {
     /// A face or explicit edge carries its own STEP number. An inferred
-    /// seam or collapsed cone tip carries the number of its face.
+    /// seam or collapsed pole carries the number of its face.
     /// See [`Self::inferred_seams`].
     pub body: Body<u64, u64>,
-    /// Source vertex numbers in native order. An implicit cone apex
+    /// Source vertex numbers in native order. An implicit pole
     /// carries the number of its owning face.
     pub vertex_sources: Vec<u64>,
     /// Topology, curve agreement and individual face arrangement results.
@@ -128,13 +128,17 @@ fn boundary_source(body: &Body<u64, u64>, solid: u64, error: &BoundaryValidation
 }
 
 impl Entity<'_> {
-    /// Reconstruct one closed shell of planes, cylinders, truncated cones and ring tori
-    /// bounded by lines, conics or supported B-splines. Coordinates are local
-    /// metres. Cone semi-angles require a radian context. Conical faces accept
-    /// direct circular sections and straight generators away from the apex.
-    /// Two full circular rims with a common generator can bound a cylinder
-    /// or truncated cone without an explicit seam. The inferred edge uses
-    /// the face number as its role and consumes two coedges of the budget.
+    /// Reconstruct one closed shell of planes, cylinders, cones, spheres and
+    /// ring tori bounded by lines, conics or supported B-splines. Coordinates
+    /// are local metres. Cone semi-angles require a radian context.
+    ///
+    /// Two full circular rims can bound a cylinder, cone or sphere when
+    /// their starting vertices share a meridian. A single circular rim can
+    /// close at a cone apex or a spherical pole, optionally identified by
+    /// a vertex loop. On a sphere the oriented rim and face sense determine
+    /// which cap to keep. A generated seam consumes two coedges and a pole
+    /// consumes one. Generated geometry carries the face number.
+    ///
     /// Direct splines on cylinders and cones can follow a generator or
     /// project monotonically through less than a full revolution.
     /// Toroidal faces accept circles of constant U or V. Explicit parameter
@@ -395,6 +399,10 @@ impl Reader {
             let (frame, radius) = support.round_parameters("CYLINDRICAL_SURFACE", self.unit)?;
             Surface::cylinder(frame, radius)
                 .map_err(|_| support.problem(Problem::Expected("cylinder")))?
+        } else if support.find("SPHERICAL_SURFACE")?.is_some() {
+            let (frame, radius) = support.round_parameters("SPHERICAL_SURFACE", self.unit)?;
+            Surface::sphere(frame, radius)
+                .map_err(|_| support.problem(Problem::Expected("sphere")))?
         } else if support.find("TOROIDAL_SURFACE")?.is_some() {
             let (frame, major) = support.round_parameters("TOROIDAL_SURFACE", self.unit)?;
             let minor = support
@@ -409,9 +417,13 @@ impl Reader {
         } else if support.find("CONICAL_SURFACE")?.is_some() {
             self.angular_chart = true;
             support.cone(self.unit)?
-        } else {
+        } else if support.find("PLANE")?.is_some() {
             Surface::plane(support.follow("PLANE", 1)?.frame(self.unit)?)
                 .map_err(|_| support.problem(Problem::Axes))?
+        } else {
+            return Err(support.problem(Problem::Expected(
+                "plane, cylinder, cone, sphere or ring torus",
+            )));
         };
         let sense = if source.flag("ADVANCED_FACE", 3)? {
             Sense::Forward
@@ -426,15 +438,21 @@ impl Reader {
         if n > self.remaining {
             return Err(source.problem(Problem::Expected("coedge budget")));
         }
-        // A single circular section on a cone can bound the region
-        // up to its apex. Leave multi-edge loops to the usual trim reader.
-        let pointed = n == 1 && matches!(surface, Surface::Cone(_)) && {
+        // A single parallel can bound the region up to a pole.
+        // Leave multi-edge loops to the usual trim reader.
+        let cap = n == 1 && matches!(surface, Surface::Cone(_) | Surface::Sphere(_)) && {
             let (_, boundary) = source
                 .resolve(bounds.children().next().unwrap())?
                 .bound_loop()?;
             boundary.arg("EDGE_LOOP", 1)?.children().len() == 1
         };
-        if pointed || (n == 2 && matches!(surface, Surface::Cylinder(_) | Surface::Cone(_))) {
+        if cap
+            || (n == 2
+                && matches!(
+                    surface,
+                    Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
+                ))
+        {
             return self.circular_band(source, support, surface, sense, bounds);
         }
         if n > 1 && !matches!(surface, Surface::Plane(_)) {
@@ -536,18 +554,18 @@ impl Reader {
             .checked_sub(2)
             .ok_or_else(|| source.problem(Problem::Expected("coedge budget")))?;
         let mut outer = false;
-        let mut rim = |value| {
-            let Some(value) = value else {
-                return self.cone_tip(source, &surface, sense, None);
-            };
+        let mut first = None;
+        let mut second = None;
+        let mut pole = None;
+        for value in bounds.children() {
             let bound = source.resolve(value)?;
             if bound.find("FACE_OUTER_BOUND")?.is_some() && core::mem::replace(&mut outer, true) {
                 return Err(bound.problem(Problem::Ambiguous("outer bound")));
             }
             let (forward, boundary) = bound.bound_loop()?;
             if boundary.find("VERTEX_LOOP")?.is_some() {
-                let point = boundary.follow("VERTEX_LOOP", 1)?;
-                return self.cone_tip(source, &surface, sense, Some(point));
+                pole = Some(boundary.follow("VERTEX_LOOP", 1)?);
+                continue;
             }
             let list = self.edge_list(boundary)?;
             if list.children().len() != 1 {
@@ -572,10 +590,18 @@ impl Reader {
                     });
                 }
             }
-            Ok(co)
+            if first.is_none() {
+                first = Some(co);
+            } else {
+                second = Some(co);
+            }
+        }
+        let first = first.ok_or_else(|| source.problem(Problem::Expected("circular rim")))?;
+        let second = match second {
+            Some(co) => co,
+            None => self.pole(source, &surface, sense, first, pole)?,
         };
-        let mut values = bounds.children();
-        let rims = [rim(values.next())?, rim(values.next())?];
+        let rims = [first, second];
         let role = source.number();
         self.parts
             .push_circular_band(
@@ -600,11 +626,11 @@ impl Reader {
                     ),
                     Error::Correspondence(e) if self.parts.edges[e.index()].is_collapsed() => (
                         self.vertex_sources[self.parts.edges[e.index()].start.index()],
-                        "vertex on the cone apex within tolerance",
+                        "vertex on the surface pole within tolerance",
                     ),
                     Error::Correspondence(e) => (
                         self.parts.edges[e.index()].role,
-                        "circular rims sharing a generator within tolerance",
+                        "circular rims sharing a meridian within tolerance",
                     ),
                     Error::Height => (role, "distinct rim heights"),
                     Error::InvalidInput => (role, "valid circular band policy"),
@@ -619,15 +645,40 @@ impl Reader {
         Ok(())
     }
 
-    fn cone_tip(
+    fn pole(
         &mut self,
         source: Entity<'_>,
         surface: &Surface,
         sense: Sense,
+        rim: Coedge,
         point: Option<Entity<'_>>,
     ) -> Result<Coedge> {
-        let Surface::Cone(cone) = surface else {
-            return Err(source.problem(Problem::Expected("cone for a vertex loop")));
+        let (upper, position) = match surface {
+            // STEP semi-angles are positive, so the apex is the lower rim.
+            Surface::Cone(cone) => (false, cone.apex_point()),
+            Surface::Sphere(sphere) => {
+                let edge = &self.parts.edges[rim.edge.index()];
+                let (curve, range) = edge.regular().unwrap();
+                let Some(TrimCurve::Line { start, end }) =
+                    TrimCurve::from_conic(surface, curve, range)
+                else {
+                    return Err(DataError {
+                        source: edge.role,
+                        problem: Problem::Expected("spherical parallel"),
+                    });
+                };
+                // A forward traversal of the bottom of a forward face
+                // increases longitude. The opposite side ends at the north pole.
+                let increases = (end[0] > start[0]) != rim.reversed;
+                let north = increases == (sense == Sense::Forward);
+                let z = if north {
+                    sphere.radius()
+                } else {
+                    -sphere.radius()
+                };
+                (north, Some(sphere.frame().transform_point([0., 0., z])))
+            }
+            _ => return Err(source.problem(Problem::Expected("support with a pole"))),
         };
         self.remaining = self
             .remaining
@@ -637,10 +688,9 @@ impl Reader {
             self.vertex(point)?
         } else {
             let id = VertexId(index(source, self.parts.vertices.len())?);
-            let apex = cone
-                .apex_point()
-                .ok_or_else(|| source.problem(Problem::Expected("finite apex")))?;
-            self.parts.vertices.push(apex);
+            self.parts
+                .vertices
+                .push(position.ok_or_else(|| source.problem(Problem::Expected("finite pole")))?);
             self.vertex_sources.push(source.number());
             id
         };
@@ -648,10 +698,9 @@ impl Reader {
         self.parts
             .edges
             .push(Edge::collapsed(vertex, source.number()));
-        // STEP semi-angles are positive, so the apex is the lower rim.
         Ok(Coedge {
             edge,
-            reversed: sense == Sense::Reverse,
+            reversed: upper == (sense == Sense::Forward),
         })
     }
 

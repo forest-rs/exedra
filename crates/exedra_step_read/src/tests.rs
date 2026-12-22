@@ -731,12 +731,8 @@ fn circular_rims_keep_orientation_and_require_a_common_generator() {
 }
 
 #[cfg(feature = "analytic")]
-#[test]
-fn cone_tips_preserve_vertex_loops_and_identify_generated_geometry() {
-    use exedra_analytic::validation::BoundaryValidationPolicy;
-    // Radius and height are both 4 mm. The reference axis points
-    // from the rim away from the tip, so the apex has negative height.
-    let text = file(
+fn cap_file() -> String {
+    file(
         "
 #1=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#2),#3);
 #2=MANIFOLD_SOLID_BREP('',#6);
@@ -757,7 +753,68 @@ fn cone_tips_preserve_vertex_loops_and_identify_generated_geometry() {
 #15=AXIS2_PLACEMENT_3D('',#26,#27,#28);
 #26=CARTESIAN_POINT('',(0.,0.,0.)); #27=DIRECTION('',(0.,0.,1.)); #28=DIRECTION('',(1.,0.,0.));
 ",
-    );
+    )
+}
+
+#[cfg(feature = "analytic")]
+#[test]
+fn spherical_rim_winding_selects_complementary_caps() {
+    use core::f64::consts::PI;
+    use exedra_analytic::{realize::RealizationPolicy, validation::BoundaryValidationPolicy};
+
+    // Cut a 5 mm sphere 3 mm above its center. The larger cap has
+    // height 8 mm and the smaller one has height 2 mm.
+    let south = cap_file()
+        .replace(
+            "CONICAL_SURFACE('',#15,4.,0.7853981633974483);",
+            "SPHERICAL_SURFACE('',#30,5.);
+             #30=AXIS2_PLACEMENT_3D('',#31,#27,#28);
+             #31=CARTESIAN_POINT('',(0.,0.,-3.));",
+        )
+        .replace("-4.", "-8.");
+    let north = south
+        .replace("#11,#12", "#12")
+        .replace("#10,.T.", "#10,.F.")
+        .replace("#14,.T.", "#14,.F.")
+        .replace("#17,.T.", "#17,.F.");
+    let policy = BoundaryValidationPolicy::default();
+    for (s, volume, area, z) in [
+        (&south, 448. / 3., 96., -3. - 3. / 7.),
+        (&north, 52. / 3., 36., -3. + 48. / 13.),
+    ] {
+        let doc = Document::parse(s, &Limits::default()).unwrap();
+        let b = doc.entity(1).unwrap().boundary(2, &policy).unwrap();
+        assert!(b.report.all_trims_checked());
+        assert_eq!(b.inferred_seams().count(), 1);
+        let m = b.body.mass_properties(&policy).unwrap();
+        assert!((m.volume * 1e9 - volume * PI).abs() < 1e-10);
+        assert!((m.surface_area * 1e6 - area * PI).abs() < 1e-10);
+        assert!((m.centroid[2] * 1000. - z).abs() < 1e-12);
+        let result = b
+            .body
+            .realize(
+                exedra_math::Placement3::IDENTITY,
+                &RealizationPolicy::default(),
+            )
+            .unwrap();
+        assert!(result.mesh.boundary_loops().unwrap().is_empty());
+    }
+    // The vertex at the other pole cannot override the oriented circle.
+    let wrong = south.replace("-8.", "2.");
+    let doc = Document::parse(&wrong, &Limits::default()).unwrap();
+    assert!(matches!(
+        doc.entity(1).unwrap().boundary(2, &policy),
+        Err(solid::SolidError::Data(DataError { source: 19, .. }))
+    ));
+}
+
+#[cfg(feature = "analytic")]
+#[test]
+fn cone_tips_preserve_vertex_loops_and_identify_generated_geometry() {
+    use exedra_analytic::validation::BoundaryValidationPolicy;
+    // Radius and height are both 4 mm. The reference axis points
+    // from the rim away from the tip, so the apex has negative height.
+    let text = cap_file();
     let read = |s: &str, max_coedges| {
         let doc = Document::parse(s, &Limits::default()).unwrap();
         doc.entity(1).unwrap().boundary(
