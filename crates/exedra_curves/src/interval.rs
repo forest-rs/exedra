@@ -107,7 +107,30 @@ impl I {
         if self.lo == other.lo && self.hi == other.hi {
             return self;
         }
-        let combination = (Self::ONE - t) * self + t * other;
+        // A convex blend is increasing in both inputs. At their lower
+        // bounds it is affine in t, so one end of t gives the minimum.
+        // Using that same fraction for both terms avoids magnifying a
+        // common translation by the width of t.
+        fn lower(a: f64, b: f64, t: I) -> f64 {
+            let t = if a <= b { t.lo } else { t.hi };
+            if t == 0.0 {
+                return a;
+            }
+            if t == 1.0 {
+                return b;
+            }
+            // Round the complement in the direction that lowers its product.
+            let s = if a < 0.0 {
+                (1.0 - t).next_up().min(1.0)
+            } else {
+                (1.0 - t).next_down()
+            };
+            ((s * a).next_down() + (t * b).next_down()).next_down()
+        }
+        let combination = Self {
+            lo: lower(self.lo, other.lo, t),
+            hi: -lower(-self.hi, -other.hi, t),
+        };
         if !combination.valid() {
             return Self::INVALID;
         }
@@ -249,6 +272,36 @@ mod tests {
             assert!(!a.lerp(b, t).valid());
             assert!(!a.lerp(a, t).valid());
         }
+    }
+
+    #[test]
+    fn blends_keep_a_shared_translation_out_of_the_width() {
+        let t = I { lo: 0.25, hi: 0.75 };
+        for shift in [-1e9, 0., 1e9] {
+            let a = I::p(shift - 4.);
+            let b = I::p(shift + 4.);
+            for bounds in [a.lerp(b, t), b.lerp(a, t)] {
+                assert!(bounds.contains(I {
+                    lo: shift - 2.,
+                    hi: shift + 2.,
+                }));
+                assert!(bounds.width() < 4.00001);
+            }
+        }
+    }
+
+    #[test]
+    fn blends_bound_each_extreme_independently() {
+        let a = I { lo: -8., hi: 4. };
+        let b = I { lo: -2., hi: 2. };
+        let bounds = a.lerp(b, I { lo: 0.25, hi: 0.5 });
+        assert!(bounds.contains(I { lo: -6.5, hi: 3.5 }));
+        assert!(bounds.width() < 10.00001);
+        let tiny = f64::from_bits(1);
+        let x = I::p(-tiny).lerp(I::p(tiny), I::p(0.25));
+        assert!(x.lo <= -tiny && x.hi >= 0.0);
+        let extremes = I::p(-f64::MAX).lerp(I::p(f64::MAX), I::UNIT);
+        assert_eq!([extremes.lo, extremes.hi], [-f64::MAX, f64::MAX]);
     }
 
     #[test]
