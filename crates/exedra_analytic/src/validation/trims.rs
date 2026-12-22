@@ -380,27 +380,50 @@ pub(super) fn check<F, E>(
     {
         return Ok(status);
     }
-    if planar
-        && f.loops.len() == 1
-        && let Some(winding) = outlines::winding(
+    let outer = if planar {
+        outlines::check(
             &charts[0],
             &body.loops()[f.loops[0].index()].coedges,
             policy.chart_separation,
         )
-    {
-        if winding != f.sense.sign() {
+    } else {
+        None
+    };
+    if let Some(outline) = &outer {
+        if outline.winding != f.sense.sign() {
             return Err(Error::Winding {
                 face,
                 loop_id: f.loops[0],
             });
         }
-        return Ok(TrimValidation::Certified(TrimProof::PlanarEllipses));
+        if f.loops.len() == 1 {
+            return Ok(TrimValidation::Certified(TrimProof::PlanarEllipses));
+        }
+        // Reuse the polygon nesting checks only after proving each hole
+        // stays clear of the deformation from arcs to chords below.
+        shapes.push(Shape::Polygon(outline.chords()));
     }
-    for (i, curves) in charts.iter().enumerate() {
+    for (i, curves) in charts.iter().enumerate().skip(shapes.len()) {
         let ring = &body.loops()[f.loops[i].index()];
         let Some(s) = shape(curves, &ring.coedges, planar) else {
             return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));
         };
+        if let Some(outline) = &outer {
+            let Shape::Ellipse {
+                center,
+                cosine,
+                sine,
+                ..
+            } = &s
+            else {
+                return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));
+            };
+            if !outline.clears_ellipse(*center, *cosine, *sine, policy.chart_separation) {
+                return Ok(TrimValidation::Unsupported(
+                    UnsupportedTrim::SeparationUnresolved,
+                ));
+            }
+        }
         let expected = f.sense.sign() * if i == 0 { 1.0 } else { -1.0 };
         if !s.area().is_finite() {
             return Ok(TrimValidation::Unsupported(UnsupportedTrim::NumericLimit));

@@ -118,7 +118,48 @@ impl Hull {
     }
 }
 
-pub(super) fn winding(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option<f64> {
+pub(super) struct Outline {
+    hulls: Vec<Hull>,
+    pub(super) winding: f64,
+}
+
+impl Outline {
+    pub(super) fn chords(&self) -> Vec<Point> {
+        self.hulls.iter().map(|h| h.start).collect()
+    }
+
+    // Require the entire filled ellipse to stay outside each control
+    // triangle. Straightening the outline then preserves containment.
+    pub(super) fn clears_ellipse(
+        &self,
+        center: Point,
+        cosine: Point,
+        sine: Point,
+        gap: f64,
+    ) -> bool {
+        self.hulls.iter().all(|h| {
+            let p = [h.start, h.control, h.end].map(|q| sub(q, center));
+            // An edge normal or a direction to a corner may separate the
+            // two sets. Failure to find an axis leaves the result unknown.
+            (0..3).any(|i| {
+                let [x, y] = sub(p[(i + 1) % 3], p[i]);
+                [[-y, x], p[i]].into_iter().any(|axis| {
+                    let length = norm(axis);
+                    if !length.is_finite() || length <= gap {
+                        return false;
+                    }
+                    let unit = axis.map(|x| x / length);
+                    let radius = libm::hypot(dot(unit, cosine), dot(unit, sine));
+                    let limit = radius + 2. * gap;
+                    let d = p.map(|v| dot(unit, v));
+                    d.iter().all(|&t| t > limit) || d.iter().all(|&t| t < -limit)
+                })
+            })
+        })
+    }
+}
+
+pub(super) fn check(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option<Outline> {
     if curves.len() < 3
         || !curves.iter().any(|c| matches!(c, TrimCurve::Line { .. }))
         || !curves
@@ -155,11 +196,12 @@ pub(super) fn winding(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option
             a[0].total_cmp(&b[0])
         }
     })?;
-    match orient2d(hulls[(i + n - 1) % n].start, hulls[i].start, hulls[i].end) {
-        Orientation::Ccw => Some(1.),
-        Orientation::Cw => Some(-1.),
-        _ => None,
-    }
+    let winding = match orient2d(hulls[(i + n - 1) % n].start, hulls[i].start, hulls[i].end) {
+        Orientation::Ccw => 1.,
+        Orientation::Cw => -1.,
+        _ => return None,
+    };
+    Some(Outline { winding, hulls })
 }
 
 #[cfg(test)]
@@ -189,7 +231,7 @@ mod tests {
     }
 
     fn check(curves: &[TrimCurve], reversed: bool) -> Option<f64> {
-        winding(
+        super::check(
             curves,
             &vec![
                 Coedge {
@@ -200,6 +242,21 @@ mod tests {
             ],
             1e-8,
         )
+        .map(|o| o.winding)
+    }
+
+    #[test]
+    fn a_clear_chord_can_hide_an_arc_crossing_a_hole() {
+        let curves = outline(&[[0., 0.]]);
+        let uses = [Coedge {
+            edge: EdgeId(0),
+            reversed: false,
+        }; 3];
+        let outer = super::check(&curves, &uses, 1e-8).unwrap();
+        let axes = ([0.08, 0.03], [-0.03, 0.08]);
+        assert!(outer.clears_ellipse([0.3, 0.3], axes.0, axes.1, 1e-8));
+        // The x=1.2 point on the ellipse has y=0.8. Its chord is at y=0.4.
+        assert!(!outer.clears_ellipse([1.2, 0.8], axes.0, axes.1, 1e-8));
     }
 
     #[test]

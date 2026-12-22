@@ -511,3 +511,33 @@ fn projected_line_arc_joins_respect_the_original_geometry_gap() {
         Err(SolidError::Geometry { .. })
     ));
 }
+
+#[test]
+fn holes_in_a_rounded_outline_need_clearance_from_the_entire_arc() {
+    let plate = |center: [f64; 2]| {
+        let outline = Loop::new(vec![
+            Segment::arc([0., 5.], std::f64::consts::FRAC_PI_8.tan()),
+            Segment::line([0., 0.]),
+            Segment::line([5., 0.]),
+        ])
+        .unwrap();
+        let hole = disk(center[0], center[1], 0.2).reversed();
+        let part = solid(outline, vec![hole], 2.);
+        let text = export_body(part.body(), Placement3::IDENTITY, &StepOptions::default())
+            .unwrap()
+            .text;
+        boundary(&text).unwrap()
+    };
+    assert!(plate([1., 1.]).report.all_trims_checked());
+    // A valid hole between the arc and its chord would be outside the
+    // chord polygon. The conservative proof must leave it undecided.
+    let near = plate([3., 3.]);
+    use exedra_analytic::validation::{TrimValidation, UnsupportedTrim};
+    assert!(
+        near.report
+            .face_trims
+            .contains(&TrimValidation::Unsupported(
+                UnsupportedTrim::SeparationUnresolved
+            ))
+    );
+}
