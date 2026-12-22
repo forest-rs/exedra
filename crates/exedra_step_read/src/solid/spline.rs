@@ -203,7 +203,12 @@ impl<'a> Entity<'a> {
 
 // A degree-sensitive work limit for body construction. Bound each retained
 // curve and each projected or explicit trim, even on repeated edge uses.
-fn charge(entity: Entity<'_>, remaining: &mut usize, count: usize, order: u32) -> Result<()> {
+pub(super) fn charge(
+    entity: Entity<'_>,
+    remaining: &mut usize,
+    count: usize,
+    order: u32,
+) -> Result<()> {
     *remaining = count
         .checked_mul(order as usize)
         .and_then(|n| n.checked_mul(order as usize))

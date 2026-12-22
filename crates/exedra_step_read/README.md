@@ -279,6 +279,14 @@ uses the parameter `-t` on the reflected knot domain. Coedge traversal
 remains independent. An explicit planar spline pcurve must have matching
 knots, weights and domain. The body compares the entire curves.
 
+On cylinders and cones, a direct 3D spline can run along a generator.
+The reader chooses the unwrapped angle separately for each occurrence,
+projects the control heights and checks the full curve at the caller's
+geometry tolerance. Shared seams keep their original traversal speed and
+two distinct parameter copies. Explicit spline pcurves on these surfaces
+and splines that change angle remain unsupported. Existing callers need
+no changes.
+
 The reader budgets spline work separately against `max_pair_tests`, charging
 control count times order squared for each 3D curve and each retained trim.
 The endpoint vertices must fit the full curve. Interior endpoint inversion
