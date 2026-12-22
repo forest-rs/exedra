@@ -182,8 +182,12 @@ all geometry checks. The clearance tolerance and hit list are then JSON
 `null`. An empty hit list means the query ran and found no pairs.
 
 The example expects a single product root. Each definition is a parent
-frame or contains one supported body. Product numbers identify
-parts, and usage numbers distinguish equally named instances. An unsupported
+frame or contains one or more supported solids. A single solid keeps the
+product path. Multiple solids get individual `solid-<number>` children with
+identity transforms under the product frame. A node's `stepSolid` extra
+records its source number as a decimal string. Usage numbers distinguish
+equally named instances. The report counts distinct installed parts and
+their placed solids separately. An unsupported
 item, empty leaf, unresolved reference or unmapped face style stops the
 conversion. Choose a new output path. No existing file is overwritten.
 

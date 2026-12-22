@@ -5,13 +5,16 @@
 
 use exedra_analytic::validation::{BoundaryValidationPolicy, TrimValidation};
 use exedra_assembly::{
-    Assembly, ClearanceIndex, ClearanceWitness, CompilePolicy, EvaluationSnapshot, PartCompiler,
-    PartId, SurfaceClearanceLimits,
+    Assembly, ClearanceIndex, ClearanceWitness, CompilePolicy, EvaluationSnapshot, InstanceId,
+    PartCompiler, PartId, SurfaceClearanceLimits,
 };
 use exedra_compile::{NativeSource, rigid_inverse};
 use exedra_gltf::{GlbDocument, GltfExportOptions, export_glb_with_materials};
 use exedra_math::Placement3;
-use exedra_step_read::{Document, Entity, Limits, appearance::Color};
+use exedra_step_read::{
+    Document, Entity, Limits,
+    appearance::{Color, SurfaceColor},
+};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -29,7 +32,6 @@ enum Check {
 }
 
 struct Part {
-    id: PartId,
     solid: u64,
     faces: Vec<u64>,
 }
@@ -41,26 +43,71 @@ struct Scene {
     materials: BTreeMap<String, Value>,
 }
 
+impl Scene {
+    fn bind_color(&mut self, node: InstanceId, fill: &SurfaceColor<'_>) -> Result<()> {
+        let rgb = match fill.color {
+            Color::Named("blue") => [0., 0., 1.],
+            Color::Named("red") => [1., 0., 0.],
+            Color::Named("green") => [0., 1., 0.],
+            Color::Named("yellow") => [1., 1., 0.],
+            Color::Named("cyan") => [0., 1., 1.],
+            Color::Named("magenta") => [1., 0., 1.],
+            Color::Named("white") => [1.; 3],
+            Color::Named("black") => [0.; 3],
+            Color::Rgb(rgb) => rgb,
+            Color::Named(name) => {
+                return Err(format!("unmapped display color {name}").into());
+            }
+        };
+        let [r, g, b] = rgb;
+        let material = format!("color-{}", fill.color_source);
+        self.materials.entry(material.clone()).or_insert_with(|| {
+            json!({
+                "pbrMetallicRoughness":{"baseColorFactor":[r,g,b,1.],"metallicFactor":0.}
+            })
+        });
+        self.assembly.bind_material(node, "finish", &material)?;
+        Ok(())
+    }
+}
+
+// Keep a product occurrence as a frame when it owns several solids. Each
+// solid gets its own finish, source-face table and reusable native part.
 fn install(
-    assembly: &mut Assembly,
+    scene: &mut Scene,
     definition: u64,
     rep: Entity<'_>,
     check: Check,
-) -> Result<Option<Part>> {
-    let mut solid = None;
+) -> Result<Vec<PartId>> {
+    let mut solids = Vec::new();
     for item in rep.shape_items()? {
         let item = item?;
         match item.components().next().and_then(|v| v.name()) {
             Some("AXIS2_PLACEMENT_3D") => (),
-            Some("MANIFOLD_SOLID_BREP") if solid.is_none() => solid = Some(item.number()),
-            _ => {
-                return Err(
-                    format!("unsupported or additional shape item #{}", item.number()).into(),
-                );
-            }
+            Some("MANIFOLD_SOLID_BREP") => solids.push(item.number()),
+            _ => return Err(format!("unsupported shape item #{}", item.number()).into()),
         }
     }
-    let Some(solid) = solid else { return Ok(None) };
+    if solids.len() > 100_000 {
+        return Err("more than 100000 solids in a definition".into());
+    }
+    let mut ids = Vec::with_capacity(solids.len());
+    for &solid in &solids {
+        let key = if solids.len() == 1 {
+            format!("part-{definition}")
+        } else {
+            format!("part-{definition}-{solid}")
+        };
+        let (source, faces) = read_solid(rep, solid, check)?;
+        let id = scene.assembly.add_native_part(&key, source, &["finish"])?;
+        scene.assembly.bind_region_slot(id, 0, "finish")?;
+        scene.parts.insert(id, Part { solid, faces });
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+fn read_solid(rep: Entity<'_>, solid: u64, check: Check) -> Result<(NativeSource, Vec<u64>)> {
     let policy = BoundaryValidationPolicy::default();
     let body = match check {
         Check::Convex => rep.convex_solid(solid, &policy)?.body,
@@ -88,9 +135,7 @@ fn install(
     let faces = body.faces().iter().map(|f| f.role).collect();
     let body = body.map_roles(|_| Vec::new(), |_| ());
     let source = NativeSource::from_body(body, Placement3::IDENTITY)?;
-    let id = assembly.add_native_part(&format!("part-{definition}"), source, &["finish"])?;
-    assembly.bind_region_slot(id, 0, "finish")?;
-    Ok(Some(Part { id, solid, faces }))
+    Ok((source, faces))
 }
 
 fn scene(doc: &Document<'_>, check: Check) -> Result<Scene> {
@@ -121,6 +166,7 @@ fn scene(doc: &Document<'_>, check: Check) -> Result<Scene> {
         has_children[parent] = true;
     }
     let mut nodes = Vec::with_capacity(placed.len());
+    let mut remaining = 100_000;
     for (i, p) in placed.iter().enumerate() {
         let definition = p.occurrence.definition.number();
         let usage = p.occurrence.usage.map(Entity::number);
@@ -130,29 +176,30 @@ fn scene(doc: &Document<'_>, check: Check) -> Result<Scene> {
             .occurrence
             .parent
             .map_or(p.world, |i| rigid_inverse(placed[i].world) * p.world);
-        let part = match definitions.entry(definition) {
-            std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+        let parts = match definitions.entry(definition) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let part = install(
-                    &mut scene.assembly,
+                let parts = install(
+                    &mut scene,
                     definition,
                     links.geometry(p.representation)?,
                     check,
                 )
                 .map_err(|e| format!("definition #{definition}: {e}"))?;
-                *entry.insert(part.map(|part| {
-                    let id = part.id;
-                    scene.parts.insert(id, part);
-                    id
-                }))
+                entry.insert(parts)
             }
         };
-        let node = match part {
-            Some(id) => scene.assembly.add_instance(parent, &key, id, local)?,
-            None if has_children[i] => scene.assembly.add_frame(parent, &key, local)?,
-            None => {
+        // Bound the product of repeated uses and solids per representation.
+        if parts.len() > remaining {
+            return Err("more than 100000 placed solids".into());
+        }
+        remaining -= parts.len();
+        let node = match parts.as_slice() {
+            [id] => scene.assembly.add_instance(parent, &key, *id, local)?,
+            [] if !has_children[i] => {
                 return Err(format!("leaf definition #{definition} has no supported solid").into());
             }
+            _ => scene.assembly.add_frame(parent, &key, local)?,
         };
         nodes.push(node);
         scene
@@ -163,29 +210,24 @@ fn scene(doc: &Document<'_>, check: Check) -> Result<Scene> {
                 .assembly
                 .set_metadata(node, "stepUsageName", names[&id])?;
         }
-        let Some(id) = part else { continue };
-        let part = &scene.parts[&id];
-        if let Some(fill) = colors.get(part.solid, usage) {
-            let rgb = match fill.color {
-                Color::Named("blue") => [0., 0., 1.],
-                Color::Named("red") => [1., 0., 0.],
-                Color::Named("green") => [0., 1., 0.],
-                Color::Named("yellow") => [1., 1., 0.],
-                Color::Named("cyan") => [0., 1., 1.],
-                Color::Named("magenta") => [1., 0., 1.],
-                Color::Named("white") => [1.; 3],
-                Color::Named("black") => [0.; 3],
-                Color::Rgb(rgb) => rgb,
-                Color::Named(name) => return Err(format!("unmapped display color {name}").into()),
+        for &id in parts.iter() {
+            let part = &scene.parts[&id];
+            let node = if parts.len() == 1 {
+                node
+            } else {
+                scene.assembly.add_instance(
+                    Some(node),
+                    &format!("solid-{}", part.solid),
+                    id,
+                    Placement3::IDENTITY,
+                )?
             };
-            let [r, g, b] = rgb;
-            let material = format!("color-{}", fill.color_source);
-            scene.materials.entry(material.clone()).or_insert_with(|| {
-                json!({
-                    "pbrMetallicRoughness":{"baseColorFactor":[r,g,b,1.],"metallicFactor":0.}
-                })
-            });
-            scene.assembly.bind_material(node, "finish", &material)?;
+            scene
+                .assembly
+                .set_metadata(node, "stepSolid", &part.solid.to_string())?;
+            if let Some(fill) = colors.get(part.solid, usage) {
+                scene.bind_color(node, fill)?;
+            }
         }
     }
     let mapped = scene
@@ -261,6 +303,7 @@ fn convert(doc: &Document<'_>, check: Check, measure: bool) -> Result<(Vec<u8>, 
         "clearance_tolerance_mm":measure.then_some(clearance_tolerance*1000.),
         "export_tolerance_mm":policy.native.tolerance*1000.,
         "parts":scene.parts.len(),
+        "placed_solids":scene.assembly.instances().iter().filter(|node|node.part().is_some()).count(),
         "nodes":scene.assembly.instances().len(),
         "native_realizations":compiler.counters().native_realizations,
         "glb_triangles":glb.triangle_count(),

@@ -184,3 +184,52 @@ fn export_only_keeps_geometry_checks_and_skips_measurement() -> Result<()> {
     );
     Ok(())
 }
+
+// Both items deliberately reuse the same closed shell. Product identity,
+// placement and source IDs must survive even for identical geometry.
+fn siblings() -> Result<(String, u64)> {
+    let text = pair(vec![])?;
+    let doc = Document::parse(&text, &Limits::default())?;
+    let rep = doc.product_graph()?.placements(3)?[1].representation;
+    let solid = rep
+        .shape_items()?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .into_iter()
+        .find(|item| item.components().next().unwrap().name() == Some("MANIFOLD_SOLID_BREP"))
+        .unwrap();
+    let shell = solid
+        .components()
+        .next()
+        .unwrap()
+        .children()
+        .nth(1)
+        .unwrap()
+        .text();
+    let mut result = text.replacen("#904,", "#904,#970,", 1);
+    result.insert_str(
+        result.rfind("ENDSEC;").unwrap(),
+        &format!("#970=MANIFOLD_SOLID_BREP('sibling',{shell});\n"),
+    );
+    Ok((result, solid.number()))
+}
+
+#[test]
+fn repeated_occurrences_keep_each_solid_under_the_product_frame() -> Result<()> {
+    let (text, original) = siblings()?;
+    let doc = Document::parse(&text, &Limits::default())?;
+    let (bytes, report) = convert(&doc, Check::Convex, false)?;
+    assert_eq!(report["parts"], 2);
+    assert_eq!(report["placed_solids"], 4);
+    assert_eq!(report["nodes"], 7);
+    let glb = GlbDocument::parse(&bytes)?;
+    for solid in [original, 970] {
+        for usage in [911, 912] {
+            let path = format!("root-900/use-{usage}/solid-{solid}");
+            assert_eq!(
+                glb.node_extras(&path).unwrap()["stepSolid"],
+                solid.to_string()
+            );
+        }
+    }
+    Ok(())
+}
