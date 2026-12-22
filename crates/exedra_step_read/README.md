@@ -283,12 +283,20 @@ On cylinders and cones, a direct 3D spline can run along a generator.
 The reader chooses the unwrapped angle separately for each occurrence,
 projects the control heights and checks the full curve at the caller's
 geometry tolerance. Shared seams keep their original traversal speed and
-two distinct parameter copies. Explicit spline pcurves on these surfaces
-and splines that change angle remain unsupported. Existing callers need
-no changes.
+two distinct parameter copies.
+
+A direct spline that travels around the support can also use a projected
+rim. The angle must be provably monotone over the full source interval,
+with less than one revolution and room to distinguish the two ends.
+The reader selects a continuous chart copy before joining neighboring
+trims. Check `report.face_trims` separately for the arrangement result.
+Cylindrical bands can include such rims when their full height bounds
+establish separation. Explicit spline pcurves on these surfaces remain
+unsupported. Callers matching native trims must handle the new
+`TrimCurve::ProjectedRim` variant.
 
 The reader budgets spline work separately against `max_pair_tests`, charging
 control count times order squared for each 3D curve and each retained trim.
 The endpoint vertices must fit the full curve. Interior endpoint inversion
-and general spline edges on curved surfaces remain unsupported. Inspect
+and arbitrary spline edges on other curved surfaces remain unsupported. Inspect
 `face_trims` for arrangement coverage even if correspondence succeeds.
