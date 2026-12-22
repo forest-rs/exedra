@@ -42,7 +42,9 @@ When a cylinder or truncated cone has two complete circular rims, use
 The circles keep their vertices and edge roles. The caller supplies a role
 for the new seam. Either rim may come first. The operation checks winding
 and requires both starting vertices to share a generator within the gap
-allowance. This is additive. Existing explicitly seamed bodies need no changes.
+allowance. At the tip of a cone, use a collapsed edge at the apex in
+place of one circle. Its trim runs from smaller to larger angles before
+applying the coedge reversal. This is additive. Existing explicitly seamed bodies need no changes.
 
 **Compatibility.** Bodies with spline edges on cylinders or cones that
 previously returned `BodyError::SurfaceGap` can now pass support validation
