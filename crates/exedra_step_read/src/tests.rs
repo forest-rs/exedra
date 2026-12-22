@@ -562,12 +562,10 @@ fn ambiguous_or_malformed_fills_retain_the_source_number() {
 }
 
 #[cfg(feature = "analytic")]
-#[test]
-fn washer_checks_both_seam_lines_and_each_rim_chart() {
-    use exedra_analytic::validation::BoundaryValidationPolicy;
+fn washer_file() -> String {
     // Hole first, no explicit outer bounds. The inner wall reverses
     // its bound and its surface. Both walls reuse a single axial edge.
-    let text=file("
+    file("
 #1=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#2),#3);
 #2=MANIFOLD_SOLID_BREP('',#6);
 #3=(GLOBAL_UNIT_ASSIGNED_CONTEXT((#4,#5)) REPRESENTATION_CONTEXT('',''));
@@ -619,7 +617,14 @@ fn washer_checks_both_seam_lines_and_each_rim_chart() {
 #96=CARTESIAN_POINT('',(0.,6.)); #97=VECTOR('',#101,1.);
 #98=CARTESIAN_POINT('',(6.28318530718,0.)); #99=VECTOR('',#102,1.);
 #100=CARTESIAN_POINT('',(0.,0.)); #101=DIRECTION('',(1.,0.)); #102=DIRECTION('',(0.,1.));
-");
+")
+}
+
+#[cfg(feature = "analytic")]
+#[test]
+fn washer_checks_both_seam_lines_and_each_rim_chart() {
+    use exedra_analytic::validation::BoundaryValidationPolicy;
+    let text = washer_file();
     let read = |s: &str| {
         let doc = Document::parse(s, &Limits::default()).unwrap();
         doc.entity(1)
@@ -683,6 +688,78 @@ fn washer_checks_both_seam_lines_and_each_rim_chart() {
     ] {
         assert!(read(&text.replace(from, to)).is_err(), "accepted {to}");
     }
+}
+
+#[cfg(feature = "analytic")]
+#[test]
+fn two_reversed_walls_share_a_nonplanar_spline_ring() {
+    // Split the inner wall at two rational half-circles with varying
+    // height. The second arc is authored against its edge direction.
+    let text = washer_file()
+        .replace("#42,#43)", "#42,#43,#130)")
+        .replace("#39=EDGE_CURVE('',#32,#33,", "#39=EDGE_CURVE('',#32,#112,")
+        .replace("#68,#69,#70,#71", "#68,#69,#122,#121,#71")
+        .replace("#40=ADVANCED_FACE", "
+#110=CARTESIAN_POINT('',(2.,0.,3.)); #111=CARTESIAN_POINT('',(-2.,0.,3.));
+#112=VERTEX_POINT('',#110); #113=VERTEX_POINT('',#111);
+#114=CARTESIAN_POINT('',(2.,2.,4.)); #115=CARTESIAN_POINT('',(0.,2.,3.));
+#116=CARTESIAN_POINT('',(-2.,2.,4.)); #117=CARTESIAN_POINT('',(2.,-2.,2.));
+#118=CARTESIAN_POINT('',(0.,-2.,3.)); #119=CARTESIAN_POINT('',(-2.,-2.,2.));
+#120=EDGE_CURVE('',#112,#33,#36,.T.);
+#121=ORIENTED_EDGE('',*,*,#127,.F.); #122=ORIENTED_EDGE('',*,*,#128,.F.);
+#123=ORIENTED_EDGE('',*,*,#127,.T.); #124=ORIENTED_EDGE('',*,*,#128,.T.);
+#125=ORIENTED_EDGE('',*,*,#120,.T.); #126=ORIENTED_EDGE('',*,*,#120,.F.);
+#127=EDGE_CURVE('',#112,#113,#133,.T.); #128=EDGE_CURVE('',#113,#112,#134,.F.);
+#130=ADVANCED_FACE('',(#131),#17,.F.);
+#131=FACE_BOUND('',#132,.F.); #132=EDGE_LOOP('',(#123,#124,#125,#70,#126));
+#133=(BOUNDED_CURVE() B_SPLINE_CURVE(2,(#110,#114,#115,#116,#111),.UNSPECIFIED.,.F.,.U.)
+ B_SPLINE_CURVE_WITH_KNOTS((3,2,3),(0.,0.5,1.),.UNSPECIFIED.) CURVE()
+ GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((1.,0.7071067811865476,1.,0.7071067811865476,1.)) REPRESENTATION_ITEM(''));
+#134=(BOUNDED_CURVE() B_SPLINE_CURVE(2,(#110,#117,#118,#119,#111),.UNSPECIFIED.,.F.,.U.)
+ B_SPLINE_CURVE_WITH_KNOTS((3,2,3),(0.,0.5,1.),.UNSPECIFIED.) CURVE()
+ GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((1.,0.7071067811865476,1.,0.7071067811865476,1.)) REPRESENTATION_ITEM(''));
+#40=ADVANCED_FACE");
+    let read = |s: &str| {
+        Document::parse(s, &Limits::default())
+            .unwrap()
+            .entity(1)
+            .unwrap()
+            .boundary(
+                2,
+                &exedra_analytic::validation::BoundaryValidationPolicy::default(),
+            )
+    };
+    let shell = read(&text).unwrap();
+    assert!(
+        shell.report.all_trims_checked(),
+        "{:?}",
+        shell.report.face_trims
+    );
+    assert_eq!(shell.report.shells[0].euler_characteristic, 0);
+    assert_eq!(
+        shell
+            .body
+            .trims()
+            .iter()
+            .flat_map(|t| &t.curves)
+            .filter(|c| matches!(c, exedra_analytic::body::TrimCurve::ProjectedRim { .. }))
+            .count(),
+        4
+    );
+    let result = shell
+        .body
+        .realize(
+            exedra_math::Placement3::IDENTITY,
+            &exedra_analytic::realize::RealizationPolicy {
+                tolerance: 1e-5,
+                ..exedra_analytic::realize::RealizationPolicy::default()
+            },
+        )
+        .unwrap();
+    assert!(result.report.within_tolerance());
+    assert!(result.mesh.boundary_loops().unwrap().is_empty());
+    assert!(read(&text.replace("#112,#134,.F.", "#112,#134,.T.")).is_err());
+    assert!(read(&text.replace("(2.,-2.,2.)", "(2.,-2.01,2.)")).is_err());
 }
 
 #[test]

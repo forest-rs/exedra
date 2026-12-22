@@ -108,13 +108,15 @@ fn boundary_source(body: &Body<u64, u64>, solid: u64, error: &BoundaryValidation
 
 impl Entity<'_> {
     /// Reconstruct one closed shell of planes, cylinders, truncated cones and ring tori
-    /// bounded by lines, conics or planar B-splines. Coordinates are local
+    /// bounded by lines, conics or supported B-splines. Coordinates are local
     /// metres. Cone semi-angles require a radian context. Conical faces accept
     /// direct circular sections and straight generators away from the apex.
+    /// Direct splines on cylinders and cones can follow a generator or
+    /// project monotonically through less than a full revolution.
     /// Toroidal faces accept circles of constant U or V. Explicit parameter
     /// lines on either periodic axis require a radian context.
     ///
-    /// A planar B-spline edge uses its full knot domain. Each 3D spline
+    /// A B-spline edge uses its full knot domain. Each 3D spline
     /// and each of its parameter curves charges control count times order
     /// squared against a separate phase of `policy.max_pair_tests`.
     ///
@@ -521,7 +523,7 @@ impl Reader {
             self.angular_chart |=
                 surface.periods()[0].is_some() && !matches!(chart, Chart::Projected);
             let e = &self.parts.edges[edge.index()];
-            if let Some((Curve::Nurbs(n), _)) = e.regular() {
+            if let Some((source @ Curve::Nurbs(n), range)) = e.regular() {
                 if let Surface::Plane(plane) = surface {
                     curves.push(chart.spline_trim(
                         plane,
@@ -537,17 +539,26 @@ impl Reader {
                     || !matches!(chart, Chart::Projected)
                 {
                     return Err(curve.problem(Problem::Expected(
-                        "planar spline or projected cylinder or cone generator",
+                        "planar spline or projected cylinder or cone trim",
                     )));
                 }
-                // Unwrap the generator angle with the other projected
-                // endpoints before constructing the two seam copies.
                 spline::charge(
                     curve,
                     &mut self.spline_work,
                     n.curve().points().len(),
                     n.curve().order(),
                 )?;
+                // Establish the entire directed sweep before choosing a
+                // chart copy. Endpoints alone can choose the shorter arc
+                // when the spline actually takes the long way around.
+                if let Some(rim) =
+                    TrimCurve::from_revolved_nurbs(surface, source, range, self.max_gap)
+                {
+                    curves.push(rim);
+                    continue;
+                }
+                // A generator has no angular direction. Unwrap its
+                // provisional line first and check the full curve below.
             }
             let projected = self.project(support, surface, e)?;
             if matches!(chart, Chart::Seam(..)) {
@@ -594,7 +605,9 @@ impl Reader {
                     })
                     .ok_or(DataError {
                         source: edge.role,
-                        problem: Problem::Expected("constant-angle spline generator"),
+                        problem: Problem::Expected(
+                            "spline generator or monotone sub-turn rim within tolerance",
+                        ),
                     })?;
             }
             let mut bounds = curve

@@ -117,7 +117,10 @@ pub(super) fn angles(curve: &TrimCurve, axis: usize) -> [f64; 2] {
             range,
             ..
         } => range.bounds().map(|t| origin[axis] + linear[axis] * t),
-        _ => unreachable!("revolution charts have affine U"),
+        TrimCurve::ProjectedRim { .. } => {
+            [0., 1.].map(|t| curve.evaluate(t).expect("checked rim endpoint")[axis])
+        }
+        _ => unreachable!("generator splines are unwrapped as lines"),
     }
 }
 
@@ -139,19 +142,22 @@ pub(super) fn unwrap_loop(
             let delta = u - a;
             // A reversed rim can start a full turn away from its
             // principal angle and another turn across the branch cut.
-            let shift = if delta.abs() > 3. * PI {
-                (2. * TAU).copysign(delta)
+            let count = if delta.abs() > 3. * PI {
+                2
             } else if delta.abs() > PI {
-                TAU.copysign(delta)
+                1
             } else {
-                0.
+                0
             };
+            let copy = if delta < 0. { -count } else { count };
+            let shift = f64::from(copy) * TAU;
             match curve {
                 TrimCurve::Line { start, end } => {
                     start[axis] += shift;
                     end[axis] += shift;
                 }
                 TrimCurve::Harmonic { origin, .. } => origin[axis] += shift,
+                TrimCurve::ProjectedRim { turns, .. } => *turns = copy,
                 _ => unreachable!(),
             }
             b += shift;
