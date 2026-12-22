@@ -621,6 +621,116 @@ fn washer_file() -> String {
 }
 
 #[cfg(feature = "analytic")]
+fn two_rim_washer() -> String {
+    // No seam edges. The inner wall has opposite sense, and the two
+    // bounds of the outer wall are listed top first.
+    washer_file()
+        .replace("(#48),#16", "(#110,#48),#16")
+        .replace("(#49),#17", "(#49,#111),#17")
+        .replace("#64,#65,#66,#67", "#64")
+        .replace("#68,#69,#70,#71", "#68")
+        .replace(
+            "#54=EDGE_LOOP",
+            "
+#110=FACE_BOUND('',#112,.T.); #111=FACE_BOUND('',#113,.F.);
+#112=EDGE_LOOP('',(#66)); #113=EDGE_LOOP('',(#70));
+#54=EDGE_LOOP",
+        )
+}
+
+#[cfg(feature = "analytic")]
+#[test]
+fn two_rims_keep_the_source_vertices_and_supply_one_seam_per_wall() {
+    use exedra_analytic::validation::BoundaryValidationPolicy;
+    let text = two_rim_washer();
+    let doc = Document::parse(&text, &Limits::default()).unwrap();
+    let rep = doc.entity(1).unwrap();
+    let policy = BoundaryValidationPolicy {
+        max_coedges: 12,
+        ..Default::default()
+    };
+    let b = rep.boundary(2, &policy).unwrap();
+    assert!(b.report.all_trims_checked());
+    assert_eq!(b.report.shells[0].euler_characteristic, 0);
+    assert_eq!(b.body.vertices().len(), 4);
+    assert_eq!(b.body.edges().len(), 6);
+    assert_eq!(
+        b.inferred_seams().map(|(_, role)| role).collect::<Vec<_>>(),
+        [42, 43]
+    );
+    for (edge, role) in b.inferred_seams() {
+        assert_eq!(b.body.edge(edge).unwrap().role, role);
+    }
+    let mut sources = b.body.edges().iter().map(|e| e.role).collect::<Vec<_>>();
+    sources.sort_unstable();
+    assert_eq!(sources, [27, 28, 37, 38, 42, 43]);
+    let result = b
+        .body
+        .realize(
+            exedra_math::Placement3::IDENTITY,
+            &exedra_analytic::realize::RealizationPolicy::default(),
+        )
+        .unwrap();
+    assert!(result.mesh.boundary_loops().unwrap().is_empty());
+    assert!(
+        rep.boundary(
+            2,
+            &BoundaryValidationPolicy {
+                max_coedges: 11,
+                ..policy
+            }
+        )
+        .is_err()
+    );
+}
+
+#[cfg(feature = "analytic")]
+#[test]
+fn circular_rims_keep_orientation_and_require_a_common_generator() {
+    use exedra_analytic::validation::BoundaryValidationPolicy;
+    let text = two_rim_washer();
+    let read = |s: &str| {
+        let doc = Document::parse(s, &Limits::default()).unwrap();
+        doc.entity(1)
+            .unwrap()
+            .boundary(2, &BoundaryValidationPolicy::default())
+    };
+    // The same physical rims may begin away from the surface reference
+    // direction. Rotate both starts and reverse one circle's geometry.
+    let rotated = text
+        .replace("(2.,0.,0.)", "(0.,2.,0.)")
+        .replace("(2.,0.,6.)", "(0.,2.,6.)")
+        .replace("#32,#32,#34,.T.", "#32,#32,#34,.F.")
+        .replace("#37,.T.", "#37,.F.");
+    assert!(read(&rotated).unwrap().report.all_trims_checked());
+    for (from, to, source) in [
+        (
+            "#110=FACE_BOUND('',#112,.T.",
+            "#110=FACE_BOUND('',#112,.F.",
+            28,
+        ),
+        (
+            "#96=CARTESIAN_POINT('',(0.,6.))",
+            "#96=CARTESIAN_POINT('',(0.,7.))",
+            28,
+        ),
+        ("(2.,0.,6.)", "(0.,2.,6.)", 38),
+        (
+            "#112=EDGE_LOOP('',(#66))",
+            "#112=EDGE_LOOP('',(#66,#66))",
+            112,
+        ),
+        ("#49,#111", "#49,#49", 43),
+    ] {
+        let err = read(&text.replace(from, to)).unwrap_err();
+        assert!(
+            matches!(err,solid::SolidError::Data(DataError{source:id,..}) if id==source),
+            "{from}: {err}"
+        );
+    }
+}
+
+#[cfg(feature = "analytic")]
 #[test]
 fn washer_checks_both_seam_lines_and_each_rim_chart() {
     use exedra_analytic::validation::BoundaryValidationPolicy;
@@ -632,6 +742,7 @@ fn washer_checks_both_seam_lines_and_each_rim_chart() {
             .boundary(2, &BoundaryValidationPolicy::default())
     };
     let washer = read(&text).unwrap();
+    assert_eq!(washer.inferred_seams().count(), 0);
     assert!(washer.report.all_trims_checked());
     assert_eq!(washer.report.shells[0].euler_characteristic, 0);
     // The inside wall traverses the same nonlinear generator twice.
