@@ -2,4 +2,4 @@
 
 ## Unreleased
 
-- Added borrowed binary STL input and streaming output.
+- Added borrowed ASCII and binary STL input and streaming output.
