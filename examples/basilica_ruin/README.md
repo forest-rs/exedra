@@ -66,7 +66,7 @@ target/basilica_ruin/basilica_ruin.glb
 ```
 
 The grouped OBJ is the accepted Z-up visual artifact. The GLB uses
-`exedra_gltf`'s explicit Z-up-to-Y-up conversion and preserves stable instance
+`exedra_io_gltf`'s explicit Z-up-to-Y-up conversion and preserves stable instance
 paths and part keys on its nodes.
 
 Choose a different OBJ path with `--obj`; the GLB is written beside it:
@@ -239,7 +239,7 @@ the mechanisms now available:
 | region/provenance | source references, profile segment regions, assembly paths |
 | ruin damage | one authored notch in the south clerestory wall |
 | render extraction | assembly compilation and deterministic render-list flattening |
-| export | example-local grouped OBJ plus `exedra_gltf` |
+| export | example-local grouped OBJ plus `exedra_io_gltf` |
 
 ## Deliberate compromises
 

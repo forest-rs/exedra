@@ -71,7 +71,7 @@ use serde_json::Value;
 /// Closures implement this trait:
 ///
 /// ```
-/// use exedra_gltf::MaterialResolver;
+/// use exedra_io_gltf::MaterialResolver;
 /// use serde_json::json;
 /// let resolve = |key: &str| match key {
 ///     "paint" => Some(json!({

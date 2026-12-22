@@ -22,7 +22,7 @@ use exedra_constructive::{
     text::dump_recipe,
     workplane::{SurfaceSelector, WorkplaneAttachment, WorkplaneError},
 };
-use exedra_gltf::{GltfExportOptions, export_glb_with_materials};
+use exedra_io_gltf::{GltfExportOptions, export_glb_with_materials};
 use exedra_mesh::Mesh;
 use std::{fmt::Write, path::PathBuf};
 

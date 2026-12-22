@@ -13,7 +13,7 @@ use exedra_constructive::ir::{
     UvProjection, UvTransform,
 };
 use exedra_constructive::tessellate::{EvalPolicy, tessellate_primitive};
-use exedra_gltf::{GltfExportOptions, export_glb_with_materials};
+use exedra_io_gltf::{GltfExportOptions, export_glb_with_materials};
 use exedra_mesh::Mesh;
 use serde_json::json;
 

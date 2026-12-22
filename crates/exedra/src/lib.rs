@@ -179,17 +179,29 @@ pub use exedra_isosurface as isosurface;
 #[cfg(feature = "primitives")]
 pub use exedra_primitives as primitives;
 
+/// Format-specific exchange. Enable each format independently.
+#[cfg(any(feature = "gltf", feature = "step"))]
+pub mod io {
+    /// glTF and GLB exchange.
+    #[cfg(feature = "gltf")]
+    pub use exedra_io_gltf as gltf;
+
+    /// STEP export from retained analytic boundaries.
+    #[cfg(feature = "step")]
+    pub use exedra_step as step;
+}
+
 /// glTF and GLB export from compiled geometry and caller-prepared structure.
 ///
 /// This namespace requires the `gltf` feature, which also selects `std`.
 #[cfg(feature = "gltf")]
-pub use exedra_gltf as gltf;
+pub use io::gltf;
 
 /// STEP exchange from retained native boundaries, independent of display meshes.
 ///
 /// This namespace requires `step`, which also selects `analytic`.
 #[cfg(feature = "step")]
-pub use exedra_step as step;
+pub use io::step;
 
 #[cfg(test)]
 mod feature_contract_tests {

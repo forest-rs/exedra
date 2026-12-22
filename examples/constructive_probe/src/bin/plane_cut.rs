@@ -12,7 +12,7 @@ use exedra_constructive::section::{CutCap, SectionPolicy, split_body};
 use exedra_constructive::tessellate::{
     EvalPolicy, TessellatedBody, tessellate_extrude, tessellate_loft, tessellate_sweep,
 };
-use exedra_gltf::{GltfExportOptions, export_glb_with_options};
+use exedra_io_gltf::{GltfExportOptions, export_glb_with_options};
 use exedra_mesh::{FaceTriangulation, Mesh};
 use std::path::PathBuf;
 

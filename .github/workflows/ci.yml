@@ -24,7 +24,7 @@ env:
     -p exedra_compile
     -p exedra_constructive
     -p exedra_curves
-    -p exedra_gltf
+    -p exedra_io_gltf
     -p exedra_implicit
     -p exedra_isosurface
     -p exedra_math
@@ -270,7 +270,7 @@ jobs:
             cargo check -p exedra --locked --no-default-features --features "$features"
             cargo test -p exedra --locked --no-default-features --features "$features" --doc
           done
-          cargo tree -p exedra_gltf --locked --edges normal --prefix none > export-dependencies.txt
+          cargo tree -p exedra_io_gltf --locked --edges normal --prefix none > export-dependencies.txt
           if grep -E '^exedra_assembly ' export-dependencies.txt; then
             echo "The exporter must depend only on independent geometry."
             exit 1

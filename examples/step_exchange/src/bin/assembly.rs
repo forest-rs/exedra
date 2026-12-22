@@ -9,7 +9,7 @@ use exedra_assembly::{
     PartCompiler, PartId, SurfaceClearanceLimits,
 };
 use exedra_compile::{NativeSource, rigid_inverse};
-use exedra_gltf::{GlbDocument, GltfExportOptions, export_glb_with_materials};
+use exedra_io_gltf::{GlbDocument, GltfExportOptions, export_glb_with_materials};
 use exedra_math::Placement3;
 use exedra_step_read::solid::SolidError;
 use exedra_step_read::{

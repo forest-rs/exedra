@@ -23,7 +23,7 @@
 //!
 //! ```
 //! use exedra_compile::{CompilePolicy, PartCompiler, PartId, PartInput, PartSource};
-//! use exedra_gltf::{GltfScene, GltfNode, GltfMesh, GlbDocument, export_glb};
+//! use exedra_io_gltf::{GltfScene, GltfNode, GltfMesh, GlbDocument, export_glb};
 //! use exedra_mesh::{BuildParams, Mesh};
 //! let mesh = Mesh::from_indexed_triangles(
 //!     &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
@@ -899,7 +899,7 @@ fn build_export(
     let mut document = Map::new();
     document.insert(
         "asset".into(),
-        json!({ "version": "2.0", "generator": "exedra_gltf" }),
+        json!({ "version": "2.0", "generator": "exedra_io_gltf" }),
     );
     let mut used: Vec<&str> = Vec::new();
     for material in &materials {

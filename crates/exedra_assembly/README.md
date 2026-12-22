@@ -240,7 +240,7 @@ checks a warning and its retraction while keeping the export unchanged.
 
 ## Optional export adapter
 
-The `gltf` feature implements `exedra_gltf::GltfSource` for `Assembly`. Existing
+The `gltf` feature implements `exedra_io_gltf::GltfSource` for `Assembly`. Existing
 `export_glb(&assembly, &compiled)` and material/options variants keep their call
 shape when that feature is enabled. Assembly resolves paths, binding inheritance
 and LODs into one-shot format records; the exporter depends only on independent
@@ -269,7 +269,7 @@ record with one binding table; placement `i` is addressed as
 
 Consumers of `RenderList` must handle both `items` and `batches`. glTF export
 writes sets as addressed placement nodes, or as `EXT_mesh_gpu_instancing`
-batches (see `exedra_gltf` ADR-0006). Interchange carries sets as a
+batches (see `exedra_io_gltf` ADR-0006). Interchange carries sets as a
 `placement_sets` list.
 See [ADR-0003](docs/adr-0003-placement-scale.md).
 

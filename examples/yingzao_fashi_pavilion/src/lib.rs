@@ -23,7 +23,7 @@ use std::time::Instant;
 
 use exedra_assembly::{Assembly, CompilePolicy, CompiledParts, PartCompiler, PartId, flatten};
 use exedra_constructive::evaluate::Severity;
-use exedra_gltf::{GltfExportOptions, export_glb_with_materials};
+use exedra_io_gltf::{GltfExportOptions, export_glb_with_materials};
 use exedra_mesh::NormalsSource;
 use joiner::ContactMeaning;
 use serde_json::{Value, json};

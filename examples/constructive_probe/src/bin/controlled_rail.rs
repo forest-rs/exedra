@@ -14,7 +14,7 @@ use exedra_constructive::builders;
 use exedra_constructive::evaluate::evaluate;
 use exedra_constructive::ir::{CapMode, NodeKind, Path3, PathClosure, Placement3, RecipeBuilder};
 use exedra_constructive::tessellate::EvalPolicy;
-use exedra_gltf::{GltfExportOptions, export_glb_with_options};
+use exedra_io_gltf::{GltfExportOptions, export_glb_with_options};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = std::env::args()

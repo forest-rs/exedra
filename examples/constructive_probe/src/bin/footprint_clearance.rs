@@ -12,7 +12,7 @@ use exedra_constructive::{
     profile::{Loop2, Profile2, Seg2},
     workplane::{SurfaceSelector, WorkplaneAttachment, WorkplanePolicy},
 };
-use exedra_gltf::{GltfExportOptions, export_glb_with_options};
+use exedra_io_gltf::{GltfExportOptions, export_glb_with_options};
 use std::path::PathBuf;
 
 fn outline(points: &[[f64; 2]]) -> Loop2 {

@@ -10,7 +10,7 @@
 use crate::{Assembly, CompilationMismatch, Occurrence, PartId, PlacementSetId};
 use alloc::{borrow::Cow, string::ToString};
 use exedra_compile::CompiledParts;
-use exedra_gltf::{
+use exedra_io_gltf::{
     GltfError, GltfExtras, GltfGeometry, GltfLod, GltfMesh, GltfNode, GltfPlacementSet, GltfScene,
     GltfSource, JsonValue,
 };
@@ -155,7 +155,7 @@ mod tests {
     use alloc::{borrow::ToOwned, string::ToString, vec::Vec};
     use exedra_constructive::evaluate::Severity;
     use exedra_constructive::ir::Placement3;
-    use exedra_gltf::*;
+    use exedra_io_gltf::*;
     use serde_json::{Value, json};
     use std::{format, vec};
     #[path = "attribute_tests.rs"]

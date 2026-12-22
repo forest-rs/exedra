@@ -14,7 +14,7 @@ use exedra_constructive::{
     source_map::SourceMap,
     tessellate::EvalPolicy,
 };
-use exedra_gltf::{GltfExportOptions, MaterialResolver, Texture, export_glb_with_materials};
+use exedra_io_gltf::{GltfExportOptions, MaterialResolver, Texture, export_glb_with_materials};
 use exedra_mesh::{Mesh, NormalParams, NormalsSource, op};
 use exedra_mesh_ops::uv::{
     UvSet, corner_uv,

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use exedra_assembly::PartSource;
 use exedra_constructive::ir::{Placement3, Recipe};
-use exedra_gltf::GlbDocument;
+use exedra_io_gltf::GlbDocument;
 use exedra_math::{cross, dot, norm, sub};
 use joiner::{ElementOrigin, compose, instance_path};
 

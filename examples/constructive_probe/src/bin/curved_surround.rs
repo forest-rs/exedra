@@ -12,7 +12,7 @@ use exedra_constructive::{
     },
     path::PathSegment3,
 };
-use exedra_gltf::{GltfExportOptions, export_glb_with_options};
+use exedra_io_gltf::{GltfExportOptions, export_glb_with_options};
 use std::path::PathBuf;
 
 fn surround(size: f64, circle: bool) -> Recipe {

@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 exedra_assembly = { features = ["gltf", "std"], workspace = true }
 exedra_constructive = { features = ["std"], workspace = true }
-exedra_gltf.workspace = true
+exedra_io_gltf.workspace = true
 exedra_math.workspace = true
 exedra_mesh = { features = ["std"], workspace = true }
 joiner = { features = ["std"], workspace = true }

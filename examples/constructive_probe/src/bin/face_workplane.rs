@@ -12,7 +12,7 @@ use exedra_constructive::{
     tessellate::{EvalPolicy, REGION_CAP_END, tessellate_extrude, tessellate_sweep},
     workplane::{WorkplanePolicy, WorkplaneSelection, face_workplane},
 };
-use exedra_gltf::{GltfExportOptions, export_glb_with_options};
+use exedra_io_gltf::{GltfExportOptions, export_glb_with_options};
 use exedra_mesh::{FaceTriangulation, Mesh};
 use exedra_mesh_ops::boolean::{
     BooleanDiagnostics, BooleanOp, BooleanParams, BooleanScratch, boolean_mesh,

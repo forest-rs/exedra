@@ -22,7 +22,7 @@ use exedra_constructive::ir::{
 };
 use exedra_constructive::profile::{Loop2, Profile2, Seg2};
 use exedra_constructive::tessellate::EvalPolicy;
-use exedra_gltf::{GltfExportOptions, export_glb_with_options};
+use exedra_io_gltf::{GltfExportOptions, export_glb_with_options};
 use exedra_mesh::{FaceTriangulation, Mesh};
 
 const PI: f64 = std::f64::consts::PI;
