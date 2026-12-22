@@ -1,0 +1,407 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Tensor products of two spline bases. Work stays in homogeneous coordinates
+//! until both parameters have been evaluated.
+
+use super::{
+    NurbsError, de_boor_levels, rational, span_at, validate_axis, validate_controls, with_scratch,
+};
+use crate::WeightedPoint;
+use alloc::vec::Vec;
+use core::fmt;
+
+type H = WeightedPoint<3>;
+
+/// A checked tensor-product B-spline in 3D. Controls and optional weights
+/// run along V first, at offset `u * dimensions()[1] + v`.
+///
+/// U and V are independent knot parameters. Coincident boundary controls,
+/// repeated knots and singular points are allowed. A net by itself says
+/// nothing about trim loops, periodic identification or a solid's orientation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NurbsSurface {
+    orders: [u32; 2],
+    knots: [Vec<f64>; 2],
+    points: Vec<[f64; 3]>,
+    weights: Option<Vec<f64>>,
+}
+
+/// Invalid tensor-product data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NurbsSurfaceError {
+    /// Invalid order, knots or domain in U.
+    U(NurbsError),
+    /// Invalid order, knots or domain in V.
+    V(NurbsError),
+    /// The two knot vectors imply a different number of controls.
+    Size {
+        /// Required control counts along U and V.
+        dimensions: [usize; 2],
+        /// Actual number of points.
+        points: usize,
+    },
+    /// A control point or weight failed validation. Indices are flat offsets.
+    Controls(NurbsError),
+}
+
+impl fmt::Display for NurbsSurfaceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::U(e) => write!(f, "U axis: {e}"),
+            Self::V(e) => write!(f, "V axis: {e}"),
+            Self::Size {
+                dimensions: [u, v],
+                points,
+            } => write!(f, "{points} points for a {u} by {v} net"),
+            Self::Controls(e) => e.fmt(f),
+        }
+    }
+}
+impl core::error::Error for NurbsSurfaceError {}
+
+/// Position and derivatives in the original knot parameters. The partials
+/// may be zero or parallel, for example at a pole.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfacePartials {
+    /// Surface position.
+    pub point: [f64; 3],
+    /// U tangent.
+    pub du: [f64; 3],
+    /// V tangent.
+    pub dv: [f64; 3],
+    /// Second U derivative.
+    pub duu: [f64; 3],
+    /// Mixed derivative.
+    pub duv: [f64; 3],
+    /// Second V derivative.
+    pub dvv: [f64; 3],
+}
+
+impl NurbsSurface {
+    /// Build a net using degrees plus one and expanded knot vectors in
+    /// `[U, V]` order. Each axis has `knots.len() - order` controls.
+    /// Omit the weights for a polynomial surface.
+    ///
+    /// # Errors
+    /// Both axes and all controls must satisfy the same requirements as
+    /// [a curve](super::Nurbs::validate). A ragged or incomplete net is invalid.
+    pub fn new(
+        orders: [u32; 2],
+        knots: [Vec<f64>; 2],
+        points: Vec<[f64; 3]>,
+        weights: Option<Vec<f64>>,
+    ) -> Result<Self, NurbsSurfaceError> {
+        let surface = Self {
+            orders,
+            knots,
+            points,
+            weights,
+        };
+        let dimensions = surface.dimensions();
+        for (i, wrap) in [NurbsSurfaceError::U, NurbsSurfaceError::V]
+            .into_iter()
+            .enumerate()
+        {
+            validate_axis(orders[i], &surface.knots[i], dimensions[i]).map_err(wrap)?;
+            if surface.knots[i][orders[i] as usize - 1] >= surface.knots[i][dimensions[i]] {
+                return Err(wrap(NurbsError::EmptyDomain));
+            }
+        }
+        if dimensions[0].checked_mul(dimensions[1]) != Some(surface.points.len()) {
+            return Err(NurbsSurfaceError::Size {
+                dimensions,
+                points: surface.points.len(),
+            });
+        }
+        validate_controls(&surface.points, surface.weights())
+            .map_err(NurbsSurfaceError::Controls)?;
+        Ok(surface)
+    }
+
+    /// U and V orders.
+    #[must_use]
+    pub fn orders(&self) -> [u32; 2] {
+        self.orders
+    }
+
+    /// Expanded knot vectors, U first.
+    #[must_use]
+    pub fn knots(&self) -> [&[f64]; 2] {
+        self.knots.each_ref().map(Vec::as_slice)
+    }
+
+    /// Number of controls along each axis.
+    #[must_use]
+    pub fn dimensions(&self) -> [usize; 2] {
+        core::array::from_fn(|i| self.knots[i].len().saturating_sub(self.orders[i] as usize))
+    }
+
+    /// Original control points in U rows, V varying fastest.
+    #[must_use]
+    pub fn points(&self) -> &[[f64; 3]] {
+        &self.points
+    }
+
+    /// Original weights in control order, if supplied.
+    #[must_use]
+    pub fn weights(&self) -> Option<&[f64]> {
+        self.weights.as_deref()
+    }
+
+    /// Closed parameter intervals `[[u_min, u_max], [v_min, v_max]]`.
+    #[must_use]
+    pub fn domain(&self) -> [[f64; 2]; 2] {
+        let counts = self.dimensions();
+        core::array::from_fn(|i| {
+            [
+                self.knots[i][self.orders[i] as usize - 1],
+                self.knots[i][counts[i]],
+            ]
+        })
+    }
+
+    fn spans(&self, uv: [f64; 2]) -> Option<[Span<'_>; 2]> {
+        let domain = self.domain();
+        if !uv
+            .into_iter()
+            .zip(domain)
+            .all(|(t, [a, b])| a <= t && t <= b)
+        {
+            return None;
+        }
+        Some(core::array::from_fn(|i| {
+            let knots = self.knots[i].as_slice();
+            let order = self.orders[i] as usize;
+            Span {
+                knots,
+                k: span_at(knots, order, uv[i]),
+                t: uv[i],
+                order,
+            }
+        }))
+    }
+
+    fn load(&self, index: usize, row: &mut [H]) {
+        for (i, slot) in row.iter_mut().enumerate() {
+            let j = index + i;
+            *slot = H::new(self.points[j], self.weights.as_ref().map_or(1., |w| w[j]));
+        }
+    }
+
+    /// Position inside the closed domain, or `None` outside it or on arithmetic
+    /// overflow. Interior knots use right limits and the upper bounds use left
+    /// limits. Only the active control block is read. Orders summing to at most
+    /// 16 need no heap scratch.
+    #[must_use]
+    pub fn evaluate(&self, uv: [f64; 2]) -> Option<[f64; 3]> {
+        let [u, v] = self.spans(uv)?;
+        let stride = self.dimensions()[1];
+        let point = with_scratch(u.order + v.order, |scratch| {
+            let (rows, row) = scratch.split_at_mut(u.order);
+            for (i, h) in rows.iter_mut().enumerate() {
+                self.load((u.first() + i) * stride + v.first(), row);
+                *h = v.value(row);
+            }
+            u.value(rows).point()
+        });
+        point.iter().all(|x| x.is_finite()).then_some(point)
+    }
+
+    /// Position and first and second derivatives on the same one-sided spans
+    /// as [`Self::evaluate`]. Returns `None` outside the domain or if any
+    /// component is nonfinite. Uses `3 * u_order + v_order` homogeneous
+    /// scratch points, on the stack up to 16.
+    #[must_use]
+    pub fn evaluation(&self, uv: [f64; 2]) -> Option<SurfacePartials> {
+        let [u, v] = self.spans(uv)?;
+        let stride = self.dimensions()[1];
+        with_scratch(3 * u.order + v.order, |scratch| {
+            let (rows, rest) = scratch.split_at_mut(u.order);
+            let (dv, rest) = rest.split_at_mut(u.order);
+            let (dvv, row) = rest.split_at_mut(u.order);
+            for i in 0..u.order {
+                self.load((u.first() + i) * stride + v.first(), row);
+                [rows[i], dv[i], dvv[i]] = v.jet(row);
+            }
+            let [h, hu, huu] = u.jet(rows);
+            let [hv, huv, _] = u.jet(dv);
+            let hvv = u.value(dvv);
+            let a = rational(h, hu, huu);
+            let b = rational(h, hv, hvv);
+            let duv = core::array::from_fn(|i| {
+                (huv.weighted[i]
+                    - huv.weight * a.point[i]
+                    - hu.weight * b.first[i]
+                    - hv.weight * a.first[i])
+                    / h.weight
+            });
+            let result = SurfacePartials {
+                point: a.point,
+                du: a.first,
+                dv: b.first,
+                duu: a.second,
+                duv,
+                dvv: b.second,
+            };
+            [
+                result.point,
+                result.du,
+                result.dv,
+                result.duu,
+                duv,
+                result.dvv,
+            ]
+            .iter()
+            .flatten()
+            .all(|x| x.is_finite())
+            .then_some(result)
+        })
+    }
+}
+
+struct Span<'a> {
+    knots: &'a [f64],
+    k: usize,
+    t: f64,
+    order: usize,
+}
+
+impl Span<'_> {
+    fn first(&self) -> usize {
+        self.k + 1 - self.order
+    }
+
+    fn value(&self, d: &mut [H]) -> H {
+        de_boor_levels(self.knots, self.k, d, self.order - 1, |_| self.t)
+    }
+
+    // At level r, the derivative of each blossom with r copies of t
+    // is r times the divided difference of its two parents. Only the
+    // last two levels are needed for both derivatives.
+    fn jet(&self, d: &mut [H]) -> [H; 3] {
+        let p = self.order - 1;
+        let k = self.k;
+        let knots = self.knots;
+        let width = knots[k + 1] - knots[k];
+        let (a, b, second) = if p == 1 {
+            (d[0], d[1], H::ZERO)
+        } else {
+            de_boor_levels(knots, k, d, p - 2, |_| self.t);
+            let (l, m, r) = (d[p - 2], d[p - 1], d[p]);
+            let left = knots[k + 1] - knots[k - 1];
+            let right = knots[k + 2] - knots[k];
+            let a = H::lerp(l, m, (self.t - knots[k - 1]) / left);
+            let b = H::lerp(m, r, (self.t - knots[k]) / right);
+            let diff = H::minus(H::minus(r, m).divided(right), H::minus(m, l).divided(left));
+            (
+                a,
+                b,
+                H::times(diff.divided(width), p as f64 * (p - 1) as f64),
+            )
+        };
+        [
+            H::lerp(a, b, (self.t - knots[k]) / width),
+            H::times(H::minus(b, a).divided(width), p as f64),
+            second,
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Nurbs;
+    use alloc::vec;
+
+    fn close(a: [f64; 3], b: [f64; 3]) {
+        for (x, y) in a.into_iter().zip(b) {
+            assert!((x - y).abs() < 1e-9 * (1. + y.abs()), "{a:?} != {b:?}");
+        }
+    }
+
+    #[test]
+    fn mixed_partial_on_a_bilinear_saddle_uses_knot_units() {
+        let s = NurbsSurface::new(
+            [2, 2],
+            [vec![1., 1., 3., 3.], vec![-1., -1., 3., 3.]],
+            vec![[0.; 3], [0., 4., 0.], [2., 0., 0.], [2., 4., 8.]],
+            None,
+        )
+        .unwrap();
+        let e = s.evaluation([2., 2.]).unwrap();
+        assert_eq!(e.point, [1., 3., 3.]);
+        assert_eq!(e.du, [1., 0., 3.]);
+        assert_eq!(e.dv, [0., 1., 1.]);
+        assert_eq!(e.duv, [0., 0., 1.]);
+        assert_eq!([e.duu, e.dvv], [[0.; 3]; 2]);
+        assert_eq!(s.evaluate([3., 3.]), Some([2., 4., 8.]));
+        assert!(s.evaluate([0., 0.]).is_none());
+        assert!(s.evaluation([2., f64::NAN]).is_none());
+    }
+
+    #[test]
+    fn nonuniform_rational_net_matches_independent_curve_slices() {
+        let knots = vec![0., 0., 0., 0., 0.25, 0.25, 0.25, 0.8, 1., 1., 1., 1.];
+        let points: Vec<_> = (0..8)
+            .map(|i| [f64::from(i), f64::from(i % 3), 0.])
+            .collect();
+        let weights = [1., 2., 0.5, 1., 3., 0.7, 1.2, 1.];
+        let curve = Nurbs {
+            order: 4,
+            knots: &knots,
+            points: &points,
+            weights: Some(&weights),
+        }
+        .validate()
+        .unwrap();
+        // Doubling the weights on the V=1 edge gives z(u,v) = x(u) * 2v/(1+v).
+        let s = NurbsSurface::new(
+            [4, 2],
+            [knots.clone(), vec![0., 0., 1., 1.]],
+            points
+                .iter()
+                .flat_map(|&[x, y, _]| [[x, y, 0.], [x, y, x]])
+                .collect(),
+            Some(weights.iter().flat_map(|&w| [w, w * 2.]).collect()),
+        )
+        .unwrap();
+        for u in [0., 0.1, 0.25, 0.4, 0.8, 0.84, 1.] {
+            let c = curve.evaluation(u);
+            for v in [0., 0.4, 1.] {
+                let e = s.evaluation([u, v]).unwrap();
+                let t = 2. * v / (1. + v);
+                let dt = 2. / ((1. + v) * (1. + v));
+                for (a, b) in [(e.point, c.point), (e.du, c.first), (e.duu, c.second)] {
+                    close(a, [b[0], b[1], t * b[0]]);
+                }
+                close(e.point, s.evaluate([u, v]).unwrap());
+                close(e.dv, [0., 0., dt * c.point[0]]);
+                close(e.dvv, [0., 0., -2. * dt * c.point[0] / (1. + v)]);
+                close(e.duv, [0., 0., dt * c.first[0]]);
+            }
+        }
+    }
+
+    #[test]
+    fn check_both_axes_and_the_complete_net_before_evaluation() {
+        let knots = || vec![0., 0., 1., 1.];
+        let make = |v, n, w| NurbsSurface::new([2, 2], [knots(), v], vec![[0.; 3]; n], w);
+        assert!(matches!(
+            make(vec![], 4, None),
+            Err(NurbsSurfaceError::V(_))
+        ));
+        assert!(matches!(
+            make(vec![0., 1., 1., 2.], 4, None),
+            Err(NurbsSurfaceError::V(NurbsError::EmptyDomain))
+        ));
+        assert!(matches!(
+            make(knots(), 3, None),
+            Err(NurbsSurfaceError::Size { .. })
+        ));
+        assert!(matches!(
+            make(knots(), 4, Some(vec![1., 1., 1., 0.])),
+            Err(NurbsSurfaceError::Controls(NurbsError::Weight { index: 3 }))
+        ));
+    }
+}

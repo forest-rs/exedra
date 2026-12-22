@@ -5,6 +5,9 @@
 
 use alloc::vec::Vec;
 
+mod surface;
+pub use surface::{NurbsSurface, NurbsSurfaceError, SurfacePartials};
+
 use crate::vector::WeightedPoint;
 use crate::{CurveEvaluation, Workspace};
 
@@ -206,6 +209,101 @@ pub(crate) fn with_scratch<const N: usize, R>(
     }
 }
 
+fn span_at(knots: &[f64], order: usize, t: f64) -> usize {
+    let p = order - 1;
+    let n = knots.len() - order;
+    // Knots `p + 1 .. n` at or before `t`: the span starts at the last.
+    let mut k = p + knots[p + 1..n].partition_point(|&knot| knot <= t);
+    // Only at the domain's end can that span be empty (a clamped end's
+    // repeated knots); step back to the last nonempty one, which
+    // exists since the domain is not empty.
+    while knots[k] == knots[k + 1] {
+        k -= 1;
+    }
+    k
+}
+
+fn de_boor_levels<const N: usize>(
+    knots: &[f64],
+    k: usize,
+    d: &mut [WeightedPoint<N>],
+    levels: usize,
+    t: impl Fn(usize) -> f64,
+) -> WeightedPoint<N> {
+    let p = d.len() - 1;
+    for r in 1..=levels {
+        let t = t(r);
+        for j in (r..=p).rev() {
+            // Nonzero for a nonempty span: `left <= knots[k]` and
+            // `right >= knots[k + 1]`.
+            let left = knots[j + k - p];
+            let right = knots[j + 1 + k - r];
+            let alpha = (t - left) / (right - left);
+            d[j] = WeightedPoint::lerp(d[j - 1], d[j], alpha);
+        }
+    }
+    d[p]
+}
+
+fn validate_axis(order: u32, knots: &[f64], n: usize) -> Result<(), NurbsError> {
+    if order < 2 {
+        return Err(NurbsError::Order { order });
+    }
+    if n < order as usize {
+        return Err(NurbsError::TooFewPoints { points: n, order });
+    }
+    // Zero-dimensional controls occupy no memory, so `n` can be near
+    // `usize::MAX`; a knot count no slice can reach saturates.
+    let expected = n.saturating_add(order as usize);
+    if knots.len() != expected || expected == usize::MAX {
+        return Err(NurbsError::KnotCount {
+            knots: knots.len(),
+            expected,
+        });
+    }
+    let span = order as usize;
+    for (index, knot) in knots.iter().enumerate() {
+        if !knot.is_finite()
+            || (index > 0 && *knot < knots[index - 1])
+            || (index >= span && *knot == knots[index - span])
+        {
+            return Err(NurbsError::Knots { index });
+        }
+    }
+    // Every knot difference, and so every de Boor ratio's denominator,
+    // is at most the whole vector's span.
+    let last = expected - 1;
+    if !(knots[last] - knots[0]).is_finite() {
+        return Err(NurbsError::Knots { index: last });
+    }
+    Ok(())
+}
+
+fn validate_controls<const N: usize>(
+    points: &[[f64; N]],
+    weights: Option<&[f64]>,
+) -> Result<(), NurbsError> {
+    let n = points.len();
+    if let Some(weights) = weights {
+        if weights.len() != n {
+            return Err(NurbsError::WeightCount {
+                weights: weights.len(),
+                points: n,
+            });
+        }
+        if let Some(index) = weights.iter().position(|w| !valid_weight(*w)) {
+            return Err(NurbsError::Weight { index });
+        }
+    }
+    let mut weights = weights.unwrap_or(&[]).iter();
+    for (index, point) in points.iter().enumerate() {
+        if !representable(point, weights.next().copied().unwrap_or(1.0)) {
+            return Err(NurbsError::Point { index });
+        }
+    }
+    Ok(())
+}
+
 impl<'a, const N: usize> Nurbs<'a, N> {
     /// Checks the order, knots, weights and controls, and returns the
     /// curve as a [`ValidNurbs`] that evaluates and samples it; what that
@@ -216,55 +314,8 @@ impl<'a, const N: usize> Nurbs<'a, N> {
     ///
     /// The first [`NurbsError`] found, in the order of its variants.
     pub fn validate(&self) -> Result<ValidNurbs<'a, N>, NurbsError> {
-        let order = self.order;
-        if order < 2 {
-            return Err(NurbsError::Order { order });
-        }
-        let n = self.points.len();
-        if n < order as usize {
-            return Err(NurbsError::TooFewPoints { points: n, order });
-        }
-        // Zero-dimensional controls occupy no memory, so `n` can be near
-        // `usize::MAX`; a knot count no slice can reach saturates.
-        let expected = n.saturating_add(order as usize);
-        if self.knots.len() != expected || expected == usize::MAX {
-            return Err(NurbsError::KnotCount {
-                knots: self.knots.len(),
-                expected,
-            });
-        }
-        let span = order as usize;
-        for (index, knot) in self.knots.iter().enumerate() {
-            if !knot.is_finite()
-                || (index > 0 && *knot < self.knots[index - 1])
-                || (index >= span && *knot == self.knots[index - span])
-            {
-                return Err(NurbsError::Knots { index });
-            }
-        }
-        // Every knot difference, and so every de Boor ratio's denominator,
-        // is at most the whole vector's span.
-        let last = expected - 1;
-        if !(self.knots[last] - self.knots[0]).is_finite() {
-            return Err(NurbsError::Knots { index: last });
-        }
-        if let Some(weights) = self.weights {
-            if weights.len() != n {
-                return Err(NurbsError::WeightCount {
-                    weights: weights.len(),
-                    points: n,
-                });
-            }
-            if let Some(index) = weights.iter().position(|w| !valid_weight(*w)) {
-                return Err(NurbsError::Weight { index });
-            }
-        }
-        let mut weights = self.weights.unwrap_or(&[]).iter();
-        for (index, point) in self.points.iter().enumerate() {
-            if !representable(point, weights.next().copied().unwrap_or(1.0)) {
-                return Err(NurbsError::Point { index });
-            }
-        }
+        validate_axis(self.order, self.knots, self.points.len())?;
+        validate_controls(self.points, self.weights)?;
         let curve = ValidNurbs { curve: *self };
         let [start, end] = curve.domain();
         if start >= end {
@@ -376,18 +427,7 @@ impl<'a, const N: usize> ValidNurbs<'a, N> {
     /// The last nonempty knot span `k` in `[order - 1, points - 1]` with
     /// `knots[k] <= t`, for `t` in the domain.
     fn span_at(&self, t: f64) -> usize {
-        let p = self.curve.order as usize - 1;
-        let n = self.curve.points.len();
-        let knots = self.curve.knots;
-        // Knots `p + 1 .. n` at or before `t`: the span starts at the last.
-        let mut k = p + knots[p + 1..n].partition_point(|&knot| knot <= t);
-        // Only at the domain's end can that span be empty (a clamped end's
-        // repeated knots); step back to the last nonempty one, which
-        // exists since the domain is not empty.
-        while knots[k] == knots[k + 1] {
-            k -= 1;
-        }
-        k
+        span_at(self.curve.knots, self.curve.order as usize, t)
     }
 
     /// Loads span `k`'s `order` weighted controls into `d`.
@@ -410,20 +450,7 @@ impl<'a, const N: usize> ValidNurbs<'a, N> {
         d: &mut [WeightedPoint<N>],
         t: impl Fn(usize) -> f64,
     ) -> WeightedPoint<N> {
-        let p = self.curve.order as usize - 1;
-        let knots = self.curve.knots;
-        for r in 1..=p {
-            let t = t(r);
-            for j in (r..=p).rev() {
-                // Nonzero for a nonempty span: `left <= knots[k]` and
-                // `right >= knots[k + 1]`.
-                let left = knots[j + k - p];
-                let right = knots[j + 1 + k - r];
-                let alpha = (t - left) / (right - left);
-                d[j] = WeightedPoint::lerp(d[j - 1], d[j], alpha);
-            }
-        }
-        d[p]
+        de_boor_levels(self.curve.knots, k, d, self.curve.order as usize - 1, t)
     }
 
     /// The point at `t` of the polynomial piece of knot span `k`, with `d`
