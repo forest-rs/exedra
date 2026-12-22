@@ -790,6 +790,27 @@ fn rim_graphs(curves: &[TrimCurve], uses: &[Coedge]) -> Option<[Graph; 2]> {
     let rims = [rim()?, rim()?];
     edges.next().is_none().then_some(rims)
 }
+// A proven band has two monotone rims. The mesh planner can use
+// their angular spacing even when neither rim is horizontal.
+pub(crate) fn separated_cylinder_rims<F, E>(body: &Body<F, E>, face: FaceId) -> bool {
+    let [ring] = body.faces()[face.index()].loops.as_slice() else {
+        return false;
+    };
+    let Some(trims) = body.trims().iter().find(|t| t.loop_id == *ring) else {
+        return false;
+    };
+    matches!(
+        cylinder_graphs(
+            body,
+            face,
+            &trims.curves,
+            &BoundaryValidationPolicy::default()
+        ),
+        Ok(Some(TrimValidation::Certified(
+            TrimProof::CylindricalGraphs
+        )))
+    )
+}
 fn cylinder_graphs<F, E>(
     body: &Body<F, E>,
     face: FaceId,

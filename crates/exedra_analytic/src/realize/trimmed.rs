@@ -166,6 +166,9 @@ pub(super) fn prepare_counts<F, E>(
             {
                 1.
             }
+            // A cylinder is affine in height. Walking two separated
+            // monotone rims spans at most one angular step per triangle.
+            Surface::Cylinder(_) if crate::validation::separated_cylinder_rims(body, id) => 1.,
             _ => 16.,
         };
         for &loop_id in &face.loops {

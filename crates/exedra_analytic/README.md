@@ -559,3 +559,11 @@ must traverse the whole turn in order. Every piece contributes its full
 height enclosure to the separation check. Overlapping bounds can yield
 `SeparationUnresolved` even for valid faces. This is an extension of the
 existing proof kind. Callers matching it must allow non-harmonic rims.
+
+A cylinder between separated angular graphs can use the same angular
+sampling margin as a rectangle. Independent edges can also use the
+smooth-span chord bound when the uniform schedule contains every possible
+spline corner exactly. Coupled schedules and optional quality refinement
+retain the general bound. Existing calls need no changes. Counts can
+decrease, so use `RealizedBody::edge_chains` for source correspondence
+instead of retaining sample indices across realizations.

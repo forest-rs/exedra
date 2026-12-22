@@ -405,6 +405,31 @@ enum Patch {
     Pole(PolePatch),
 }
 
+// Equally spaced corner knots can all be exact samples of one uniform
+// schedule. Check the same rounded expression as emission. A multiple
+// of this count gives the identical fractions (all u32s are exact in f64).
+fn corner_multiple(
+    nurbs: &crate::geometry::Nurbs,
+    range: crate::geometry::ParameterRange,
+) -> Option<u32> {
+    let curve = nurbs.curve();
+    let degree = curve.order() as usize - 1;
+    let [lo, hi] = range.bounds();
+    let corners = || {
+        curve
+            .knots()
+            .chunk_by(|a, b| a == b)
+            .filter(|run| run.len() >= degree && lo < run[0] && run[0] < hi)
+    };
+    let n = u32::try_from(corners().count()).ok()?.checked_add(1)?;
+    for (i, knot) in (1..n).zip(corners()) {
+        if range.at(f64::from(i) / f64::from(n))? != knot[0] {
+            return None;
+        }
+    }
+    Some(n)
+}
+
 fn check_table_capacity<T>(storage: &'static str, count: usize) -> Result<(), RealizationError> {
     if (isize::MAX as usize)
         .checked_div(size_of::<T>())
@@ -690,7 +715,10 @@ impl<F, E> Body<F, E> {
             }
             patches.push(patch);
         }
-        let mut counts = Vec::with_capacity(self.edges().len());
+        let mut counts = alloc::vec![0; self.edges().len()];
+        trimmed::prepare_counts(self, &patches, &mut counts, policy)?;
+        // Keep the prepared error bound for emission in edge order.
+        let mut spline_bounds = Vec::new();
         for (i, edge) in self.edges().iter().enumerate() {
             let n = if incidence[i].count == 0 {
                 0
@@ -700,16 +728,41 @@ impl<F, E> Body<F, E> {
                         Curve::Line(_) => 1,
                         Curve::Nurbs(nurbs) => {
                             let edge = EdgeId(crate::usize_to_u32(i));
-                            let required = nurbs
+                            let overflow = || RealizationError::Sampling {
+                                edge,
+                                error: CircularSamplingError::EdgeCountOverflow,
+                            };
+                            let chords = nurbs
                                 .curve()
                                 .view()
                                 .chord_bound(range.bounds())
-                                .and_then(|chords| chords.steps(curve_tolerance))
-                                .ok_or(RealizationError::Sampling {
-                                    edge,
-                                    error: CircularSamplingError::EdgeCountOverflow,
-                                })?
-                                .max(policy.min_arc_segments);
+                                .ok_or_else(overflow)?;
+                            let minimum = policy.min_arc_segments.max(counts[i]);
+                            let across = chords.steps(curve_tolerance).map(|n| n.max(minimum));
+                            // Synchronized patches and quality refinement can
+                            // change the count after this point. Retain the
+                            // general bound whenever the schedule can change.
+                            let independent = !QUALITY
+                                && incidence[i].faces.iter().flatten().all(|f| {
+                                    matches!(patches[f.index()], Patch::Planar | Patch::Trimmed)
+                                });
+                            let aligned = if independent && chords.corner().is_some() {
+                                corner_multiple(nurbs, range).and_then(|m| {
+                                    chords
+                                        .between_corners()
+                                        .steps(curve_tolerance)?
+                                        .max(minimum)
+                                        .checked_next_multiple_of(m)
+                                })
+                            } else {
+                                None
+                            };
+                            let required = aligned
+                                .into_iter()
+                                .chain(across)
+                                .min()
+                                .ok_or_else(overflow)?;
+                            spline_bounds.push((chords, aligned));
                             if required > policy.max_edge_segments {
                                 return Err(RealizationError::Sampling {
                                     edge,
@@ -739,14 +792,13 @@ impl<F, E> Body<F, E> {
                     0
                 }
             };
-            counts.push(n);
+            counts[i] = counts[i].max(n);
         }
         let quality_rows = if QUALITY {
             quality::prepare(self, &patches, &mut counts, &mut groups, policy)?
         } else {
             Vec::new()
         };
-        trimmed::prepare_counts(self, &patches, &mut counts, policy)?;
         for patch in &patches {
             if let Patch::Pole(patch) = patch {
                 patch.synchronize(&mut counts);
@@ -947,6 +999,7 @@ impl<F, E> Body<F, E> {
         // Consecutive circles commonly share the same angular schedule. Keep
         // one reusable phase grid, bounded by the checked boundary-sample
         // budget, rather than evaluating sin/cos again for every profile ring.
+        let mut spline_bounds = spline_bounds.into_iter();
         let mut phase_key = None;
         let mut phases = Vec::new();
         for (i, (edge, &n)) in self.edges().iter().zip(&counts).enumerate() {
@@ -1029,12 +1082,16 @@ impl<F, E> Body<F, E> {
             {
                 return Err(RealizationError::CollapsedEdge { edge: id });
             }
-            if let Curve::Nurbs(nurbs) = curve {
+            if matches!(curve, Curve::Nurbs(_)) {
                 max_parameter_step = max_parameter_step.max((max - previous_parameter).abs());
-                let chords = nurbs.curve().view().chord_bound(range.bounds());
-                curve_deviation = curve_deviation.max(
-                    chords.map_or(f64::INFINITY, |chords| chords.deviation(max_parameter_step)),
-                );
+                let (general, aligned) = spline_bounds.next().expect("one bound per active spline");
+                // Never use a corner-aligned proof for a different schedule.
+                let chords = if Some(n) == aligned {
+                    general.between_corners()
+                } else {
+                    general
+                };
+                curve_deviation = curve_deviation.max(chords.deviation(max_parameter_step));
             }
             if let Some(radius) = curve.sampling_radius() {
                 // Absolute parameter origins can make nominally equal steps
@@ -1945,6 +2002,27 @@ mod tests {
     use crate::{AnalyticShellBuilder, RegionId};
     use alloc::vec;
     use core::cell::Cell;
+
+    #[test]
+    fn corner_schedule_requires_exact_knot_hits() {
+        use crate::geometry::{NurbsCurve, ParameterRange};
+        for (u, expected) in [(0.5, Some(2)), (0.5_f64.next_up(), None)] {
+            let curve = Curve::nurbs(
+                NurbsCurve::new(
+                    2,
+                    vec![0., 0., u, 1., 1.],
+                    vec![[0., 0., 0.], [1., 1., 0.], [2., 0., 0.]],
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let Curve::Nurbs(n) = curve else {
+                unreachable!()
+            };
+            assert_eq!(corner_multiple(&n, ParameterRange::UNIT), expected);
+        }
+    }
 
     fn cylinder() -> Body {
         Body::try_from_parts(cylinder_parts(), &ValidationPolicy { max_gap: 1e-12 }).unwrap()

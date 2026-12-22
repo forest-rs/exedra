@@ -15,6 +15,7 @@ mod tests;
 mod topology;
 mod trims;
 pub use convex::{ConvexSolidError, ConvexSolidReport};
+pub(crate) use trims::separated_cylinder_rims;
 
 use crate::body::{
     Body, BodyError, EdgeId, FaceId, LoopId, ValidationPolicy, ValidationReport, VertexId,
