@@ -50,21 +50,25 @@ impl Piece<'_> {
                     self.knots[j + self.index + 1 - n],
                     self.knots[j + self.index + 1 - r],
                 )?;
-                // For fixed positive weights each coordinate is monotone
-                // in the blend parameter. Enclose both extremes separately
-                // to avoid scaling a large common offset by the interval width.
+                let weights = a.weight.union(b.weight);
                 let mut blend = |u| {
                     if !admit() {
                         return Err(Error::WorkLimit);
                     }
-                    rational_blend(a, b, I::p(u), a.weight.union(b.weight))
+                    rational_blend(a, b, u, weights)
                 };
-                let mut c = blend(t.lo)?;
-                if t.hi != t.lo {
-                    let other = blend(t.hi)?;
-                    c.weight = c.weight.union(other.weight);
-                    c.point = core::array::from_fn(|i| c.point[i].union(other.point[i]));
+                // Equal weights reduce to a linear blend, which already
+                // bounds both endpoints in one pass.
+                if weights.lo == weights.hi || t.lo == t.hi {
+                    d[j] = blend(t)?;
+                    continue;
                 }
+                // For any fixed positive weights each coordinate is monotone
+                // in t. Bound the two endpoint ratios independently.
+                let mut c = blend(I::p(t.lo))?;
+                let other = blend(I::p(t.hi))?;
+                c.weight = c.weight.union(other.weight);
+                c.point = core::array::from_fn(|i| c.point[i].union(other.point[i]));
                 d[j] = c;
             }
         }
@@ -168,6 +172,32 @@ mod tests {
             s.enclose([[1., 0.], [0., 1.]], &mut scratch, || true),
             Err(Error::InvalidInput)
         ));
+    }
+
+    #[test]
+    fn a_common_weight_cancels_without_division() {
+        let bounds = |weights| {
+            let surface = NurbsSurface::new(
+                [2, 2],
+                [vec![0., 0., 1., 1.], vec![0., 0., 1., 1.]],
+                vec![[0.; 3], [2.; 3], [4.; 3], [6.; 3]],
+                weights,
+            )
+            .unwrap();
+            surface
+                .enclose(
+                    [[0.25, 0.75]; 2],
+                    &mut EnclosureScratch::new(2).unwrap(),
+                    || true,
+                )
+                .unwrap()
+                .bounds()
+        };
+        let expected = bounds(None);
+        assert!(expected[0][0] <= 1.5 && expected[1][0] >= 4.5);
+        for weight in [1e-75, 3., 1e75] {
+            assert_eq!(bounds(Some(vec![weight; 4])), expected);
+        }
     }
 
     #[test]
