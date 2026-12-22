@@ -29,6 +29,33 @@ mod trimmed;
 use grid::GridPatch;
 use poles::PolePatch;
 
+/// Translation between retained body coordinates and a centered display mesh.
+///
+/// Use the same frame for every display tolerance and occurrence of a body.
+/// Keep the offset in f64 when placing the mesh or mapping picks back to the
+/// native geometry. Baking it into f32 positions would lose the precision again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshFrame {
+    origin: [f64; 3],
+}
+
+impl MeshFrame {
+    /// Placement for [`Body::realize`] or [`Body::realize_with_regions`].
+    #[must_use]
+    pub fn body_to_mesh(self) -> Placement3 {
+        let [x, y, z] = self.origin;
+        Placement3::translate(-x, -y, -z)
+    }
+
+    /// Restore body coordinates. For an occurrence placed by `world`, use
+    /// `world * frame.mesh_to_body()` as the mesh's world transform.
+    #[must_use]
+    pub fn mesh_to_body(self) -> Placement3 {
+        let [x, y, z] = self.origin;
+        Placement3::translate(x, y, z)
+    }
+}
+
 /// Explicit accuracy and storage bounds for one body realization.
 ///
 /// By default, planar faces use boundary-preserving constrained Delaunay
@@ -495,6 +522,36 @@ impl Groups {
 }
 
 impl<F, E> Body<F, E> {
+    /// Center mesh coordinates on the midpoint of the native support bounds.
+    ///
+    /// Use this when a small part lies far from its native origin. Subtracting
+    /// the offset before narrowing to f32 preserves detail without changing
+    /// any native geometry or IDs. This costs one bounds query per definition.
+    /// A large part can still exceed the requested tolerance. Inspect
+    /// [`RealizationReport::within_tolerance`] in the mesh frame. Additional
+    /// rounding by a renderer or file format is outside that report.
+    ///
+    /// ```
+    /// # use exedra_analytic::{body::Body, realize::RealizationPolicy};
+    /// # use exedra_math::Placement3;
+    /// # fn example(body: &Body, world: Placement3, policy: &RealizationPolicy)
+    /// # -> Result<(), Box<dyn core::error::Error>> {
+    /// let frame = body.mesh_frame()?;
+    /// let local = body.realize(frame.body_to_mesh(), policy)?;
+    /// let mesh_to_world = world * frame.mesh_to_body();
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns the error from [`Self::conservative_bounds`] for empty or
+    /// unrepresentable geometry.
+    pub fn mesh_frame(&self) -> Result<MeshFrame, crate::bounds::BoundsError> {
+        let [lo, hi] = self.conservative_bounds()?;
+        Ok(MeshFrame {
+            origin: core::array::from_fn(|i| lo[i].midpoint(hi[i])),
+        })
+    }
+
     /// Realizes supported faces under an explicit rigid placement and policy.
     /// Regions are native face indices; source metadata is never interpreted.
     ///
@@ -2451,6 +2508,57 @@ mod tests {
         assert!(realized.mesh.boundary_loops().unwrap().is_empty());
         assert!(realized.report.within_tolerance());
         assert!((volume(&realized.mesh) - expected).abs() < 0.02);
+    }
+
+    #[test]
+    fn centering_before_narrowing_preserves_a_small_distant_cylinder() {
+        // A 20 mm diameter cylinder with the offset baked into its native
+        // geometry, not supplied as an instance transform.
+        use crate::geometry::{ParameterDomain, ParameterRange};
+        let mut parts = cylinder_parts();
+        let base = Placement3::translate(100., 0., 0.);
+        let top = Placement3::translate(100., 0., 0.03);
+        parts.vertices = vec![[100.01, 0., 0.], [100.01, 0., 0.03]];
+        for (i, frame) in [base, top].into_iter().enumerate() {
+            *parts.edges[i].regular_mut().unwrap().0 = Curve::circle(frame, 0.01).unwrap();
+            parts.faces[i + 1].surface = Surface::plane(frame).unwrap();
+            let span = ParameterRange::new(-0.01, 0.01).unwrap();
+            parts.faces[i + 1].domain = ParameterDomain { u: span, v: span };
+        }
+        *parts.edges[2].regular_mut().unwrap().0 =
+            Curve::line(parts.vertices[0], [0., 0., 0.03]).unwrap();
+        parts.faces[0].surface = Surface::cylinder(base, 0.01).unwrap();
+        parts.faces[0].domain.v = ParameterRange::new(0., 0.03).unwrap();
+        let body = Body::try_from_parts(parts, &ValidationPolicy { max_gap: 1e-9 }).unwrap();
+        let policy = RealizationPolicy {
+            tolerance: 1e-6,
+            ..RealizationPolicy::default()
+        };
+        let direct = body.realize(Placement3::IDENTITY, &policy).unwrap();
+        assert!(!direct.report.within_tolerance());
+        let frame = body.mesh_frame().unwrap();
+        let local = body.realize(frame.body_to_mesh(), &policy).unwrap();
+        assert!(local.report.within_tolerance());
+        assert!(local.mesh.boundary_loops().unwrap().is_empty());
+        let world = Placement3::rotate_z_then_translate(0.6, 1., 2., 3.);
+        let placed = world * frame.mesh_to_body();
+        for edge in [EdgeId(0), EdgeId(1)] {
+            let ring = local.edge_chains.get(edge).unwrap();
+            for (i, pair) in ring.windows(2).enumerate() {
+                let [a, b] = [pair[0], pair[1]]
+                    .map(|v| local.mesh.vertex_position(v).unwrap().map(f64::from));
+                let midpoint = core::array::from_fn(|k| a[k].midpoint(b[k]));
+                let expected = body
+                    .edge_point(edge, (i as f64 + 0.5) / (ring.len() - 1) as f64)
+                    .unwrap();
+                assert!(
+                    distance(
+                        placed.transform_point(midpoint),
+                        world.transform_point(expected)
+                    ) <= policy.tolerance
+                );
+            }
+        }
     }
 
     #[test]

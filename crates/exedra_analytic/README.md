@@ -431,6 +431,14 @@ contributes to realization accuracy. Retaining `BoredPlate::source` also retains
 the original extrusion and its boundary storage, separately from the result.
 
 
+For geometry far from its native origin, obtain `frame = body.mesh_frame()?`
+once per definition. Pass `frame.body_to_mesh()` to `body.realize`, then
+place each mesh with `occurrence * frame.mesh_to_body()` in f64. This
+optional step centers the f32 vertex buffer without modifying source geometry.
+Existing calls keep their supplied frame. The error report covers the emitted
+mesh in its local coordinates. Large physical extents and later rounding of
+instance transforms can still limit accuracy.
+
 A completed display result that narrowly misses its target because of curve
 sampling can make one bounded retry. Other error must be below one quarter of
 the target; the retry halves only the curve budget and retains the original
