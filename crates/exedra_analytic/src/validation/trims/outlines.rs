@@ -1,12 +1,13 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Sufficient test for one planar outline with lines and short elliptic arcs.
+//! Sufficient test for one planar outline with lines and elliptic arcs.
 //! A positive-weight rational quadratic lies in its control triangle. Prove
 //! those hulls disjoint except at shared ends. Then each arc can be deformed
 //! to its chord inside the hull without changing the winding.
 
 use super::{Coedge, TrimCurve, dot, minimum_scale, norm, sub};
+use crate::geometry::ParameterRange;
 use alloc::vec::Vec;
 use exedra_math::predicates::{Orientation, orient2d};
 
@@ -16,6 +17,51 @@ struct Hull {
     start: Point,
     control: Point,
     end: Point,
+}
+
+// Prefer one quadratic. Bisect longer intervals until the sweep is at
+// most 120 degrees and the middle weight is at least one half. The same
+// count is used before admitting pair work. No native edges are split.
+pub(super) fn pieces(span: f64) -> u32 {
+    let limit = core::f64::consts::TAU / 3.;
+    if span <= limit {
+        1
+    } else if span <= 2. * limit {
+        2
+    } else {
+        4
+    }
+}
+
+fn append(hulls: &mut Vec<Hull>, curve: &TrimCurve, reversed: bool, gap: f64) -> Option<()> {
+    if let TrimCurve::Harmonic {
+        origin,
+        linear,
+        cosine,
+        sine,
+        range,
+    } = *curve
+    {
+        if range.span() >= core::f64::consts::TAU {
+            return None;
+        }
+        let count = pieces(range.span());
+        let at = |i| range.at(f64::from(i) / f64::from(count));
+        for i in 0..count {
+            let j = if reversed { count - 1 - i } else { i };
+            let piece = TrimCurve::Harmonic {
+                origin,
+                linear,
+                cosine,
+                sine,
+                range: ParameterRange::new(at(j)?, at(j + 1)?).ok()?,
+            };
+            hulls.push(Hull::new(&piece, reversed, gap)?);
+        }
+    } else {
+        hulls.push(Hull::new(curve, reversed, gap)?);
+    }
+    Some(())
 }
 
 impl Hull {
@@ -98,23 +144,29 @@ impl Hull {
         let points = |h: &Self| [h.start, h.control, h.end];
         let a = points(self);
         let b = points(other);
-        [a, b].into_iter().any(|p| {
-            (0..3).any(|i| {
-                let [x, y] = sub(p[(i + 1) % 3], p[i]);
-                let length = norm([x, y]);
-                if !length.is_finite() || length <= gap {
-                    return false;
-                }
-                let axis = [-y / length, x / length];
-                let interval = |points: [Point; 3]| {
-                    let [x, y, z] = points.map(|q| dot(q, axis));
-                    [x.min(y).min(z), x.max(y).max(z)]
-                };
-                let [lo, hi] = interval(a);
-                let [min, max] = interval(b);
-                hi + gap < min || max + gap < lo
+        let separates = |axis| {
+            let interval = |points: [Point; 3]| {
+                let [x, y, z] = points.map(|q| dot(q, axis));
+                [x.min(y).min(z), x.max(y).max(z)]
+            };
+            let [lo, hi] = interval(a);
+            let [min, max] = interval(b);
+            hi + gap < min || max + gap < lo
+        };
+        // A line has a degenerate control triangle. Two collinear segments
+        // can only be distinguished along their length, not by their normals.
+        separates([1., 0.])
+            || separates([0., 1.])
+            || [a, b].into_iter().any(|p| {
+                (0..3).any(|i| {
+                    let [x, y] = sub(p[(i + 1) % 3], p[i]);
+                    let length = norm([x, y]);
+                    length.is_finite()
+                        && length > gap
+                        && (separates([-y / length, x / length])
+                            || separates([x / length, y / length]))
+                })
             })
-        })
     }
 }
 
@@ -170,11 +222,10 @@ pub(super) fn check(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option<O
     }
     // The caller has bounded all chart operands' arithmetic error by
     // gap/4. Leave an extra gap at each nonincident hull pair.
-    let hulls = curves
-        .iter()
-        .zip(uses)
-        .map(|(c, u)| Hull::new(c, u.reversed, gap))
-        .collect::<Option<Vec<_>>>()?;
+    let mut hulls = Vec::with_capacity(curves.len());
+    for (curve, coedge) in curves.iter().zip(uses) {
+        append(&mut hulls, curve, coedge.reversed, gap)?;
+    }
     let n = hulls.len();
     for (i, h) in hulls.iter().enumerate() {
         if !h.meets_only_at_end(&hulls[(i + 1) % n], gap) {
@@ -207,7 +258,7 @@ pub(super) fn check(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option<O
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{body::EdgeId, geometry::ParameterRange};
+    use crate::body::EdgeId;
     use alloc::vec;
 
     // Complete an elliptic quadrant with straight segments. Use the exact
@@ -243,6 +294,25 @@ mod tests {
             1e-8,
         )
         .map(|o| o.winding)
+    }
+
+    #[test]
+    fn collinear_straight_segments_must_clear_each_other_along_the_line() {
+        let diagonal = |from: f64, to: f64| {
+            Hull::new(
+                &TrimCurve::Line {
+                    start: [from, from],
+                    end: [to, to],
+                },
+                false,
+                1e-8,
+            )
+            .unwrap()
+        };
+        let a = diagonal(0., 1.);
+        assert!(a.separated(&diagonal(1.1, 2.), 1e-8));
+        assert!(!a.separated(&diagonal(0.9, 2.), 1e-8));
+        assert!(!a.separated(&diagonal(1. + 5e-9, 2.), 1e-8));
     }
 
     #[test]
