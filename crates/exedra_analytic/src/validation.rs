@@ -53,7 +53,8 @@ impl Default for BoundaryValidationPolicy {
 pub enum TrimProof {
     /// Straight chart loops checked for winding, crossings, separation and nesting.
     Polygon,
-    /// Planar polygons/full ellipses checked using whole-curve support bounds.
+    /// Planar polygons and full ellipses, or one outline with straight
+    /// segments and short elliptic arcs, checked using whole-curve bounds.
     PlanarEllipses,
     /// One cylinder chart bounded by two separated harmonic graphs and two seams.
     CylindricalGraphs,

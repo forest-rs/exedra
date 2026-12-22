@@ -1,6 +1,8 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+mod outlines;
+
 use super::{
     BoundaryValidationError as Error, BoundaryValidationPolicy, TrimProof, TrimValidation,
     UnsupportedTrim,
@@ -377,6 +379,22 @@ pub(super) fn check<F, E>(
         && let Some(status) = cylinder_graphs(body, face, &charts[0], policy)?
     {
         return Ok(status);
+    }
+    if planar
+        && f.loops.len() == 1
+        && let Some(winding) = outlines::winding(
+            &charts[0],
+            &body.loops()[f.loops[0].index()].coedges,
+            policy.chart_separation,
+        )
+    {
+        if winding != f.sense.sign() {
+            return Err(Error::Winding {
+                face,
+                loop_id: f.loops[0],
+            });
+        }
+        return Ok(TrimValidation::Certified(TrimProof::PlanarEllipses));
     }
     for (i, curves) in charts.iter().enumerate() {
         let ring = &body.loops()[f.loops[i].index()];
