@@ -149,6 +149,63 @@ fn uv_average(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
     core::array::from_fn(|i| 0.5 * a[i] + 0.5 * b[i])
 }
 
+// In a periodic cylinder chart the interpolation bound depends on
+// angular width alone. Walk the rims in increasing U, avoiding diagonals
+// across a long arc. Both copies of the axial seam must use the same
+// two vertices. The general triangulator handles all other boundaries.
+fn cylinder_strip(points: &[[f64; 2]], vertices: &[u32]) -> Option<Vec<[u32; 3]>> {
+    use exedra_math::predicates::{Orientation, orient2d};
+    let n = points.len();
+    if n < 6 || n > u32::MAX as usize {
+        return None;
+    }
+    let next = |i: usize| if i + 1 == n { 0 } else { i + 1 };
+    let prev = |i: usize| if i == 0 { n - 1 } else { i - 1 };
+    let u = |i: usize| points[i][0];
+    let mut sides =
+        (0..n).filter(|&i| (u(i) - u(next(i))).abs() <= 256. * f64::EPSILON * u(i).abs().max(1.));
+    let (mut left, mut right) = (sides.next()?, sides.next()?);
+    if sides.next().is_some() {
+        return None;
+    }
+    if u(left) > u(right) {
+        core::mem::swap(&mut left, &mut right);
+    }
+    if vertices[left] != vertices[next(right)]
+        || vertices[right] != vertices[next(left)]
+        || points[left][1] <= points[next(left)][1]
+        || points[right][1] >= points[next(right)][1]
+    {
+        return None;
+    }
+    let (mut low, mut high) = (next(left), left);
+    let mut cover = Vec::with_capacity(n - 2);
+    for _ in 0..n - 2 {
+        let (a, b) = (next(low), prev(high));
+        let triangle = if high == next(right) || (low != right && u(a) <= u(b)) {
+            if low == right || u(a) <= u(low) {
+                return None;
+            }
+            let t = [low, a, high];
+            low = a;
+            t
+        } else {
+            if u(b) <= u(high) {
+                return None;
+            }
+            let t = [low, b, high];
+            high = b;
+            t
+        };
+        let [a, b, c] = triangle.map(|i| points[i]);
+        if orient2d(a, b, c) != Orientation::Ccw {
+            return None;
+        }
+        cover.push(triangle.map(crate::usize_to_u32));
+    }
+    (low == right && high == next(right)).then_some(cover)
+}
+
 pub(super) fn emit_face<F, E>(
     body: &Body<F, E>,
     id: FaceId,
@@ -204,17 +261,26 @@ pub(super) fn emit_face<F, E>(
         indices.extend(mapped);
         rings.push(points);
     }
-    let holes: Vec<_> = rings.iter().skip(1).map(Vec::as_slice).collect();
-    let result = triangulate_preserving_boundary(
-        &PolygonInput {
-            outer: &rings[0],
-            holes: &holes,
-        },
-        &TriParams::constrained_delaunay(),
-    )
-    .map_err(|error| RealizationError::Arrangement { face: id, error })?;
+    let strip = if matches!(face.surface, Surface::Cylinder(_)) && rings.len() == 1 {
+        cylinder_strip(&rings[0], &indices)
+    } else {
+        None
+    };
+    let mut cover = if let Some(triangles) = strip {
+        triangles
+    } else {
+        let holes: Vec<_> = rings.iter().skip(1).map(Vec::as_slice).collect();
+        triangulate_preserving_boundary(
+            &PolygonInput {
+                outer: &rings[0],
+                holes: &holes,
+            },
+            &TriParams::constrained_delaunay(),
+        )
+        .map_err(|error| RealizationError::Arrangement { face: id, error })?
+        .triangles
+    };
     let mut points: Vec<_> = rings.into_iter().flatten().collect();
-    let mut cover = result.triangles;
     let h = hessian(face);
     let target = policy.tolerance * 0.25;
     // All chart boundary samples stay authoritative. Only interior edges split;
@@ -463,6 +529,35 @@ fn push_point<F, E>(
     points.push(uv);
     indices.push(mapped);
     Ok(local)
+}
+
+#[test]
+fn cylinder_strip_follows_unequal_rims_and_refuses_crossings() {
+    let mut points = [
+        [0., 0.],
+        [1., 0.1],
+        [3., 0.],
+        [6., 0.],
+        [6., 2.],
+        [4., 2.5],
+        [0., 2.],
+    ];
+    let mut ids = [0, 1, 2, 0, 3, 4, 3];
+    for _ in 0..points.len() {
+        let triangles = cylinder_strip(&points, &ids).unwrap();
+        assert_eq!(triangles.len(), points.len() - 2);
+        for t in triangles {
+            let [a, b, c] = t.map(|i| ids[i as usize]);
+            assert!(a != b && b != c && c != a);
+        }
+        points.rotate_left(1);
+        ids.rotate_left(1);
+    }
+    points[1][1] = 4.;
+    assert!(cylinder_strip(&points, &ids).is_none());
+    points[1][1] = 0.1;
+    ids[3] = 5;
+    assert!(cylinder_strip(&points, &ids).is_none());
 }
 
 #[cfg(test)]
