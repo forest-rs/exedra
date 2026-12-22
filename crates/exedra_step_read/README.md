@@ -122,6 +122,19 @@ systems and reversed relationship layouts require separate support.
 Placement failure leaves the structural traversal available. A successful
 placement resolves frames only. It does not construct or validate a solid.
 
+## Declared length uncertainty
+
+`Entity::length_uncertainty()` is an optional query on either shape
+representation above. It returns the declared magnitude in metres together
+with the source context, measure and unit entities. The measure may use a
+different SI unit from the coordinates. The reader supports metres and
+millimetres here too.
+
+`Ok(None)` means the representation context declares no length uncertainty.
+An invalid declaration or several competing lengths return a `DataError`.
+Existing callers need no changes. Geometry checks continue to use the
+caller's gap policy regardless of the file's declaration.
+
 ## Linked geometry
 
 Some writers keep attachment frames on `SHAPE_REPRESENTATION` and put

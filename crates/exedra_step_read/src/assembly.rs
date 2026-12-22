@@ -7,11 +7,13 @@
 mod graph;
 mod links;
 mod placement;
+mod uncertainty;
 use crate::{Document, Entity, Kind, Value};
 use core::ops::Range;
 pub use graph::{ExpansionLimit, GraphError, Occurrence, ProductGraph};
 pub use links::ShapeLinks;
 pub use placement::{PlacedOccurrence, PlacementError, PlacementProblem};
+pub use uncertainty::LengthUncertainty;
 
 /// One `NEXT_ASSEMBLY_USAGE_OCCURRENCE` with both definition references resolved.
 /// The source instance number distinguishes uses with identical names.

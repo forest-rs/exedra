@@ -63,6 +63,14 @@ impl fmt::Display for PlacementError {
 impl core::error::Error for PlacementError {}
 use PlacementProblem as Problem;
 impl<'a> Entity<'a> {
+    pub(super) fn shape_kind(self) -> Result<&'static str> {
+        if self.find("ADVANCED_BREP_SHAPE_REPRESENTATION")?.is_some() {
+            Ok("ADVANCED_BREP_SHAPE_REPRESENTATION")
+        } else {
+            Ok("SHAPE_REPRESENTATION")
+        }
+    }
+
     /// Direct items of a simple shape or advanced B-rep shape representation.
     /// This includes frame items. No traversal of nested geometry is implied.
     ///
@@ -70,11 +78,7 @@ impl<'a> Entity<'a> {
     /// Reports an unsupported representation or malformed item list. Each
     /// missing item is reported separately while iterating.
     pub fn shape_items(self) -> Result<impl ExactSizeIterator<Item = Result<Self>>> {
-        let kind = if self.find("ADVANCED_BREP_SHAPE_REPRESENTATION")?.is_some() {
-            "ADVANCED_BREP_SHAPE_REPRESENTATION"
-        } else {
-            "SHAPE_REPRESENTATION"
-        };
+        let kind = self.shape_kind()?;
         let list = self.arg(kind, 1)?;
         if list.kind() != crate::Kind::List {
             return Err(self.problem(Problem::Expected("shape items")));
@@ -92,16 +96,22 @@ impl<'a> Entity<'a> {
             if unit.is_some() {
                 return Err(self.problem(Problem::Ambiguous("LENGTH_UNIT")));
             }
-            if e.arg("SI_UNIT", 1)?.text() != ".METRE." {
-                return Err(e.problem(Problem::LengthUnit));
-            }
-            unit = Some(match e.arg("SI_UNIT", 0)?.text() {
-                "$" => 1.0,
-                ".MILLI." => 0.001,
-                _ => return Err(e.problem(Problem::LengthUnit)),
-            });
+            unit = Some(e.si_length_scale()?);
         }
         unit.ok_or_else(|| self.problem(Problem::LengthUnit))
+    }
+
+    // Called on the referenced LENGTH_UNIT itself, including when it differs
+    // from the representation's coordinate unit.
+    pub(super) fn si_length_scale(self) -> Result<f64> {
+        if self.arg("SI_UNIT", 1)?.text() != ".METRE." {
+            return Err(self.problem(Problem::LengthUnit));
+        }
+        match self.arg("SI_UNIT", 0)?.text() {
+            "$" => Ok(1.0),
+            ".MILLI." => Ok(0.001),
+            _ => Err(self.problem(Problem::LengthUnit)),
+        }
     }
 
     pub(crate) fn coordinates<const N: usize>(self, kind: &'static str) -> Result<[f64; N]> {
@@ -172,11 +182,7 @@ impl<'a> Contexts<'a> {
                     continue;
                 }
                 let rep = entity.follow(SDR, 1)?;
-                let kind = if rep.find("ADVANCED_BREP_SHAPE_REPRESENTATION")?.is_some() {
-                    "ADVANCED_BREP_SHAPE_REPRESENTATION"
-                } else {
-                    "SHAPE_REPRESENTATION"
-                };
+                let kind = rep.shape_kind()?;
                 let scale = rep.follow(kind, 2)?.metres_per_unit()?;
                 let shape = Shape {
                     representation: rep,
