@@ -130,10 +130,21 @@ The extrusion, revolution, sweep and loft constructors and planar shell builder
 own this shared model and expose it through `body()`. A cloned body can outlive
 its construction record. Legacy constructors may omit explicit trim records;
 that means support-only validation, never an inferred UV correspondence.
+
+`TrimCurve::from_conic` now also proposes charts for ring-torus parallels
+and meridians. Callers that previously treated `None` as a surface filter
+should match the surface explicitly. Use `TrimCurve::correspondence_bound`
+to check a candidate against the full regular edge before choosing between
+seam copies. The method is additive and returns a distance in model units.
+A finite bound alone leaves domain containment and closure to body validation.
+
 `Body::realize` keeps bounded specialized paths for planar trims, cylindrical/conical
 strips, toroidal rectangles, bounded ruled rectangles and supported pole patches.
 Monotone collinear line-edge chains on strip boundaries retain every native
 split vertex without refining the whole strip; only adjacent panels change.
+For a toroidal rectangle with split rims or unequal side counts, a regular
+interior grid joins each boundary chain in parameter order. The same
+per-triangle error and orientation checks apply to the transition strips.
 Other elementary curved faces with complete explicit trims use chart polygon
 triangulation and conforming interior-edge refinement. Uniform second-partial
 bounds certify the surface interpolation error. For a cone bounded by four
