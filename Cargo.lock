@@ -70,7 +70,7 @@ version = "0.0.0"
 dependencies = [
  "exedra_assembly",
  "exedra_constructive",
- "exedra_gltf",
+ "exedra_io_gltf",
  "exedra_math",
  "joiner",
  "joiner_timber",
@@ -195,7 +195,7 @@ version = "0.0.0"
 dependencies = [
  "exedra_assembly",
  "exedra_constructive",
- "exedra_gltf",
+ "exedra_io_gltf",
  "exedra_mesh",
  "exedra_mesh_ops",
  "exedra_testkit",
@@ -320,8 +320,8 @@ dependencies = [
  "exedra_constructive",
  "exedra_curves",
  "exedra_edit",
- "exedra_gltf",
  "exedra_implicit",
+ "exedra_io_gltf",
  "exedra_isosurface",
  "exedra_mesh",
  "exedra_mesh_ops",
@@ -347,7 +347,7 @@ version = "0.1.0"
 dependencies = [
  "exedra_compile",
  "exedra_constructive",
- "exedra_gltf",
+ "exedra_io_gltf",
  "exedra_mesh",
  "exedra_mesh_ops",
  "hashbrown",
@@ -473,7 +473,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "exedra_gltf"
+name = "exedra_implicit"
+version = "0.1.0"
+dependencies = [
+ "exedra_math",
+]
+
+[[package]]
+name = "exedra_io_gltf"
 version = "0.1.0"
 dependencies = [
  "exedra_compile",
@@ -481,13 +488,6 @@ dependencies = [
  "exedra_math",
  "exedra_mesh",
  "serde_json",
-]
-
-[[package]]
-name = "exedra_implicit"
-version = "0.1.0"
-dependencies = [
- "exedra_math",
 ]
 
 [[package]]
@@ -1154,7 +1154,7 @@ version = "0.0.0"
 dependencies = [
  "exedra_assembly",
  "exedra_constructive",
- "exedra_gltf",
+ "exedra_io_gltf",
  "exedra_mesh",
  "serde_json",
 ]
@@ -1620,7 +1620,7 @@ dependencies = [
  "exedra_assembly",
  "exedra_compile",
  "exedra_curves",
- "exedra_gltf",
+ "exedra_io_gltf",
  "exedra_math",
  "exedra_step",
  "exedra_step_read",
@@ -1925,7 +1925,7 @@ version = "0.0.0"
 dependencies = [
  "exedra_assembly",
  "exedra_constructive",
- "exedra_gltf",
+ "exedra_io_gltf",
  "exedra_math",
  "exedra_mesh",
  "joiner",

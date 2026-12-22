@@ -15,7 +15,7 @@ use exedra_constructive::{
     path::PathSegment3,
     profile::{Loop2, Profile2, Seg2},
 };
-use exedra_gltf::{GltfExportOptions, MaterialResolver, Texture, export_glb_with_materials};
+use exedra_io_gltf::{GltfExportOptions, MaterialResolver, Texture, export_glb_with_materials};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -315,7 +315,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exedra_gltf::GlbDocument;
+    use exedra_io_gltf::GlbDocument;
 
     #[test]
     fn construction_uvs_reach_textured_glb_and_material_edits_reuse_geometry() {

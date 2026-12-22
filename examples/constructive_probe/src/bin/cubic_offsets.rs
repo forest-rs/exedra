@@ -10,7 +10,7 @@ use exedra_constructive::{
     offset::{CornerPolicy, OffsetPolicy},
     profile::{Loop2, Profile2, Seg2},
 };
-use exedra_gltf::{GltfExportOptions, export_glb_with_options};
+use exedra_io_gltf::{GltfExportOptions, export_glb_with_options};
 use std::path::PathBuf;
 
 fn extrude(profile: Profile2, height: f64) -> Recipe {

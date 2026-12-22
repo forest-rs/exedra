@@ -387,16 +387,16 @@ mod tests {
         let b = build_scenario();
         let obj_a = export_obj(&a.compiled, &a.render_list);
         let obj_b = export_obj(&b.compiled, &b.render_list);
-        let gltf_a = exedra_gltf::export_gltf_with_options(
+        let gltf_a = exedra_io_gltf::export_gltf_with_options(
             &a.assembly,
             &a.compiled,
-            exedra_gltf::GltfExportOptions::z_up_to_y_up(),
+            exedra_io_gltf::GltfExportOptions::z_up_to_y_up(),
         )
         .expect("matching assembly");
-        let gltf_b = exedra_gltf::export_gltf_with_options(
+        let gltf_b = exedra_io_gltf::export_gltf_with_options(
             &b.assembly,
             &b.compiled,
-            exedra_gltf::GltfExportOptions::z_up_to_y_up(),
+            exedra_io_gltf::GltfExportOptions::z_up_to_y_up(),
         )
         .expect("matching assembly");
         assert_eq!(scene_stats(&a), scene_stats(&b));

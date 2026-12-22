@@ -104,7 +104,7 @@ Analytic geometry and exchange crates:
   geometry rather than display meshes.
 - **[exedra_step_read](crates/exedra_step_read/)** - Indexed STEP Part 21
   inspection with source spans, numeric reference lookup and input limits.
-- **[exedra_gltf](crates/exedra_gltf/)** - Deterministic glTF export of
+- **[exedra_io_gltf](crates/exedra_io_gltf/)** - Deterministic glTF export of
   compiled geometry with caller-owned hierarchy, materials, instance metadata,
   and face-region provenance.
 

@@ -28,7 +28,7 @@ Sibling heads own their native representations:
 Above the heads, `exedra_compile` compiles recipes, analytic bodies and baked
 meshes into cached extraction buffers and retained queries; `exedra_assembly`
 adds parts, stable instance paths and material binding; `exedra_scene` hosts
-the same construction in caller-owned LayerStack stages; `exedra_gltf` and
+the same construction in caller-owned LayerStack stages; `exedra_io_gltf` and
 `exedra_step` export compiled meshes and retained analytic boundaries.
 
 The goal is inspectable geometry production: conversions, instances, regions,

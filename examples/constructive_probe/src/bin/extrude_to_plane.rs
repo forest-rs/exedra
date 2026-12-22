@@ -13,7 +13,7 @@ use exedra_constructive::{
     section::SectionPolicy,
     tessellate::{EvalPolicy, REGION_CAP_END},
 };
-use exedra_gltf::{GltfExportOptions, export_glb_with_options};
+use exedra_io_gltf::{GltfExportOptions, export_glb_with_options};
 use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

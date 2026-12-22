@@ -152,10 +152,10 @@ fn run_parametric_arcade_comparison() {
 }
 
 fn write_artifacts(output: &Path, scenario: &Scenario, obj: &str) -> (PathBuf, u64) {
-    let glb = exedra_gltf::export_glb_with_options(
+    let glb = exedra_io_gltf::export_glb_with_options(
         &scenario.assembly,
         &scenario.compiled,
-        exedra_gltf::GltfExportOptions::z_up_to_y_up(),
+        exedra_io_gltf::GltfExportOptions::z_up_to_y_up(),
     )
     .expect("the render list references its compiled assembly");
 
@@ -983,12 +983,15 @@ mod tests {
             assert!((variant_max[axis] - baseline_max[axis] - expected_delta).abs() < 1.0e-9);
         }
 
-        let options = exedra_gltf::GltfExportOptions::z_up_to_y_up();
-        let baseline_glb =
-            exedra_gltf::export_glb_with_options(&baseline.assembly, &baseline.compiled, options)
-                .expect("baseline exports");
+        let options = exedra_io_gltf::GltfExportOptions::z_up_to_y_up();
+        let baseline_glb = exedra_io_gltf::export_glb_with_options(
+            &baseline.assembly,
+            &baseline.compiled,
+            options,
+        )
+        .expect("baseline exports");
         let variant_glb =
-            exedra_gltf::export_glb_with_options(&variant.assembly, &variant.compiled, options)
+            exedra_io_gltf::export_glb_with_options(&variant.assembly, &variant.compiled, options)
                 .expect("variant exports");
         assert_ne!(baseline_glb.bytes, variant_glb.bytes);
     }

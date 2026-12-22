@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use exedra_assembly::{Assembly, CompilePolicy, PartCompiler};
 use exedra_constructive::ir::{Node, NodeKind, Placement3, PrimitiveSpec, RecipeBuilder};
-use exedra_gltf::{GltfExportOptions, export_glb_with_materials};
+use exedra_io_gltf::{GltfExportOptions, export_glb_with_materials};
 use serde_json::{Value, json};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

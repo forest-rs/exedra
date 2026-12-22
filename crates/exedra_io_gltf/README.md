@@ -1,4 +1,9 @@
-# `exedra_gltf`
+# `exedra_io_gltf`
+
+**Migration.** Replace the unpublished package name `exedra_gltf` with
+`exedra_io_gltf` in manifests and imports. The facade exposes the same
+types through `exedra::io::gltf` and the existing `exedra::gltf` path.
+
 
 glTF 2.0 export from independent compiled geometry and caller-owned structure.
 Supply one-shot `GltfScene` records or implement `GltfSource` in an adapter.
@@ -8,7 +13,7 @@ gets auxiliary children. Output is deterministic JSON or binary GLB.
 
 ```rust
 use exedra_compile::{CompilePolicy, PartCompiler, PartId, PartInput, PartSource};
-use exedra_gltf::{GltfScene, GltfNode, GltfMesh, GlbDocument, export_glb};
+use exedra_io_gltf::{GltfScene, GltfNode, GltfMesh, GlbDocument, export_glb};
 use exedra_mesh::{BuildParams, Mesh};
 
 let mesh = Mesh::from_indexed_triangles(
@@ -108,9 +113,9 @@ mesh.materials = compiled.part(part).unwrap().bodies.iter().map(|body| {
 }).collect();
 node.geometry = Some(mesh.into());
 let scene = GltfScene { nodes: vec![node], ..GltfScene::default() };
-let export = exedra_gltf::export_glb_with_materials(
+let export = exedra_io_gltf::export_glb_with_materials(
     &scene, &compiled, &resolve,
-    exedra_gltf::GltfExportOptions::z_up_to_y_up(),
+    exedra_io_gltf::GltfExportOptions::z_up_to_y_up(),
 )?;
 ```
 
@@ -140,7 +145,7 @@ automatically. Other extracted streams (`CompilePolicy::attributes`) are
 exported only through explicit `GltfAttribute` mappings:
 
 ```rust,ignore
-use exedra_gltf::{GltfAttribute, GltfExportOptions};
+use exedra_io_gltf::{GltfAttribute, GltfExportOptions};
 use exedra_mesh::attr;
 use exedra_mesh::attributes::{AttrKey, Domain};
 
@@ -270,7 +275,7 @@ by render extraction does not count as an authored coordinate.
 For example, a resolver can expose one caller-owned image:
 
 ```rust
-use exedra_gltf::{MaterialResolver, Texture};
+use exedra_io_gltf::{MaterialResolver, Texture};
 use serde_json::{Value, json};
 
 struct Finish<'a> {
@@ -297,7 +302,7 @@ impl MaterialResolver for Finish<'_> {
 
 `GltfStats` also counts `images`, `textures`, and `image_bytes`.
 
-[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_gltf/CHANGELOG.md)
+[Changelog](https://github.com/forest-rs/exedra/blob/main/crates/exedra_io_gltf/CHANGELOG.md)
 
 ## Minimum supported Rust version (MSRV)
 

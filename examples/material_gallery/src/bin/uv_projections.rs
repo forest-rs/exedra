@@ -13,7 +13,7 @@ use exedra_constructive::ir::{
     UvFrame, UvMapping, UvMappingOptions, UvProjection, UvSet, UvTransform,
 };
 use exedra_constructive::tessellate::{EvalPolicy, tessellate_primitive};
-use exedra_gltf::{
+use exedra_io_gltf::{
     GltfAttribute, GltfExportOptions, MaterialResolver, Texture, export_glb_with_materials,
 };
 use exedra_mesh::{ExtractAttribute, Mesh, MeshBuilder, attr};
@@ -329,7 +329,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
     use exedra_constructive::evaluate::evaluate;
-    use exedra_gltf::GlbDocument;
+    use exedra_io_gltf::GlbDocument;
 
     #[test]
     fn sphere_sample_has_complete_uvs_and_expected_seam_and_pole_evidence() {

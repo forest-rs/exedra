@@ -12,7 +12,7 @@ use exedra_constructive::edge_finish::{EdgeSelection, OperandRegion, RoundPolicy
 use exedra_constructive::ir::{
     CapMode, CsgOp, Node, NodeKind, Placement3, PrimitiveSpec, Recipe, RecipeBuilder,
 };
-use exedra_gltf::{GltfExportOptions, export_glb_with_materials};
+use exedra_io_gltf::{GltfExportOptions, export_glb_with_materials};
 use serde_json::json;
 
 fn rail(profile_rounding: bool) -> Result<Recipe, Box<dyn Error>> {

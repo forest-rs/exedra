@@ -59,7 +59,7 @@ pub enum IntegerEncoding {
 /// # Example
 ///
 /// ```
-/// use exedra_gltf::{GltfAttribute, GltfExportOptions};
+/// use exedra_io_gltf::{GltfAttribute, GltfExportOptions};
 /// use exedra_mesh::attr;
 /// use exedra_mesh::attributes::{AttrKey, Domain};
 ///

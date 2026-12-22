@@ -17,7 +17,7 @@ use exedra_constructive::{
 #[path = "../dogbone.rs"]
 mod dogbone;
 use dogbone::{CUT_COUNT, ring_recipe};
-use exedra_gltf::{GltfExportOptions, export_glb_with_materials};
+use exedra_io_gltf::{GltfExportOptions, export_glb_with_materials};
 use serde_json::json;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
