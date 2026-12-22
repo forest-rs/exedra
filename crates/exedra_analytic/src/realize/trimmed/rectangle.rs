@@ -90,6 +90,8 @@ pub(super) fn fill(
         });
     }
     super::super::check_table_capacity::<[u32; 3]>("triangles", count)?;
+    super::super::check_table_capacity::<[f64; 2]>("face parameters", n.saturating_add(interior))?;
+    points.reserve_exact(interior);
     let mut triangles = Vec::with_capacity(count);
     let index = |x, y| usize_to_u32(n + y * width + x);
     for y in 0..height {
