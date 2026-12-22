@@ -9,20 +9,20 @@ use super::{
 };
 use crate::geometry::{Curve, ParameterDomain, ParameterRange, Surface};
 use alloc::vec;
-use core::f64::consts::TAU;
+use core::f64::consts::{FRAC_PI_2, TAU};
 
 /// Why two rim uses could not form one circular band.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CircularBandError {
-    /// Expected a cylinder or cone and a finite, nonnegative gap allowance.
+    /// Expected a cylinder, cone or sphere and a finite, nonnegative gap allowance.
     InvalidInput,
-    /// The edge or vertex is missing, or the edge is neither a closed circle nor a cone apex.
+    /// The edge or vertex is missing, or the edge is neither a closed circle nor a surface pole.
     InvalidRim(EdgeId),
     /// The rims must be at distinct heights with at least one regular circle.
     Height,
     /// Traversal must agree with the face normal on both rims.
     Winding(EdgeId),
-    /// The rim does not follow the support from the selected common generator.
+    /// The rim does not follow the support from the selected common meridian.
     Correspondence(EdgeId),
     /// Adding an edge, loop or face would exceed the local index range.
     Capacity,
@@ -43,21 +43,21 @@ struct Rim {
 }
 
 impl<F, E> BodyParts<F, E> {
-    /// Append a full cylinder or cone wall between two circular sections.
-    /// On a pointed cone, supply one [collapsed edge](Edge::collapsed) at
-    /// the apex. Its canonical trim runs in increasing angular order. As
+    /// Append a full turn of a cylinder, cone or sphere between circular sections.
+    /// For a cone tip or spherical cap, supply one [collapsed edge](Edge::collapsed)
+    /// at the pole. Its canonical trim runs in increasing angular order. As
     /// for a circle in that direction, reverse its use on the upper rim
     /// of a forward face or the lower rim of a reverse face.
     ///
     /// Supply the two oriented rim uses in either order. Their existing vertices
-    /// must lie on a common generator. The new edge runs from lower to upper
+    /// must lie on a common meridian. The new edge runs from lower to upper
     /// rim and occurs twice in the loop, one turn apart in the chart. The
     /// caller supplies its role separately from the face role.
     ///
     /// No vertices move and neither rim is split. Both rim curves must agree
     /// with the common chart over their whole intervals within `policy.max_gap`.
     /// Finish with [`super::Body::try_from_parts`] to check the stored vertices,
-    /// generator and remaining body.
+    /// seam and remaining body.
     ///
     /// # Errors
     /// Returns [`CircularBandError`] without changing the tables on failure.
@@ -71,8 +71,10 @@ impl<F, E> BodyParts<F, E> {
         policy: &ValidationPolicy,
     ) -> Result<(FaceId, EdgeId), CircularBandError> {
         use CircularBandError as Error;
-        if !matches!(surface, Surface::Cylinder(_) | Surface::Cone(_))
-            || !policy.max_gap.is_finite()
+        if !matches!(
+            surface,
+            Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
+        ) || !policy.max_gap.is_finite()
             || policy.max_gap < 0.
         {
             return Err(Error::InvalidInput);
@@ -84,14 +86,20 @@ impl<F, E> BodyParts<F, E> {
                 return Err(invalid);
             }
             if edge.is_collapsed() {
-                let Surface::Cone(cone) = &surface else {
-                    return Err(invalid);
-                };
-                let height = cone.apex_parameter().ok_or(invalid)?;
                 let point = self.vertices[edge.start.index()];
-                if !crate::geometry::cone_pole_gap(cone, height, point)
-                    .is_some_and(|gap| gap <= policy.max_gap)
-                {
+                let (height, gap) = match &surface {
+                    Surface::Cone(c) => {
+                        let v = c.apex_parameter().ok_or(invalid)?;
+                        (v, crate::geometry::cone_pole_gap(c, v, point))
+                    }
+                    Surface::Sphere(s) => {
+                        let upper = co.reversed == (sense == Sense::Forward);
+                        let v = if upper { FRAC_PI_2 } else { -FRAC_PI_2 };
+                        (v, crate::geometry::sphere_pole_gap(s, v, point))
+                    }
+                    _ => return Err(invalid),
+                };
+                if !gap.is_some_and(|gap| gap <= policy.max_gap) {
                     return Err(Error::Correspondence(co.edge));
                 }
                 return Ok(Rim {
@@ -165,9 +173,29 @@ impl<F, E> BodyParts<F, E> {
         let forward = sense == Sense::Forward;
         let lower = trim(&lo, forward)?;
         let upper = trim(&hi, !forward)?;
-        let a = self.vertices[lo.vertex.index()];
-        let b = self.vertices[hi.vertex.index()];
-        let line = Curve::line(a, exedra_math::sub(b, a)).map_err(|_| Error::Height)?;
+        let (curve, range) = if let Surface::Sphere(sphere) = &surface {
+            // Latitude is the angle of a great circle in the plane
+            // spanned by the starting radial direction and the polar axis.
+            let frame = sphere.frame();
+            let (sin, cos) = libm::sincos(left);
+            let meridian = exedra_math::Placement3::from_axes(
+                frame.transform_vector([cos, sin, 0.]),
+                frame.rows.map(|r| r[2]),
+                frame.transform_vector([sin, -cos, 0.]),
+                frame.rows.map(|r| r[3]),
+            );
+            (
+                Curve::circle(meridian, sphere.radius()).map_err(|_| Error::Height)?,
+                v,
+            )
+        } else {
+            let a = self.vertices[lo.vertex.index()];
+            let b = self.vertices[hi.vertex.index()];
+            (
+                Curve::line(a, exedra_math::sub(b, a)).map_err(|_| Error::Height)?,
+                ParameterRange::UNIT,
+            )
+        };
         let index = |n| u32::try_from(n).map_err(|_| Error::Capacity);
         let edge = EdgeId(index(self.edges.len())?);
         let loop_id = LoopId(index(self.loops.len())?);
@@ -181,13 +209,8 @@ impl<F, E> BodyParts<F, E> {
         } else {
             (left, right)
         };
-        self.edges.push(Edge::new(
-            line,
-            ParameterRange::UNIT,
-            lo.vertex,
-            hi.vertex,
-            seam_role,
-        ));
+        self.edges
+            .push(Edge::new(curve, range, lo.vertex, hi.vertex, seam_role));
         self.loops.push(BoundaryLoop {
             coedges: vec![
                 lo.co,

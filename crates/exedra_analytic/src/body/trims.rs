@@ -147,7 +147,7 @@ impl TrimCurve {
     }
 
     /// Construct a candidate chart for a circle or ellipse on a plane or
-    /// cylinder, a circular cross-section of a cone, or a parallel or
+    /// cylinder, a circular parallel of a cone or sphere, or a parallel or
     /// meridian of a ring torus. The chart follows the curve's canonical
     /// angular interval. Each periodic coordinate can be shifted by whole
     /// periods to join adjacent trims.
@@ -203,8 +203,8 @@ impl TrimCurve {
                 });
                 Some(Self::Line { start, end })
             }
-            Surface::Cone(_) if !matches!(curve, Curve::Circle(_)) => None,
-            Surface::Cylinder(_) | Surface::Cone(_) => {
+            Surface::Cone(_) | Surface::Sphere(_) if !matches!(curve, Curve::Circle(_)) => None,
+            Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) => {
                 // An oblique section has circular radial projection. Its
                 // unwrapped angle advances at unit speed while height varies.
                 let radial = libm::hypot(x[0], x[1]);
@@ -218,7 +218,12 @@ impl TrimCurve {
                 let angle = libm::atan2(x[1], x[0]);
                 let direction = det.signum();
                 if matches!(curve, Curve::Circle(_)) {
-                    let [start, end] = range.bounds().map(|t| [angle + direction * t, center[2]]);
+                    let v = if matches!(surface, Surface::Sphere(_)) {
+                        libm::atan2(center[2], a)
+                    } else {
+                        center[2]
+                    };
+                    let [start, end] = range.bounds().map(|t| [angle + direction * t, v]);
                     return Some(Self::Line { start, end });
                 }
                 Some(Self::Harmonic {

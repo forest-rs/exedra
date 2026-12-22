@@ -24,6 +24,54 @@ fn close(a: f64, b: f64) {
 }
 
 #[test]
+fn off_axis_spherical_zone_between_two_disks() {
+    use crate::body::{Coedge, EdgeId, LoopId, Sense};
+    // Two 2-unit disks, three units apart, bound a zone of a sphere
+    // with radius 2.5 centered halfway between their planes.
+    let mut p = crate::body::tests::cylinder_parts();
+    p.edges.pop();
+    p.loops.remove(0);
+    p.faces.remove(0);
+    for (i, f) in p.faces.iter_mut().enumerate() {
+        f.loops[0] = LoopId(crate::usize_to_u32(i));
+    }
+    let frame = Placement3::from_axes([0., 1., 0.], [-1., 0., 0.], [0., 0., 1.], [0., 0., 1.5]);
+    let checks = ValidationPolicy { max_gap: 1e-9 };
+    let (_, seam) = p
+        .push_circular_band(
+            Surface::sphere(frame, 2.5).unwrap(),
+            Sense::Forward,
+            [
+                Coedge {
+                    edge: EdgeId(0),
+                    reversed: false,
+                },
+                Coedge {
+                    edge: EdgeId(1),
+                    reversed: true,
+                },
+            ],
+            (),
+            (),
+            &checks,
+        )
+        .unwrap();
+    let body = Body::try_from_parts(p, &checks).unwrap();
+    let midpoint = body.edge_point(seam, 0.5).unwrap();
+    close(midpoint[0], 2.5);
+    close(midpoint[1], 0.);
+    close(midpoint[2], 1.5);
+    let m = body
+        .mass_properties(&BoundaryValidationPolicy::default())
+        .unwrap();
+    close(m.surface_area, 23. * PI);
+    close(m.volume, 16.5 * PI);
+    close(m.centroid[0], 0.);
+    close(m.centroid[1], 0.);
+    close(m.centroid[2], 1.5);
+}
+
+#[test]
 fn turned_cylinder_far_from_the_origin_uses_only_active_geometry() {
     let mut p = cylinder_parts();
     let place = Placement3::from_axes([0., 1., 0.], [0., 0., 1.], [1., 0., 0.], [1e5, -1e5, 1e5]);
