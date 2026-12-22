@@ -16,9 +16,9 @@ use core::f64::consts::TAU;
 pub enum CircularBandError {
     /// Expected a cylinder or cone and a finite, nonnegative gap allowance.
     InvalidInput,
-    /// The edge or vertex is missing, or the edge is not one closed circle.
+    /// The edge or vertex is missing, or the edge is neither a closed circle nor a cone apex.
     InvalidRim(EdgeId),
-    /// The rims must be at distinct heights on the regular support.
+    /// The rims must be at distinct heights with at least one regular circle.
     Height,
     /// Traversal must agree with the face normal on both rims.
     Winding(EdgeId),
@@ -37,13 +37,17 @@ impl core::error::Error for CircularBandError {}
 struct Rim {
     co: Coedge,
     vertex: VertexId,
-    angle: f64,
+    angle: Option<f64>,
     height: f64,
     increasing: bool,
 }
 
 impl<F, E> BodyParts<F, E> {
-    /// Append a full cylinder or truncated cone wall between two closed circles.
+    /// Append a full cylinder or cone wall between two circular sections.
+    /// On a pointed cone, supply one [collapsed edge](Edge::collapsed) at
+    /// the apex. Its canonical trim runs in increasing angular order. As
+    /// for a circle in that direction, reverse its use on the upper rim
+    /// of a forward face or the lower rim of a reverse face.
     ///
     /// Supply the two oriented rim uses in either order. Their existing vertices
     /// must lie on a common generator. The new edge runs from lower to upper
@@ -76,13 +80,32 @@ impl<F, E> BodyParts<F, E> {
         let rim = |co: Coedge| {
             let invalid = Error::InvalidRim(co.edge);
             let edge = self.edges.get(co.edge.index()).ok_or(invalid)?;
+            if edge.start != edge.end || edge.start.index() >= self.vertices.len() {
+                return Err(invalid);
+            }
+            if edge.is_collapsed() {
+                let Surface::Cone(cone) = &surface else {
+                    return Err(invalid);
+                };
+                let height = cone.apex_parameter().ok_or(invalid)?;
+                let point = self.vertices[edge.start.index()];
+                if !crate::geometry::cone_pole_gap(cone, height, point)
+                    .is_some_and(|gap| gap <= policy.max_gap)
+                {
+                    return Err(Error::Correspondence(co.edge));
+                }
+                return Ok(Rim {
+                    co,
+                    vertex: edge.start,
+                    angle: None,
+                    height,
+                    increasing: true,
+                });
+            }
             let (curve @ Curve::Circle(_), range) = edge.regular().ok_or(invalid)? else {
                 return Err(invalid);
             };
-            if edge.start != edge.end
-                || edge.start.index() >= self.vertices.len()
-                || (range.span() - TAU).abs() > 64. * f64::EPSILON * TAU
-            {
+            if (range.span() - TAU).abs() > 64. * f64::EPSILON * TAU {
                 return Err(invalid);
             }
             let Some(TrimCurve::Line { start, end }) =
@@ -93,7 +116,7 @@ impl<F, E> BodyParts<F, E> {
             Ok(Rim {
                 co,
                 vertex: edge.start,
-                angle: start[0],
+                angle: Some(start[0]),
                 height: start[1],
                 increasing: end[0] > start[0],
             })
@@ -105,15 +128,15 @@ impl<F, E> BodyParts<F, E> {
         }
         let v = ParameterRange::new(lo.height, hi.height).map_err(|_| Error::Height)?;
         if let Surface::Cone(c) = &surface
-            && [lo.height, hi.height]
+            && [&lo, &hi]
                 .iter()
-                .any(|&z| c.radius_at(z).is_none())
+                .any(|r| r.angle.is_some() && c.radius_at(r.height).is_none())
         {
             return Err(Error::Height);
         }
         // Straddle zero so that adding a turn does not round the chart
         // width up past the periodic validation limit.
-        let phase = libm::fmod(lo.angle, TAU);
+        let phase = libm::fmod(lo.angle.or(hi.angle).ok_or(Error::Height)?, TAU);
         let left = if phase > 0. { phase - TAU } else { phase };
         let right = left + TAU;
         let u = ParameterRange::new(left, right).map_err(|_| Error::Height)?;
@@ -130,10 +153,10 @@ impl<F, E> BodyParts<F, E> {
                 start: [a, rim.height],
                 end: [b, rim.height],
             };
-            let (curve, range) = self.edges[rim.co.edge.index()].regular().unwrap();
-            if !line
-                .correspondence_bound(&surface, curve, range)
-                .is_some_and(|gap| gap <= policy.max_gap)
+            if let Some((curve, range)) = self.edges[rim.co.edge.index()].regular()
+                && !line
+                    .correspondence_bound(&surface, curve, range)
+                    .is_some_and(|gap| gap <= policy.max_gap)
             {
                 return Err(Error::Correspondence(rim.co.edge));
             }
@@ -253,6 +276,45 @@ mod tests {
                 )
                 .unwrap();
             assert!(mesh.mesh.boundary_loops().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_collapsed_upper_rim_must_be_at_the_cone_apex() {
+        let policy = ValidationPolicy { max_gap: 1e-9 };
+        for sense in [Sense::Forward, Sense::Reverse] {
+            let mut parts = cylinder_parts();
+            parts.edges.pop();
+            parts.edges[1] = Edge::collapsed(VertexId(1), ());
+            parts.faces.clear();
+            parts.loops.clear();
+            let mut uses = rings();
+            if sense == Sense::Reverse {
+                for co in &mut uses {
+                    co.reversed = !co.reversed;
+                }
+            }
+            let append = |p: &mut BodyParts| {
+                p.push_circular_band(
+                    Surface::cone(Placement3::IDENTITY, 2., -2. / 3.).unwrap(),
+                    sense,
+                    uses,
+                    (),
+                    (),
+                    &policy,
+                )
+            };
+            let original = parts.clone();
+            assert_eq!(
+                append(&mut parts),
+                Err(CircularBandError::Correspondence(EdgeId(1)))
+            );
+            assert_eq!(parts, original);
+            parts.vertices[1] = [0., 0., 3.];
+            let (_, seam) = append(&mut parts).unwrap();
+            let body = Body::try_from_parts(parts, &policy).unwrap();
+            assert_eq!(body.edge(seam).unwrap().end, VertexId(1));
+            assert_eq!(body.validate(&policy).unwrap().trimmed_coedges, 4);
         }
     }
 
