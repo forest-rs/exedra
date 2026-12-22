@@ -14,6 +14,10 @@ The latest Exedra Mesh release is [0.1.2](#012-2026-12-15).
 
 ### Added
 
+- `op::set_corner_normal_overrides` merges sorted authored normals in one batch.
+  Existing callers need no changes. UV and normal batches share
+  `op::CornerBatchError`. The `op::SetCornerUvsError` name remains available.
+
 - `FaceRemoval` maps retained faces and corners after an explicit selection
   of faces to remove. Existing callers require no changes.
 

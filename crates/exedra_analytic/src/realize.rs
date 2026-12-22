@@ -1560,10 +1560,9 @@ impl<F, E> Body<F, E> {
             exedra_mesh::op::set_edge_sharpness(&mut edit, edge, value)
                 .expect("newly emitted edge and twin are live");
         }
-        for (corner, normal) in trim_corner_normals {
-            exedra_mesh::op::set_corner_normal_override(&mut edit, corner, Some(normal))
-                .expect("newly emitted trim corner is live");
-        }
+        exedra_mesh::op::set_corner_normal_overrides(&mut edit, &trim_corner_normals)
+            .expect("new triangle corners are unique, sorted and live");
+        drop(trim_corner_normals);
         for record in pole_records.iter().filter(|_| normal_count == 0) {
             let normal =
                 poles::limit_normal(&self.faces()[record.face.index()], record.uv, placement)

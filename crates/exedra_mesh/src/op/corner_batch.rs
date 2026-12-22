@@ -4,9 +4,9 @@
 use crate::uv_mapping::UvSet;
 use crate::{ChangeSink, CornerId, EditSession};
 
-/// Refusal from a sorted UV batch. All input checks precede mutation.
+/// Refusal from a sorted batch of corner attributes. All input checks precede mutation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SetCornerUvsError {
+pub enum CornerBatchError {
     /// Corner slots must be strictly ascending and unique.
     UnsortedOrDuplicate,
     /// A corner handle is stale or missing.
@@ -17,20 +17,20 @@ pub enum SetCornerUvsError {
     /// The channel name has incompatible storage or value type.
     IncompatibleLayer,
 }
-impl core::fmt::Display for SetCornerUvsError {
+impl core::fmt::Display for CornerBatchError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::UnsortedOrDuplicate => {
-                f.write_str("UV batch corner slots must be sorted and unique")
+                f.write_str("batch corner slots must be sorted and unique")
             }
-            Self::CornerNotLive { corner } => write!(f, "UV batch corner is not live: {corner:?}"),
+            Self::CornerNotLive { corner } => write!(f, "batch corner is not live: {corner:?}"),
             Self::IncompatibleLayer => {
-                f.write_str("UV channel has incompatible storage or value type")
+                f.write_str("corner channel has incompatible storage or value type")
             }
         }
     }
 }
-impl core::error::Error for SetCornerUvsError {}
+impl core::error::Error for CornerBatchError {}
 
 /// Writes a batch ordered by strictly increasing corner slot index.
 ///
@@ -44,18 +44,8 @@ pub fn set_corner_uvs<S: ChangeSink>(
     session: &mut EditSession<'_, S>,
     set: UvSet,
     values: &[(CornerId, [f32; 2])],
-) -> Result<(), SetCornerUvsError> {
-    if values
-        .windows(2)
-        .any(|pair| pair[0].0.index() >= pair[1].0.index())
-    {
-        return Err(SetCornerUvsError::UnsortedOrDuplicate);
-    }
-    for &(corner, _) in values {
-        if session.mesh().to_vertex(corner).is_none() {
-            return Err(SetCornerUvsError::CornerNotLive { corner });
-        }
-    }
+) -> Result<(), CornerBatchError> {
+    validate_corners(session, values)?;
     let attrs = session.mesh().attrs();
     if attrs
         .layer_kind(set.key().domain(), set.key().name())
@@ -63,9 +53,53 @@ pub fn set_corner_uvs<S: ChangeSink>(
         && attrs.sparse(set.key()).is_none()
         && (set == UvSet::Primary || attrs.dense(set.key()).is_none())
     {
-        return Err(SetCornerUvsError::IncompatibleLayer);
+        return Err(CornerBatchError::IncompatibleLayer);
     }
-    session.set_corner_uvs_impl(set, values);
+    let propagation =
+        (set == UvSet::Secondary).then_some(crate::attributes::Propagation::Interpolate);
+    session.set_corner_values_impl(set.key(), values, propagation);
+    Ok(())
+}
+
+/// Writes authored corner normals in strictly increasing corner slot order.
+///
+/// Values are stored verbatim. The sorted batch merges into the sparse layer
+/// with at most one capacity growth. Unmentioned normals survive, each supplied
+/// corner is marked dirty, and an empty batch creates no layer. To clear an
+/// override, use [`super::set_corner_normal_override()`].
+///
+/// # Errors
+/// Rejects stale handles, duplicate or descending slots, and incompatible
+/// storage before changing the mesh or its change sink.
+pub fn set_corner_normal_overrides<S: ChangeSink>(
+    session: &mut EditSession<'_, S>,
+    values: &[(CornerId, [f32; 3])],
+) -> Result<(), CornerBatchError> {
+    validate_corners(session, values)?;
+    let key = crate::attr::CORNER_NORMAL_OVERRIDE;
+    let attrs = session.mesh().attrs();
+    if attrs.layer_kind(key.domain(), key.name()).is_some() && attrs.sparse(key).is_none() {
+        return Err(CornerBatchError::IncompatibleLayer);
+    }
+    session.set_corner_values_impl(key, values, None);
+    Ok(())
+}
+
+fn validate_corners<S: ChangeSink, T>(
+    session: &EditSession<'_, S>,
+    values: &[(CornerId, T)],
+) -> Result<(), CornerBatchError> {
+    if values
+        .windows(2)
+        .any(|pair| pair[0].0.index() >= pair[1].0.index())
+    {
+        return Err(CornerBatchError::UnsortedOrDuplicate);
+    }
+    for &(corner, _) in values {
+        if session.mesh().to_vertex(corner).is_none() {
+            return Err(CornerBatchError::CornerNotLive { corner });
+        }
+    }
     Ok(())
 }
 
@@ -127,6 +161,37 @@ mod tests {
                 .propagation(attr::CORNER_UV1.domain(), attr::CORNER_UV1.name()),
             Some(Propagation::Copy)
         );
+    }
+
+    #[test]
+    fn normal_batches_merge_and_reject_invalid_input_atomically() {
+        let mut mesh = quad_mesh();
+        let mut corners: alloc::vec::Vec<_> =
+            mesh.face_loop(mesh.faces().next().unwrap()).collect();
+        corners.sort_unstable_by_key(|c| c.index());
+        let (a, b, c) = (corners[0], corners[1], corners[2]);
+        let stale = CornerId::from(Id::new(999, NonZeroU32::MIN));
+        let mut edit = mesh.edit_with(ChangeSetBuilder::new());
+        set_corner_normal_overrides(&mut edit, &[]).unwrap();
+        for pair in [[a, a], [b, a], [a, stale]] {
+            assert!(set_corner_normal_overrides(&mut edit, &pair.map(|id| (id, [1.; 3]))).is_err());
+        }
+        assert!(
+            edit.mesh()
+                .attrs()
+                .sparse(attr::CORNER_NORMAL_OVERRIDE)
+                .is_none()
+        );
+        assert!(!edit.finish().dirty.has_dirty_corners());
+
+        let mut edit = mesh.edit_with(ChangeSetBuilder::new());
+        set_corner_normal_overrides(&mut edit, &[(a, [1.; 3]), (c, [3.; 3])]).unwrap();
+        set_corner_normal_overrides(&mut edit, &[(b, [2.; 3]), (c, [4.; 3])]).unwrap();
+        assert_eq!(edit.corner_normal_override(a), Some([1.; 3]));
+        assert_eq!(edit.corner_normal_override(b), Some([2.; 3]));
+        assert_eq!(edit.corner_normal_override(c), Some([4.; 3]));
+        assert_eq!(edit.corner_normal_override(corners[3]), None);
+        assert!(edit.finish().dirty.has_dirty_corners());
     }
 
     #[test]
