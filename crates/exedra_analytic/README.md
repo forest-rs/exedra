@@ -136,7 +136,14 @@ Monotone collinear line-edge chains on strip boundaries retain every native
 split vertex without refining the whole strip; only adjacent panels change.
 Other elementary curved faces with complete explicit trims use chart polygon
 triangulation and conforming interior-edge refinement. Uniform second-partial
-bounds certify the surface interpolation error. Shared boundary chains remain
+bounds certify the surface interpolation error. For a cone bounded by four
+straight sides forming a closed rectangle in parameter space, each horizontal
+slice spans the same angular interval. Weighting angles by the local radii
+preserves that interval and bounds geometric error by the maximum radius
+times the squared angular span of a triangle divided by eight. This allows
+long, narrow triangles along the cone without subdividing them for height.
+Sample and triangle counts can change at a fixed tolerance.
+Shared boundary chains remain
 fixed, including periodic seam copies and hole boundaries. Generic chart triangles
 retain exact supporting-surface corner normals through the mesh's ordinary normal
 override layer; extraction selects them with `NormalsSource::CustomOrDerived`.
