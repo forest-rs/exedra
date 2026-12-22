@@ -14,7 +14,7 @@ mod write;
 #[cfg(feature = "write")]
 pub use exedra_io::WriteError;
 #[cfg(feature = "write")]
-pub use write::{EncodeError, write_binary};
+pub use write::{EncodeError, write_ascii, write_binary};
 
 /// One triangle in source order. The declared normal can disagree with the winding.
 #[derive(Clone, Copy, Debug, PartialEq)]

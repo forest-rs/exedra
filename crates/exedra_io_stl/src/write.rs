@@ -8,6 +8,13 @@ use core::fmt;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EncodeError {
+    /// Solid names must contain printable ASCII without leading or trailing whitespace.
+    InvalidName,
+    /// An ASCII record cannot carry a nonzero binary attribute word.
+    Attribute {
+        /// Zero-based facet number.
+        facet: usize,
+    },
     /// The binary count cannot fit the 32-bit header.
     TooManyFacets,
     /// The source returned a different number of records than promised.
@@ -79,4 +86,73 @@ pub(super) fn binary<E>(
         return Err(WriteError::Format(EncodeError::CountMismatch));
     }
     Ok(written)
+}
+
+/// Write a single ASCII STL solid to a caller-owned destination.
+///
+/// Emits the shortest round-trippable scientific notation for each `f32`.
+/// A name can be empty or contain printable ASCII without surrounding
+/// whitespace. The return value counts successful facets.
+///
+/// # Errors
+/// Rejects invalid names, nonfinite values and nonzero binary attributes.
+/// Stops at the first sink error. Output may contain a prefix on failure.
+pub fn write_ascii<E>(
+    name: &str,
+    facets: impl IntoIterator<Item = Facet>,
+    mut write: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<usize, WriteError<EncodeError, E>> {
+    use core::fmt::Write;
+    if name.trim_ascii() != name || !name.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+        return Err(WriteError::Format(EncodeError::InvalidName));
+    }
+    let mut emit = |chunk: &[u8]| write(chunk).map_err(WriteError::Sink);
+    emit(b"solid ")?;
+    emit(name.as_bytes())?;
+    emit(b"\n")?;
+    let mut count = 0;
+    for f in facets {
+        if f.attribute != 0 {
+            return Err(WriteError::Format(EncodeError::Attribute { facet: count }));
+        }
+        if !f
+            .normal
+            .iter()
+            .chain(f.vertices.as_flattened())
+            .all(|v| v.is_finite())
+        {
+            return Err(WriteError::Format(EncodeError::NonFinite { facet: count }));
+        }
+        let mut record = TextRecord {
+            bytes: [0; 384],
+            len: 0,
+        };
+        let [x, y, z] = f.normal;
+        writeln!(record, "  facet normal {x:e} {y:e} {z:e}\n    outer loop").unwrap();
+        for [x, y, z] in f.vertices {
+            writeln!(record, "      vertex {x:e} {y:e} {z:e}").unwrap();
+        }
+        record.write_str("    endloop\n  endfacet\n").unwrap();
+        emit(&record.bytes[..record.len])?;
+        count += 1;
+    }
+    emit(b"endsolid ")?;
+    emit(name.as_bytes())?;
+    emit(b"\n")?;
+    Ok(count)
+}
+
+// A finite f32 needs at most nine significant digits, a sign, a decimal
+// point and a signed two-digit exponent. Twelve such fields plus the
+// fixed record text fit well under 384 bytes.
+struct TextRecord {
+    bytes: [u8; 384],
+    len: usize,
+}
+impl fmt::Write for TextRecord {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.bytes[self.len..self.len + s.len()].copy_from_slice(s.as_bytes());
+        self.len += s.len();
+        Ok(())
+    }
 }

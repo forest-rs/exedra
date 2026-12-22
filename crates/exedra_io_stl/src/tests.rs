@@ -91,3 +91,85 @@ fn sink_and_data_errors_stop_output() {
         Err(WriteError::Format(EncodeError::NonFinite { facet: 1 }))
     );
 }
+
+#[test]
+fn detection_and_ascii_round_trip() {
+    let mut out = [0; 1024];
+    let mut header = [0; 80];
+    header[..6].copy_from_slice(b"solid ");
+    write_binary(&header, [FACET], slice_sink(&mut out.as_mut_slice())).unwrap();
+    let doc = Document::parse(&out[..134], Limits::default()).unwrap();
+    assert_eq!(doc.binary_header(), Some(&header));
+
+    let extreme = Facet {
+        normal: [f32::MAX, f32::MIN, f32::from_bits(1)],
+        attribute: 0,
+        ..FACET
+    };
+    let mut free = out.as_mut_slice();
+    assert_eq!(
+        write_ascii("case A", [extreme], slice_sink(&mut free)),
+        Ok(1)
+    );
+    let len = 1024 - free.len();
+    let doc = Document::parse(&out[..len], Limits::default()).unwrap();
+    assert_eq!(doc.name(), Some("case A"));
+    assert_eq!(doc.declared_facets(), None);
+    assert!(doc.facets().eq([Ok(extreme)]));
+    assert!(doc.facets().next().unwrap().unwrap().vertices[0][0].is_sign_negative());
+    assert!(matches!(
+        write_ascii("", [FACET], slice_sink(&mut out.as_mut_slice())),
+        Err(WriteError::Format(EncodeError::Attribute { facet: 0 }))
+    ));
+    assert!(matches!(
+        write_ascii("a\nb", [], slice_sink(&mut out.as_mut_slice())),
+        Err(WriteError::Format(EncodeError::InvalidName))
+    ));
+}
+
+#[test]
+fn ascii_whitespace_limits_and_malformed_records() {
+    let text=b" \nsolid a\r\nfacet normal 0 0 -1E+0\r\nouter loop vertex 0 0 0 vertex 1 0 0 vertex 0 1 0 endloop endfacet\nendsolid\r\n";
+    let limits = Limits::default();
+    let doc = Document::parse(text, limits).unwrap();
+    assert!(doc.facets().eq([Ok(Facet {
+        attribute: 0,
+        ..FACET
+    })]));
+    let limited = Document::ascii(
+        text,
+        Limits {
+            max_facets: 0,
+            ..limits
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        limited.facets().next().unwrap().unwrap_err().problem,
+        ReadProblem::FacetLimit
+    );
+    assert_eq!(
+        Document::parse(
+            text,
+            Limits {
+                max_bytes: 10,
+                ..limits
+            }
+        )
+        .unwrap_err()
+        .problem,
+        ReadProblem::ByteLimit
+    );
+    for bad in [
+        b"solid a\nendsolid b".as_slice(),
+        b"solid a\nendsolid a\nsolid b",
+        b"solid a\nfacet normal nan 0 0",
+        b"solid a\nfacet normal 0 0 1 outer loop endloop endfacet",
+        b"solid a\nfacet normal 0 0 1.0e999",
+        b"solid a\n",
+    ] {
+        let mut iter = Document::ascii(bad, limits).unwrap().facets();
+        assert!(iter.next().unwrap().is_err());
+        assert!(iter.next().is_none());
+    }
+}
