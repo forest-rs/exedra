@@ -3,6 +3,8 @@
 
 //! Explicit chart polygons and conforming, boundary-preserving refinement.
 
+mod rectangle;
+
 use super::{
     Body, Chains, FaceId, RealizationError, RealizationPolicy, VertexSource, distance, emit,
     placement_roundoff,
@@ -313,7 +315,34 @@ pub(super) fn emit_face<F, E>(
     } else {
         None
     };
-    let mut cover = if let Some(triangles) = strip {
+    let mut h = hessian(face);
+    let mut cover = if matches!(face.surface, Surface::Torus(_))
+        && rings.len() == 1
+        && let Some(corners) = rectangle::corners(&rings[0])
+    {
+        rectangle::fill(
+            &mut rings[0],
+            corners,
+            h,
+            policy,
+            id,
+            emitted.len(),
+            |uv, points| {
+                push_point(
+                    body,
+                    id,
+                    uv,
+                    placement,
+                    policy,
+                    emitted,
+                    sources,
+                    displacement,
+                    points,
+                    &mut indices,
+                )
+            },
+        )?
+    } else if let Some(triangles) = strip {
         triangles
     } else {
         let holes: Vec<_> = rings.iter().skip(1).map(Vec::as_slice).collect();
@@ -328,7 +357,6 @@ pub(super) fn emit_face<F, E>(
         .triangles
     };
     let mut points: Vec<_> = rings.into_iter().flatten().collect();
-    let mut h = hessian(face);
     if rectangle {
         // At a fixed height, cone radius is the barycentric average of
         // the vertex radii. Weight the angle by those radii. The normalized
