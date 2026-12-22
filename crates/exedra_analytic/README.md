@@ -74,9 +74,11 @@ cycle of contiguous intervals on a common basis with exactly one wrap.
 Nearby endpoints alone do not qualify.
 
 `TrimProof::PlanarEllipses` also covers a single planar outline of lines
-and elliptic arcs with optional polygonal or full elliptic holes. For validation only,
-long arcs are divided into at most four positive-weight rational quadratics.
-Each piece counts toward the pair budget. Source edges and sample intervals
+and elliptic arcs with optional polygonal or full elliptic holes. For validation
+only, bisect arcs until each piece spans at most a quarter turn. This gives
+at most four positive-weight rational quadratics per arc. Each piece counts
+toward the pair budget. Arcs just over a quarter or half turn may need more
+pair tests than in earlier versions. Source edges and sample intervals
 remain unchanged. For nonadjacent pieces, only the region within half the
 control triangle's altitude from its chord needs to clear the other piece.
 The middle control's contribution never exceeds one half. Adjacent triangles
@@ -86,8 +88,7 @@ Under these checks each arc can straighten continuously to its chord without
 changing winding.
 Each polygonal hole edge or filled elliptic hole must clear the region
 swept by every arc as it straightens. The chord polygon can then establish
-containment. Hole winding,
-mutual separation and nesting are checked independently.
+containment. Hole winding, mutual separation and nesting are checked independently.
 The proof never fits circles to the vertices. An inconclusive bound leaves
 the outline unchecked.
 

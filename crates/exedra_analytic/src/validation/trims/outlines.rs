@@ -20,11 +20,11 @@ struct Hull {
     end: Point,
 }
 
-// Prefer one quadratic. Bisect longer intervals until the sweep is at
-// most 120 degrees and the middle weight is at least one half. The same
-// count is used before admitting pair work. No native edges are split.
+// Bisect at most twice. A quarter-turn limit keeps each chord at least
+// 1/sqrt(2) from the center in the unit circle, before the affine map.
+// Admission charges this same count. No native edges are split.
 pub(super) fn pieces(span: f64) -> u32 {
-    let limit = core::f64::consts::TAU / 3.;
+    let limit = core::f64::consts::FRAC_PI_2;
     if span <= limit {
         1
     } else if span <= 2. * limit {
@@ -358,6 +358,35 @@ mod tests {
             1e-8,
         )
         .map(|o| o.winding)
+    }
+
+    #[test]
+    fn concentric_arcs_stay_clear_when_one_long_chord_would_cut_the_inner_arc() {
+        // One outer chord would reach radius 1.2 cos(1) < 1.
+        let arc = |r| TrimCurve::Harmonic {
+            origin: [0.; 2],
+            linear: [0.; 2],
+            cosine: [r, 0.],
+            sine: [0., r],
+            range: ParameterRange::new(0., 2.).unwrap(),
+        };
+        let outer = arc(1.2);
+        let inner = arc(1.);
+        let far = TrimCurve::Line {
+            start: outer.evaluate(1.).unwrap(),
+            end: inner.evaluate(1.).unwrap(),
+        };
+        let near = TrimCurve::Line {
+            start: [1., 0.],
+            end: [1.2, 0.],
+        };
+        let uses = [0, 1, 2, 3].map(|i| Coedge {
+            edge: EdgeId(i),
+            reversed: i == 2,
+        });
+        let outline = super::check(&[outer, far, inner, near], &uses, 1e-8).unwrap();
+        assert_eq!(outline.winding, 1.);
+        assert_eq!(outline.hulls.len(), 6);
     }
 
     #[test]
