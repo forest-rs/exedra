@@ -28,12 +28,31 @@ use pcurve::Chart;
 /// alone does not establish outward orientation or absence of intersections.
 #[derive(Debug)]
 pub struct Boundary {
-    /// Local geometry with source face and edge numbers as roles.
+    /// A face or explicit edge carries its own STEP number. An inferred
+    /// seam carries the number of the face that required it.
+    /// See [`Self::inferred_seams`].
     pub body: Body<u64, u64>,
     /// Source vertex numbers in native order.
     pub vertex_sources: Vec<u64>,
     /// Topology, curve agreement and individual face arrangement results.
     pub report: BoundaryValidationReport,
+}
+
+impl Boundary {
+    /// Generated seam IDs and the source `ADVANCED_FACE` that required each.
+    /// Each is reported once, in face order. An explicit seam retains its
+    /// own `EDGE_CURVE` role and does not appear here.
+    pub fn inferred_seams(&self) -> impl Iterator<Item = (EdgeId, u64)> + '_ {
+        self.body.faces().iter().flat_map(|face| {
+            face.loops
+                .iter()
+                .flat_map(|id| &self.body.loops()[id.index()].coedges)
+                .filter_map(|co| {
+                    (!co.reversed && self.body.edges()[co.edge.index()].role == face.role)
+                        .then_some((co.edge, face.role))
+                })
+        })
+    }
 }
 
 /// A checked local body and its STEP correspondence.
@@ -111,6 +130,9 @@ impl Entity<'_> {
     /// bounded by lines, conics or supported B-splines. Coordinates are local
     /// metres. Cone semi-angles require a radian context. Conical faces accept
     /// direct circular sections and straight generators away from the apex.
+    /// Two full circular rims with a common generator can bound a cylinder
+    /// or truncated cone without an explicit seam. The inferred edge uses
+    /// the face number as its role and consumes two coedges of the budget.
     /// Direct splines on cylinders and cones can follow a generator or
     /// project monotonically through less than a full revolution.
     /// Toroidal faces accept circles of constant U or V. Explicit parameter
@@ -387,12 +409,17 @@ impl Reader {
         };
         let bounds = source.arg("ADVANCED_FACE", 1)?;
         let n = bounds.children().len();
-        if bounds.kind() != Kind::List
-            || n == 0
-            || n > self.remaining
-            || (n > 1 && !matches!(surface, Surface::Plane(_)))
-        {
-            return Err(source.problem(Problem::Expected("supported face bounds within budget")));
+        if bounds.kind() != Kind::List || n == 0 {
+            return Err(source.problem(Problem::Expected("face bounds")));
+        }
+        if n > self.remaining {
+            return Err(source.problem(Problem::Expected("coedge budget")));
+        }
+        if n == 2 && matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) {
+            return self.circular_band(source, support, surface, sense, bounds);
+        }
+        if n > 1 && !matches!(surface, Surface::Plane(_)) {
+            return Err(source.problem(Problem::Expected("one periodic boundary loop")));
         }
         let mut loops = Vec::with_capacity(n);
         let mut outer = None;
@@ -476,14 +503,92 @@ impl Reader {
         outer
     }
 
-    fn boundary_loop(
+    fn circular_band(
         &mut self,
-        bound: Entity<'_>,
-        face: u64,
+        source: Entity<'_>,
         support: Entity<'_>,
-        surface: &Surface,
-        extent: &mut [[f64; 2]; 2],
-    ) -> Result<LoopId> {
+        surface: Surface,
+        sense: Sense,
+        bounds: crate::Value<'_>,
+    ) -> Result<()> {
+        use exedra_analytic::body::CircularBandError as Error;
+        self.remaining = self
+            .remaining
+            .checked_sub(2)
+            .ok_or_else(|| source.problem(Problem::Expected("coedge budget")))?;
+        let mut outer = false;
+        let mut rim = |value| {
+            let bound = source.resolve(value)?;
+            if bound.find("FACE_OUTER_BOUND")?.is_some() && core::mem::replace(&mut outer, true) {
+                return Err(bound.problem(Problem::Ambiguous("outer bound")));
+            }
+            let (forward, boundary, list) = self.edge_loop(bound)?;
+            if list.children().len() != 1 {
+                return Err(boundary.problem(Problem::Expected("one closed circle per rim")));
+            }
+            let oriented = boundary.resolve(list.children().next().unwrap())?;
+            let (co, _, chart, same) = self.edge_use(oriented, support, forward)?;
+            // Rebuilding a wall must never hide a bad authored pcurve.
+            if !matches!(chart, Chart::Projected) {
+                self.angular_chart = true;
+                let edge = &self.parts.edges[co.edge.index()];
+                let (curve, range) = edge.regular().unwrap();
+                let projected = self.project(support, &surface, edge)?;
+                let trim = chart.trim(self, &surface, edge, same, projected)?;
+                if !trim
+                    .correspondence_bound(&surface, curve, range)
+                    .is_some_and(|gap| gap <= self.max_gap)
+                {
+                    return Err(DataError {
+                        source: edge.role,
+                        problem: Problem::Expected("rim pcurve within tolerance"),
+                    });
+                }
+            }
+            Ok(co)
+        };
+        let mut values = bounds.children();
+        let rims = [rim(values.next().unwrap())?, rim(values.next().unwrap())?];
+        let role = source.number();
+        self.parts
+            .push_circular_band(
+                surface,
+                sense,
+                rims,
+                role,
+                role,
+                &ValidationPolicy {
+                    max_gap: self.max_gap,
+                },
+            )
+            .map_err(|err| {
+                let (source, what) = match err {
+                    Error::InvalidRim(e) => (
+                        self.parts.edges[e.index()].role,
+                        "one closed circle per rim",
+                    ),
+                    Error::Winding(e) => (
+                        self.parts.edges[e.index()].role,
+                        "rim winding consistent with the face",
+                    ),
+                    Error::Correspondence(e) => (
+                        self.parts.edges[e.index()].role,
+                        "circular rims sharing a generator within tolerance",
+                    ),
+                    Error::Height => (role, "distinct regular rim heights"),
+                    Error::InvalidInput => (role, "valid circular band policy"),
+                    Error::Capacity => (role, "32-bit table index"),
+                };
+                DataError {
+                    source,
+                    problem: Problem::Expected(what),
+                }
+            })?;
+        self.loop_sources.push(role);
+        Ok(())
+    }
+
+    fn edge_loop<'a>(&mut self, bound: Entity<'a>) -> Result<(bool, Entity<'a>, crate::Value<'a>)> {
         let kind = if bound.find("FACE_OUTER_BOUND")?.is_some() {
             "FACE_OUTER_BOUND"
         } else {
@@ -500,6 +605,39 @@ impl Reader {
             .remaining
             .checked_sub(count)
             .ok_or_else(|| boundary.problem(Problem::Expected("coedge budget")))?;
+        Ok((forward, boundary, list))
+    }
+
+    fn edge_use<'a>(
+        &mut self,
+        oriented: Entity<'a>,
+        support: Entity<'a>,
+        forward: bool,
+    ) -> Result<(Coedge, Entity<'a>, Chart<'a>, bool)> {
+        if oriented.arg("ORIENTED_EDGE", 1)?.kind() != Kind::Derived
+            || oriented.arg("ORIENTED_EDGE", 2)?.kind() != Kind::Derived
+        {
+            return Err(oriented.problem(Problem::Expected("derived edge endpoints")));
+        }
+        let source_edge = oriented.follow("ORIENTED_EDGE", 3)?;
+        let same = source_edge.flag("EDGE_CURVE", 4)?;
+        let geometry = source_edge.follow("EDGE_CURVE", 3)?;
+        let (curve, chart) = geometry.edge_geometry(support)?;
+        let edge = self.edge(source_edge, curve, same)?;
+        let reversed = oriented.flag("ORIENTED_EDGE", 4)? != forward;
+        Ok((Coedge { edge, reversed }, curve, chart, same))
+    }
+
+    fn boundary_loop(
+        &mut self,
+        bound: Entity<'_>,
+        face: u64,
+        support: Entity<'_>,
+        surface: &Surface,
+        extent: &mut [[f64; 2]; 2],
+    ) -> Result<LoopId> {
+        let (forward, boundary, list) = self.edge_loop(bound)?;
+        let count = list.children().len();
         let mut coedges = Vec::with_capacity(count);
         let mut curves = Vec::with_capacity(count);
 
@@ -507,19 +645,10 @@ impl Reader {
         let mut projected_only = true;
         for item in list.children() {
             let oriented = boundary.resolve(item)?;
-            if oriented.arg("ORIENTED_EDGE", 1)?.kind() != Kind::Derived
-                || oriented.arg("ORIENTED_EDGE", 2)?.kind() != Kind::Derived
-            {
-                return Err(oriented.problem(Problem::Expected("derived edge endpoints")));
-            }
-            let source_edge = oriented.follow("ORIENTED_EDGE", 3)?;
-            let same = source_edge.flag("EDGE_CURVE", 4)?;
-            let geometry = source_edge.follow("EDGE_CURVE", 3)?;
-            let (curve, chart) = geometry.edge_geometry(support)?;
+            let (co, curve, chart, same) = self.edge_use(oriented, support, forward)?;
             projected_only &= matches!(chart, Chart::Projected);
-            let edge = self.edge(source_edge, curve, same)?;
-            let reversed = oriented.flag("ORIENTED_EDGE", 4)? != forward;
-            coedges.push(Coedge { edge, reversed });
+            let edge = co.edge;
+            coedges.push(co);
             self.angular_chart |=
                 surface.periods()[0].is_some() && !matches!(chart, Chart::Projected);
             let e = &self.parts.edges[edge.index()];
@@ -567,7 +696,7 @@ impl Reader {
                     _ => 0,
                 };
                 if seams[axis].replace(edge).is_some_and(|old| old != edge) {
-                    return Err(geometry.problem(Problem::Expected("one seam per parameter")));
+                    return Err(oriented.problem(Problem::Expected("one seam per parameter")));
                 }
             }
             curves.push(chart.trim(self, surface, e, same, projected)?);

@@ -196,8 +196,7 @@ the caller's limits.
 
 With `analytic`, use `representation.boundary(item_id, &policy)` for a
 single closed shell that can include cylinders, truncated cones, ring tori
-and planar holes. The result
-keeps the same source correspondence as `convex_solid`. Check
+and planar holes. Check
 `report.all_trims_checked()` before relying on face arrangements. For each
 unsupported entry in `report.face_trims`, the face at the same index carries
 the STEP number in its role. A rounded outer outline can have full elliptic holes when the whole-curve
@@ -216,6 +215,20 @@ between zero and π/2 in SI radians. Direct circles and straight generators
 map to angle and axial height. The reader rejects apex singularities and
 explicit cone pcurves, whose second parameter can measure slant distance.
 A periodic wall can use one seam edge twice at distinct chart positions.
+
+A cylinder or truncated cone can also supply two independent bounds, each
+a single closed circle. When their vertices share a generator, the reader
+adds that generator once and traverses it in both directions. This costs
+two additional coedges. The bounds can occur in either order. The reader
+checks both windings, any explicit parameter curves and the full rim
+correspondence. It does not split circles to align different starting angles.
+
+**Migration.** Explicit edges retain their `EDGE_CURVE` numbers. On these
+newly supported faces the generated edge carries its owning `ADVANCED_FACE`
+number. Use `Boundary::inferred_seams()` to distinguish these edges when
+mapping selections or reporting source geometry. The original vertex and
+face numbers are unchanged.
+
 Planar faces with holes require one explicit outer bound, except when all
 loops are polygons or single full circles and winding identifies exactly one
 outer loop.
