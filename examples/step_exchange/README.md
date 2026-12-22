@@ -184,12 +184,21 @@ all geometry checks. The clearance tolerance and hit list are then JSON
 The example expects a single product root. Each definition is a parent
 frame or contains one or more supported solids. A single solid keeps the
 product path. Multiple solids get individual `solid-<number>` children with
-identity transforms under the product frame. A node's `stepSolid` extra
+their own mesh transforms under the product frame. A node's `stepSolid` extra
 records its source number as a decimal string. Usage numbers distinguish
 equally named instances. The report counts distinct installed parts and
 their placed solids separately. An unsupported
 item, empty leaf, unresolved reference or unmapped face style stops the
 conversion. Choose a new output path. No existing file is overwritten.
+
+Each supported definition is centered once before the display mesh is
+narrowed to f32. The assembly applies the inverse offset in f64 for every
+occurrence, including rotated uses. A single-solid product can therefore
+have a different node transform while keeping its world geometry and child
+placements. Read the transform together with its mesh. The JSON fields
+`max_local_deviation_mm` and `within_local_tolerance` describe the fine
+meshes before file encoding or viewer transforms. `complete` still refers
+to coverage of parts and styles.
 
 The example treats the input as Z up and maps RGB triples directly to
 linear display colors. It recognizes the eight basic draughting colors.

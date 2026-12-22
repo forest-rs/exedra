@@ -63,7 +63,7 @@ impl From<SolidError> for Refusal {
 
 struct Item {
     solid: u64,
-    part: Option<PartId>,
+    part: Option<(PartId, exedra_analytic::realize::MeshFrame)>,
 }
 
 struct Part {
@@ -158,14 +158,15 @@ fn install(
         };
         // Keep full-width source face numbers outside the authored feature tags.
         let faces = body.faces().iter().map(|f| f.role).collect();
+        let frame = body.mesh_frame()?;
         let source =
-            NativeSource::from_body(body.map_roles(|_| Vec::new(), |_| ()), Placement3::IDENTITY)?;
+            NativeSource::from_body(body.map_roles(|_| Vec::new(), |_| ()), frame.body_to_mesh())?;
         let id = scene.assembly.add_native_part(&key, source, &["finish"])?;
         scene.assembly.bind_region_slot(id, 0, "finish")?;
         scene.parts.insert(id, Part { solid, faces });
         items.push(Item {
             solid,
-            part: Some(id),
+            part: Some((id, frame)),
         });
     }
     Ok(items)
@@ -228,17 +229,17 @@ fn scene(doc: &Document<'_>, check: Check, partial: bool) -> Result<Scene> {
     for parent in placed.iter().filter_map(|p| p.occurrence.parent) {
         has_children[parent] = true;
     }
-    let mut nodes = Vec::with_capacity(placed.len());
+    let mut nodes: Vec<(InstanceId, Placement3)> = Vec::with_capacity(placed.len());
     let mut remaining = 100_000;
     for (i, p) in placed.iter().enumerate() {
         let definition = p.occurrence.definition.number();
         let usage = p.occurrence.usage.map(Entity::number);
         let key = usage.map_or_else(|| format!("root-{definition}"), |id| format!("use-{id}"));
-        let parent = p.occurrence.parent.map(|i| nodes[i]);
+        let parent = p.occurrence.parent.map(|i| nodes[i].0);
         let local = p
             .occurrence
             .parent
-            .map_or(p.world, |i| rigid_inverse(placed[i].world) * p.world);
+            .map_or(p.world, |i| rigid_inverse(nodes[i].1) * p.world);
         let parts = match definitions.entry(definition) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
@@ -259,16 +260,29 @@ fn scene(doc: &Document<'_>, check: Check, partial: bool) -> Result<Scene> {
             return Err("more than 100000 placed solids".into());
         }
         remaining -= parts.len();
-        let node = match parts.as_slice() {
-            [Item { part: Some(id), .. }] => {
-                scene.assembly.add_instance(parent, &key, *id, local)?
+        // The mesh of a single solid shares its product path. Store its
+        // actual world frame so children can undo the local mesh offset.
+        let (node, world) = match parts.as_slice() {
+            [
+                Item {
+                    part: Some((id, frame)),
+                    ..
+                },
+            ] => {
+                let shift = frame.mesh_to_body();
+                (
+                    scene
+                        .assembly
+                        .add_instance(parent, &key, *id, local * shift)?,
+                    p.world * shift,
+                )
             }
             [] if !has_children[i] => {
                 return Err(format!("leaf definition #{definition} has no supported solid").into());
             }
-            _ => scene.assembly.add_frame(parent, &key, local)?,
+            _ => (scene.assembly.add_frame(parent, &key, local)?, p.world),
         };
-        nodes.push(node);
+        nodes.push((node, world));
         scene
             .assembly
             .set_metadata(node, "stepDefinition", &definition.to_string())?;
@@ -283,10 +297,10 @@ fn scene(doc: &Document<'_>, check: Check, partial: bool) -> Result<Scene> {
             } else {
                 let key = format!("solid-{}", item.solid);
                 match item.part {
-                    Some(id) => {
+                    Some((id, frame)) => {
                         scene
                             .assembly
-                            .add_instance(Some(node), &key, id, Placement3::IDENTITY)?
+                            .add_instance(Some(node), &key, id, frame.mesh_to_body())?
                     }
                     None => scene
                         .assembly
@@ -373,6 +387,14 @@ fn convert(doc: &Document<'_>, check: Check, output: Output) -> Result<(Vec<u8>,
         .transpose()?;
     policy.native.tolerance = 0.00001;
     let fine = compiler.compile_snapshot(&scene.assembly, &policy)?;
+    let mut max_deviation = 0.0_f64;
+    for &part in scene.parts.keys() {
+        let body = fine.body(part, 0).ok_or("missing part body")?;
+        let realization = body
+            .native_realization()
+            .ok_or("missing native realization")?;
+        max_deviation = max_deviation.max(realization.report.max_deviation);
+    }
     let gaps = coarse
         .as_ref()
         .map(|c| clearances(&scene, c, &fine))
@@ -396,6 +418,8 @@ fn convert(doc: &Document<'_>, check: Check, output: Output) -> Result<(Vec<u8>,
         "omitted_placements":scene.omitted_uses,
         "clearance_tolerance_mm":measure.then_some(clearance_tolerance*1000.),
         "export_tolerance_mm":policy.native.tolerance*1000.,
+        "max_local_deviation_mm":max_deviation*1000.,
+        "within_local_tolerance":max_deviation<=policy.native.tolerance,
         "parts":scene.parts.len(),
         "placed_solids":scene.assembly.instances().iter().filter(|node|node.part().is_some()).count(),
         "nodes":scene.assembly.instances().len(),

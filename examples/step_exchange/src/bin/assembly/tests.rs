@@ -8,6 +8,9 @@ use exedra_step::{LengthUnit, StepOptions, export_body};
 
 // Wrap the writer's solid with a parent and two equally named uses.
 fn pair(holes: Vec<Loop>) -> Result<String> {
+    pair_at(holes, Placement3::IDENTITY)
+}
+fn pair_at(holes: Vec<Loop>, placement: Placement3) -> Result<String> {
     let outline = Loop::new(
         [[10., -8.], [10., 8.], [-10., 8.], [-10., -8.]]
             .map(Segment::line)
@@ -19,7 +22,7 @@ fn pair(holes: Vec<Loop>) -> Result<String> {
         units: LengthUnit::Millimetre,
         ..StepOptions::default()
     };
-    let mut text = export_body(block.body(), Placement3::IDENTITY, &options)?.text;
+    let mut text = export_body(block.body(), placement, &options)?.text;
     let doc = Document::parse(&text, &Limits::default())?;
     let leaf = doc.product_graph()?.placements(1)?[0];
     let rep = leaf.representation;
@@ -92,6 +95,37 @@ fn repeated_part_keeps_both_paths_and_clearance_faces() -> Result<()> {
     let meshes: Vec<_> = nodes.iter().filter_map(|n| n.get("mesh")).collect();
     assert_eq!(meshes.len(), 2);
     assert_eq!(meshes[0], meshes[1]);
+    Ok(())
+}
+
+#[test]
+fn distant_geometry_keeps_local_mesh_precision_and_world_clearance() -> Result<()> {
+    // Positions in this STEP file are in millimetres. The definition is
+    // 100 m from its native origin before either use is placed.
+    let text = pair_at(vec![], Placement3::translate(100_000., 0., 0.))?;
+    let doc = Document::parse(&text, &Limits::default())?;
+    let (bytes, report) = convert(&doc, Check::Boundary, Output::Measure)?;
+    assert_eq!(report["parts"], 1);
+    assert_eq!(report["placed_solids"], 2);
+    assert_eq!(report["within_local_tolerance"], true);
+    assert!(report["max_local_deviation_mm"].as_f64().unwrap() < 1e-5);
+    let hit = &report["within_12mm"][0];
+    assert!((hit["distance_mm"].as_f64().unwrap() - 10.).abs() < 1e-5);
+    for (side, expected) in [("first", 100.010), ("second", 100.020)] {
+        assert!((hit[side]["point_m"][0].as_f64().unwrap() - expected).abs() < 1e-8);
+    }
+    let glb = GlbDocument::parse(&bytes)?;
+    let json = glb.json();
+    let meshes = json["meshes"].as_array().unwrap();
+    assert_eq!(meshes.len(), 1);
+    let pos = usize::try_from(
+        meshes[0]["primitives"][0]["attributes"]["POSITION"]
+            .as_u64()
+            .unwrap(),
+    )?;
+    let accessor = &json["accessors"][pos];
+    assert!((accessor["max"][0].as_f64().unwrap() - 0.010).abs() < 1e-8);
+    assert!((accessor["min"][0].as_f64().unwrap() + 0.010).abs() < 1e-8);
     Ok(())
 }
 
