@@ -641,3 +641,55 @@ fn washer_checks_both_seam_lines_and_each_rim_chart() {
         assert!(read(&text.replace(from, to)).is_err(), "accepted {to}");
     }
 }
+
+#[test]
+fn linked_breps_leave_assembly_frames_intact_and_diagnose_competing_geometry() {
+    let read = |extra: &str| {
+        let data = FRAMES.replace(
+            "#11=ADVANCED_BREP_SHAPE_REPRESENTATION",
+            "#11=SHAPE_REPRESENTATION",
+        );
+        let input = file(&format!(
+            "{data}
+#41=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#44),#31);
+#42=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#45),#31);
+#43=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#45),#30);
+#44=MANIFOLD_SOLID_BREP('',#46);
+#45=MANIFOLD_SOLID_BREP('',#47);
+{extra}"
+        ));
+        let doc = Document::parse(&input, &Limits::default()).unwrap();
+        let links = doc.shape_links().unwrap();
+        let placed = doc.product_graph().unwrap().placements(2).unwrap();
+        assert_eq!(placed[1].representation.number(), 11);
+        assert_eq!(
+            links.geometry(placed[0].representation).unwrap().number(),
+            10
+        );
+        links.geometry(placed[1].representation).map(Entity::number)
+    };
+    assert_eq!(read(""), Ok(11));
+    for pair in ["#41,#11", "#11,#41"] {
+        assert_eq!(
+            read(&format!(
+                "#50=SHAPE_REPRESENTATION_RELATIONSHIP('','',{pair});"
+            )),
+            Ok(41)
+        );
+    }
+    assert_eq!(
+        read("#50=SHAPE_REPRESENTATION_RELATIONSHIP('','',#43,#11);")
+            .unwrap_err()
+            .source,
+        50
+    );
+    assert_eq!(
+        read(
+            "#50=SHAPE_REPRESENTATION_RELATIONSHIP('','',#41,#11);
+#51=SHAPE_REPRESENTATION_RELATIONSHIP('','',#11,#42);"
+        )
+        .unwrap_err()
+        .source,
+        11
+    );
+}
