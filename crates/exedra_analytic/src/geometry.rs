@@ -1037,15 +1037,18 @@ pub(crate) fn ellipse_support_gap(ellipse: &Ellipse, surface: &Surface) -> f64 {
 
 /// Refuses a NURBS curve that may jump: an interior knot repeated `order`
 /// times or more.
-pub(crate) fn continuous(curve: &NurbsCurve) -> Result<(), GeometryError> {
+pub(crate) fn continuous<const N: usize>(curve: &NurbsCurve<N>) -> Result<(), GeometryError> {
     let order = curve.order() as usize;
     let [start, end] = curve.domain();
     let knots = curve.knots();
-    let jump = knots
-        .iter()
-        .find(|&&u| start < u && u < end && knots.iter().filter(|&&k| k == u).count() >= order);
+    // Validated knots are sorted. A full run has equal first and last
+    // values, so test the endpoints of each order-wide window once.
+    let jump = knots.windows(order).find_map(|run| {
+        let t = run[0];
+        (start < t && t < end && t == run[order - 1]).then_some(t)
+    });
     match jump {
-        Some(&knot) => Err(GeometryError::Discontinuous { knot }),
+        Some(knot) => Err(GeometryError::Discontinuous { knot }),
         None => Ok(()),
     }
 }

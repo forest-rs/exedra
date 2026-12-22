@@ -118,7 +118,7 @@ fn geometry_chart<F, E>(
     loop_id: LoopId,
 ) -> Option<Vec<TrimCurve>> {
     let surface = &body.faces()[face.index()].surface;
-    let Surface::Plane(_) = surface else {
+    let Surface::Plane(plane) = surface else {
         return None;
     };
     body.loops()[loop_id.index()]
@@ -135,7 +135,7 @@ fn geometry_chart<F, E>(
                 Curve::Circle(_) | Curve::Ellipse(_) => {
                     TrimCurve::from_conic(surface, curve, range)
                 }
-                Curve::Nurbs(n) => crate::body::planar_nurbs(surface, n, range).ok(),
+                Curve::Nurbs(n) => TrimCurve::from_planar_nurbs(plane, n, range).ok(),
             }
         })
         .collect()
@@ -196,10 +196,40 @@ fn one_turn(curves: &[TrimCurve], uses: &[Coedge]) -> bool {
     wrapped
 }
 
+// A clamped spline with strictly ordered collinear controls traces its
+// chord exactly once. B-spline basis functions have nonnegative ordered
+// two-by-two minors. Positive weights and row normalization preserve their
+// signs, so the weighted coordinate increases with the parameter. Every
+// active span contains distinct controls. No sampled flatness test suffices.
+fn straight_spline(trim: &TrimCurve) -> bool {
+    use exedra_math::predicates::{Orientation, orient2d};
+    let TrimCurve::Nurbs { curve, range } = trim else {
+        return false;
+    };
+    let knots = curve.knots();
+    let [lo, hi] = range.bounds();
+    if range.bounds() != curve.domain()
+        || knots[0] != lo
+        || knots[knots.len() - 1] != hi
+        || crate::geometry::continuous(curve).is_err()
+    {
+        return false;
+    }
+    let pts = curve.points();
+    let (a, b) = (pts[0], pts[pts.len() - 1]);
+    let axis = usize::from(a[0] == b[0]);
+    pts.windows(2).all(|pair| {
+        let [u, v] = [pair[0][axis], pair[1][axis]];
+        u != v
+            && (u < v) == (a[axis] < b[axis])
+            && orient2d(a, b, pair[0]) == Orientation::Collinear
+    })
+}
+
 fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape> {
     if curves
         .iter()
-        .all(|curve| matches!(curve, TrimCurve::Line { .. }))
+        .all(|curve| matches!(curve, TrimCurve::Line { .. }) || (planar && straight_spline(curve)))
     {
         if curves.len() < 3 {
             return None;
@@ -918,4 +948,29 @@ fn split_wall_bounds_include_every_piece_and_refuse_backtracking() {
     assert_eq!(lower.deviation, 2.);
     curves[1] = line([PI, 0.], [0., 0.]);
     assert!(rim_graphs(&curves, &uses).is_none());
+}
+
+#[test]
+fn straight_spline_proof_requires_monotone_controls_and_the_whole_clamped_interval() {
+    use crate::geometry::{NurbsCurve, ParameterRange};
+    let trim = |mid, range| TrimCurve::Nurbs {
+        curve: NurbsCurve::new(
+            3,
+            vec![0., 0., 0., 0.3, 1., 1., 1.],
+            vec![[0., 0.], mid, [2., 2.], [3., 3.]],
+            Some(vec![1., 0.1, 4., 2.]),
+        )
+        .unwrap(),
+        range,
+    };
+    assert!(straight_spline(&trim([1., 1.], ParameterRange::UNIT)));
+    assert!(!straight_spline(&trim(
+        [1., 1_f64.next_up()],
+        ParameterRange::UNIT
+    )));
+    assert!(!straight_spline(&trim([2.5, 2.5], ParameterRange::UNIT)));
+    assert!(!straight_spline(&trim(
+        [1., 1.],
+        ParameterRange::new(0.2, 0.8).unwrap()
+    )));
 }
