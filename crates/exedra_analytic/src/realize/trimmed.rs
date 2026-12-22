@@ -75,8 +75,10 @@ fn deviation(points: &[[f64; 2]], triangle: [u32; 3], h: [f64; 3]) -> f64 {
             - p.iter().map(|v| v[axis]).fold(f64::INFINITY, f64::min)
     });
     // Taylor's remainder at any point of the parameter triangle, followed by
-    // barycentric interpolation. The affine terms cancel exactly.
-    let error = 0.5
+    // barycentric interpolation. The affine terms cancel. The weighted
+    // squared offsets are variances, each at most width²/4. Cauchy-Schwarz
+    // gives width_u * width_v / 4 for the mixed absolute product.
+    let error = 0.125
         * (h[0] * width[0] * width[0]
             + 2.0 * h[1] * width[0] * width[1]
             + h[2] * width[1] * width[1]);
@@ -811,4 +813,15 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+fn interpolation_bound_covers_a_mixed_term_at_its_extremum() {
+    // For z = u*v the midpoint of the diagonal has height 1/4.
+    // Linear interpolation between the endpoints gives 1/2 instead.
+    let points = [[0., 0.], [1., 0.], [1., 1.]];
+    let error = deviation(&points, [0, 1, 2], [0., 1., 0.]);
+    assert!((0.25..0.25 + f64::EPSILON).contains(&error));
+    // For z = u², the same edge reaches the same error with no mixed term.
+    assert_eq!(deviation(&points, [0, 1, 2], [2., 0., 0.]), error);
 }
