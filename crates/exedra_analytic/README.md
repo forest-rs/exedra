@@ -147,12 +147,15 @@ interior grid joins each boundary chain in parameter order. The same
 per-triangle error and orientation checks apply to the transition strips.
 Other elementary curved faces with complete explicit trims use chart polygon
 triangulation and conforming interior-edge refinement. Uniform second-partial
-bounds certify the surface interpolation error. For a cone bounded by four
-straight sides forming a closed rectangle in parameter space, each horizontal
-slice spans the same angular interval. Weighting angles by the local radii
-preserves that interval and bounds geometric error by the maximum radius
-times the squared angular span of a triangle divided by eight. This allows
-long, narrow triangles along the cone without subdividing them for height.
+bounds certify the surface interpolation error. On a cone or ring torus, a closed
+rectangle in parameter space can have multiple edges along each side. The
+straight trims must join exactly and advance monotonically between corners.
+Each horizontal slice then spans the same angular interval. Weighting angles
+by the vertex radii preserves that interval. The geometric error is bounded by
+`(r_max * Δu² + r_profile * Δv²) / 8`, where the deltas are a triangle's
+parameter spans and `r_profile` is zero for a cone or the minor radius for a
+ring torus. This permits long triangles along cone generators and independent
+sampling in both torus directions. The per-triangle checks still apply.
 Sample and triangle counts can change at a fixed tolerance.
 Shared boundary chains remain
 fixed, including periodic seam copies and hole boundaries. Generic chart triangles

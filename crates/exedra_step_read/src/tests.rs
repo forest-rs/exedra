@@ -779,11 +779,38 @@ fn ring_torus_checks_both_periods_and_keeps_the_seam_edges() {
             assert_eq!(interval.span(), core::f64::consts::TAU);
         }
         let policy = RealizationPolicy {
+            max_edge_segments: 200,
             tolerance: 1e-5,
             ..Default::default()
         };
         let result = b.body.realize(Placement3::IDENTITY, &policy).unwrap();
         assert!(result.report.within_tolerance());
+        if src == &split {
+            // The split parallel takes the chart path. Check its geometric
+            // bound independently at edge midpoints and triangle centers.
+            assert!(result.report.work.trim_generated_vertices > 0);
+            let bound = result.report.max_surface_deviation
+                + result.report.max_vertex_displacement
+                + result.report.geometry_gap;
+            for &(face, _) in &result.mesh_faces {
+                let mut corners = result.mesh.face_loop(face).map(|edge| {
+                    result
+                        .mesh
+                        .vertex_position(result.mesh.to_vertex(edge).unwrap())
+                        .unwrap()
+                        .map(f64::from)
+                });
+                let p: [_; 3] = core::array::from_fn(|_| corners.next().unwrap());
+                for weights in [[1., 1., 0.], [1., 0., 1.], [0., 1., 1.], [1., 1., 1.]] {
+                    let [x, y, z] = core::array::from_fn(|axis| {
+                        exedra_math::dot(p.map(|v| v[axis]), weights) / weights.iter().sum::<f64>()
+                    });
+                    let radius = exedra_math::norm([x, y, 0.]);
+                    let error = (exedra_math::norm([radius - 0.006, z, 0.]) - 0.002).abs();
+                    assert!(error <= bound, "{error} > {bound}");
+                }
+            }
+        }
         assert!(result.mesh.boundary_loops().unwrap().is_empty());
     }
     for (old, new) in [

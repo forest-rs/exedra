@@ -182,8 +182,8 @@ pub struct RealizationReport {
     /// Largest conservative supporting-surface interpolation bound, including
     /// explicit-chart Hessian bounds or specialized grid alignment arithmetic,
     /// before placement and narrowing. This is a geometric bound. Rectangular
-    /// cone charts can use a radius-weighted angle at each height instead of
-    /// linearly interpolating both parameters.
+    /// cone and ring torus charts can use a radius-weighted angle at each
+    /// interpolated profile parameter.
     pub max_surface_deviation: f64,
     /// Largest emitted vertex displacement, including placement and narrowing.
     pub max_vertex_displacement: f64,
