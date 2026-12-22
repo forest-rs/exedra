@@ -289,6 +289,23 @@ decimal periods do not accumulate. Native validation checks the resulting
 trims again. This leaves the source curves unchanged. Horn and spindle
 tori, oblique sections and general surface intersections remain unsupported.
 
+## B-spline surfaces
+
+With `analytic`, call `entity.spline_surface()?` on a
+`B_SPLINE_SURFACE_WITH_KNOTS` to inspect its untrimmed geometry. Both
+simple polynomial records and complex records with optional rational
+weights retain the original coordinates and knot domains. The outer rows
+run along U. Each row runs along V. A weight grid must match the control
+grid exactly. The reader checks row lengths before reserving the flat net.
+
+Use `surface.evaluate([u, v])` for a position and `surface.evaluation([u, v])`
+for the position and derivatives through order two. A pole may have
+dependent partials. Descriptive closure flags do not certify a shared seam.
+
+**Migration.** This additive query works independently of the solid
+reader. A decoded net alone does not establish trim correspondence or add
+a face to `boundary()`.
+
 ## B-spline curves
 
 With the `analytic` feature, call `entity.spline_curve::<3>()` on a

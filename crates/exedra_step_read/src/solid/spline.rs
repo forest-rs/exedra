@@ -11,7 +11,81 @@ pub(super) const KNOTS: &str = "B_SPLINE_CURVE_WITH_KNOTS";
 const BASE: &str = "B_SPLINE_CURVE";
 const RATIONAL: &str = "RATIONAL_B_SPLINE_CURVE";
 
+mod surface;
+
+fn is_knot_type(v: Value<'_>) -> bool {
+    matches!(
+        v.text(),
+        ".UNSPECIFIED." | ".UNIFORM_KNOTS." | ".QUASI_UNIFORM_KNOTS." | ".PIECEWISE_BEZIER_KNOTS."
+    )
+}
+
 impl<'a> Entity<'a> {
+    fn spline_list(self, value: Value<'_>) -> Result<()> {
+        if value.kind() != Kind::List {
+            return Err(self.problem(Problem::Expected("spline list")));
+        }
+        Ok(())
+    }
+
+    fn spline_number(self, v: Value<'_>) -> Result<f64> {
+        v.text()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| self.problem(Problem::Expected("finite spline number")))
+    }
+
+    fn spline_order(self, degree: Value<'_>) -> Result<u32> {
+        degree
+            .text()
+            .parse::<u32>()
+            .ok()
+            .and_then(|d| d.checked_add(1))
+            .filter(|&n| n >= 2)
+            .ok_or_else(|| self.problem(Problem::Expected("positive spline degree")))
+    }
+
+    fn expanded_knots(
+        self,
+        mult: Value<'_>,
+        values: Value<'_>,
+        count: usize,
+        order: u32,
+    ) -> Result<Vec<f64>> {
+        let invalid = |reason| self.problem(Problem::Expected(reason));
+        self.spline_list(mult)?;
+        self.spline_list(values)?;
+        let distinct = values.children().len();
+        if distinct < 2 || mult.children().len() != distinct {
+            return Err(invalid("paired knots and multiplicities"));
+        }
+        // Allocation is derived from the indexed list, never a file-supplied
+        // multiplicity. Bound each run before expanding it.
+        let expected = count
+            .checked_add(order as usize)
+            .ok_or_else(|| invalid("bounded spline size"))?;
+        let mut expanded = Vec::with_capacity(expected);
+        for (i, (m, t)) in mult.children().zip(values.children()).enumerate() {
+            let t = self.spline_number(t)?;
+            if expanded.last().is_some_and(|&last| last >= t) {
+                return Err(invalid("strictly increasing knots"));
+            }
+            let limit = order as usize - usize::from(i > 0 && i + 1 < distinct);
+            let run = m
+                .text()
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n > 0 && n <= limit && n <= expected - expanded.len())
+                .ok_or_else(|| invalid("bounded positive knot multiplicity"))?;
+            expanded.extend(core::iter::repeat_n(t, run));
+        }
+        if expanded.len() != expected {
+            return Err(invalid("knot count equal to controls plus order"));
+        }
+        Ok(expanded)
+    }
+
     /// Read a 2D or 3D B-spline with explicit knots in its source coordinates.
     ///
     /// This decodes a curve entity independently of edge use, placement or
@@ -75,23 +149,9 @@ impl<'a> Entity<'a> {
             return Err(invalid("two or three spline coordinates"));
         }
         let (base, offset, knot_offset, weights) = self.spline_fields()?;
-        let list = |value: Value<'_>| {
-            if value.kind() == Kind::List {
-                Ok(())
-            } else {
-                Err(invalid("spline list"))
-            }
-        };
-        let order = self
-            .arg(base, offset)?
-            .text()
-            .parse::<u32>()
-            .ok()
-            .and_then(|d| d.checked_add(1))
-            .filter(|&n| n >= 2)
-            .ok_or_else(|| invalid("positive spline degree"))?;
+        let order = self.spline_order(self.arg(base, offset)?)?;
         let controls = self.arg(base, offset + 1)?;
-        list(controls)?;
+        self.spline_list(controls)?;
         let count = controls.children().len();
         if count < order as usize {
             return Err(invalid("at least degree + 1 control points"));
@@ -104,13 +164,8 @@ impl<'a> Entity<'a> {
                 | ".ELLIPTIC_ARC."
                 | ".PARABOLIC_ARC."
                 | ".HYPERBOLIC_ARC."
-        ) || !matches!(
-            self.arg(KNOTS, knot_offset + 2)?.text(),
-            ".UNSPECIFIED."
-                | ".UNIFORM_KNOTS."
-                | ".QUASI_UNIFORM_KNOTS."
-                | ".PIECEWISE_BEZIER_KNOTS."
-        ) {
+        ) || !is_knot_type(self.arg(KNOTS, knot_offset + 2)?)
+        {
             return Err(invalid("spline form and knot type"));
         }
         for index in [offset + 3, offset + 4] {
@@ -121,53 +176,21 @@ impl<'a> Entity<'a> {
         if let Some(remaining) = work {
             charge(self, remaining, count, order)?;
         }
-        let mult = self.arg(KNOTS, knot_offset)?;
-        let values = self.arg(KNOTS, knot_offset + 1)?;
-        list(mult)?;
-        list(values)?;
-        let distinct = values.children().len();
-        if distinct < 2 || mult.children().len() != distinct {
-            return Err(invalid("paired knots and multiplicities"));
-        }
-        // Allocation is derived from the indexed list, never a file-supplied
-        // multiplicity. Bound each run before expanding it.
-        let expected = count
-            .checked_add(order as usize)
-            .ok_or_else(|| invalid("bounded spline size"))?;
-        let mut expanded = Vec::with_capacity(expected);
-        let number = |v: Value<'_>| {
-            v.text()
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite())
-                .ok_or_else(|| invalid("finite spline number"))
-        };
-        for (i, (m, t)) in mult.children().zip(values.children()).enumerate() {
-            let t = number(t)?;
-            if expanded.last().is_some_and(|&last| last >= t) {
-                return Err(invalid("strictly increasing knots"));
-            }
-            let limit = order as usize - usize::from(i > 0 && i + 1 < distinct);
-            let run = m
-                .text()
-                .parse::<usize>()
-                .ok()
-                .filter(|&n| n > 0 && n <= limit && n <= expected - expanded.len())
-                .ok_or_else(|| invalid("bounded positive knot multiplicity"))?;
-            expanded.extend(core::iter::repeat_n(t, run));
-        }
-        if expanded.len() != expected {
-            return Err(invalid("knot count equal to controls plus order"));
-        }
+        let mut expanded = self.expanded_knots(
+            self.arg(KNOTS, knot_offset)?,
+            self.arg(KNOTS, knot_offset + 1)?,
+            count,
+            order,
+        )?;
         let mut weights = weights
             .map(|v| {
-                list(v)?;
+                self.spline_list(v)?;
                 if v.children().len() != count {
                     return Err(invalid("one weight per control point"));
                 }
                 v.children()
                     .map(|w| {
-                        let value = number(w)?;
+                        let value = self.spline_number(w)?;
                         if value <= 0. {
                             return Err(invalid("positive spline weights"));
                         }
