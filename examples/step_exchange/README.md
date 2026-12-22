@@ -204,3 +204,27 @@ compilation at 0.01 mm resolves the same native selection and reports an
 example triangle of the selected face. Triangle numbers are local to a
 compiled body at that tolerance. They are not GLB indices. Distances
 measure the emitted mesh and include its floating-point rounding.
+
+### Inspect a partially supported assembly
+
+```sh
+cargo run --release -p step_exchange --features assembly --bin assembly -- --boundary --partial input.step preview.glb > preview.json
+```
+
+`--partial` is an export-only preview. Each solid must pass the chosen
+geometry checks to contribute triangles. A refused solid leaves a frame at
+its original path with the string extras `stepOmitted="true"` and `stepSolid`.
+This keeps sibling and descendant placements stable. No clearance query runs.
+
+Check `complete` before using the preview. Each row in `omissions` identifies
+the product definition, representation, solid, first failing stage, source
+entity and its STEP components. Repeated uses share a row. Add
+`omitted_placements` to `placed_solids` to recover the number of requested
+solid placements. `omitted_styles` lists assignments targeting missing solids
+or other unmapped items such as faces. Either kind of loss sets `complete`
+to false. These fields describe the supported solid and fill projection.
+
+Broken references, placement failures, unsupported item types, empty leaves,
+unreadable style chains, compilation failures and inputs with no exportable
+solids still fail the command. Without `--partial`, even a single refused
+solid or unmapped assignment stops export.

@@ -65,7 +65,7 @@ fn pair(holes: Vec<Loop>) -> Result<String> {
 fn repeated_part_keeps_both_paths_and_clearance_faces() -> Result<()> {
     let text = pair(vec![])?;
     let doc = Document::parse(&text, &Limits::default())?;
-    let (bytes, report) = convert(&doc, Check::Convex, true)?;
+    let (bytes, report) = convert(&doc, Check::Convex, Output::Measure)?;
     assert_eq!(report["parts"], 1);
     assert_eq!(report["native_realizations"], 2);
     let gaps = report["within_12mm"].as_array().unwrap();
@@ -129,7 +129,7 @@ fn empty_leaf_cannot_disappear_into_a_successful_export() -> Result<()> {
     let doc = Document::parse(&text, &Limits::default())?;
     assert_eq!(doc.product_graph()?.placements(4)?.len(), 4);
     assert!(
-        convert(&doc, Check::Convex, true)
+        convert(&doc, Check::Convex, Output::Measure)
             .unwrap_err()
             .to_string()
             .contains("leaf definition #960")
@@ -146,8 +146,8 @@ fn drilled_parts_require_explicit_boundary_checks() -> Result<()> {
     .reversed();
     let text = pair(vec![hole])?;
     let doc = Document::parse(&text, &Limits::default())?;
-    assert!(convert(&doc, Check::Convex, true).is_err());
-    let (_, report) = convert(&doc, Check::Boundary, true)?;
+    assert!(convert(&doc, Check::Convex, Output::Measure).is_err());
+    let (_, report) = convert(&doc, Check::Boundary, Output::Measure)?;
     assert_eq!(report["validation"], "boundary_and_face_trims");
     assert_eq!(report["clearance_tolerance_mm"], 0.1);
     assert_eq!(report["export_tolerance_mm"], 0.01);
@@ -162,7 +162,7 @@ fn unverified_hole_cannot_reach_the_display_mesh() -> Result<()> {
     let hole = Loop::new(vec![Segment::arc([-2., 0.], 1.), Segment::line([2., 0.])])?.reversed();
     let text = pair(vec![hole])?;
     let doc = Document::parse(&text, &Limits::default())?;
-    let err = convert(&doc, Check::Boundary, true).unwrap_err();
+    let err = convert(&doc, Check::Boundary, Output::Measure).unwrap_err();
     assert!(
         err.to_string().contains("unchecked trims on STEP face #"),
         "{err}"
@@ -174,7 +174,7 @@ fn unverified_hole_cannot_reach_the_display_mesh() -> Result<()> {
 fn export_only_keeps_geometry_checks_and_skips_measurement() -> Result<()> {
     let text = pair(vec![])?;
     let doc = Document::parse(&text, &Limits::default())?;
-    let (bytes, report) = convert(&doc, Check::Convex, false)?;
+    let (bytes, report) = convert(&doc, Check::Convex, Output::Export)?;
     assert_eq!(report["native_realizations"], 1);
     assert_eq!(report["within_12mm"], Value::Null);
     assert_eq!(report["clearance_tolerance_mm"], Value::Null);
@@ -217,7 +217,7 @@ fn siblings() -> Result<(String, u64)> {
 fn repeated_occurrences_keep_each_solid_under_the_product_frame() -> Result<()> {
     let (text, original) = siblings()?;
     let doc = Document::parse(&text, &Limits::default())?;
-    let (bytes, report) = convert(&doc, Check::Convex, false)?;
+    let (bytes, report) = convert(&doc, Check::Convex, Output::Export)?;
     assert_eq!(report["parts"], 2);
     assert_eq!(report["placed_solids"], 4);
     assert_eq!(report["nodes"], 7);
@@ -231,5 +231,42 @@ fn repeated_occurrences_keep_each_solid_under_the_product_frame() -> Result<()> 
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn partial_export_preserves_failed_siblings_and_repeated_uses() -> Result<()> {
+    let (text, original) = siblings()?;
+    let marker = "#970=MANIFOLD_SOLID_BREP('sibling',";
+    let start = text.find(marker).unwrap() + marker.len();
+    let mut broken = text;
+    let end = start + broken[start..].find(')').unwrap();
+    broken.replace_range(start..end, "#904");
+    let doc = Document::parse(&broken, &Limits::default())?;
+    assert!(convert(&doc, Check::Boundary, Output::Export).is_err());
+    let (bytes, report) = convert(&doc, Check::Boundary, Output::Partial)?;
+    assert_eq!(report["complete"], false);
+    assert_eq!(report["placed_solids"], 2);
+    assert_eq!(report["omitted_placements"], 2);
+    assert_eq!(report["omissions"].as_array().unwrap().len(), 1);
+    let issue = &report["omissions"][0];
+    assert_eq!(issue["solid"], 970);
+    assert_eq!(issue["stage"], "data");
+    assert_eq!(issue["source"], 904);
+    assert_eq!(issue["components"], json!(["AXIS2_PLACEMENT_3D"]));
+    assert_eq!(report["within_12mm"], Value::Null);
+    let glb = GlbDocument::parse(&bytes)?;
+    for usage in [911, 912] {
+        let path = format!("root-900/use-{usage}/solid-");
+        let missing = glb.node_extras(&format!("{path}970")).unwrap();
+        assert_eq!(missing["stepOmitted"], "true");
+        assert!(missing.get("partKey").is_none());
+        let present = glb.node_extras(&format!("{path}{original}")).unwrap();
+        assert!(present.get("partKey").is_some());
+        assert!(present.get("stepOmitted").is_none());
+    }
+    let unresolved = broken.replace(&format!("{marker}#904"), &format!("{marker}#999"));
+    let doc = Document::parse(&unresolved, &Limits::default())?;
+    assert!(convert(&doc, Check::Boundary, Output::Partial).is_err());
     Ok(())
 }
