@@ -188,7 +188,7 @@ pub use uvs::{
     BoxPlane, DEFAULT_BOX_NORMAL_EPSILON, UvSource, box_plane_from_normal, dominant_box_plane,
     geometric_face_normal, project_box_position, project_corner_box,
 };
-pub use weld::{WeldError, WeldedPositions, weld_positions};
+pub use weld::{PositionIndexer, WeldError, WeldedPositions, weld_positions};
 pub use winding::{
     IndexedWinding, IndexedWindingError, WindingConflict, WindingPatch, WindingPatches,
     repair_indexed_winding,

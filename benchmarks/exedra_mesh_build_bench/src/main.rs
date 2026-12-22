@@ -22,9 +22,9 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use exedra_mesh::{
-    BuildParams, FaceRemoval, Mesh, MeshBuilder, PartitionIndices, PrepareParams, duplicate_faces,
-    indexed_face_quality, indexed_mesh_facts, inspect_indexed_edges, partition_faces,
-    prepare_indexed_polygons, repair_indexed_winding, weld_positions,
+    BuildParams, FaceRemoval, Mesh, MeshBuilder, PartitionIndices, PositionIndexer, PrepareParams,
+    duplicate_faces, indexed_face_quality, indexed_mesh_facts, inspect_indexed_edges,
+    partition_faces, prepare_indexed_polygons, repair_indexed_winding, weld_positions,
 };
 
 mod extraction;
@@ -115,6 +115,20 @@ fn main() {
                         .expect("finite benchmark positions")
                 },
                 |w| w.positions().len(),
+            );
+            measure(
+                "weld_stream",
+                case,
+                points.len(),
+                || {
+                    let mut stream = PositionIndexer::new(tolerance).unwrap();
+                    let indices: Vec<_> = black_box(points)
+                        .iter()
+                        .map(|&p| stream.insert(p).unwrap())
+                        .collect();
+                    (stream.into_positions(), indices)
+                },
+                |(points, _)| points.len(),
             );
         });
     }

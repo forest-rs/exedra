@@ -41,6 +41,11 @@ rows. Zero means exact equality including signed zeros. Positive tolerances use
 errors. Triangle construction shares the distance and ordering rules and
 continues to keep non-finite rows distinct.
 
+For a stream of triangle corners, use `PositionIndexer::new(tolerance)`
+and keep each index returned by `insert`. Calling `into_positions` releases
+the lookup structure and moves out the canonical positions. This avoids
+buffering the original corner positions. Existing callers need no changes.
+
 For a flat corner buffer, `IndexedPolygons::new(&points, &counts, &indices)`
 checks face counts and source indices without allocating. Pass `view.faces()`
 to operations that take a loop iterator. Signed or unsigned buffers stay in
