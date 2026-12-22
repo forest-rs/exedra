@@ -629,6 +629,35 @@ fn washer_checks_both_seam_lines_and_each_rim_chart() {
     let washer = read(&text).unwrap();
     assert!(washer.report.all_trims_checked());
     assert_eq!(washer.report.shells[0].euler_characteristic, 0);
+    // The inside wall traverses the same nonlinear generator twice.
+    // Reverse the authored spline and its edge orientation together.
+    let curved_speed = text
+        .replace(
+            "#36=LINE('',#30,#9);",
+            "#110=CARTESIAN_POINT('',(2.,0.,1.));
+         #36=B_SPLINE_CURVE_WITH_KNOTS('',2,(#31,#110,#30),.UNSPECIFIED.,.F.,.U.,
+           (3,3),(-4.,0.),.UNSPECIFIED.);",
+        )
+        .replace("#32,#33,#36,.T.", "#32,#33,#36,.F.");
+    let spline = read(&curved_speed).unwrap();
+    assert!(spline.report.all_trims_checked());
+    let mut copies = spline
+        .body
+        .trims()
+        .iter()
+        .flat_map(|ring| &ring.curves)
+        .filter(|trim| matches!(trim, exedra_analytic::body::TrimCurve::Nurbs { .. }))
+        .map(|trim| trim.evaluate(0.5).unwrap());
+    let [a, b] = [copies.next().unwrap(), copies.next().unwrap()];
+    assert!(copies.next().is_none());
+    assert_eq!((a[0] - b[0]).abs(), core::f64::consts::TAU);
+    assert!((a[1] - 0.002).abs() < 1e-14 && a[1] == b[1]);
+    assert!(matches!(
+        read(&curved_speed.replace("(2.,0.,1.)", "(2.,1.,1.)")),
+        Err(solid::SolidError::Data(DataError { source: 39, .. }))
+    ));
+    assert!(read(&curved_speed.replace("#32,#33,#36,.F.", "#32,#33,#36,.T.")).is_err());
+
     // Declaring a 0.01 mm uncertainty does not authorize a 0.001 mm gap
     // between the upper circle and its parameter curve on the cap.
     let offset = text.replace("#95,5.", "#95,4.999").replace(

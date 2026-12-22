@@ -522,20 +522,32 @@ impl Reader {
                 surface.periods()[0].is_some() && !matches!(chart, Chart::Projected);
             let e = &self.parts.edges[edge.index()];
             if let Some((Curve::Nurbs(n), _)) = e.regular() {
-                let Surface::Plane(plane) = surface else {
-                    return Err(
-                        support.problem(Problem::Expected("planar support for a spline trim"))
-                    );
-                };
-                curves.push(chart.spline_trim(
-                    plane,
+                if let Surface::Plane(plane) = surface {
+                    curves.push(chart.spline_trim(
+                        plane,
+                        curve,
+                        n,
+                        same,
+                        self.unit,
+                        &mut self.spline_work,
+                    )?);
+                    continue;
+                }
+                if !matches!(surface, Surface::Cylinder(_) | Surface::Cone(_))
+                    || !matches!(chart, Chart::Projected)
+                {
+                    return Err(curve.problem(Problem::Expected(
+                        "planar spline or projected cylinder or cone generator",
+                    )));
+                }
+                // Unwrap the generator angle with the other projected
+                // endpoints before constructing the two seam copies.
+                spline::charge(
                     curve,
-                    n,
-                    same,
-                    self.unit,
                     &mut self.spline_work,
-                )?);
-                continue;
+                    n.curve().points().len(),
+                    n.curve().order(),
+                )?;
             }
             let projected = self.project(support, surface, e)?;
             if matches!(chart, Chart::Seam(..)) {
@@ -567,7 +579,24 @@ impl Reader {
         if projected_only || matches!(surface, Surface::Torus(_)) {
             round::join_projected(surface, &self.parts.edges, &coedges, &mut curves);
         }
-        for curve in &curves {
+        for (curve, coedge) in curves.iter_mut().zip(&coedges) {
+            let edge = &self.parts.edges[coedge.edge.index()];
+            if let TrimCurve::Line { start, .. } = *curve
+                && let Some((source @ Curve::Nurbs(n), range)) = edge.regular()
+            {
+                // Only the angle of the provisional line is meaningful.
+                // Retain the spline basis for the entire axial traversal.
+                *curve = TrimCurve::from_generator_nurbs(surface, start[0], n, range)
+                    .filter(|candidate| {
+                        candidate
+                            .correspondence_bound(surface, source, range)
+                            .is_some_and(|gap| gap <= self.max_gap)
+                    })
+                    .ok_or(DataError {
+                        source: edge.role,
+                        problem: Problem::Expected("constant-angle spline generator"),
+                    })?;
+            }
             let mut bounds = curve
                 .bounds()
                 .ok_or_else(|| boundary.problem(Problem::NonFinite))?;
