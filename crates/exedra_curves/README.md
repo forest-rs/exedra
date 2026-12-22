@@ -33,7 +33,9 @@ Current scope:
   cap, each interval's chord and tangent bounds proven with rounding
   allowed for and reported (`PreparedNurbs::adaptive_intervals`);
 - `ChordBound`: the fewest uniform steps keeping every chord of a NURBS
-  range or a cubic span within a tolerance;
+  range or a cubic span within a tolerance. Existing calls keep their
+  conservative bound across corners. Use `between_corners()` only if
+  the sampling schedule hits every possible tangent jump exactly;
 - `intersect`: certified crossings of planar Bezier pieces, polynomial or
   rational, and of a piece with a circle, each proven unique within a
   stated bound or refused, under a caller's step budget;

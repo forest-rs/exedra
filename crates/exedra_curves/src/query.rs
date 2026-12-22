@@ -360,6 +360,22 @@ pub struct ChordBound {
 }
 
 impl ChordBound {
+    /// Restrict the bound to chords that never cross a possible corner.
+    ///
+    /// Uses the maximum second derivative over all smooth pieces of the
+    /// original range. The caller must place a sample exactly at **every**
+    /// interior knot of multiplicity at least the degree. Round the count
+    /// from [`Self::steps`] up as needed and verify the actual parameters.
+    /// If any such knot lies strictly inside a chord, use the original
+    /// bound for that chord. The returned count alone cannot ensure this.
+    #[must_use]
+    pub fn between_corners(self) -> Self {
+        Self {
+            corner: None,
+            ..self
+        }
+    }
+
     /// The farthest a chord between samples `step` apart in the parameter
     /// strays from the curve.
     #[must_use]
@@ -1244,6 +1260,11 @@ mod tests {
             let error = chord_error(|u| view.evaluate(2.0 * u), steps);
             assert!(error <= tolerance, "{tolerance}: {error}");
         }
+        let smooth = bound.between_corners();
+        let aligned = smooth.steps(1e-3).unwrap().next_multiple_of(2);
+        assert!(aligned < bound.steps(1e-3).unwrap());
+        assert!(chord_error(|u| view.evaluate(2. * u), aligned) <= 1e-3);
+        assert!(chord_error(|u| view.evaluate(2. * u), aligned + 1) > 1e-3);
         // Either side alone turns smoothly.
         let side = view.chord_bound([0.0, 1.0]).unwrap();
         assert_eq!(side.corner(), None);
