@@ -441,8 +441,11 @@ instance transforms can still limit accuracy.
 
 A completed display result that narrowly misses its target because of curve
 sampling can make one bounded retry. Other error must be below one quarter of
-the target; the retry halves only the curve budget and retains the original
-caller target and grid/geometry policies. Native face region mappings run once.
+the target. The retry normally halves the curve budget. When that would
+exceed a circular edge's segment limit, it can use a chord tolerance between
+the error at the limit and the remaining budget. The reported error is
+measured again on the emitted mesh. The caller target, grid and geometry
+policies are unchanged. Native face region mappings run once.
 Refusal or non-improvement preserves the original honest result. Reports expose
 the attempted budget, typed outcome, attempt count and completed-output work;
 partial planning work in a refused attempt is excluded from those counters.

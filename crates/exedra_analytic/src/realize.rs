@@ -571,8 +571,10 @@ impl<F, E> Body<F, E> {
     /// Native correspondence remains per-face even when regions are shared.
     /// The region function is evaluated once per native face. If a completed
     /// output misses the target because curve sampling consumed its headroom,
-    /// with other error below one quarter of the target, one retry halves only
-    /// the curve budget. Placement, geometry policy, grid policy and requested
+    /// with other error below one quarter of the target, one retry reduces
+    /// the curve budget. It aims for half the target, allowing more when a
+    /// circular edge would otherwise exceed the segment limit.
+    /// Placement, geometry policy, grid policy and requested
     /// target remain unchanged. The original output is kept on retry refusal
     /// or non-improvement. Ordinary successful outputs take the original path.
     ///
@@ -614,6 +616,30 @@ impl<F, E> Body<F, E> {
         {
             return first;
         }
+        // Halving the chord budget can ask for more segments than allowed,
+        // even when there is ample room for a coarser, accurate mesh. Find
+        // the tightest affordable circular chord bound. This only schedules
+        // the retry. The emitted intervals and rounding are measured again.
+        let mut floor = 0.0_f64;
+        for (edge, &count) in self.edges().iter().zip(&report.edge_segments) {
+            // Bisecting every chord more than halves its sagitta on the
+            // supported arcs (at least four segments per full turn).
+            if count <= policy.max_edge_segments / 2 {
+                continue;
+            }
+            if let Some((curve, range)) = edge.regular()
+                && let Some(radius) = curve.sampling_radius()
+            {
+                let sine = libm::sin(range.span() / (4.0 * f64::from(policy.max_edge_segments)));
+                floor = floor.max(radius * sine * (2.0 * sine));
+            }
+        }
+        let available = policy.tolerance - other;
+        let curve_tolerance = if floor >= curve_tolerance && floor < available {
+            floor.midpoint(available)
+        } else {
+            curve_tolerance
+        };
         // Recover semantic values from the first output only on this rare path.
         // Reusing native correspondence avoids invoking caller code a second time.
         let mut face_regions = alloc::vec![None; self.faces().len()];
@@ -2795,6 +2821,34 @@ mod tests {
             assert_eq!(a.mesh.edge_sharpness(a_id), b.mesh.edge_sharpness(b_id));
         }
     }
+    #[test]
+    fn curve_retry_can_fit_between_the_target_and_the_segment_limit() {
+        // At radius 2 the initial pass needs 91 segments. A half-budget
+        // retry needs 129, but 110 is enough even after f32 rounding.
+        let body = cylinder();
+        let policy = RealizationPolicy {
+            tolerance: 0.0012,
+            max_edge_segments: 110,
+            ..RealizationPolicy::default()
+        };
+        let result = body
+            .realize(Placement3::translate(2048., 0., 0.), &policy)
+            .unwrap();
+        let retry = result.report.curve_refinement.as_ref().unwrap();
+        assert!(retry.initial_deviation > policy.tolerance);
+        assert!(retry.curve_tolerance > 0.5 * policy.tolerance);
+        assert_eq!(retry.outcome, CurveRefinementOutcome::Improved);
+        assert!(result.report.within_tolerance());
+        assert_eq!(result.report.work.attempts, 2);
+        assert!(
+            result
+                .report
+                .edge_segments
+                .iter()
+                .all(|&n| n <= policy.max_edge_segments)
+        );
+    }
+
     #[test]
     fn refinement_budget_refusal_preserves_original_output_and_region_calls() {
         let model = translated_bore();
