@@ -779,3 +779,57 @@ fn whole_height_bounds_check_both_uses_and_refuse_a_crossing_between_knots() {
         TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved)
     );
 }
+
+#[test]
+fn wavy_rim_samples_are_shared_and_stay_on_the_source_curve() {
+    use crate::realize::RealizationPolicy;
+    let body = wavy_ring(2.);
+    let mut previous = 0;
+    for tolerance in [0.05, 0.005] {
+        let result = body
+            .realize(
+                Placement3::IDENTITY,
+                &RealizationPolicy {
+                    tolerance,
+                    ..RealizationPolicy::default()
+                },
+            )
+            .unwrap();
+        assert!(result.report.within_tolerance(), "{:?}", result.report);
+        assert!(result.mesh.boundary_loops().unwrap().is_empty());
+        assert_eq!(result.report.work.trim_refinement_batches, 0);
+        let mut owners = alloc::collections::BTreeMap::new();
+        for &(triangle, owner) in &result.mesh_faces {
+            for h in result.mesh.face_loop(triangle) {
+                let pair = (
+                    result.mesh.from_vertex(h).unwrap(),
+                    result.mesh.to_vertex(h).unwrap(),
+                );
+                owners.insert(pair, owner);
+            }
+        }
+        let mut samples = 0;
+        for edge in [EdgeId(4), EdgeId(5)] {
+            let chain = result.edge_chains.get(edge).unwrap();
+            let (curve, range) = body.edges()[edge.index()].regular().unwrap();
+            samples += chain.len() - 1;
+            assert_eq!((chain.len() - 1) % 2, 0);
+            for pair in chain.windows(2) {
+                assert_eq!(owners[&(pair[0], pair[1])], FaceId(3));
+                assert_eq!(owners[&(pair[1], pair[0])], FaceId(0));
+            }
+            for (i, &vertex) in chain.iter().enumerate() {
+                let p = result.mesh.vertex_position(vertex).unwrap().map(f64::from);
+                let t = range.at(i as f64 / (chain.len() - 1) as f64).unwrap();
+                let q = curve.evaluate(t).unwrap().point;
+                assert!(
+                    exedra_math::norm(exedra_math::sub(p, q))
+                        <= result.report.max_vertex_displacement + 1e-12
+                );
+            }
+        }
+        assert!(samples < 400);
+        assert!(samples > previous);
+        previous = samples;
+    }
+}
