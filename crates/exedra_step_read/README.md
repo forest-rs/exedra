@@ -200,8 +200,8 @@ the caller's limits.
 ## Curved boundaries
 
 With `analytic`, use `representation.boundary(item_id, &policy)` for a
-single closed shell that can include cylinders, truncated cones, ring tori
-and planar holes. Check
+single closed shell that can include cylinders, cones, spherical caps,
+ring tori and planar holes. Check
 `report.all_trims_checked()` before relying on face arrangements. For each
 unsupported entry in `report.face_trims`, the face at the same index carries
 the STEP number in its role. A rounded outer outline can have full elliptic holes when the whole-curve
@@ -230,14 +230,21 @@ correspondence. It does not split circles to align different starting angles.
 
 A pointed cone can instead supply one full circle and an optional
 `VERTEX_LOOP`. An explicit vertex must agree with the cone apex within
-the gap allowance. Otherwise, when the loop is absent, the reader computes
-the apex from the support. The tip consumes one collapsed coedge in addition
+the gap allowance. When the loop is absent, the reader computes the apex
+from the support. The tip consumes one collapsed coedge in addition
 to the two seam uses. It has one physical vertex and no curve.
 
+On a sphere, one complete parallel bounds a cap. The rim traversal and
+face sense select the pole, so either side of the same circle can be kept.
+An optional vertex loop must agree with that pole. Two parallels on the
+same sphere can bound a zone if their vertices share a meridian. The reader
+uses a great-circle arc as the seam and checks the full trim correspondence.
+Oblique sections and authored spherical pcurves remain unsupported.
+
 **Migration.** Explicit edges and vertices retain their STEP numbers.
-A generated seam, collapsed edge or implicit apex carries the number of
+A generated seam, collapsed edge or implicit pole carries the number of
 the owning `ADVANCED_FACE`. Use `Boundary::inferred_seams()` to identify
-generated seams and `Edge::is_collapsed()` to identify a cone tip.
+generated seams and `Edge::is_collapsed()` to identify a pole.
 
 Planar faces with holes require one explicit outer bound, except when all
 loops are polygons or single full circles and winding identifies exactly one
