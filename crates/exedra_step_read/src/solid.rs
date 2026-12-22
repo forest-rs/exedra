@@ -107,7 +107,7 @@ fn boundary_source(body: &Body<u64, u64>, solid: u64, error: &BoundaryValidation
 
 impl Entity<'_> {
     /// Reconstruct a single closed shell with planes, cylinders, lines
-    /// and circular arcs. Coordinates are local metres. Cylinder U is radians.
+    /// and circular or elliptical arcs. Coordinates are local metres. Cylinder U is radians.
     ///
     /// Inspect `report.face_trims` for unsupported arrangements. For the
     /// stronger planar convex certificate use [`Self::convex_solid`].
@@ -314,17 +314,18 @@ impl Reader {
         let end = self.vertex(source.follow("EDGE_CURVE", 2)?)?;
         let a = self.parts.vertices[start.index()];
         let b = self.parts.vertices[end.index()];
-        let (curve, range) = if geometry.find("CIRCLE")?.is_some() {
-            geometry.circle(self.unit, same, a, b, start == end)?
-        } else {
-            let (origin, direction) = geometry.line::<3>(self.unit, same)?;
-            let t = |p| dot(sub(p, origin), direction);
-            let range = ParameterRange::new(t(a), t(b))
-                .map_err(|_| source.problem(Problem::Expected("increasing edge interval")))?;
-            let curve = Curve::line(origin, direction)
-                .map_err(|_| geometry.problem(Problem::Expected("line")))?;
-            (curve, range)
-        };
+        let (curve, range) =
+            if geometry.find("CIRCLE")?.is_some() || geometry.find("ELLIPSE")?.is_some() {
+                geometry.conic(self.unit, same, a, b, start == end)?
+            } else {
+                let (origin, direction) = geometry.line::<3>(self.unit, same)?;
+                let t = |p| dot(sub(p, origin), direction);
+                let range = ParameterRange::new(t(a), t(b))
+                    .map_err(|_| source.problem(Problem::Expected("increasing edge interval")))?;
+                let curve = Curve::line(origin, direction)
+                    .map_err(|_| geometry.problem(Problem::Expected("line")))?;
+                (curve, range)
+            };
         let id = EdgeId(index(source, self.parts.edges.len())?);
         self.parts
             .edges
@@ -505,9 +506,17 @@ impl Reader {
             round::unwrap_loop(&mut curves, &coedges, boundary)?;
         }
         for curve in &curves {
-            let bounds = curve
+            let mut bounds = curve
                 .bounds()
                 .ok_or_else(|| boundary.problem(Problem::NonFinite))?;
+            if matches!(surface, Surface::Cylinder(_))
+                && matches!(curve, TrimCurve::Harmonic { .. })
+            {
+                // U is affine. Padding a full revolution's endpoints would
+                // incorrectly declare a domain wider than one period.
+                let [a, b] = round::angles(curve);
+                bounds[0] = [a.min(b), a.max(b)];
+            }
             for (e, [lo, hi]) in extent.iter_mut().zip(bounds) {
                 e[0] = e[0].min(lo);
                 e[1] = e[1].max(hi);
@@ -521,8 +530,9 @@ impl Reader {
 
     fn project(&self, support: Entity<'_>, surface: &Surface, e: &Edge<u64>) -> Result<TrimCurve> {
         let (curve, range) = e.regular().expect("only regular STEP edges");
-        if let Curve::Circle(circle) = curve {
-            return round::rim(surface, circle, range, support);
+        if matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
+            return TrimCurve::from_conic(surface, curve, range)
+                .ok_or_else(|| support.problem(Problem::Expected("conic on support")));
         }
         let project = |v: VertexId| {
             surface
