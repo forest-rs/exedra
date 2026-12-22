@@ -4,7 +4,7 @@
 use super::*;
 use alloc::{format, string::String, vec};
 
-fn file(data: &str) -> String {
+pub(crate) fn file(data: &str) -> String {
     format!(
         "ISO-10303-21;
 HEADER;

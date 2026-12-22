@@ -258,3 +258,16 @@ bounds knot expansion by the control count plus the order and applies
 the native numeric limits. Descriptive flags do not certify closure,
 simplicity, periodicity or any particular conic form. Reading a curve by
 itself leaves surface and edge checks to the caller.
+
+For a planar face, `boundary` can retain a whole spline as a shared 3D
+edge. The edge and projected controls are in metres. For an edge opposite
+to the authored curve, the reader reverses the controls and weights and
+uses the parameter `-t` on the reflected knot domain. Coedge traversal
+remains independent. An explicit planar spline pcurve must have matching
+knots, weights and domain. The body compares the entire curves.
+
+The reader budgets spline work separately against `max_pair_tests`, charging
+control count times order squared for each 3D curve and each retained trim.
+The endpoint vertices must fit the full curve. Interior endpoint inversion
+and general spline edges on curved surfaces remain unsupported. Inspect
+`face_trims` for arrangement coverage even if correspondence succeeds.

@@ -108,11 +108,15 @@ fn boundary_source(body: &Body<u64, u64>, solid: u64, error: &BoundaryValidation
 
 impl Entity<'_> {
     /// Reconstruct one closed shell of planes, cylinders, truncated cones and ring tori
-    /// bounded by lines and circular or elliptical arcs. Coordinates are local
+    /// bounded by lines, conics or planar B-splines. Coordinates are local
     /// metres. Cone semi-angles require a radian context. Conical faces accept
     /// direct circular sections and straight generators away from the apex.
     /// Toroidal faces accept circles of constant U or V. Explicit parameter
     /// lines on either periodic axis require a radian context.
+    ///
+    /// A planar B-spline edge uses its full knot domain. Each 3D spline
+    /// and each of its parameter curves charges control count times order
+    /// squared against a separate phase of `policy.max_pair_tests`.
     ///
     /// Inspect `report.face_trims` for unsupported arrangements. For the
     /// stronger planar convex certificate use [`Self::convex_solid`].
@@ -206,6 +210,7 @@ impl Entity<'_> {
             unit,
             max_gap: policy.max_gap,
             remaining: policy.max_coedges,
+            spline_work: policy.max_pair_tests,
             ..Reader::default()
         };
         for v in faces.children() {
@@ -289,6 +294,7 @@ struct Reader {
     max_gap: f64,
     angular_chart: bool,
     remaining: usize,
+    spline_work: usize,
     loop_sources: Vec<u64>,
     vertices: BTreeMap<u64, VertexId>,
     vertex_sources: Vec<u64>,
@@ -319,18 +325,27 @@ impl Reader {
         let end = self.vertex(source.follow("EDGE_CURVE", 2)?)?;
         let a = self.parts.vertices[start.index()];
         let b = self.parts.vertices[end.index()];
-        let (curve, range) =
-            if geometry.find("CIRCLE")?.is_some() || geometry.find("ELLIPSE")?.is_some() {
-                geometry.conic(self.unit, same, a, b, start == end)?
-            } else {
-                let (origin, direction) = geometry.line::<3>(self.unit, same)?;
-                let t = |p| dot(sub(p, origin), direction);
-                let range = ParameterRange::new(t(a), t(b))
-                    .map_err(|_| source.problem(Problem::Expected("increasing edge interval")))?;
-                let curve = Curve::line(origin, direction)
-                    .map_err(|_| geometry.problem(Problem::Expected("line")))?;
-                (curve, range)
-            };
+        let (curve, range) = if geometry.find("CIRCLE")?.is_some()
+            || geometry.find("ELLIPSE")?.is_some()
+        {
+            geometry.conic(self.unit, same, a, b, start == end)?
+        } else if geometry.find(spline::KNOTS)?.is_some() {
+            let c = geometry.read_spline::<3>(self.unit, same, Some(&mut self.spline_work))?;
+            let [lo, hi] = c.domain();
+            let invalid =
+                || geometry.problem(Problem::Expected("continuous spline over the edge domain"));
+            let range = ParameterRange::new(lo, hi).map_err(|_| invalid())?;
+            let curve = Curve::nurbs(c).map_err(|_| invalid())?;
+            (curve, range)
+        } else {
+            let (origin, direction) = geometry.line::<3>(self.unit, same)?;
+            let t = |p| dot(sub(p, origin), direction);
+            let range = ParameterRange::new(t(a), t(b))
+                .map_err(|_| source.problem(Problem::Expected("increasing edge interval")))?;
+            let curve = Curve::line(origin, direction)
+                .map_err(|_| geometry.problem(Problem::Expected("line")))?;
+            (curve, range)
+        };
         let id = EdgeId(index(source, self.parts.edges.len())?);
         self.parts
             .edges
@@ -506,6 +521,22 @@ impl Reader {
             self.angular_chart |=
                 surface.periods()[0].is_some() && !matches!(chart, Chart::Projected);
             let e = &self.parts.edges[edge.index()];
+            if let Some((Curve::Nurbs(n), _)) = e.regular() {
+                let Surface::Plane(plane) = surface else {
+                    return Err(
+                        support.problem(Problem::Expected("planar support for a spline trim"))
+                    );
+                };
+                curves.push(chart.spline_trim(
+                    plane,
+                    curve,
+                    n,
+                    same,
+                    self.unit,
+                    &mut self.spline_work,
+                )?);
+                continue;
+            }
             let projected = self.project(support, surface, e)?;
             if matches!(chart, Chart::Seam(..)) {
                 let axis = match projected {

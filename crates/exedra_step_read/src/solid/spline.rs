@@ -119,12 +119,7 @@ impl<'a> Entity<'a> {
             }
         }
         if let Some(remaining) = work {
-            let cost = count
-                .checked_mul(order as usize)
-                .and_then(|n| n.checked_mul(order as usize));
-            *remaining = cost
-                .and_then(|c| remaining.checked_sub(c))
-                .ok_or_else(|| invalid("spline work within budget"))?;
+            charge(self, remaining, count, order)?;
         }
         let mult = self.arg(KNOTS, knot_offset)?;
         let values = self.arg(KNOTS, knot_offset + 1)?;
@@ -203,5 +198,91 @@ impl<'a> Entity<'a> {
         }
         NurbsCurve::new(order, expanded, points, weights)
             .map_err(|_| invalid("representable spline with a nonempty domain"))
+    }
+}
+
+// A degree-sensitive work limit for body construction. Bound each retained
+// curve and each projected or explicit trim, even on repeated edge uses.
+fn charge(entity: Entity<'_>, remaining: &mut usize, count: usize, order: u32) -> Result<()> {
+    *remaining = count
+        .checked_mul(order as usize)
+        .and_then(|n| n.checked_mul(order as usize))
+        .and_then(|c| remaining.checked_sub(c))
+        .ok_or_else(|| entity.problem(Problem::Expected("spline work within budget")))?;
+    Ok(())
+}
+
+impl Chart<'_> {
+    pub(super) fn spline_trim(
+        self,
+        plane: &exedra_analytic::geometry::Plane,
+        source: Entity<'_>,
+        n: &exedra_analytic::geometry::Nurbs,
+        same: bool,
+        unit: f64,
+        work: &mut usize,
+    ) -> Result<TrimCurve> {
+        Ok(match self {
+            Self::Projected => {
+                let c = n.curve();
+                charge(source, work, c.points().len(), c.order())?;
+                TrimCurve::from_planar_nurbs(plane, n, n.domain())
+                    .map_err(|_| source.problem(Problem::Expected("planar spline projection")))?
+            }
+            Self::Explicit(p) => {
+                let curve = p.read_spline::<2>(unit, same, Some(work))?;
+                let [lo, hi] = curve.domain();
+                let range = ParameterRange::new(lo, hi)
+                    .map_err(|_| p.problem(Problem::Expected("spline pcurve interval")))?;
+                TrimCurve::Nurbs { curve, range }
+            }
+            Self::Seam(..) => {
+                return Err(source.problem(Problem::Expected("non-seam planar pcurve")));
+            }
+        })
+    }
+}
+
+#[test]
+fn explicit_parameter_curve_matches_a_reversed_nonuniform_edge_in_metres() {
+    use crate::{Document, Limits};
+    let text = crate::tests::file(
+        "
+#1=CARTESIAN_POINT('',(0.,2.,0.)); #2=CARTESIAN_POINT('',(3.,4.,0.));
+#3=CARTESIAN_POINT('',(5.,-1.,0.)); #4=CARTESIAN_POINT('',(6.,-2.,0.));
+#5=CARTESIAN_POINT('',(0.,2.)); #6=CARTESIAN_POINT('',(3.,4.));
+#7=CARTESIAN_POINT('',(5.,-1.)); #8=CARTESIAN_POINT('',(6.,-2.));
+#9=B_SPLINE_CURVE_WITH_KNOTS('',2,(#1,#2,#3,#4),.UNSPECIFIED.,.F.,.U.,
+ (3,1,3),(-3.,-1.,4.),.UNSPECIFIED.);
+#10=B_SPLINE_CURVE_WITH_KNOTS('',2,(#5,#6,#7,#8),.UNSPECIFIED.,.F.,.U.,
+ (3,1,3),(-3.,-1.,4.),.UNSPECIFIED.);",
+    );
+    let surface = Surface::plane(exedra_math::Placement3::IDENTITY).unwrap();
+    let Surface::Plane(plane) = &surface else {
+        unreachable!()
+    };
+    for (s, valid) in [
+        (text.clone(), true),
+        (text.replace("(3.,4.)", "(3.,4.5)"), false),
+        (text.replacen("(-3.,-1.,4.)", "(-3.,1.,4.)", 1), false),
+    ] {
+        let doc = Document::parse(&s, &Limits::default()).unwrap();
+        let src = doc.entity(9).unwrap();
+        let mut budget = 72;
+        let curve =
+            Curve::nurbs(src.read_spline(0.001, false, Some(&mut budget)).unwrap()).unwrap();
+        let Curve::Nurbs(n) = &curve else {
+            unreachable!()
+        };
+        assert_eq!(n.domain().bounds(), [-4., 3.]);
+        let trim = Chart::Explicit(doc.entity(10).unwrap())
+            .spline_trim(plane, src, n, false, 0.001, &mut budget)
+            .unwrap();
+        assert_eq!(budget, 0);
+        assert_eq!(
+            trim.correspondence_bound(&surface, &curve, n.domain())
+                .is_some_and(|gap| gap < 1e-9),
+            valid
+        );
     }
 }
