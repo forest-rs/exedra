@@ -86,34 +86,6 @@ impl<'a> Entity<'a> {
         Ok(list.children().map(move |v| self.resolve(v)))
     }
 
-    pub(crate) fn metres_per_unit(self) -> Result<f64> {
-        let mut unit = None;
-        for v in self.arg("GLOBAL_UNIT_ASSIGNED_CONTEXT", 0)?.children() {
-            let e = self.resolve(v)?;
-            if e.find("LENGTH_UNIT")?.is_none() {
-                continue;
-            }
-            if unit.is_some() {
-                return Err(self.problem(Problem::Ambiguous("LENGTH_UNIT")));
-            }
-            unit = Some(e.si_length_scale()?);
-        }
-        unit.ok_or_else(|| self.problem(Problem::LengthUnit))
-    }
-
-    // Called on the referenced LENGTH_UNIT itself, including when it differs
-    // from the representation's coordinate unit.
-    pub(super) fn si_length_scale(self) -> Result<f64> {
-        if self.arg("SI_UNIT", 1)?.text() != ".METRE." {
-            return Err(self.problem(Problem::LengthUnit));
-        }
-        match self.arg("SI_UNIT", 0)?.text() {
-            "$" => Ok(1.0),
-            ".MILLI." => Ok(0.001),
-            _ => Err(self.problem(Problem::LengthUnit)),
-        }
-    }
-
     pub(crate) fn coordinates<const N: usize>(self, kind: &'static str) -> Result<[f64; N]> {
         let list = self.arg(kind, 1)?;
         if list.kind() != crate::Kind::List || list.children().len() != N {
@@ -255,8 +227,8 @@ impl<'a> Contexts<'a> {
 impl<'a> ProductGraph<'a> {
     /// Place simple product occurrences in root-relative metres.
     ///
-    /// Requires one supported shape representation per definition, an SI
-    /// length unit in metres or millimetres, and explicit 3D axis placements
+    /// Requires one supported shape representation per definition, a length
+    /// unit resolvable to metres, and explicit 3D axis placements
     /// ordered child then parent. Rejects axis pairs whose normalized cross
     /// product has length at most 1e-12. Each root uses its own coordinate system.
     ///

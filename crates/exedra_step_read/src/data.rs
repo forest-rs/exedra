@@ -13,7 +13,7 @@ pub enum DataProblem {
     Missing(u64),
     /// More than one candidate was found where one is required.
     Ambiguous(&'static str),
-    /// Expected one assigned SI length unit in metres or millimetres.
+    /// Expected one length unit with a positive scale resolvable to metres.
     LengthUnit,
     /// Representation links or frame membership disagree with the usage.
     Relationship,
