@@ -279,6 +279,14 @@ uses the parameter `-t` on the reflected knot domain. Coedge traversal
 remains independent. An explicit planar spline pcurve must have matching
 knots, weights and domain. The body compares the entire curves.
 
+When all the trims of a planar loop are inferred, lines take their
+corners from adjacent conics and splines. Two independently rounded
+conics can share a corner by translating one projected arc if its
+opposite end meets a line. This leaves the spatial edges unchanged.
+The complete adjusted trims must still meet the caller's geometry
+tolerance and pass the independent closure check. Explicit parameter
+curves never receive this adjustment.
+
 On cylinders and cones, a direct 3D spline can run along a generator.
 The reader chooses the unwrapped angle separately for each occurrence,
 projects the control heights and checks the full curve at the caller's

@@ -170,6 +170,45 @@ pub(super) fn unwrap_loop(
     Ok(())
 }
 
+// At a join between independently rounded conics, translate only a chart
+// arc whose other end meets a line. That line can take the adjusted corner
+// in the second pass. No correction propagates along a chain of arcs.
+fn join_planar_arcs(uses: &[Coedge], curves: &mut [TrimCurve]) {
+    let n = curves.len();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (TrimCurve::Harmonic { origin: a, .. }, TrimCurve::Harmonic { origin: b, .. }) =
+            (&curves[i], &curves[j])
+        else {
+            continue;
+        };
+        if a == b {
+            // Preserve common bases, including arcs split at a period.
+            continue;
+        }
+        let (moving, fixed) = if matches!(curves[(j + 1) % n], TrimCurve::Line { .. }) {
+            (j, i)
+        } else if matches!(
+            curves[if i == 0 { n - 1 } else { i - 1 }],
+            TrimCurve::Line { .. }
+        ) {
+            (i, j)
+        } else {
+            continue;
+        };
+        let corner =
+            |k: usize| curves[k].evaluate(if (k == j) != uses[k].reversed { 0. } else { 1. });
+        let (Some(from), Some(to)) = (corner(moving), corner(fixed)) else {
+            continue;
+        };
+        if let TrimCurve::Harmonic { origin, .. } = &mut curves[moving] {
+            for axis in 0..2 {
+                origin[axis] += to[axis] - from[axis];
+            }
+        }
+    }
+}
+
 // A vertex and its incident curves may have independently rounded coordinates.
 // Derive a shared chart corner without changing either 3D curve. The body
 // checks the full correspondence of both trims, including their endpoints.
@@ -179,6 +218,10 @@ pub(super) fn join_projected(
     uses: &[Coedge],
     curves: &mut [TrimCurve],
 ) {
+    let planar = matches!(surface, Surface::Plane(_));
+    if planar {
+        join_planar_arcs(uses, curves);
+    }
     let geometry = |i: usize| edges[uses[i].edge.index()].regular().unwrap().0;
     for i in 0..uses.len() {
         let j = (i + 1) % uses.len();
@@ -214,6 +257,8 @@ pub(super) fn join_projected(
             continue;
         }
         let (line, rim) = match (geometry(i), geometry(j)) {
+            (Curve::Line(_), Curve::Ellipse(_) | Curve::Nurbs(_)) if planar => (i, j),
+            (Curve::Ellipse(_) | Curve::Nurbs(_), Curve::Line(_)) if planar => (j, i),
             (Curve::Line(_), Curve::Circle(_)) => (i, j),
             (Curve::Circle(_), Curve::Line(_)) => (j, i),
             _ => continue,
@@ -227,7 +272,7 @@ pub(super) fn join_projected(
             continue;
         };
         let corner = if at_start(line) { start } else { end };
-        if matches!(surface, Surface::Plane(_)) {
+        if planar {
             *corner = p;
         } else if (corner[0] - p[0]).abs() < PI {
             // On a surface of revolution the generator fixes the angle,
@@ -239,5 +284,103 @@ pub(super) fn join_projected(
                 u[0] = angle;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planar_lines_follow_a_reversed_spline_at_both_corners() {
+        use alloc::vec;
+        use exedra_analytic::geometry::NurbsCurve;
+        let surface = Surface::plane(Placement3::IDENTITY).unwrap();
+        let Surface::Plane(plane) = &surface else {
+            unreachable!()
+        };
+        let spline = Curve::nurbs(
+            NurbsCurve::new(
+                2,
+                vec![0., 0., 1., 1.],
+                vec![[1., 1e-11, 0.], [0., 1e-11, 0.]],
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let Curve::Nurbs(n) = &spline else {
+            unreachable!()
+        };
+        let mut trims = [
+            TrimCurve::from_planar_nurbs(plane, n, ParameterRange::UNIT).unwrap(),
+            TrimCurve::Line {
+                start: [1., 0.],
+                end: [0., 1.],
+            },
+            TrimCurve::Line {
+                start: [0., 1.],
+                end: [0., 0.],
+            },
+        ];
+        let edges = [
+            Edge::new(spline, ParameterRange::UNIT, VertexId(1), VertexId(0), 1),
+            Edge::new(
+                Curve::line([1., 0., 0.], [-1., 1., 0.]).unwrap(),
+                ParameterRange::UNIT,
+                VertexId(1),
+                VertexId(2),
+                2,
+            ),
+            Edge::new(
+                Curve::line([0., 1., 0.], [0., -1., 0.]).unwrap(),
+                ParameterRange::UNIT,
+                VertexId(2),
+                VertexId(0),
+                3,
+            ),
+        ];
+        let uses = [0, 1, 2].map(|i| Coedge {
+            edge: EdgeId(i),
+            reversed: i == 0,
+        });
+        join_projected(&surface, &edges, &uses, &mut trims);
+        assert_eq!(trims[1].evaluate(0.), Some([1., 1e-11]));
+        assert_eq!(trims[2].evaluate(1.), Some([0., 1e-11]));
+    }
+
+    #[test]
+    fn planar_arc_adjustment_preserves_the_edge_and_spends_the_gap_budget() {
+        let surface = Surface::plane(Placement3::IDENTITY).unwrap();
+        let range = ParameterRange::new(0., 1.).unwrap();
+        let left = Curve::circle(Placement3::IDENTITY, 1.).unwrap();
+        let right = Curve::circle(
+            Placement3::from_axes(
+                [-1., 0., 0.],
+                [0., -1., 0.],
+                [0., 0., 1.],
+                [2. + 1e-10, 0., 0.],
+            ),
+            1.,
+        )
+        .unwrap();
+        let project = |c| TrimCurve::from_conic(&surface, c, range).unwrap();
+        let line = TrimCurve::Line {
+            start: [0.; 2],
+            end: [0.; 2],
+        };
+        let mut trims = [project(&left), project(&right), line];
+        let uses = [0, 1, 2].map(|i| Coedge {
+            edge: EdgeId(i),
+            reversed: i == 0,
+        });
+        assert_ne!(trims[0].evaluate(0.), trims[1].evaluate(0.));
+        join_planar_arcs(&uses, &mut trims);
+        assert_eq!(trims[0].evaluate(0.), trims[1].evaluate(0.));
+        assert_eq!(trims[0], project(&left));
+        let gap = trims[1]
+            .correspondence_bound(&surface, &right, range)
+            .unwrap();
+        assert!(gap > 1e-11 && gap < 1e-9);
     }
 }
