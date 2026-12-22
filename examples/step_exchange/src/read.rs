@@ -548,3 +548,78 @@ fn holes_in_a_rounded_outline_need_clearance_from_the_entire_arc() {
             ))
     );
 }
+
+#[test]
+fn a_reversed_weighted_spline_survives_two_planar_trims_and_meshing() {
+    use exedra_analytic::{body::TrimCurve, geometry::Curve, realize::RealizationPolicy};
+    let (edge, mut text) = change("EDGE_CURVE", 4, |_| ".F.".into());
+    let doc = Document::parse(&text, &Limits::default()).unwrap();
+    let reference = |entity: Entity<'_>, i| {
+        entity
+            .components()
+            .next()
+            .unwrap()
+            .children()
+            .nth(i)
+            .unwrap()
+            .reference()
+            .unwrap()
+    };
+    let record = doc.entity(edge).unwrap();
+    let [a, b, line] = [1, 2, 3].map(|i| reference(record, i));
+    let [a, b] = [a, b].map(|n| reference(doc.entity(n).unwrap(), 1));
+    let span = doc
+        .entity(line)
+        .unwrap()
+        .components()
+        .next()
+        .unwrap()
+        .span();
+    text.replace_range(
+        span,
+        &format!(
+            "(BOUNDED_CURVE()
+ B_SPLINE_CURVE(2,(#{b},#10000,#{a}),.UNSPECIFIED.,.F.,.F.)
+ B_SPLINE_CURVE_WITH_KNOTS((3,3),(4.,8.),.UNSPECIFIED.)
+ CURVE() GEOMETRIC_REPRESENTATION_ITEM()
+ RATIONAL_B_SPLINE_CURVE((1.,2.,3.)) REPRESENTATION_ITEM(''));
+#10000=CARTESIAN_POINT('',(2.,-8.,0.))"
+        ),
+    );
+    let boundary_body = boundary(&text).unwrap();
+    assert!(boundary_body.report.all_trims_checked());
+    let body = boundary_body.body;
+    let e = body.edges().iter().find(|e| e.role == edge).unwrap();
+    let Some((Curve::Nurbs(spline), range)) = e.regular() else {
+        panic!("lost spline")
+    };
+    assert_eq!(range.bounds(), [-8., -4.]);
+    assert_eq!(spline.curve().weights().unwrap(), [3., 2., 1.]);
+    assert_eq!(spline.curve().points()[1], [0.002, -0.008, 0.]);
+    assert_eq!(
+        body.trims()
+            .iter()
+            .flat_map(|t| &t.curves)
+            .filter(|c| matches!(c, TrimCurve::Nurbs { .. }))
+            .count(),
+        2
+    );
+    let output = body
+        .realize(Placement3::IDENTITY, &RealizationPolicy::default())
+        .unwrap();
+    assert!(output.report.within_tolerance());
+    assert!(output.mesh.boundary_loops().unwrap().is_empty());
+
+    // The endpoints still fit when the middle control leaves one plane.
+    let off = text.replace("(2.,-8.,0.)", "(2.,-8.,1.)");
+    assert!(matches!(boundary(&off), Err(SolidError::Geometry { .. })));
+    let doc = Document::parse(&text, &Limits::default()).unwrap();
+    let limited = first(&doc, "ADVANCED_BREP_SHAPE_REPRESENTATION").boundary(
+        first(&doc, "MANIFOLD_SOLID_BREP").number(),
+        &BoundaryValidationPolicy {
+            max_pair_tests: 26,
+            ..Default::default()
+        },
+    );
+    assert!(matches!(limited,Err(SolidError::Data(e)) if e.source==line));
+}
