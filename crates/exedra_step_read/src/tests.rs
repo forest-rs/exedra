@@ -804,3 +804,75 @@ fn ring_torus_checks_both_periods_and_keeps_the_seam_edges() {
         assert!(read(&changed).is_err(), "accepted {new}");
     }
 }
+
+#[cfg(feature = "analytic")]
+const SPLINES: &str = "
+#1=CARTESIAN_POINT('',(1.,0.,0.)); #2=CARTESIAN_POINT('',(1.,1.,0.));
+#3=CARTESIAN_POINT('',(0.,1.,0.)); #4=CARTESIAN_POINT('',(-1.,1.,0.));
+#5=B_SPLINE_CURVE_WITH_KNOTS('',2,(#1,#2,#3,#4),.UNSPECIFIED.,.F.,.U.,
+ (3,1,3),(-3.,-1.,4.),.UNSPECIFIED.);
+#6=(BOUNDED_CURVE() B_SPLINE_CURVE(2,(#1,#2,#3),.CIRCULAR_ARC.,.F.,.F.)
+ B_SPLINE_CURVE_WITH_KNOTS((3,3),(4.,8.),.PIECEWISE_BEZIER_KNOTS.)
+ CURVE() GEOMETRIC_REPRESENTATION_ITEM()
+ RATIONAL_B_SPLINE_CURVE((1.,0.7071067811865476,1.)) REPRESENTATION_ITEM(''));
+#7=CARTESIAN_POINT('',(2.,3.)); #8=CARTESIAN_POINT('',(5.,7.));
+#9=B_SPLINE_CURVE_WITH_KNOTS('',1,(#7,#8),.POLYLINE_FORM.,.F.,.F.,
+ (1,1,1,1),(-1.,0.,1.,2.),.UNIFORM_KNOTS.);";
+
+#[cfg(feature = "analytic")]
+#[test]
+fn spline_curves_preserve_source_coordinates_knots_and_rational_weights() {
+    let text = file(SPLINES);
+    let doc = Document::parse(&text, &Limits::default()).unwrap();
+    let c = doc.entity(5).unwrap().spline_curve::<3>().unwrap();
+    assert_eq!(c.order(), 3);
+    assert_eq!(c.knots(), [-3., -3., -3., -1., 4., 4., 4.]);
+    assert_eq!(c.domain(), [-3., 4.]);
+    assert!(c.weights().is_none());
+    assert_eq!(c.view().evaluate(4.), [-1., 1., 0.]);
+    let arc = doc.entity(6).unwrap().spline_curve::<3>().unwrap();
+    assert_eq!(arc.domain(), [4., 8.]);
+    let [x, y, z] = arc.view().evaluate(6.);
+    assert!((x - core::f64::consts::FRAC_1_SQRT_2).abs() < 1e-14 && x == y && z == 0.);
+    let line = doc.entity(9).unwrap().spline_curve::<2>().unwrap();
+    assert_eq!(line.domain(), [0., 1.]);
+    assert_eq!(line.view().evaluate(0.5), [3.5, 5.]);
+    assert_eq!(
+        doc.entity(9)
+            .unwrap()
+            .spline_curve::<3>()
+            .unwrap_err()
+            .source,
+        7
+    );
+}
+
+#[cfg(feature = "analytic")]
+#[test]
+fn malformed_splines_keep_their_source_and_cannot_expand_arbitrary_knot_runs() {
+    for (entity, from, to) in [
+        (5, "(3,1,3)", "(3,2,3)"),
+        (5, "(3,1,3)", "(3,1)"),
+        (5, "(3,1,3)", "(2,3,2)"),
+        (5, "(3,1,3)", "(3,0,3)"),
+        (5, "(3,1,3)", "(3,18446744073709551615,3)"),
+        (5, "-1.,4.", "-3.,4."),
+        (5, "-1.,4.", "-4.,4."),
+        (5, "-1.,4.", "-1.,1.E999"),
+        (5, "'',2,(#1", "'',0,(#1"),
+        (5, "'',2,(#1", "'',4294967295,(#1"),
+        (5, ".F.,.U.", ".F.,.X."),
+        (5, "#3,#4", "#3,#40"),
+        (6, "0.7071067811865476", "0."),
+        (6, "0.7071067811865476", "1.E999"),
+        (6, "0.7071067811865476,", ""),
+        (6, "RATIONAL_B_SPLINE_CURVE", "UNKNOWN"),
+        (6, "CURVE() GEOMETRIC", "CURVE() CURVE() GEOMETRIC"),
+    ] {
+        let text = file(&SPLINES.replace(from, to));
+        let doc = Document::parse(&text, &Limits::default()).unwrap();
+        let err = doc.entity(entity).unwrap().spline_curve::<3>().unwrap_err();
+        assert_eq!(err.source, entity, "{to}");
+        assert!(doc.entity(9).unwrap().spline_curve::<2>().is_ok());
+    }
+}

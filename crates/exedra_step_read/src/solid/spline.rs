@@ -1,0 +1,207 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Decode the explicit knot representation before imposing edge semantics.
+
+use super::*;
+use crate::Value;
+use exedra_analytic::geometry::NurbsCurve;
+
+pub(super) const KNOTS: &str = "B_SPLINE_CURVE_WITH_KNOTS";
+const BASE: &str = "B_SPLINE_CURVE";
+const RATIONAL: &str = "RATIONAL_B_SPLINE_CURVE";
+
+impl<'a> Entity<'a> {
+    /// Read a 2D or 3D B-spline with explicit knots in its source coordinates.
+    ///
+    /// This decodes a curve entity independently of edge use, placement or
+    /// representation context. Control points retain file units, including
+    /// mixed parameter units for 2D curves. The degree, knot domain, knot
+    /// multiplicities and optional positive rational weights are preserved.
+    /// Use the returned curve's `domain()` and `view().evaluate(t)`. No claim
+    /// about closure, simplicity or correspondence to an edge is inferred
+    /// from STEP's descriptive flags.
+    ///
+    /// # Errors
+    /// Returns a source-specific error for malformed or unsupported components,
+    /// control dimensions other than `N = 2` or `3`, unresolved points or
+    /// numbers outside the native curve's representable range.
+    pub fn spline_curve<const N: usize>(self) -> Result<NurbsCurve<N>> {
+        self.read_spline(1., true, None)
+    }
+
+    // Simple entities flatten inherited fields. Complex entities store
+    // each set of fields on its declaring component.
+    fn spline_fields(self) -> Result<(&'static str, usize, usize, Option<Value<'a>>)> {
+        let invalid = |reason| self.problem(Problem::Expected(reason));
+        let knots = self.find(KNOTS)?.ok_or_else(|| invalid(KNOTS))?;
+        Ok(if self.components().len() == 1 {
+            if knots.children().len() != 9 || self.arg(KNOTS, 0)?.kind() != Kind::String {
+                return Err(invalid("named B-spline with explicit knots"));
+            }
+            (KNOTS, 1, 6, None)
+        } else {
+            // Never discard a weight component or silently interpret a
+            // different complex subtype as a non-rational spline.
+            let weights = self.find(RATIONAL)?;
+            if self.components().len() != 6 + usize::from(weights.is_some())
+                || knots.children().len() != 3
+                || self.find(BASE)?.is_none_or(|c| c.children().len() != 5)
+                || self
+                    .find("REPRESENTATION_ITEM")?
+                    .is_none_or(|v| v.children().len() != 1)
+                || self.arg("REPRESENTATION_ITEM", 0)?.kind() != Kind::String
+                || weights.is_some_and(|v| v.children().len() != 1)
+            {
+                return Err(invalid("complete B-spline components"));
+            }
+            for name in ["BOUNDED_CURVE", "CURVE", "GEOMETRIC_REPRESENTATION_ITEM"] {
+                if self.find(name)?.is_none_or(|v| v.children().len() != 0) {
+                    return Err(invalid(name));
+                }
+            }
+            (BASE, 0, 0, weights.map(|v| v.children().next().unwrap()))
+        })
+    }
+
+    pub(super) fn read_spline<const N: usize>(
+        self,
+        unit: f64,
+        forward: bool,
+        work: Option<&mut usize>,
+    ) -> Result<NurbsCurve<N>> {
+        let invalid = |reason| self.problem(Problem::Expected(reason));
+        if !matches!(N, 2 | 3) {
+            return Err(invalid("two or three spline coordinates"));
+        }
+        let (base, offset, knot_offset, weights) = self.spline_fields()?;
+        let list = |value: Value<'_>| {
+            if value.kind() == Kind::List {
+                Ok(())
+            } else {
+                Err(invalid("spline list"))
+            }
+        };
+        let order = self
+            .arg(base, offset)?
+            .text()
+            .parse::<u32>()
+            .ok()
+            .and_then(|d| d.checked_add(1))
+            .filter(|&n| n >= 2)
+            .ok_or_else(|| invalid("positive spline degree"))?;
+        let controls = self.arg(base, offset + 1)?;
+        list(controls)?;
+        let count = controls.children().len();
+        if count < order as usize {
+            return Err(invalid("at least degree + 1 control points"));
+        }
+        if !matches!(
+            self.arg(base, offset + 2)?.text(),
+            ".UNSPECIFIED."
+                | ".POLYLINE_FORM."
+                | ".CIRCULAR_ARC."
+                | ".ELLIPTIC_ARC."
+                | ".PARABOLIC_ARC."
+                | ".HYPERBOLIC_ARC."
+        ) || !matches!(
+            self.arg(KNOTS, knot_offset + 2)?.text(),
+            ".UNSPECIFIED."
+                | ".UNIFORM_KNOTS."
+                | ".QUASI_UNIFORM_KNOTS."
+                | ".PIECEWISE_BEZIER_KNOTS."
+        ) {
+            return Err(invalid("spline form and knot type"));
+        }
+        for index in [offset + 3, offset + 4] {
+            if !matches!(self.arg(base, index)?.text(), ".T." | ".F." | ".U.") {
+                return Err(invalid("logical spline flags"));
+            }
+        }
+        if let Some(remaining) = work {
+            let cost = count
+                .checked_mul(order as usize)
+                .and_then(|n| n.checked_mul(order as usize));
+            *remaining = cost
+                .and_then(|c| remaining.checked_sub(c))
+                .ok_or_else(|| invalid("spline work within budget"))?;
+        }
+        let mult = self.arg(KNOTS, knot_offset)?;
+        let values = self.arg(KNOTS, knot_offset + 1)?;
+        list(mult)?;
+        list(values)?;
+        let distinct = values.children().len();
+        if distinct < 2 || mult.children().len() != distinct {
+            return Err(invalid("paired knots and multiplicities"));
+        }
+        // Allocation is derived from the indexed list, never a file-supplied
+        // multiplicity. Bound each run before expanding it.
+        let expected = count
+            .checked_add(order as usize)
+            .ok_or_else(|| invalid("bounded spline size"))?;
+        let mut expanded = Vec::with_capacity(expected);
+        let number = |v: Value<'_>| {
+            v.text()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| invalid("finite spline number"))
+        };
+        for (i, (m, t)) in mult.children().zip(values.children()).enumerate() {
+            let t = number(t)?;
+            if expanded.last().is_some_and(|&last| last >= t) {
+                return Err(invalid("strictly increasing knots"));
+            }
+            let limit = order as usize - usize::from(i > 0 && i + 1 < distinct);
+            let run = m
+                .text()
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n > 0 && n <= limit && n <= expected - expanded.len())
+                .ok_or_else(|| invalid("bounded positive knot multiplicity"))?;
+            expanded.extend(core::iter::repeat_n(t, run));
+        }
+        if expanded.len() != expected {
+            return Err(invalid("knot count equal to controls plus order"));
+        }
+        let mut weights = weights
+            .map(|v| {
+                list(v)?;
+                if v.children().len() != count {
+                    return Err(invalid("one weight per control point"));
+                }
+                v.children()
+                    .map(|w| {
+                        let value = number(w)?;
+                        if value <= 0. {
+                            return Err(invalid("positive spline weights"));
+                        }
+                        Ok(value)
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?;
+        let mut points = controls
+            .children()
+            .map(|p| {
+                let control = self.resolve(p)?;
+                let value = control.coordinates::<N>("CARTESIAN_POINT")?;
+                Ok(value.map(|x| x * unit))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if !forward {
+            // t -> -t is exact even when the knot vector has a large offset.
+            // Reflecting about the midpoint can round distinct knots together.
+            expanded.reverse();
+            for t in &mut expanded {
+                *t = -*t;
+            }
+            points.reverse();
+            if let Some(w) = &mut weights {
+                w.reverse();
+            }
+        }
+        NurbsCurve::new(order, expanded, points, weights)
+            .map_err(|_| invalid("representable spline with a nonempty domain"))
+    }
+}

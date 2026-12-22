@@ -241,3 +241,20 @@ against the entire edge and requires a separation of one turn within
 decimal periods do not accumulate. Native validation checks the resulting
 trims again. This leaves the source curves unchanged. Horn and spindle
 tori, oblique sections and general surface intersections remain unsupported.
+
+## B-spline curves
+
+With the `analytic` feature, call `entity.spline_curve::<3>()` on a
+`B_SPLINE_CURVE_WITH_KNOTS` to read its control points in **source units**.
+Use `::<2>()` for parameter-space curves. The returned native curve owns its
+data and exposes `domain()`, `knots()`, `points()`, `weights()` and
+`view().evaluate(t)`. Keep the entity number for correspondence. A standalone
+curve has no representation context or edge orientation. This additive
+operation requires no changes to existing callers.
+
+Simple and complex records retain their knot values and multiplicities.
+A rational component requires one positive weight per point. The reader
+bounds knot expansion by the control count plus the order and applies
+the native numeric limits. Descriptive flags do not certify closure,
+simplicity, periodicity or any particular conic form. Reading a curve by
+itself leaves surface and edge checks to the caller.

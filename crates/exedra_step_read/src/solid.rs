@@ -20,6 +20,7 @@ use exedra_math::{add, dot, normalize, scale, sub};
 
 mod pcurve;
 mod round;
+mod spline;
 use pcurve::Chart;
 
 /// A closed boundary with local validation evidence. Check the report's
