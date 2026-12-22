@@ -52,13 +52,15 @@ pub(super) fn fill(
 ) -> Result<Vec<[u32; 3]>, RealizationError> {
     let n = points.len();
     let [lo, hi] = [points[corners[0]], points[corners[2]]];
-    // On a ring torus h_uv <= sqrt(h_uu h_vv). Allow each squared
-    // step times the corresponding diagonal bound up to tolerance / 2.
-    // The caller checks each triangle, including the four transition strips.
+    // Split the tolerance/4 target equally between the two profile
+    // directions. With a mixed term, h_uv <= sqrt(h_uu h_vv) on a ring
+    // torus, so halve both allowances again. The caller checks every
+    // triangle, including the four transition strips.
+    let factor = if h[1] == 0. { 1. } else { 2. };
     let mut steps = [0; 2];
     for axis in 0..2 {
         let count =
-            libm::ceil((hi[axis] - lo[axis]) * libm::sqrt(2. * h[2 * axis] / policy.tolerance))
+            libm::ceil((hi[axis] - lo[axis]) * libm::sqrt(factor * h[2 * axis] / policy.tolerance))
                 .max(2.);
         steps[axis] = count as u32;
         if count > f64::from(policy.max_edge_segments) {

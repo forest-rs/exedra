@@ -87,38 +87,47 @@ fn deviation(points: &[[f64; 2]], triangle: [u32; 3], h: [f64; 3]) -> f64 {
     if error == 0.0 { 0.0 } else { error.next_up() }
 }
 
-// The alternate angular correspondence requires every horizontal slice to
-// run from the same left to right limits. Inspect whole unwrapped trims.
-fn cone_rectangle<F, E>(body: &Body<F, E>, face: &Face<F>) -> bool {
-    let (Surface::Cone(cone), [ring]) = (&face.surface, face.loops.as_slice()) else {
+// Inspect whole oriented trims, including the join across the loop origin.
+// The angular correspondence on a cone requires identical limits at every
+// height. Even small gaps accepted by body validation disqualify it.
+fn rectangular_chart<F, E>(body: &Body<F, E>, face: &Face<F>) -> bool {
+    let [ring] = face.loops.as_slice() else {
         return false;
     };
     let uses = &body.boundary_loop(*ring).expect("validated loop").coedges;
-    if uses.len() != 4 {
-        return false;
-    }
     let Some(trims) = body.trims().iter().find(|t| t.loop_id == *ring) else {
         return false;
     };
-    let mut sides = [[[0.; 2]; 2]; 4];
-    for ((side, coedge), curve) in sides.iter_mut().zip(uses).zip(&trims.curves) {
+    let mut previous = None;
+    let mut turns = 0;
+    for (coedge, curve) in uses.iter().zip(&trims.curves).cycle().take(uses.len() + 1) {
         let TrimCurve::Line { start, end } = *curve else {
             return false;
         };
-        *side = if coedge.reversed {
-            [end, start]
+        let (a, b) = if coedge.reversed {
+            (end, start)
         } else {
-            [start, end]
+            (start, end)
         };
+        if let Surface::Cone(cone) = &face.surface
+            && (!face.domain.v.contains(a[1]) || cone.radius_at(a[1]).is_none())
+        {
+            return false;
+        }
+        let axis = usize::from(a[0] == b[0]);
+        if a[axis] == b[axis] || a[1 - axis] != b[1 - axis] {
+            return false;
+        }
+        let increasing = a[axis] < b[axis];
+        if let Some((last, direction, forward)) = previous {
+            if last != a || (direction == axis && forward != increasing) {
+                return false;
+            }
+            turns += usize::from(direction != axis);
+        }
+        previous = Some((b, axis, increasing));
     }
-    sides.iter().enumerate().all(|(i, &[a, b])| {
-        let [next, c] = sides[(i + 1) % 4];
-        b == next
-            && face.domain.v.contains(a[1])
-            && cone.radius_at(a[1]).is_some()
-            && ((a[0] == b[0] && a[1] != b[1] && b[1] == c[1])
-                || (a[1] == b[1] && a[0] != b[0] && b[0] == c[0]))
-    })
+    turns == 4
 }
 
 #[expect(
@@ -147,13 +156,17 @@ pub(super) fn prepare_counts<F, E>(
             return Err(RealizationError::UnsupportedSurfaceTrim { face: id });
         }
         let h = hessian(face);
-        // On a cone rectangle a boundary step with r_max * du² <=
-        // tolerance spends at most tolerance/8, below the interior target.
-        // Retain the general boundary margin on arbitrary chart polygons.
-        let factor = if cone_rectangle(body, face) {
-            1.0
-        } else {
-            16.0
+        // In an angular strip, r_max * du² <= tolerance spends at
+        // most tolerance/8. For torus rectangles match the interior grid
+        // spacing in both directions (see rectangle::fill). Arbitrary
+        // polygons keep the larger margin for conforming refinement.
+        let factor = match face.surface {
+            Surface::Cone(_) | Surface::Cylinder(_) | Surface::Torus(_)
+                if rectangular_chart(body, face) =>
+            {
+                1.
+            }
+            _ => 16.,
         };
         for &loop_id in &face.loops {
             for (j, coedge) in body
@@ -307,8 +320,9 @@ pub(super) fn emit_face<F, E>(
         indices.extend(mapped);
         rings.push(points);
     }
-    let rectangle = cone_rectangle(body, face);
-    let strip = if rectangle {
+    let rectangle = matches!(face.surface, Surface::Cone(_) | Surface::Torus(_))
+        && rectangular_chart(body, face);
+    let strip = if rectangle && matches!(face.surface, Surface::Cone(_)) {
         angular_strip(&rings[0], None)
     } else if matches!(face.surface, Surface::Cylinder(_)) && rings.len() == 1 {
         angular_strip(&rings[0], Some(&indices))
@@ -316,6 +330,17 @@ pub(super) fn emit_face<F, E>(
         None
     };
     let mut h = hessian(face);
+    if rectangle {
+        // At fixed interpolated v, weight the angle by the vertex radii:
+        // w_i = lambda_i * r_i / sum(lambda_j * r_j). Interpolating the
+        // radial unit vector then costs at most r_max * width_u² / 8.
+        // The remaining error is linear interpolation of (radius, height)
+        // along the profile: zero on a cone, r_minor * width_v² / 8 on
+        // a ring torus. There is no mixed term. This map is continuous
+        // across shared edges and fixes both angular endpoints at each v,
+        // so every horizontal slice still covers the entire interval.
+        h[1] = 0.;
+    }
     let mut cover = if matches!(face.surface, Surface::Torus(_))
         && rings.len() == 1
         && let Some(corners) = rectangle::corners(&rings[0])
@@ -357,16 +382,6 @@ pub(super) fn emit_face<F, E>(
         .triangles
     };
     let mut points: Vec<_> = rings.into_iter().flatten().collect();
-    if rectangle {
-        // At a fixed height, cone radius is the barycentric average of
-        // the vertex radii. Weight the angle by those radii. The normalized
-        // weights w_i = lambda_i * r_i / r(v) sum to one.
-        // Interpolating the radial unit vector then costs at most
-        // r_max * width_u² / 8. This correspondence is continuous across
-        // shared edges and fixes the two angular endpoints at every height,
-        // so each horizontal slice still covers the entire chart interval.
-        h[1] = 0.;
-    }
     let target = policy.tolerance * 0.25;
     // All chart boundary samples stay authoritative. Only interior edges split;
     // every incident triangle sees the same split in a deterministic batch.
@@ -654,8 +669,8 @@ mod tests {
     };
     use crate::geometry::{Curve, ParameterDomain, ParameterRange};
     use alloc::vec;
-    #[test]
-    fn rounded_cone_seam_preserves_closed_mesh_and_radial_error() {
+
+    fn rounded_cone() -> Body {
         // The reference circles are just far enough off axis to rule
         // out the stricter 3D strip. Their checked charts are rectangular.
         let mut parts = crate::body::trims::tests::cylinder_parts();
@@ -670,8 +685,63 @@ mod tests {
         };
         *cosine = [0.5, 0.];
         *sine = [0., 0.5];
+        Body::try_from_parts(parts, &ValidationPolicy { max_gap: 1e-9 }).unwrap()
+    }
+
+    #[test]
+    fn a_split_rim_can_start_midway_along_a_rectangle_side() {
+        use core::f64::consts::{FRAC_PI_2, TAU};
+        let mut parts = rounded_cone().into_parts();
+        let first = ParameterRange::new(0., FRAC_PI_2).unwrap();
+        let second = ParameterRange::new(FRAC_PI_2, TAU).unwrap();
+        parts.vertices.push([0., 2., 0.]);
+        let rim = parts.edges[0].regular().unwrap().0.clone();
+        parts.edges[0] = Edge::new(rim.clone(), first, VertexId(0), VertexId(2), ());
+        parts
+            .edges
+            .push(Edge::new(rim, second, VertexId(2), VertexId(0), ()));
+        // Start the wall on the major arc and end it on the quarter arc.
+        let arc = |a, b| TrimCurve::Line {
+            start: [a, 0.],
+            end: [b, 0.],
+        };
+        parts.loops[0].coedges.push(Coedge {
+            edge: EdgeId(0),
+            reversed: false,
+        });
+        parts.loops[0].coedges[0].edge = EdgeId(3);
+        parts.trims[0].curves[0] = arc(FRAC_PI_2, TAU);
+        parts.trims[0].curves.push(arc(0., FRAC_PI_2));
+        parts.loops[1].coedges.push(Coedge {
+            edge: EdgeId(3),
+            reversed: true,
+        });
+        parts.trims[1].curves = [first, second]
+            .map(|range| {
+                TrimCurve::from_conic(
+                    &parts.faces[1].surface,
+                    parts.edges[0].regular().unwrap().0,
+                    range,
+                )
+                .unwrap()
+            })
+            .into();
         let body = Body::try_from_parts(parts, &ValidationPolicy { max_gap: 1e-9 }).unwrap();
-        assert!(cone_rectangle(&body, &body.faces()[0]));
+        assert!(rectangular_chart(&body, &body.faces()[0]));
+        let policy = RealizationPolicy {
+            max_edge_segments: 100,
+            ..Default::default()
+        };
+        let output = body.realize(Placement3::IDENTITY, &policy).unwrap();
+        assert!(output.report.within_tolerance());
+        assert_eq!(output.report.work.trim_generated_vertices, 0);
+        assert!(output.mesh.boundary_loops().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rounded_cone_seam_preserves_closed_mesh_and_radial_error() {
+        let body = rounded_cone();
+        assert!(rectangular_chart(&body, &body.faces()[0]));
 
         // A gap small enough for trim validation still disqualifies the
         // angular correspondence. The sides must meet exactly in the chart.
@@ -682,7 +752,7 @@ mod tests {
         start[0] -= 1e-14;
         end[0] -= 1e-14;
         let near = Body::try_from_parts(near, &ValidationPolicy { max_gap: 1e-9 }).unwrap();
-        assert!(!cone_rectangle(&near, &near.faces()[0]));
+        assert!(!rectangular_chart(&near, &near.faces()[0]));
 
         let result = body
             .realize(Placement3::IDENTITY, &RealizationPolicy::default())
