@@ -5,8 +5,8 @@
 
 use exedra_analytic::validation::{BoundaryValidationPolicy, TrimValidation};
 use exedra_assembly::{
-    Assembly, ClearanceIndex, ClearanceWitness, CompilePolicy, PartCompiler, PartId,
-    SurfaceClearanceLimits,
+    Assembly, ClearanceIndex, ClearanceWitness, CompilePolicy, EvaluationSnapshot, PartCompiler,
+    PartId, SurfaceClearanceLimits,
 };
 use exedra_compile::{NativeSource, rigid_inverse};
 use exedra_gltf::{GlbDocument, GltfExportOptions, export_glb_with_materials};
@@ -107,6 +107,7 @@ fn scene(doc: &Document<'_>, check: Check) -> Result<Scene> {
         return Err("expected one assembly root".into());
     }
     let placed = graph.placements(100_000)?;
+    let links = doc.shape_links()?;
     let colors = doc.surface_colors()?;
     let mut scene = Scene::default();
     let mut definitions = BTreeMap::new();
@@ -132,8 +133,13 @@ fn scene(doc: &Document<'_>, check: Check) -> Result<Scene> {
         let part = match definitions.entry(definition) {
             std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let part = install(&mut scene.assembly, definition, p.representation, check)
-                    .map_err(|e| format!("definition #{definition}: {e}"))?;
+                let part = install(
+                    &mut scene.assembly,
+                    definition,
+                    links.geometry(p.representation)?,
+                    check,
+                )
+                .map_err(|e| format!("definition #{definition}: {e}"))?;
                 *entry.insert(part.map(|part| {
                     let id = part.id;
                     scene.parts.insert(id, part);
@@ -197,13 +203,20 @@ fn scene(doc: &Document<'_>, check: Check) -> Result<Scene> {
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let check = if args.next_if(|arg| arg == "--boundary").is_some() {
-        Check::Boundary
-    } else {
-        Check::Convex
-    };
+    let mut check = Check::Convex;
+    let mut measure = true;
+    while let Some(arg) = args.peek() {
+        if arg == "--boundary" {
+            check = Check::Boundary;
+        } else if arg == "--export-only" {
+            measure = false;
+        } else {
+            break;
+        }
+        args.next();
+    }
     let (Some(input), Some(output), None) = (args.next(), args.next(), args.next()) else {
-        return Err("expected [--boundary] INPUT.step OUTPUT.glb".into());
+        return Err("expected [--boundary] [--export-only] INPUT.step OUTPUT.glb".into());
     };
     let limits = Limits::default();
     let mut text = String::new();
@@ -211,22 +224,57 @@ fn main() -> Result<()> {
         .take(limits.bytes as u64 + 1)
         .read_to_string(&mut text)?;
     let doc = Document::parse(&text, &limits)?;
-    let (bytes, report) = convert(&doc, check)?;
+    let (bytes, report) = convert(&doc, check, measure)?;
     File::create_new(output)?.write_all(&bytes)?;
     println!("{report}");
     Ok(())
 }
 
-fn convert(doc: &Document<'_>, check: Check) -> Result<(Vec<u8>, Value)> {
+fn convert(doc: &Document<'_>, check: Check, measure: bool) -> Result<(Vec<u8>, Value)> {
     let scene = scene(doc, check)?;
     let mut compiler = PartCompiler::new();
     let mut policy = CompilePolicy::default();
     policy.native.tolerance = 0.0001;
     let clearance_tolerance = policy.native.tolerance;
-    let coarse = compiler.compile_snapshot(&scene.assembly, &policy)?;
+    let coarse = measure
+        .then(|| compiler.compile_snapshot(&scene.assembly, &policy))
+        .transpose()?;
     policy.native.tolerance = 0.00001;
     let fine = compiler.compile_snapshot(&scene.assembly, &policy)?;
-    let index = ClearanceIndex::new(&coarse)?;
+    let gaps = coarse
+        .as_ref()
+        .map(|c| clearances(&scene, c, &fine))
+        .transpose()?;
+    let asset = export_glb_with_materials(
+        &scene.assembly,
+        fine.compiled(),
+        &|key: &str| scene.materials.get(key).cloned(),
+        GltfExportOptions::z_up_to_y_up(),
+    )?;
+    let glb = GlbDocument::parse(&asset.bytes)?;
+    let validation = match check {
+        Check::Convex => "convex_solid",
+        Check::Boundary => "boundary_and_face_trims",
+    };
+    let result = json!({
+        "validation":validation,
+        "clearance_tolerance_mm":measure.then_some(clearance_tolerance*1000.),
+        "export_tolerance_mm":policy.native.tolerance*1000.,
+        "parts":scene.parts.len(),
+        "nodes":scene.assembly.instances().len(),
+        "native_realizations":compiler.counters().native_realizations,
+        "glb_triangles":glb.triangle_count(),
+        "within_12mm":gaps,
+    });
+    Ok((asset.bytes, result))
+}
+
+fn clearances(
+    scene: &Scene,
+    coarse: &EvaluationSnapshot,
+    fine: &EvaluationSnapshot,
+) -> Result<Vec<Value>> {
+    let index = ClearanceIndex::new(coarse)?;
     let report = index.query(
         None,
         0.012,
@@ -279,28 +327,7 @@ fn convert(doc: &Document<'_>, check: Check) -> Result<(Vec<u8>, Value)> {
             "distance_mm":hit.distance*1000.,
         }));
     }
-    let asset = export_glb_with_materials(
-        &scene.assembly,
-        fine.compiled(),
-        &|key: &str| scene.materials.get(key).cloned(),
-        GltfExportOptions::z_up_to_y_up(),
-    )?;
-    let glb = GlbDocument::parse(&asset.bytes)?;
-    let validation = match check {
-        Check::Convex => "convex_solid",
-        Check::Boundary => "boundary_and_face_trims",
-    };
-    let result = json!({
-        "validation":validation,
-        "clearance_tolerance_mm":clearance_tolerance*1000.,
-        "export_tolerance_mm":policy.native.tolerance*1000.,
-        "parts":scene.parts.len(),
-        "nodes":scene.assembly.instances().len(),
-        "native_realizations":compiler.counters().native_realizations,
-        "glb_triangles":glb.triangle_count(),
-        "within_12mm":gaps,
-    });
-    Ok((asset.bytes, result))
+    Ok(gaps)
 }
 
 #[cfg(test)]

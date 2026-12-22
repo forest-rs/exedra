@@ -122,10 +122,24 @@ systems and reversed relationship layouts require separate support.
 Placement failure leaves the structural traversal available. A successful
 placement resolves frames only. It does not construct or validate a solid.
 
+## Linked geometry
+
+Some writers keep attachment frames on `SHAPE_REPRESENTATION` and put
+the solids in a separate advanced B-rep. Build `let links = doc.shape_links()?;`
+once. For each placed part, use
+`let geometry = links.geometry(part.representation)?;` for item enumeration
+and solid import. Keep the original representation for the placement.
+This also works for direct representations without changing existing callers.
+
+Only a single untransformed link between an axis-only representation and
+an advanced B-rep in the same context is supported. Multiple different
+targets remain ambiguous. Neither an ambiguous choice nor a bad link
+prevents inspecting the product graph separately.
+
 ## Surface colors
 
 Use `Document::surface_colors()` once per file. For each placed part, iterate
-`part.representation.shape_items()?` and look up the color of a solid with
+`geometry.shape_items()?` and look up the color of a solid with
 `colors.get(item.number(), part.occurrence.usage.map(|u| u.number()))`.
 A direct usage override wins over a default on the same item. Reusing a
 subassembly repeats its child usage styles. Face styles are separately

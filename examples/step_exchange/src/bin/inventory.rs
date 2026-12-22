@@ -38,13 +38,26 @@ fn structure(doc: &Document<'_>) -> serde_json::Value {
     };
     let placement = match graph.placements(100_000) {
         Ok(placed) => {
+            let links = doc.shape_links();
             for (row, part) in sample.iter_mut().zip(placed) {
                 row["representation"] = json!(part.representation.number());
                 row["metres_per_unit"] = json!(part.metres_per_unit);
                 row["world_metres"] = json!(part.world.rows);
+                let geometry = match links
+                    .as_ref()
+                    .map_err(|e| *e)
+                    .and_then(|links| links.geometry(part.representation))
+                {
+                    Ok(g) => g,
+                    Err(e) => {
+                        row["geometry_error"] = json!({"source":e.source,"reason":e.to_string()});
+                        continue;
+                    }
+                };
+                row["geometry_representation"] = json!(geometry.number());
                 if let Ok(colors) = &colors {
                     let usage = part.occurrence.usage.map(|u| u.number());
-                    let fills=part.representation.shape_items().into_iter().flatten().flatten()
+                    let fills=geometry.shape_items().into_iter().flatten().flatten()
                         .filter_map(|item|colors.get(item.number(),usage)).take(8)
                         .map(|a|{
                             let color=match a.color { Color::Named(s)=>json!(s),Color::Rgb(v)=>json!(v) };

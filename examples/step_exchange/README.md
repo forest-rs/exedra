@@ -143,7 +143,7 @@ budget. Parent indices refer to earlier rows. An expansion limit leaves
 the count available unless the count itself overflowed.
 
 For supported assemblies, the sampled rows include the representation
-number, metres per source unit and the 3 by 4 row-major rigid transform
+number, geometry representation number, metres per source unit and the 3 by 4 row-major rigid transform
 from local metres to root metres. The last column gives translation.
 If a required frame cannot be resolved, the structural rows remain
 available and `structure.placement` reports the reason.
@@ -176,6 +176,10 @@ checked. It refuses an unchecked face by STEP number. Global self-intersection
 and outward orientation remain unproved. The JSON report records the selected
 validation mode and the two display tolerances. On a curved wall the mesh
 clearance can differ from the exact surface distance.
+
+Use `--export-only` to skip the coarse mesh and clearance query while retaining
+all geometry checks. The clearance tolerance and hit list are then JSON
+`null`. An empty hit list means the query ran and found no pairs.
 
 The example expects a single product root. Each definition is a parent
 frame or contains one supported body. Product numbers identify
