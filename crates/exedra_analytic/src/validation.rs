@@ -15,7 +15,7 @@ mod tests;
 mod topology;
 mod trims;
 pub use convex::{ConvexSolidError, ConvexSolidReport};
-pub(crate) use trims::separated_cylinder_rims;
+pub(crate) use trims::{inferred_planar_trim, separated_cylinder_rims};
 
 use crate::body::{
     Body, BodyError, EdgeId, FaceId, LoopId, ValidationPolicy, ValidationReport, VertexId,
@@ -216,6 +216,11 @@ impl core::fmt::Display for BoundaryValidationError {
 }
 impl core::error::Error for BoundaryValidationError {}
 
+pub(crate) struct IndexedBoundary<'a> {
+    pub(crate) report: BoundaryValidationReport,
+    pub(crate) trims: Vec<Option<&'a crate::body::LoopTrims>>,
+}
+
 impl<F, E> Body<F, E> {
     /// Checks a closed oriented 2-manifold boundary and supported face arrangements.
     ///
@@ -245,6 +250,15 @@ impl<F, E> Body<F, E> {
         policy: &BoundaryValidationPolicy,
         source_budget: &mut crate::geometry::SourceBudget,
     ) -> Result<BoundaryValidationReport, BoundaryValidationError> {
+        Ok(self.indexed_boundary(policy, source_budget)?.report)
+    }
+
+    // Keep the verified loop index for downstream per-edge work when requested.
+    pub(crate) fn indexed_boundary(
+        &self,
+        policy: &BoundaryValidationPolicy,
+        source_budget: &mut crate::geometry::SourceBudget,
+    ) -> Result<IndexedBoundary<'_>, BoundaryValidationError> {
         use BoundaryValidationError as Error;
         if !policy.max_gap.is_finite()
             || policy.max_gap < 0.0
@@ -327,12 +341,16 @@ impl<F, E> Body<F, E> {
         let face_trims = (0..self.faces().len())
             .map(|i| trims::check(self, FaceId(crate::usize_to_u32(i)), policy, &trim_index))
             .collect::<Result<_, _>>()?;
-        Ok(BoundaryValidationReport {
+        let report = BoundaryValidationReport {
             geometry,
             shells,
             face_trims,
             coedges: coedges.expect("bounded count"),
             pair_test_bound: pair_test_bound.expect("bounded count"),
+        };
+        Ok(IndexedBoundary {
+            report,
+            trims: trim_index,
         })
     }
 }

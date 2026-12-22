@@ -490,6 +490,27 @@ clearance checks subtract that gap and the profile query's arithmetic allowance
 before trusting winding. This allows later disjoint machining on caps containing
 joined passage arcs, while preserving the native circles and shared vertices.
 
+## Mass properties
+
+Use `body.mass_properties(&policy)?` with a `BoundaryValidationPolicy` to
+measure a single outward-oriented solid in local coordinates. The result
+contains volume, total surface area and the centroid for uniform density.
+Multiply volume by density in matching units to estimate mass. A rigidly
+placed copy has the same volume and area. Apply its placement to the
+centroid. For an assembly, weight each placed centroid by that part's mass.
+
+The calculation validates the boundary and integrates the retained charts
+directly. Mesh resolution has no effect. Planar faces can use line segments,
+circular arcs and elliptic arcs. Cylinder and cone faces need explicit chart
+segments along circular rims and straight generators. An unsupported trim,
+a missing curved-face chart or a second shell gives a structured error.
+Callers remain responsible for excluding global self-intersections. The
+result inherits the model's allowed gaps and f64 rounding.
+
+**Migration.** This query is additive. Existing construction-specific
+volume and area methods remain available, including for shapes outside
+the retained-body query's supported subset.
+
 ## Native solid point queries
 
 `query::SolidQuery::prepare(&body, &policy)` prepares immutable line/conic trims

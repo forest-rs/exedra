@@ -6,6 +6,7 @@ use crate::body::{BodyParts, BoundaryLoop, Coedge, Edge, Face, Sense};
 use crate::extrusion::Extrusion;
 use crate::geometry::{Curve, ParameterDomain, ParameterRange, Surface};
 use crate::machining::{CylinderTool, MachiningPolicy, subtract_through_cylinder};
+use crate::measure::MassPropertiesError;
 use alloc::{vec, vec::Vec};
 use exedra_curves::profile::{Loop, Profile, ProfilePolicy, Segment};
 use exedra_math::Placement3;
@@ -79,6 +80,13 @@ fn oblique_bore_checks_full_ellipses_and_cylinder_graphs() {
     assert!(report.all_trims_checked(), "{:?}", report.face_trims);
     assert_eq!(report.shells[0].euler_characteristic, 0);
     assert_eq!(
+        cut.body
+            .mass_properties(&BoundaryValidationPolicy::default()),
+        Err(MassPropertiesError::UnsupportedFace {
+            face: cut.report.wall
+        })
+    );
+    assert_eq!(
         report.face_trims[cut.report.wall.index()],
         TrimValidation::Certified(TrimProof::CylindricalGraphs)
     );
@@ -149,6 +157,10 @@ fn disjoint_shells_are_reported_and_convex_material_claim_is_refused() {
         .validate_boundary(&BoundaryValidationPolicy::default())
         .unwrap();
     assert_eq!(report.shells.len(), 2);
+    assert_eq!(
+        body.mass_properties(&BoundaryValidationPolicy::default()),
+        Err(MassPropertiesError::ShellCount { found: 2 })
+    );
     assert!(report.shells.iter().all(|s| s.euler_characteristic == 2));
     assert!(matches!(
         body.validate_convex_solid(&BoundaryValidationPolicy::default()),
@@ -175,6 +187,10 @@ fn inward_shell_has_valid_arrangements_but_no_convex_material_certificate() {
             .unwrap()
             .all_trims_checked()
     );
+    assert_eq!(
+        body.mass_properties(&BoundaryValidationPolicy::default()),
+        Err(MassPropertiesError::Unresolved)
+    );
     assert!(matches!(
         body.validate_convex_solid(&BoundaryValidationPolicy::default()),
         Err(ConvexSolidError::Halfspace { .. }) | Err(ConvexSolidError::NoInterior)
@@ -183,6 +199,15 @@ fn inward_shell_has_valid_arrangements_but_no_convex_material_certificate() {
 #[test]
 fn budget_refusal_precedes_expensive_arrangements() {
     let body = cube([0.0; 3], 4.0);
+    assert!(matches!(
+        body.mass_properties(&BoundaryValidationPolicy {
+            max_pair_tests: 1,
+            ..Default::default()
+        }),
+        Err(MassPropertiesError::Boundary(
+            BoundaryValidationError::WorkLimit { maximum: 1, .. }
+        ))
+    ));
     assert!(matches!(
         body.validate_boundary(&BoundaryValidationPolicy {
             max_pair_tests: 1,

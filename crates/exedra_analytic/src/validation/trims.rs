@@ -118,27 +118,29 @@ fn geometry_chart<F, E>(
     loop_id: LoopId,
 ) -> Option<Vec<TrimCurve>> {
     let surface = &body.faces()[face.index()].surface;
-    let Surface::Plane(plane) = surface else {
-        return None;
-    };
     body.loops()[loop_id.index()]
         .coedges
         .iter()
-        .map(|co| {
-            let edge = &body.edges()[co.edge.index()];
-            let (curve, range) = edge.regular()?;
-            match curve {
-                Curve::Line(_) => Some(TrimCurve::Line {
-                    start: surface.parameters(curve.evaluate(range.bounds()[0])?.point)?,
-                    end: surface.parameters(curve.evaluate(range.bounds()[1])?.point)?,
-                }),
-                Curve::Circle(_) | Curve::Ellipse(_) => {
-                    TrimCurve::from_conic(surface, curve, range)
-                }
-                Curve::Nurbs(n) => TrimCurve::from_planar_nurbs(plane, n, range).ok(),
-            }
-        })
+        .map(|co| inferred_planar_trim(surface, &body.edges()[co.edge.index()]))
         .collect()
+}
+
+pub(crate) fn inferred_planar_trim<E>(
+    surface: &Surface,
+    edge: &crate::body::Edge<E>,
+) -> Option<TrimCurve> {
+    let Surface::Plane(plane) = surface else {
+        return None;
+    };
+    let (curve, range) = edge.regular()?;
+    match curve {
+        Curve::Line(_) => Some(TrimCurve::Line {
+            start: surface.parameters(curve.evaluate(range.bounds()[0])?.point)?,
+            end: surface.parameters(curve.evaluate(range.bounds()[1])?.point)?,
+        }),
+        Curve::Circle(_) | Curve::Ellipse(_) => TrimCurve::from_conic(surface, curve, range),
+        Curve::Nurbs(n) => TrimCurve::from_planar_nurbs(plane, n, range).ok(),
+    }
 }
 // A cycle of directed intervals on one basis must advance monotonically,
 // with exactly one wrap. Check shared parameters, not sampled positions.
