@@ -80,7 +80,7 @@ impl PreparedNurbsEnclosure<'_, 3> {
         let cross = dot(0, 1)?;
         let stretch = checked(I::p(diagonal) + I::p(cross.hi.max(-cross.lo)))?.sqrt();
         let mut maximum = None;
-        self.visit_spans([0., 1.], scratch, None, &mut admit, |scratch, admit| {
+        self.visit_spans([0., 1.], scratch, None, &mut admit, |_, scratch, admit| {
             let order = self.order();
             let controls = &mut scratch.row[..order];
             let mut error = 0_f64;

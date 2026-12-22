@@ -18,9 +18,11 @@
 //! `f64` input denotes its exact real value; overflow or lost positive
 //! denominators are refused.
 
+mod angular;
 mod hull;
 mod radial;
 
+pub use angular::{AngularDirection, AngularTraversal};
 pub use hull::{BezierEnclosure, HullSeparation};
 
 use crate::{ValidNurbs, interval::I};
@@ -777,7 +779,7 @@ impl<'a, const N: usize> PreparedNurbsEnclosure<'a, N> {
         admit: &mut impl FnMut() -> bool,
     ) -> Result<[I; N], EnclosureError> {
         let mut out: Option<[I; N]> = None;
-        self.visit_spans(fraction, scratch, projection, admit, |scratch, admit| {
+        self.visit_spans(fraction, scratch, projection, admit, |_, scratch, admit| {
             let order = self.order();
             for p in &scratch.row[..order] {
                 if !admit() {
@@ -801,7 +803,7 @@ impl<'a, const N: usize> PreparedNurbsEnclosure<'a, N> {
         scratch: &mut EnclosureScratch<N>,
         projection: Option<([f64; N], [f64; N])>,
         admit: &mut A,
-        mut visit: impl FnMut(&mut EnclosureScratch<N>, &mut A) -> Result<(), EnclosureError>,
+        mut visit: impl FnMut(usize, &mut EnclosureScratch<N>, &mut A) -> Result<(), EnclosureError>,
     ) -> Result<(), EnclosureError> {
         let parameter = parameter(self.range, self.reversed, fractions(fraction)?)?;
         let order = self.order();
@@ -860,7 +862,7 @@ impl<'a, const N: usize> PreparedNurbsEnclosure<'a, N> {
                     scratch.row[j] = scratch.left[j];
                 }
             }
-            visit(scratch, admit)?;
+            visit(k, scratch, admit)?;
         }
         Ok(())
     }
