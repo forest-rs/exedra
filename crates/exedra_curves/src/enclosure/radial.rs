@@ -57,12 +57,47 @@ impl PreparedNurbsEnclosure<'_, 3> {
         slope: f64,
         target: f64,
         scratch: &mut EnclosureScratch<3>,
+        admit: impl FnMut() -> bool,
+    ) -> Result<f64, EnclosureError> {
+        self.radial_bound(frame, [radius, radius], slope, target, scratch, admit)
+    }
+
+    /// Bound the distance to an elliptic cylinder in world units.
+    ///
+    /// The frame maps local points `(a cos(t), b sin(t), z)` to the
+    /// cylinder, with `[a, b]` the positive, ordered semiaxes. Projection
+    /// uses the direction of `(x/a, y/b)` in the transposed frame and
+    /// preserves local height. This does not check any height or arc limits.
+    /// As in [`Self::refined_radial_gap_upper`], a span above `target` is
+    /// bisected once. The returned bound may still exceed the target.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::refined_radial_gap_upper`] and
+    /// rejects reversed semiaxes or an unrepresentable axis ratio.
+    pub fn elliptic_cylinder_gap_upper(
+        &self,
+        frame: Placement3,
+        semiaxes: [f64; 2],
+        target: f64,
+        scratch: &mut EnclosureScratch<3>,
+        admit: impl FnMut() -> bool,
+    ) -> Result<f64, EnclosureError> {
+        self.radial_bound(frame, semiaxes, 0., target, scratch, admit)
+    }
+
+    fn radial_bound(
+        &self,
+        frame: Placement3,
+        [radius, minor]: [f64; 2],
+        slope: f64,
+        target: f64,
+        scratch: &mut EnclosureScratch<3>,
         mut admit: impl FnMut() -> bool,
     ) -> Result<f64, EnclosureError> {
         if !target.is_finite()
             || target < 0.
             || !radius.is_finite()
-            || radius <= 0.
+            || !(minor > 0. && minor <= radius)
             || !slope.is_finite()
             || !frame.rows.iter().flatten().all(|v| v.is_finite())
         {
@@ -71,6 +106,14 @@ impl PreparedNurbsEnclosure<'_, 3> {
         if !admit() {
             return Err(EnclosureError::WorkLimit);
         }
+        // Stretch Y to reduce to a circle. Undoing this stretch on
+        // the residual can only shorten it. The frame reconstruction
+        // error must still be measured in the original coordinates.
+        let ratio = if minor == radius {
+            None
+        } else {
+            Some(checked(I::p(radius) / I::p(minor))?)
+        };
         let rows = frame.rows.map(|row| row.map(I::p));
         // For the radial columns a,b and a unit vector (u,v), 2|uv| <= 1.
         // Thus |au+bv|² <= max(a·a,b·b) + |a·b|, tight on a rigid frame.
@@ -109,7 +152,12 @@ impl PreparedNurbsEnclosure<'_, 3> {
                     return Err(EnclosureError::NumericLimit);
                 }
                 minimum = minimum.min(r.lo);
-                control.point = [q[0], q[1], r];
+                let y = if let Some(scale) = ratio {
+                    checked(q[1] * scale)?
+                } else {
+                    q[1]
+                };
+                control.point = [q[0], y, r];
                 // Only the convolution uses binomial-scaled weights.
                 // Retain the original rational weights for de Casteljau.
                 binomial = next_binomial(binomial, degree, i)?;
@@ -210,6 +258,42 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn elliptic_sections_preserve_height_and_detect_interior_deformation() {
+        let frame = Placement3::rotate_y_then_translate(0.41, 100., -8., 13.);
+        let arc = |y| {
+            NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 1., 1., 1.],
+                [[8., 0., 2.], [8., y, -2.], [0., 1., 5.]]
+                    .map(|p| frame.transform_point(p))
+                    .to_vec(),
+                Some(vec![1., core::f64::consts::FRAC_1_SQRT_2, 1.]),
+            )
+            .unwrap()
+        };
+        let mut scratch = EnclosureScratch::new(3).unwrap();
+        let original = arc(1.);
+        let source = prepare(&original, SourceRange::UNIT);
+        let mut check =
+            |axes| source.elliptic_cylinder_gap_upper(frame, axes, 1e-9, &mut scratch, || true);
+        assert!(check([8., 1.]).unwrap() < 1e-10);
+        for axes in [[1., 8.], [8., 0.], [8., f64::NAN], [f64::INFINITY, 1.]] {
+            assert_eq!(check(axes), Err(EnclosureError::InvalidInput));
+        }
+        assert_eq!(
+            source.elliptic_cylinder_gap_upper(frame, [8., 1.], 1e-9, &mut scratch, || false),
+            Err(EnclosureError::WorkLimit)
+        );
+        let changed = arc(1.1);
+        assert!(
+            prepare(&changed, SourceRange::UNIT)
+                .elliptic_cylinder_gap_upper(frame, [8., 1.], 1e-9, &mut scratch, || true)
+                .unwrap()
+                > 0.01
+        );
     }
 
     #[test]

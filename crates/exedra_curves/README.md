@@ -32,7 +32,12 @@ original net. Allocate `enclosure::EnclosureScratch` for the higher order
 once and reuse it. A rejected work request returns an error without a
 partial answer. Subdividing a rectangle can tighten a broad enclosure.
 
-**Migration.** Surface evaluation is additive. Curve APIs and their
+For a spline on an elliptic cylinder, `elliptic_cylinder_gap_upper` on
+a prepared enclosure bounds radial disagreement over the full traversal.
+Use the major and minor semiaxes in that order. Check angular travel and
+height separately when comparing with a bounded planar arc.
+
+**Migration.** Surface evaluation and enclosure queries are additive. Curve APIs and their
 parameter clamping rules are unchanged.
 
 Current scope:
