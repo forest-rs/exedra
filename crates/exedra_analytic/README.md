@@ -16,12 +16,14 @@ These additions require no changes to existing callers.
 
 For a clamped spline surface, `validation::validate_spline_boundary`
 checks correspondence to the entire parameter rectangle before building
-a body. Supply a four-edge loop or closed rims in face order. The report
-lists the edge uses, implicit seams and collapsed sides in chart order.
+a body. Supply a four-edge loop or closed rims in face order. A three-edge
+loop is supported when the fourth side collapses exactly to a point
+within tolerance of the shared vertex. The report lists the edge uses,
+implicit seams and collapsed sides in chart order.
 It checks endpoint identities and whole sides, including circular and
-elliptical arcs whose angles vary nonlinearly. The interior may still
-fold or intersect itself. This additive check does not extend the set
-of surfaces accepted by `Body`.
+elliptical arcs whose angles vary nonlinearly. Use `NurbsSurface::regularity`
+separately to check for local folds. Neither check excludes global overlap.
+These additive checks leave the set of surfaces accepted by `Body` unchanged.
 
 Rotational angles are radians; axial height and plane coordinates are model
 lengths. A cone uses `radius + slope * height` and excludes its apex and the
