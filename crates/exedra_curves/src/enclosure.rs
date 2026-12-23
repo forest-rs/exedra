@@ -19,6 +19,7 @@
 //! denominators are refused.
 
 mod angular;
+mod gap;
 mod hull;
 mod radial;
 mod surface;
@@ -437,6 +438,14 @@ fn alpha(t: I, left: f64, right: f64) -> Result<I, EnclosureError> {
         .intersect(I::UNIT)
         .ok_or(EnclosureError::NumericLimit)
 }
+fn next_binomial(previous: I, degree: u32, i: u32) -> Result<I, EnclosureError> {
+    if i == 0 {
+        Ok(I::ONE)
+    } else {
+        checked(previous * I::p(f64::from(degree - i + 1)) / I::p(f64::from(i)))
+    }
+}
+
 fn preparation_requirements<const N: usize>(
     source: ValidNurbs<'_, N>,
 ) -> Result<(u64, usize), EnclosureError> {

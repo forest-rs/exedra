@@ -11,6 +11,20 @@ outside the knot domain. At interior knots they take the right limit.
 `iso_u(u)` holds U fixed and returns a curve in V, and `iso_v(v)` does
 the converse. The curve keeps the varying axis’s original knot vector.
 At a collapsed boundary it may evaluate to a single point throughout.
+At a clamped endpoint the section copies the original points and weights
+exactly. Interior sections generally incur rounding.
+
+To compare an independent edge with a clamped boundary, prepare both
+curves with `enclosure::PreparedNurbsEnclosure::prepare`. Select each
+source range and direction, then call `traversal_gap_upper` with
+`[[0., 1.]; 2]` and one scratch buffer per curve. This bounds the gap along
+the entire pair of traversals, even across different knot partitions.
+The comparison pairs the two starts, the two ends and equal fractions
+in between. The intervals can differ. For example, `[[0., 1.], [0.2, 0.4]]`
+checks the entire edge against one fifth of the boundary.
+A bound above tolerance leaves the match undecided. Retry on smaller
+fraction intervals to tighten the bound without preparing new curves.
+Agreement alone cannot establish that a loop bounds a valid face.
 
 For conservative position bounds use `surface.enclose(rect, scratch, admit)`.
 It visits all touched nonempty knot spans using outward arithmetic on the

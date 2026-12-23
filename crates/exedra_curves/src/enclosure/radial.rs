@@ -5,6 +5,7 @@
 
 use super::{
     EnclosureError, EnclosureScratch, I, PreparedNurbsEnclosure, RationalControl, checked,
+    next_binomial,
 };
 use exedra_math::Placement3;
 
@@ -152,14 +153,6 @@ impl PreparedNurbsEnclosure<'_, 3> {
             Ok(())
         })?;
         maximum.ok_or(EnclosureError::NumericLimit)
-    }
-}
-
-fn next_binomial(previous: I, degree: u32, i: u32) -> Result<I, EnclosureError> {
-    if i == 0 {
-        Ok(I::ONE)
-    } else {
-        checked(previous * I::p(f64::from(degree - i + 1)) / I::p(f64::from(i)))
     }
 }
 
