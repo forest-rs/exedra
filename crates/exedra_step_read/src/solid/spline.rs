@@ -199,14 +199,11 @@ impl<'a> Entity<'a> {
                     .collect::<Result<Vec<_>>>()
             })
             .transpose()?;
-        let mut points = controls
-            .children()
-            .map(|p| {
-                let control = self.resolve(p)?;
-                let value = control.coordinates::<N>("CARTESIAN_POINT")?;
-                Ok(value.map(|x| x * unit))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut points = Vec::with_capacity(count);
+        for p in controls.children() {
+            let value = self.resolve(p)?.coordinates::<N>("CARTESIAN_POINT")?;
+            points.push(value.map(|x| x * unit));
+        }
         if !forward {
             // t -> -t is exact even when the knot vector has a large offset.
             // Reflecting about the midpoint can round distinct knots together.

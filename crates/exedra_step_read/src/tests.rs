@@ -34,6 +34,15 @@ fn records_keep_raw_spelling_and_direct_children() {
     let components = entity.components().collect::<Vec<_>>();
     assert_eq!(components.len(), 2);
     assert_eq!(components[0].name(), Some("FIRST"));
+    assert_eq!(
+        entity.find("FIRST").unwrap().unwrap().span(),
+        components[0].span()
+    );
+    assert_eq!(
+        entity.find("SECOND").unwrap().unwrap().span(),
+        components[1].span()
+    );
+    assert!(entity.find("SEC").unwrap().is_none());
     let args = components[0].children().collect::<Vec<_>>();
     assert_eq!(args.len(), 3);
     assert_eq!(args[0].text(), "'a;''b/*,*/'");
