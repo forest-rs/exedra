@@ -1,0 +1,256 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Natural boundaries of clamped tensor-product splines.
+
+use super::BoundaryValidationPolicy;
+use crate::{
+    body::{BoundaryLoop, Coedge, Edge, EdgeId, Sense, VertexId},
+    geometry::{Curve, NurbsSurface, SourceBudget},
+};
+use exedra_curves::enclosure::{EnclosureError, PointEnclosure};
+mod gap;
+#[cfg(test)]
+mod tests;
+
+type Point = [f64; 3];
+
+/// The use of one side of the spline's parameter rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplineSide {
+    /// An input edge in face traversal order.
+    Edge(Coedge),
+    /// One of two coincident opposite sides joining closed rims.
+    Seam,
+    /// An implicit side whose entire control hull lies within the gap
+    /// allowance of its first control.
+    Pole,
+}
+
+/// Correspondence of the four natural sides of a spline patch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplineBoundary {
+    /// Sides at V minimum, U maximum, V maximum and U minimum, in that
+    /// order regardless of face sense or the source loop's starting edge.
+    pub sides: [SplineSide; 4],
+    /// Largest accepted endpoint, side, implicit seam or pole gap bound.
+    pub max_gap: f64,
+}
+
+/// Why a spline face could not be matched to its entire knot rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SplineBoundaryError {
+    /// Invalid tolerance, unclamped net or a possible interior jump.
+    Input,
+    /// Expected four connected edges, or one or two single-edge rims.
+    Layout,
+    /// Invalid edge reference, vertex incidence or edge geometry.
+    Edge(EdgeId),
+    /// Endpoint locations or orientation do not identify a unique side.
+    Corners(EdgeId),
+    /// Whole-side agreement with the bounded edge was not established.
+    Correspondence(EdgeId),
+    /// Opposite sides do not match, or a missing rim is not a pole.
+    Closure,
+    /// The policy's occurrence or spline work limit was exceeded.
+    Limit,
+    /// Outward arithmetic or scratch capacity could not support the check.
+    Numeric,
+}
+use SplineBoundaryError as Error;
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "spline boundary: {self:?}")
+    }
+}
+impl core::error::Error for Error {}
+impl From<EnclosureError> for Error {
+    fn from(error: EnclosureError) -> Self {
+        match error {
+            EnclosureError::WorkLimit => Self::Limit,
+            _ => Self::Numeric,
+        }
+    }
+}
+
+fn distance(a: Point, b: Point) -> Result<f64, Error> {
+    if a == b && a.iter().all(|v| v.is_finite()) {
+        return Ok(0.);
+    }
+    Ok(PointEnclosure::point(a)?.distance_bounds(b)?[1])
+}
+
+fn ends(curve: &Curve) -> [Point; 2] {
+    let Curve::Nurbs(n) = curve else {
+        unreachable!()
+    };
+    let p = n.curve().points();
+    [p[0], p[p.len() - 1]]
+}
+
+fn sections(s: &NurbsSurface) -> Result<[Curve; 4], Error> {
+    let [u, v] = s.domain();
+    let section = |c: Option<_>| Curve::nurbs(c.ok_or(Error::Input)?).map_err(|_| Error::Input);
+    for (knots, [a, b]) in s.knots().into_iter().zip([u, v]) {
+        if knots[0] != a || knots.last() != Some(&b) {
+            return Err(Error::Input);
+        }
+    }
+    Ok([
+        section(s.iso_v(v[0]))?,
+        section(s.iso_u(u[1]))?,
+        section(s.iso_v(v[1]))?,
+        section(s.iso_u(u[0]))?,
+    ])
+}
+
+fn inverted(side: usize, sense: Sense) -> bool {
+    (side >= 2) != (sense == Sense::Reverse)
+}
+
+// Positive face traversal increases U along V min, then V along U max,
+// and decreases the respective parameters on the opposite two sides.
+fn match_side(
+    curves: &[Curve; 4],
+    co: Coedge,
+    sense: Sense,
+    points: [Point; 2],
+    tol: f64,
+) -> Result<(usize, bool, f64), Error> {
+    let mut found = None;
+    for (k, side) in curves.iter().enumerate() {
+        let mut pair = ends(side);
+        let reverse = co.reversed != inverted(k, sense);
+        if reverse {
+            pair.swap(0, 1);
+        }
+        let gap = distance(pair[0], points[0])?.max(distance(pair[1], points[1])?);
+        if gap <= tol && found.replace((k, reverse, gap)).is_some() {
+            return Err(Error::Corners(co.edge));
+        }
+    }
+    found.ok_or(Error::Corners(co.edge))
+}
+
+/// Match an oriented boundary to the full parameter rectangle of a
+/// clamped, continuous spline surface. Coordinates and `policy.max_gap`
+/// must have the same units. No input geometry is moved or healed.
+///
+/// Supply one loop of four distinct edges in face order, or one or two
+/// single-edge loops on closed rims. The latter require matching seam
+/// curves. A missing second rim must collapse to a pole. Edge directions
+/// follow the face sense relative to U cross V. Spline edges are compared
+/// by increasing piecewise linear correspondence, lines by affine
+/// traversal and circular or elliptical arcs by monotone angle. Conic
+/// intervals must span less than one turn with both endpoints within
+/// two turns of zero. Gaps are checked along the entire sides.
+///
+/// This checks a proposed boundary only. It does not establish regularity
+/// or injectivity inside the rectangle, or certify a shell. No interior
+/// cuts, split sides or holes are inferred.
+///
+/// # Errors
+/// Returns a structured refusal for invalid topology, ambiguous corners,
+/// unsupported curves, inconclusive correspondence or budget exhaustion.
+/// The four sides count against `max_coedges`. The combined curve control
+/// count and proof work are each limited by `max_pair_tests`.
+pub fn validate_spline_boundary<E>(
+    surface: &NurbsSurface,
+    sense: Sense,
+    vertices: &[Point],
+    edges: &[Edge<E>],
+    loops: &[BoundaryLoop],
+    policy: &BoundaryValidationPolicy,
+) -> Result<SplineBoundary, Error> {
+    use SplineSide::{Edge as Use, Pole, Seam};
+    let tol = policy.max_gap;
+    if !tol.is_finite() || tol < 0. {
+        return Err(Error::Input);
+    }
+    let limit = policy.max_pair_tests;
+    let [nu, nv] = surface.dimensions();
+    if policy.max_coedges < 4 || nu.saturating_add(nv) > limit / 2 {
+        return Err(Error::Limit);
+    }
+    let rims = match loops {
+        [l] if l.coedges.len() == 4 => false,
+        [_] | [_, _] if loops.iter().all(|l| l.coedges.len() == 1) => true,
+        _ => return Err(Error::Layout),
+    };
+    let curves = sections(surface)?;
+    let mut work = SourceBudget::new(limit, limit as u64);
+    let mut sides = [Seam; 4];
+    let mut corners = [None; 4];
+    let mut max_gap = 0_f64;
+    for boundary in loops {
+        let chain = &boundary.coedges;
+        let mut first = None;
+        for (i, &co) in chain.iter().enumerate() {
+            let id = co.edge;
+            let edge = edges.get(id.index()).ok_or(Error::Edge(id))?;
+            let next = chain[(i + 1) % chain.len()];
+            let other = edges.get(next.edge.index()).ok_or(Error::Edge(next.edge))?;
+            let end = if co.reversed { edge.start } else { edge.end };
+            let start = if next.reversed {
+                other.end
+            } else {
+                other.start
+            };
+            if end != start
+                || corners.contains(&Some(end))
+                || (edge.start == edge.end) != rims
+                || sides.iter().any(|s| matches!(s, Use(c) if c.edge == id))
+            {
+                return Err(Error::Edge(id));
+            }
+            let point = |v: VertexId| vertices.get(v.index()).copied().ok_or(Error::Edge(id));
+            let points = [point(edge.start)?, point(edge.end)?];
+            let (k, reverse, corner) = match_side(&curves, co, sense, points, tol)?;
+            let offset = *first.get_or_insert(k);
+            let step = if sense == Sense::Forward { 1 } else { 3 };
+            if sides[k] != Seam || k != (offset + i * step) % 4 {
+                return Err(Error::Corners(id));
+            }
+            let (source, range) = edge.regular().ok_or(Error::Edge(id))?;
+            let gap = gap::edge(&curves[k], reverse, source, range, points, tol, &mut work)?
+                .filter(|g| *g <= tol)
+                .ok_or(Error::Correspondence(id))?;
+            max_gap = max_gap.max(corner).max(gap);
+            sides[k] = Use(co);
+            corners[k] = Some(end);
+        }
+    }
+    if rims {
+        // The high bit selects the opposite side. The low bit
+        // switches between the rim and seam directions.
+        let k = sides
+            .iter()
+            .position(|s| matches!(s, Use(_)))
+            .ok_or(Error::Layout)?;
+        let opposite = k ^ 2;
+        if loops.len() == 1 {
+            let Curve::Nurbs(pole) = &curves[opposite] else {
+                unreachable!()
+            };
+            let p = pole.curve().points();
+            for &q in p {
+                let gap = distance(p[0], q)?;
+                if gap > tol {
+                    return Err(Error::Closure);
+                }
+                max_gap = max_gap.max(gap);
+            }
+            sides[opposite] = Pole;
+        } else if sides[opposite] == Seam {
+            return Err(Error::Closure);
+        }
+        let a = k ^ 1;
+        let gap = gap::seam(&curves[a], &curves[a ^ 2], tol, &mut work)?;
+        if gap > tol {
+            return Err(Error::Closure);
+        }
+        max_gap = max_gap.max(gap);
+    }
+    Ok(SplineBoundary { sides, max_gap })
+}
