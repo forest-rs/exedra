@@ -136,12 +136,15 @@ struct Query<'a, F> {
 
 impl<F: FnMut() -> bool> Query<'_, F> {
     fn inspect(&mut self, mut cell: Cell<'_>) -> Result<Option<Rect>, Error> {
+        if self.net.weights().is_none() && self.oriented(cell, Self::control_normal)? {
+            return Ok(None);
+        }
         // One pending right child per level. No recursion on file data.
         let mut pending = [([[0.; 2]; 2], 0); 24];
         let mut len = 0;
         let mut depth = 0;
         loop {
-            if self.oriented(cell)? {
+            if self.oriented(cell, Self::normal)? {
                 if len == 0 {
                     return Ok(None);
                 }
@@ -172,8 +175,12 @@ impl<F: FnMut() -> bool> Query<'_, F> {
         }
     }
 
-    fn oriented(&mut self, cell: Cell<'_>) -> Result<bool, Error> {
-        let mut normal = self.normal(cell)?;
+    fn oriented(
+        &mut self,
+        cell: Cell<'_>,
+        mut bound: impl FnMut(&mut Self, Cell<'_>) -> Result<[I; 3], Error>,
+    ) -> Result<bool, Error> {
+        let mut normal = bound(self, cell)?;
         if !normal.iter().any(|x| x.excludes_zero()) {
             return Ok(false);
         }
@@ -194,21 +201,62 @@ impl<F: FnMut() -> bool> Query<'_, F> {
             }
         }
         if let Some(u) = previous[0] {
-            let left = self.normal([u, cell[1]])?;
+            let left = bound(self, [u, cell[1]])?;
             normal = from_fn(|i| normal[i].union(left[i]));
         }
         if let Some(v) = previous[1] {
             for u in [Some(cell[0]), previous[0]].into_iter().flatten() {
-                let below = self.normal([u, v])?;
+                let below = bound(self, [u, v])?;
                 normal = from_fn(|i| normal[i].union(below[i]));
             }
         }
         Ok(normal.iter().any(|x| x.excludes_zero()))
     }
 
+    // On a polynomial span each partial is a positive combination of
+    // consecutive control differences. The knot widths affect only the
+    // positive scale. Try the hull of directions before evaluating bases.
+    fn control_normal(&mut self, cell: Cell<'_>) -> Result<[I; 3], Error> {
+        let [nu, nv] = self.net.orders().map(|n| n as usize);
+        let stride = self.net.dimensions()[1];
+        let first = (cell[0].index + 1 - nu) * stride + (cell[1].index + 1 - nv);
+        let p = self.net.points();
+        let mut tangents = [[I::ZERO; 3]; 2];
+        for (axis, step) in [stride, 1].into_iter().enumerate() {
+            for i in 0..nu - usize::from(axis == 0) {
+                for j in 0..nv - usize::from(axis == 1) {
+                    charge(&mut self.admit)?;
+                    let k = first + i * stride + j;
+                    let a = p[k];
+                    charge(&mut self.admit)?;
+                    let b = p[k + step];
+                    for c in 0..3 {
+                        let d = checked(I::p(b[c]) - I::p(a[c]))?;
+                        let slot = &mut tangents[axis][c];
+                        *slot = if i == 0 && j == 0 { d } else { slot.union(d) };
+                    }
+                }
+            }
+        }
+        cross(tangents)
+    }
+
     fn normal(&mut self, cell: Cell<'_>) -> Result<[I; 3], Error> {
         let domain = self.net.domain();
-        let mut origin: [usize; 2] = from_fn(|i| cell[i].index + 1 - self.net.orders()[i] as usize);
+        // Either control corner is a valid local origin. Favor the one
+        // toward this subcell to reduce cancellation in X' - X W'/W.
+        let mut origin: [usize; 2] = from_fn(|i| {
+            let p = cell[i];
+            let span = I {
+                lo: p.knots[p.index],
+                hi: p.knots[p.index + 1],
+            };
+            if p.parameter.mid() > span.mid() {
+                p.index
+            } else {
+                p.index + 1 - self.net.orders()[i] as usize
+            }
+        });
         let mut pole = None;
         for axis in 0..2 {
             let r = cell[axis].parameter;
@@ -255,16 +303,7 @@ impl<F: FnMut() -> bool> Query<'_, F> {
                 t[other] = t[other].map(|x| -x);
             }
         }
-        let [a, b] = t;
-        let normal = from_fn(|i| {
-            let j = (i + 1) % 3;
-            let k = (i + 2) % 3;
-            a[j] * b[k] - a[k] * b[j]
-        });
-        for x in normal {
-            checked(x)?;
-        }
-        Ok(normal)
+        cross(t)
     }
 
     // The scratch point and weight slots hold homogeneous coordinates
@@ -283,16 +322,23 @@ impl<F: FnMut() -> bool> Query<'_, F> {
         let points = self.net.points();
         let weights = self.net.weights();
         let load = |k: usize| {
-            let w = I::p(weights.map_or(1., |w| w[k]));
+            let Some(weights) = weights else {
+                // Polynomial partials only need differences.
+                return Control {
+                    point: points[k].map(I::p),
+                    weight: I::ONE,
+                };
+            };
+            let weight = I::p(weights[k]);
             let point = from_fn(|j| {
                 let x = points[k][j];
                 if x == origin[j] {
-                    return I::ZERO;
+                    I::ZERO
+                } else {
+                    (I::p(x) - I::p(origin[j])) * weight
                 }
-                let d = I::p(x) - I::p(origin[j]);
-                if weights.is_none() { d } else { d * w }
             });
-            Control { point, weight: w }
+            Control { point, weight }
         };
         for (i, out) in rows.iter_mut().enumerate() {
             let first = (u.index + 1 - nu + i) * stride + (v.index + 1 - nv);
@@ -319,6 +365,19 @@ impl<F: FnMut() -> bool> Query<'_, F> {
         }
         u.homogeneous(rows, admit)
     }
+}
+
+fn cross(t: [[I; 3]; 2]) -> Result<[I; 3], Error> {
+    let [a, b] = t;
+    let normal = from_fn(|i| {
+        let j = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        a[j] * b[k] - a[k] * b[j]
+    });
+    for x in normal {
+        checked(x)?;
+    }
+    Ok(normal)
 }
 
 fn difference(a: Control, b: Control, scale: I) -> Control {
