@@ -343,6 +343,13 @@ impl<const N: usize> RationalControl<N> {
         point: [I::ZERO; N],
         weight: I::ZERO,
     };
+    fn row(n: usize) -> Result<Vec<Self>, EnclosureError> {
+        let mut row = Vec::new();
+        row.try_reserve_exact(n)
+            .map_err(|_| EnclosureError::Capacity)?;
+        row.resize(n, Self::ZERO);
+        Ok(row)
+    }
 }
 
 /// Reusable de Casteljau rows; queries never grow this storage.
@@ -355,17 +362,10 @@ pub struct EnclosureScratch<const N: usize = 3> {
 impl<const N: usize> EnclosureScratch<N> {
     /// Allocate three rows for sources of at most this order.
     pub fn new(max_order: usize) -> Result<Self, EnclosureError> {
-        fn row<const N: usize>(n: usize) -> Result<Vec<RationalControl<N>>, EnclosureError> {
-            let mut row = Vec::new();
-            row.try_reserve_exact(n)
-                .map_err(|_| EnclosureError::Capacity)?;
-            row.resize(n, RationalControl::ZERO);
-            Ok(row)
-        }
         Ok(Self {
-            row: row(max_order)?,
-            left: row(max_order)?,
-            right: row(max_order)?,
+            row: RationalControl::row(max_order)?,
+            left: RationalControl::row(max_order)?,
+            right: RationalControl::row(max_order)?,
         })
     }
     /// Retained payload excluding allocator headers.
@@ -574,10 +574,19 @@ impl<'a, const N: usize> PreparedNurbsEnclosure<'a, N> {
         controls
             .try_reserve_exact(size)
             .map_err(|_| EnclosureError::Capacity)?;
-        let mut scratch = EnclosureScratch::<N>::new(order)?;
+        // Blossom evaluation only needs one row. Keep common orders
+        // on the stack, with a fallible allocation for higher degrees.
+        let mut inline = [RationalControl::ZERO; 8];
+        let mut heap;
+        let row = if order <= inline.len() {
+            &mut inline[..order]
+        } else {
+            heap = RationalControl::row(order)?;
+            heap.as_mut_slice()
+        };
         for &k in &spans {
             for index in 0..order {
-                for (j, slot) in scratch.row.iter_mut().take(order).enumerate() {
+                for (j, slot) in row.iter_mut().enumerate() {
                     let c = k + j + 1 - order;
                     let w = curve.weights.map_or(1., |w| w[c]);
                     let weight = if w == scale {
@@ -602,11 +611,10 @@ impl<'a, const N: usize> PreparedNurbsEnclosure<'a, N> {
                             curve.knots[j + k + 1 - order],
                             curve.knots[j + k + 1 - r],
                         )?;
-                        scratch.row[j] =
-                            rational_blend(scratch.row[j - 1], scratch.row[j], a, weights)?;
+                        row[j] = rational_blend(row[j - 1], row[j], a, weights)?;
                     }
                 }
-                controls.push(scratch.row[order - 1]);
+                controls.push(row[order - 1]);
             }
         }
         Ok(Self {
@@ -901,6 +909,37 @@ mod tests {
     use super::*;
     use crate::NurbsCurve;
     use alloc::vec;
+
+    #[test]
+    fn preparation_handles_both_inline_and_larger_blossom_rows() {
+        for order in [8_u32, 9] {
+            let mut knots = vec![0.; order as usize];
+            knots.extend(core::iter::repeat_n(1., order as usize));
+            let curve = NurbsCurve::new(
+                order,
+                knots,
+                (0..order).map(|i| [f64::from(i)]).collect(),
+                None,
+            )
+            .unwrap();
+            let prepared = PreparedNurbsEnclosure::prepare(
+                curve.view(),
+                SourceRange::UNIT,
+                PreparationLimits {
+                    max_controls: 9,
+                    max_work: 1000,
+                },
+            )
+            .unwrap();
+            let mut scratch = EnclosureScratch::new(order as usize).unwrap();
+            let [[lo], [hi]] = prepared
+                .enclose([0.5; 2], &mut scratch, || true)
+                .unwrap()
+                .bounds();
+            let expected = f64::from(order - 1) * 0.5;
+            assert!(lo <= expected && expected <= hi && hi - lo < 1e-10);
+        }
+    }
 
     #[test]
     fn normalized_rational_speed_bound_uses_positive_original_weights_and_centering() {
