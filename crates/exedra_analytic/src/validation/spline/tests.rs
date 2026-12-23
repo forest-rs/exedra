@@ -1,0 +1,210 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use super::*;
+use crate::geometry::{NurbsCurve, ParameterRange};
+use alloc::vec;
+use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, TAU};
+use exedra_math::Placement3;
+
+fn rim(i: u32, reversed: bool) -> BoundaryLoop {
+    BoundaryLoop {
+        coedges: vec![Coedge {
+            edge: EdgeId(i),
+            reversed,
+        }],
+    }
+}
+
+// A periodic strip with a triangular cross-section. The middle row
+// changes the interior of the seam without changing either rim.
+fn strip(seam: f64, top: f64) -> NurbsSurface {
+    let mut points = vec![];
+    for (i, [x, y]) in [[1., 0.], [0., 1.], [-1., -1.], [1., 0.]]
+        .into_iter()
+        .enumerate()
+    {
+        points.extend([
+            [x, y, 0.],
+            [x, y, if i == 3 { seam } else { 1. }],
+            [x * top, y * top, 2.],
+        ]);
+    }
+    NurbsSurface::new(
+        [2, 3],
+        [vec![0., 0., 1., 2., 3., 3.], vec![0., 0., 0., 1., 1., 1.]],
+        points,
+        None,
+    )
+    .unwrap()
+}
+
+fn closed(c: NurbsCurve, i: u32) -> Edge {
+    let [a, b] = c.domain();
+    Edge::new(
+        Curve::nurbs(c).unwrap(),
+        ParameterRange::new(a, b).unwrap(),
+        VertexId(i),
+        VertexId(i),
+        (),
+    )
+}
+
+#[test]
+fn closed_rims_require_opposite_traversals_and_an_entire_matching_seam() {
+    let net = strip(1., 1.);
+    let edges = [
+        closed(net.iso_v(0.).unwrap(), 0),
+        closed(net.iso_v(1.).unwrap(), 1),
+    ];
+    let check = |s: &NurbsSurface, loops: &[BoundaryLoop]| {
+        validate_spline_boundary(
+            s,
+            Sense::Forward,
+            &[[1., 0., 0.], [1., 0., 2.]],
+            &edges,
+            loops,
+            &BoundaryValidationPolicy::default(),
+        )
+    };
+    let rims = [rim(1, true), rim(0, false)];
+    let report = check(&net, &rims).unwrap();
+    use SplineSide::{Edge as Use, Seam};
+    assert_eq!(
+        report.sides,
+        [Use(rims[1].coedges[0]), Seam, Use(rims[0].coedges[0]), Seam]
+    );
+    assert_eq!(check(&strip(1.1, 1.), &rims), Err(Error::Closure));
+    assert_eq!(
+        check(&net, &[rim(1, false), rim(0, false)]),
+        Err(Error::Correspondence(EdgeId(1)))
+    );
+    assert_eq!(
+        check(&net, &[rim(0, false), rim(0, false)]),
+        Err(Error::Edge(EdgeId(0)))
+    );
+    assert_eq!(check(&net, &[rim(0, false)]), Err(Error::Closure));
+}
+
+#[test]
+fn a_pole_requires_the_interior_controls_to_collapse_too() {
+    let net = strip(1., 0.);
+    let edges = [closed(net.iso_v(0.).unwrap(), 0)];
+    let check = |s: &NurbsSurface| {
+        validate_spline_boundary(
+            s,
+            Sense::Reverse,
+            &[[1., 0., 0.]],
+            &edges,
+            &[rim(0, true)],
+            &BoundaryValidationPolicy::default(),
+        )
+    };
+    assert_eq!(check(&net).unwrap().sides[2], SplineSide::Pole);
+    let mut points = net.points().to_vec();
+    points[5][1] = 0.1;
+    let bad =
+        NurbsSurface::new(net.orders(), net.knots().map(<[f64]>::to_vec), points, None).unwrap();
+    assert_eq!(check(&bad), Err(Error::Closure));
+}
+
+#[test]
+fn same_endpoints_do_not_prove_the_plane_radius_or_direction_of_an_arc() {
+    for minor in [1., 2.] {
+        let side = |y, z| {
+            Curve::nurbs(
+                NurbsCurve::new(
+                    3,
+                    vec![0., 0., 0., 1., 1., 1.],
+                    vec![[2., 0., 0.], [2., y, z], [0., minor, 0.]],
+                    Some(vec![1., FRAC_1_SQRT_2, 1.]),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let edge = if minor == 2. {
+            Curve::circle(Placement3::IDENTITY, 2.)
+        } else {
+            Curve::ellipse(Placement3::IDENTITY, 2., minor)
+        }
+        .unwrap();
+        let check = |s: &Curve, reverse| {
+            gap::edge(
+                s,
+                reverse,
+                &edge,
+                ParameterRange::new(0., FRAC_PI_2).unwrap(),
+                [[2., 0., 0.], [0., minor, 0.]],
+                1e-9,
+                &mut SourceBudget::default(),
+            )
+            .unwrap()
+            .is_some_and(|g| g <= 1e-9)
+        };
+        assert!(check(&side(minor, 0.), false));
+        assert!(!check(&side(minor, 0.1), false));
+        assert!(!check(&side(minor * 1.1, 0.), false));
+        assert!(!check(&side(minor, 0.), true));
+    }
+}
+
+#[test]
+fn arc_across_the_angle_cut_keeps_the_bounded_branch() {
+    let side = Curve::nurbs(
+        NurbsCurve::new(
+            3,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![[0., -1., 0.], [1., -1., 0.], [1., 0., 0.]],
+            Some(vec![1., FRAC_1_SQRT_2, 1.]),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let circle = Curve::circle(Placement3::IDENTITY, 1.).unwrap();
+    let check = |end| {
+        gap::edge(
+            &side,
+            false,
+            &circle,
+            ParameterRange::new(TAU - FRAC_PI_2, end).unwrap(),
+            ends(&side),
+            1e-9,
+            &mut SourceBudget::default(),
+        )
+        .unwrap()
+    };
+    assert!(check(TAU).unwrap() < 1e-9);
+    assert!(check(2. * TAU).is_none());
+}
+
+#[test]
+fn a_different_parameter_speed_can_match_without_moving_an_endpoint() {
+    let side = Curve::nurbs(
+        NurbsCurve::new(
+            2,
+            vec![0., 0., 0.25, 1., 1.],
+            vec![[0.; 3], [1.; 3], [2.; 3]],
+            None,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let edge = Curve::nurbs(
+        NurbsCurve::new(2, vec![0., 0., 1., 1.], vec![[0.; 3], [2.; 3]], None).unwrap(),
+    )
+    .unwrap();
+    let check = |work: &mut SourceBudget| {
+        gap::edge(
+            &side,
+            false,
+            &edge,
+            ParameterRange::UNIT,
+            ends(&side),
+            1e-9,
+            work,
+        )
+    };
+    assert!(check(&mut SourceBudget::default()).unwrap().unwrap() < 1e-9);
+    assert_eq!(check(&mut SourceBudget::new(100, 1)), Err(Error::Limit));
+}

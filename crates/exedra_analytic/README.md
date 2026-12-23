@@ -14,6 +14,15 @@ Use `Circle::parameter` and `Ellipse::parameter` to locate projected points.
 for a bounded interval. Body validation checks correspondence independently.
 These additions require no changes to existing callers.
 
+For a clamped spline surface, `validation::validate_spline_boundary`
+checks correspondence to the entire parameter rectangle before building
+a body. Supply a four-edge loop or closed rims in face order. The report
+lists the edge uses, implicit seams and collapsed sides in chart order.
+It checks endpoint identities and whole sides, including circular and
+elliptical arcs whose angles vary nonlinearly. The interior may still
+fold or intersect itself. This additive check does not extend the set
+of surfaces accepted by `Body`.
+
 Rotational angles are radians; axial height and plane coordinates are model
 lengths. A cone uses `radius + slope * height` and excludes its apex and the
 nonpositive-radius nappe.
