@@ -9,6 +9,8 @@ use super::{
 };
 use crate::{NurbsSurface, nurbs::span_at};
 
+pub(super) mod regularity;
+
 type Control = RationalControl<3>;
 
 /// One nonempty knot span restricted to the requested closed interval.
