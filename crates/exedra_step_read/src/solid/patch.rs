@@ -60,8 +60,9 @@ impl Entity<'_> {
     /// Supply `policy.max_gap` in file length units. No representation
     /// context, scale conversion or shell is required.
     ///
-    /// Checks one four-edge loop or one or two closed rims against the
-    /// entire clamped knot rectangle. Only direct 3D edge geometry is
+    /// Checks one three- or four-edge loop or one or two closed rims
+    /// against the entire clamped knot rectangle. A three-edge loop
+    /// requires an exactly collapsed side. Only direct 3D edge geometry is
     /// accepted. Each spline edge uses its full domain. An edge's sense,
     /// oriented use, bound orientation and face orientation are independent.
     /// See [the native check](validate_spline_boundary) for geometric limits.
@@ -104,7 +105,7 @@ impl Entity<'_> {
             let (forward, chain) = bound.bound_loop()?;
             let list = reader.edge_list(chain)?;
             let n = list.children().len();
-            if n != 1 && !(n == 4 && bounds.children().len() == 1) {
+            if n != 1 && !(matches!(n, 3 | 4) && bounds.children().len() == 1) {
                 return Err(SplineFaceError::Boundary {
                     source: chain.number(),
                     error: Error::Layout,
@@ -211,6 +212,40 @@ mod tests {
             });
             assert_eq!(sides, [(31, false), (32, false), (33, false), (34, true)]);
         }
+    }
+
+    #[test]
+    fn three_edges_meet_at_a_pole_without_a_synthetic_edge() {
+        let data = DATA
+            .replace("(#5,#6),(#2,#3)", "(#5,#4),(#2,#4)")
+            .replace("#22=LINE('',#2,#9)", "#22=B_SPLINE_CURVE_WITH_KNOTS('',1,(#2,#4),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.)")
+            .replace("#12,#13,#22", "#12,#14,#22")
+            .replace("#42,#43,#44", "#42,#44");
+        let reversed = data
+            .replace("#51,.T.", "#51,.F.")
+            .replace("#7,.T.", "#7,.F.");
+        for text in [&data, &reversed] {
+            let face = read(text).unwrap();
+            assert_eq!(face.edges.len(), 3);
+            assert_eq!(face.vertex_sources.len(), 3);
+            assert_eq!(face.boundary.sides[2], SplineSide::Pole);
+            let roles = face.boundary.sides.map(|side| match side {
+                SplineSide::Edge(co) => Some(face.edges[co.edge.index()].role),
+                _ => None,
+            });
+            assert_eq!(roles, [Some(31), Some(32), None, Some(34)]);
+        }
+        // Coincident endpoints still allow an excursion between them.
+        let bowed = data
+            .replace("(#5,#4)", "(#5,#6)")
+            .replace("(1.,1.,0.)", "(1.E-12,1.,0.)");
+        assert!(matches!(
+            read(&bowed),
+            Err(SplineFaceError::Boundary {
+                source: 53,
+                error: SplineBoundaryError::Closure,
+            })
+        ));
     }
 
     #[test]

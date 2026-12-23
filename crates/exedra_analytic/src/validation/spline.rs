@@ -43,7 +43,7 @@ pub struct SplineBoundary {
 pub enum SplineBoundaryError {
     /// Invalid tolerance, unclamped net or a possible interior jump.
     Input,
-    /// Expected four connected edges, or one or two single-edge rims.
+    /// Expected three or four connected edges, or one or two single-edge rims.
     Layout,
     /// Invalid edge reference, vertex incidence or edge geometry.
     Edge(EdgeId),
@@ -145,9 +145,12 @@ fn match_side(
 /// clamped, continuous spline surface. Coordinates and `policy.max_gap`
 /// must have the same units. No input geometry is moved or healed.
 ///
-/// Supply one loop of four distinct edges in face order, or one or two
-/// single-edge loops on closed rims. The latter require matching seam
-/// curves. A missing second rim must collapse to a pole. Edge directions
+/// Supply one loop of four distinct edges in face order. A three-edge
+/// loop is also accepted if every control on the missing side coincides
+/// exactly at a pole. Its two neighbors must share the same vertex ID.
+/// Alternatively, supply one or two single-edge loops on closed rims.
+/// These require matching seam curves. A missing second rim must collapse
+/// to a pole within the gap allowance. Edge directions
 /// follow the face sense relative to U cross V. Spline edges are compared
 /// by increasing piecewise linear correspondence, lines by affine
 /// traversal and circular or elliptical arcs by monotone angle. Conic
@@ -182,7 +185,7 @@ pub fn validate_spline_boundary<E>(
         return Err(Error::Limit);
     }
     let rims = match loops {
-        [l] if l.coedges.len() == 4 => false,
+        [l] if matches!(l.coedges.len(), 3 | 4) => false,
         [_] | [_, _] if loops.iter().all(|l| l.coedges.len() == 1) => true,
         _ => return Err(Error::Layout),
     };
@@ -193,6 +196,7 @@ pub fn validate_spline_boundary<E>(
     for boundary in loops {
         let chain = &boundary.coedges;
         let mut first = None;
+        let mut previous = 0;
         for (i, &co) in chain.iter().enumerate() {
             let id = co.edge;
             let edge = edges.get(id.index()).ok_or(Error::Edge(id))?;
@@ -216,15 +220,30 @@ pub fn validate_spline_boundary<E>(
             let (k, corner) = match_side(&endpoints, co, sense, points, tol)?;
             let offset = *first.get_or_insert(k);
             let step = if sense == Sense::Forward { 1 } else { 3 };
-            if sides[k] != Seam || k != (offset + i * step) % 4 {
+            // Strict cyclic order allows one omitted pole in a triangle.
+            let position = (k + 4 - offset) * step % 4;
+            if sides[k] != Seam || (i > 0 && position <= previous) {
                 return Err(Error::Corners(id));
             }
+            previous = position;
             max_gap = max_gap.max(corner);
             sides[k] = Use(co);
             corners[k] = Some(end);
         }
     }
     let curves = sections(surface)?;
+    if !rims && let Some(k) = sides.iter().position(|s| *s == Seam) {
+        // A short or closed curve need not be a pole. Clamping preserves
+        // every original control, so exact equality proves a constant side.
+        let Curve::Nurbs(pole) = &curves[k] else {
+            unreachable!()
+        };
+        let p = pole.curve().points();
+        if p.iter().any(|q| *q != p[0]) {
+            return Err(Error::Closure);
+        }
+        sides[k] = Pole;
+    }
     let mut work = SourceBudget::new(limit, limit as u64);
     for (k, side) in sides.iter().enumerate() {
         let Use(co) = *side else { continue };
