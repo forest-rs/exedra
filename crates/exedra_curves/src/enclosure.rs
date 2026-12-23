@@ -554,9 +554,14 @@ impl<'a, const N: usize> PreparedNurbsEnclosure<'a, N> {
                 spans.push(k);
             }
         }
-        let weights = I {
-            lo: checked(I::p(minimum) / I::p(scale))?.lo,
-            hi: 1.,
+        // Equal weights normalize to one exactly, just as on the controls.
+        let weights = if minimum == scale {
+            I::ONE
+        } else {
+            I {
+                lo: checked(I::p(minimum) / I::p(scale))?.lo,
+                hi: 1.,
+            }
         };
         if weights.lo <= 0. {
             return Err(EnclosureError::NumericLimit);
