@@ -32,6 +32,14 @@ original net. Allocate `enclosure::EnclosureScratch` for the higher order
 once and reuse it. A rejected work request returns an error without a
 partial answer. Subdividing a rectangle can tighten a broad enclosure.
 
+Use `surface.regularity(scratch, admit)` to check the full knot rectangle
+for independent tangents, including one-sided limits at creases.
+`SurfaceRegularity::Regular` identifies any exactly collapsed clamped sides
+so a caller can compare them with expected poles. An `Unresolved` rectangle
+localizes a possible singularity or fold. It can also mean the bounds were
+too loose. A regular net may still overlap itself. Trimming, joining seams
+and checking a shell require separate evidence.
+
 For a spline on an elliptic cylinder, `elliptic_cylinder_gap_upper` on
 a prepared enclosure bounds radial disagreement over the full traversal.
 Use the major and minor semiaxes in that order. Check angular travel and

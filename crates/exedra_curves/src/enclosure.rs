@@ -23,6 +23,7 @@ mod gap;
 mod hull;
 mod radial;
 mod surface;
+pub use surface::regularity::SurfaceRegularity;
 
 pub use angular::{AngularDirection, AngularTraversal};
 pub use hull::{BezierEnclosure, HullSeparation};
