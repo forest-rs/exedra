@@ -89,14 +89,23 @@ fn ends(curve: &Curve) -> [Point; 2] {
     [p[0], p[p.len() - 1]]
 }
 
-fn sections(s: &NurbsSurface) -> Result<[Curve; 4], Error> {
-    let [u, v] = s.domain();
-    let section = |c: Option<_>| Curve::nurbs(c.ok_or(Error::Input)?).map_err(|_| Error::Input);
-    for (knots, [a, b]) in s.knots().into_iter().zip([u, v]) {
+// Clamping makes the four outer controls the exact corners. Use
+// them to check the full loop before allocating any section curves.
+fn side_endpoints(s: &NurbsSurface) -> Result<[[Point; 2]; 4], Error> {
+    for (knots, [a, b]) in s.knots().into_iter().zip(s.domain()) {
         if knots[0] != a || knots.last() != Some(&b) {
             return Err(Error::Input);
         }
     }
+    let p = s.points();
+    let stride = s.dimensions()[1];
+    let [a, b, c, d] = [p[0], p[p.len() - stride], p[p.len() - 1], p[stride - 1]];
+    Ok([[a, b], [b, c], [d, c], [a, d]])
+}
+
+fn sections(s: &NurbsSurface) -> Result<[Curve; 4], Error> {
+    let [u, v] = s.domain();
+    let section = |c: Option<_>| Curve::nurbs(c.ok_or(Error::Input)?).map_err(|_| Error::Input);
     Ok([
         section(s.iso_v(v[0]))?,
         section(s.iso_u(u[1]))?,
@@ -112,21 +121,20 @@ fn inverted(side: usize, sense: Sense) -> bool {
 // Positive face traversal increases U along V min, then V along U max,
 // and decreases the respective parameters on the opposite two sides.
 fn match_side(
-    curves: &[Curve; 4],
+    endpoints: &[[Point; 2]; 4],
     co: Coedge,
     sense: Sense,
     points: [Point; 2],
     tol: f64,
-) -> Result<(usize, bool, f64), Error> {
+) -> Result<(usize, f64), Error> {
     let mut found = None;
-    for (k, side) in curves.iter().enumerate() {
-        let mut pair = ends(side);
+    for (k, mut pair) in endpoints.iter().copied().enumerate() {
         let reverse = co.reversed != inverted(k, sense);
         if reverse {
             pair.swap(0, 1);
         }
         let gap = distance(pair[0], points[0])?.max(distance(pair[1], points[1])?);
-        if gap <= tol && found.replace((k, reverse, gap)).is_some() {
+        if gap <= tol && found.replace((k, gap)).is_some() {
             return Err(Error::Corners(co.edge));
         }
     }
@@ -178,8 +186,7 @@ pub fn validate_spline_boundary<E>(
         [_] | [_, _] if loops.iter().all(|l| l.coedges.len() == 1) => true,
         _ => return Err(Error::Layout),
     };
-    let curves = sections(surface)?;
-    let mut work = SourceBudget::new(limit, limit as u64);
+    let endpoints = side_endpoints(surface)?;
     let mut sides = [Seam; 4];
     let mut corners = [None; 4];
     let mut max_gap = 0_f64;
@@ -206,20 +213,30 @@ pub fn validate_spline_boundary<E>(
             }
             let point = |v: VertexId| vertices.get(v.index()).copied().ok_or(Error::Edge(id));
             let points = [point(edge.start)?, point(edge.end)?];
-            let (k, reverse, corner) = match_side(&curves, co, sense, points, tol)?;
+            let (k, corner) = match_side(&endpoints, co, sense, points, tol)?;
             let offset = *first.get_or_insert(k);
             let step = if sense == Sense::Forward { 1 } else { 3 };
             if sides[k] != Seam || k != (offset + i * step) % 4 {
                 return Err(Error::Corners(id));
             }
-            let (source, range) = edge.regular().ok_or(Error::Edge(id))?;
-            let gap = gap::edge(&curves[k], reverse, source, range, points, tol, &mut work)?
-                .filter(|g| *g <= tol)
-                .ok_or(Error::Correspondence(id))?;
-            max_gap = max_gap.max(corner).max(gap);
+            max_gap = max_gap.max(corner);
             sides[k] = Use(co);
             corners[k] = Some(end);
         }
+    }
+    let curves = sections(surface)?;
+    let mut work = SourceBudget::new(limit, limit as u64);
+    for (k, side) in sides.iter().enumerate() {
+        let Use(co) = *side else { continue };
+        // The incidence pass checked both the edge and its vertex IDs.
+        let edge = &edges[co.edge.index()];
+        let points = [vertices[edge.start.index()], vertices[edge.end.index()]];
+        let (source, range) = edge.regular().ok_or(Error::Edge(co.edge))?;
+        let reverse = co.reversed != inverted(k, sense);
+        let gap = gap::edge(&curves[k], reverse, source, range, points, tol, &mut work)?
+            .filter(|g| *g <= tol)
+            .ok_or(Error::Correspondence(co.edge))?;
+        max_gap = max_gap.max(gap);
     }
     if rims {
         // The high bit selects the opposite side. The low bit
