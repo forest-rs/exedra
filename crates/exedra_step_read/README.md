@@ -302,9 +302,21 @@ Use `surface.evaluate([u, v])` for a position and `surface.evaluation([u, v])`
 for the position and derivatives through order two. A pole may have
 dependent partials. Descriptive closure flags do not certify a shared seam.
 
-**Migration.** This additive query works independently of the solid
-reader. A decoded net alone does not establish trim correspondence or add
-a face to `boundary()`.
+On an `ADVANCED_FACE`, call `entity.spline_face(&policy)` to check a
+natural boundary. Set `policy.max_gap` in **source length units**.
+A four-edge loop must match the clamped knot rectangle in face order.
+For two closed rims the opposite seam curves must agree. For one closed
+rim the remaining side must also collapse to a pole. The reader checks
+direct 3D B-splines, lines and sub-turn circular or elliptical arcs.
+Explicit parameter curves, interior cuts and split sides are unsupported.
+
+`face.boundary.sides` lists the four sides starting at V minimum, then
+U maximum, V maximum and U minimum. For an edge use `co`, look up
+`face.edges[co.edge.index()].role` for the source edge number and
+`face.vertex_sources` for source vertex numbers.
+
+**Migration.** Both queries are additive. They do not certify the face
+interior or add a spline support to the closed-shell reader `boundary()`.
 
 ## B-spline curves
 

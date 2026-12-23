@@ -18,9 +18,11 @@ use exedra_analytic::{
 };
 use exedra_math::{add, dot, normalize, scale, sub};
 
+mod patch;
 mod pcurve;
 mod round;
 mod spline;
+pub use patch::{SplineFace, SplineFaceError};
 use pcurve::Chart;
 
 /// A closed boundary with local validation evidence. Check the report's
