@@ -50,7 +50,15 @@ impl<'a> Entity<'a> {
     }
 
     pub(crate) fn find(self, name: &'static str) -> Result<Option<Value<'a>>> {
-        let mut parts = self.components().filter(|v| v.name() == Some(name));
+        // Components are typed. Most have no trivia before the opening
+        // parenthesis. Check that common case without scanning the name
+        // again on every argument lookup. Retain exact token boundaries
+        // for comments and names that are prefixes of other names.
+        let mut parts = self.components().filter(|v| {
+            v.text()
+                .strip_prefix(name)
+                .is_some_and(|tail| tail.starts_with('(') || v.name() == Some(name))
+        });
         let found = parts.next();
         if parts.next().is_some() {
             return Err(self.problem(Problem::Ambiguous(name)));
