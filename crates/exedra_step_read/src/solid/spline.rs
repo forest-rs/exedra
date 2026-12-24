@@ -240,7 +240,7 @@ pub(super) fn charge(
 impl Chart<'_> {
     pub(super) fn spline_trim(
         self,
-        plane: &exedra_analytic::geometry::Plane,
+        project: impl FnOnce() -> Result<TrimCurve>,
         source: Entity<'_>,
         n: &exedra_analytic::geometry::Nurbs,
         same: bool,
@@ -251,8 +251,7 @@ impl Chart<'_> {
             Self::Projected => {
                 let c = n.curve();
                 charge(source, work, c.points().len(), c.order())?;
-                TrimCurve::from_planar_nurbs(plane, n, n.domain())
-                    .map_err(|_| source.problem(Problem::Expected("planar spline projection")))?
+                project()?
             }
             Self::Explicit(p) => {
                 let curve = p.read_spline::<2>(unit, same, Some(work))?;
@@ -283,9 +282,6 @@ fn explicit_parameter_curve_matches_a_reversed_nonuniform_edge_in_metres() {
  (3,1,3),(-3.,-1.,4.),.UNSPECIFIED.);",
     );
     let surface = Surface::plane(exedra_math::Placement3::IDENTITY).unwrap();
-    let Surface::Plane(plane) = &surface else {
-        unreachable!()
-    };
     for (s, valid) in [
         (text.clone(), true),
         (text.replace("(3.,4.)", "(3.,4.5)"), false),
@@ -301,7 +297,14 @@ fn explicit_parameter_curve_matches_a_reversed_nonuniform_edge_in_metres() {
         };
         assert_eq!(n.domain().bounds(), [-4., 3.]);
         let trim = Chart::Explicit(doc.entity(10).unwrap())
-            .spline_trim(plane, src, n, false, 0.001, &mut budget)
+            .spline_trim(
+                || panic!("explicit curve must not be projected"),
+                src,
+                n,
+                false,
+                0.001,
+                &mut budget,
+            )
             .unwrap();
         assert_eq!(budget, 0);
         assert_eq!(

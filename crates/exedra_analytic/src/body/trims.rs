@@ -87,7 +87,39 @@ impl TrimCurve {
         range: ParameterRange,
     ) -> Result<Self, GeometryError> {
         let surface = Surface::Plane(plane.clone());
-        Self::map_nurbs(nurbs, range, |p| surface.parameters(p))
+        Self::map_nurbs(nurbs, range, |_, p| surface.parameters(p))
+    }
+
+    /// Project a whole spline edge using its shared endpoint vertices.
+    ///
+    /// Supply vertices in curve order, independent of coedge reversal.
+    /// At each clamped end the projected vertex replaces the corresponding
+    /// endpoint control. Unclamped ends and interior controls use ordinary
+    /// projection. The basis, weights and 3D edge remain unchanged.
+    /// Validate the entire result with [`Self::correspondence_bound`] or
+    /// [`Body::try_from_parts`] before accepting the adjusted chart.
+    ///
+    /// # Errors
+    /// Returns an error for unrepresentable projected controls.
+    pub fn from_planar_nurbs_with_vertices(
+        plane: &crate::geometry::Plane,
+        nurbs: &crate::geometry::Nurbs,
+        vertices: [[f64; 3]; 2],
+    ) -> Result<Self, GeometryError> {
+        let surface = Surface::Plane(plane.clone());
+        let curve = nurbs.curve();
+        let [lo, hi] = curve.domain();
+        let knots = curve.knots();
+        Self::map_nurbs(nurbs, nurbs.domain(), |i, p| {
+            let point = if i == 0 && knots[0] == lo {
+                vertices[0]
+            } else if i + 1 == curve.points().len() && knots[knots.len() - 1] == hi {
+                vertices[1]
+            } else {
+                p
+            };
+            surface.parameters(point)
+        })
     }
 
     /// Construct a candidate trim along a generator of a cylinder or cone.
@@ -111,7 +143,7 @@ impl TrimCurve {
         if !angle.is_finite() || !matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) {
             return None;
         }
-        Self::map_nurbs(nurbs, range, |point| {
+        Self::map_nurbs(nurbs, range, |_, point| {
             let height = crate::geometry::frame_coordinates(surface.frame(), point)?[2];
             if let Surface::Cone(cone) = surface {
                 cone.radius_at(height)?;
@@ -124,7 +156,7 @@ impl TrimCurve {
     fn map_nurbs(
         nurbs: &crate::geometry::Nurbs,
         range: ParameterRange,
-        project: impl Fn([f64; 3]) -> Option<[f64; 2]>,
+        project: impl Fn(usize, [f64; 3]) -> Option<[f64; 2]>,
     ) -> Result<Self, GeometryError> {
         let [min, max] = range.bounds();
         if !nurbs.domain().contains(min) || !nurbs.domain().contains(max) {
@@ -134,7 +166,8 @@ impl TrimCurve {
         let points = c
             .points()
             .iter()
-            .map(|&p| project(p).ok_or(GeometryError::NonFinite))
+            .enumerate()
+            .map(|(i, &p)| project(i, p).ok_or(GeometryError::NonFinite))
             .collect::<Result<Vec<_>, _>>()?;
         let curve = NurbsCurve::new(
             c.order(),
@@ -1070,6 +1103,40 @@ pub(crate) mod tests {
         assert_eq!(copied.faces()[0].role, 42);
         assert_eq!(copied.edges()[EdgeId(2).index()].role, "edge");
     }
+    #[test]
+    fn projected_vertices_move_only_clamped_controls_and_charge_the_gap() {
+        let plane = Surface::plane(Placement3::IDENTITY).unwrap();
+        let Surface::Plane(p) = &plane else {
+            unreachable!()
+        };
+        let points = vec![[0., 0., 0.], [1., 1., 0.], [2., 0., 0.]];
+        let edge = Curve::nurbs(
+            NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 1., 2., 3.],
+                points.clone(),
+                Some(vec![1., 2., 1.]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let Curve::Nurbs(n) = &edge else {
+            unreachable!()
+        };
+        let trim = TrimCurve::from_planar_nurbs_with_vertices(p, n, [[0., 1e-8, 0.], [5., 0., 0.]])
+            .unwrap();
+        let TrimCurve::Nurbs { curve, .. } = &trim else {
+            panic!()
+        };
+        assert_eq!(curve.points(), [[0., 1e-8], [1., 1.], [2., 0.]]);
+        assert_eq!(curve.weights(), n.curve().weights());
+        assert_eq!(n.curve().points(), points);
+        let gap = trim
+            .correspondence_bound(&plane, &edge, n.domain())
+            .unwrap();
+        assert!((1e-8..1.01e-8).contains(&gap));
+    }
+
     #[test]
     fn cone_generator_requires_the_same_unwrapped_angle_on_every_control() {
         let frame = Placement3::rotate_y_then_translate(0.6, 1., -2., 3.);

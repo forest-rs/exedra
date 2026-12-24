@@ -782,7 +782,16 @@ impl Reader {
             if let Some((source @ Curve::Nurbs(n), range)) = e.regular() {
                 if let Surface::Plane(plane) = surface {
                     curves.push(chart.spline_trim(
-                        plane,
+                        || {
+                            TrimCurve::from_planar_nurbs_with_vertices(
+                                plane,
+                                n,
+                                [e.start, e.end].map(|v| self.parts.vertices[v.index()]),
+                            )
+                            .map_err(|_| {
+                                curve.problem(Problem::Expected("planar spline projection"))
+                            })
+                        },
                         curve,
                         n,
                         same,
