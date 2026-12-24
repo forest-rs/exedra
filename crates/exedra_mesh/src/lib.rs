@@ -153,7 +153,7 @@ pub use incidence::{
 };
 pub use indexed::{
     IndexedPolygons, IndexedTriangle, PolygonAttribute, PolygonBufferError, PolygonRenderError,
-    PolygonStream, TriangulatedPolygons,
+    PolygonStream, PolygonTangentReport, TriangulatedPolygons,
 };
 pub use mesh::{
     BoundaryLoopError, BuildError, BuildParams, ConnectedFaceRegionError, FaceAttrErrorKind,

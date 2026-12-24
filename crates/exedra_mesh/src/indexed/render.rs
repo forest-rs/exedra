@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use super::TriangulatedPolygons;
-use crate::{AttributeBuffer, AttributeStream, SourceCorner, TriMesh, attributes::Domain};
+use crate::{
+    AttributeBuffer, AttributeStream, SourceCorner, TangentUv, TriMesh, attributes::Domain,
+};
 use alloc::vec::Vec;
 use core::hash::{BuildHasher, Hash, Hasher};
 use hashbrown::{DefaultHashBuilder, HashTable, hash_table::Entry};
@@ -72,6 +74,8 @@ pub enum PolygonRenderError {
     DuplicateUv(&'static str),
     /// A new render vertex would exceed the `u32` index space.
     VertexOverflow,
+    /// The tangent pass needs one `u32` address per emitted triangle corner.
+    CornerOverflow,
 }
 
 impl core::fmt::Display for PolygonRenderError {
@@ -152,6 +156,18 @@ impl<I: Copy + Into<i64>, const N: usize> PolygonAttribute<'_, I, N> {
             _ => Key::Value(value.map(f32::to_bits)),
         }
     }
+}
+
+/// MikkTSpace diagnostics in emitted triangle order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PolygonTangentReport {
+    /// Additional render vertices required for distinct tangent frames.
+    pub splits: u64,
+    /// The selected texture stream was absent. All tangents use the fallback.
+    pub missing_uv_set: bool,
+    /// Each emitted corner that used the deterministic fallback tangent.
+    /// A polygon corner can occur more than once after triangulation.
+    pub fallback_corners: Vec<SourceCorner>,
 }
 
 struct Candidate {
@@ -304,6 +320,51 @@ impl<I: Copy + Into<i64>> TriangulatedPolygons<'_, I> {
         }
         Ok(out)
     }
+
+    /// As [`Self::to_trimesh`], with the same MikkTSpace pass used by [`crate::Mesh`].
+    ///
+    /// [`TangentUv::Attribute`] selects an extra UV by name and original
+    /// domain. For example, use [`crate::attr::CORNER_UV1`] with a corner
+    /// stream of that name. A missing stream or unusable gradient produces
+    /// deterministic fallback tangents. Splits copy every carried attribute
+    /// and preserve triangle and corner order.
+    ///
+    /// # Errors
+    ///
+    /// Includes [`Self::to_trimesh`] failures. The tangent pass additionally
+    /// requires the number of emitted triangle corners to fit in `u32`.
+    pub fn to_trimesh_with_tangents(
+        &self,
+        normals: PolygonAttribute<'_, I, 3>,
+        uv: Option<PolygonAttribute<'_, I, 2>>,
+        extra_uvs: &[(&'static str, PolygonAttribute<'_, I, 2>)],
+        tangent_uv: TangentUv,
+    ) -> Result<(TriMesh, PolygonTangentReport), PolygonRenderError> {
+        if self.preparation().triangles.len() > u32::MAX as usize / 3 {
+            return Err(PolygonRenderError::CornerOverflow);
+        }
+        let mesh = self.to_trimesh(normals, uv, extra_uvs)?;
+        let mut stats = crate::ExtractStats::default();
+        let mut fallback_corners = Vec::new();
+        let mesh =
+            crate::render::tangents::apply::<true>(mesh, tangent_uv, &mut stats, u32::MAX, |i| {
+                let triangle = &self.preparation().triangles[i / 3];
+                fallback_corners.push(SourceCorner {
+                    face: triangle.face,
+                    corner: triangle.corners[i % 3],
+                });
+            })
+            .map_err(|_| PolygonRenderError::VertexOverflow)?;
+        Ok((
+            mesh,
+            PolygonTangentReport {
+                splits: stats.tangent_split_count,
+                missing_uv_set: stats.missing_tangent_uv_sets != 0
+                    || (tangent_uv == TangentUv::Primary && uv.is_none()),
+                fallback_corners,
+            },
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -402,6 +463,72 @@ mod tests {
             t.to_trimesh(n, None, &[("light", uv), ("light", uv)]),
             Err(PolygonRenderError::DuplicateUv("light"))
         ));
+    }
+
+    #[test]
+    fn mirrored_secondary_splits_tangents_and_gathers_both_sets() {
+        let p = IndexedPolygons::new(&POINTS, &[3_i32, 3], &[0, 1, 2, 0, 2, 3]).unwrap();
+        let t = p.triangulate(&PrepareParams::default()).unwrap();
+        let second = crate::attr::CORNER_UV1;
+        let reflected = IndexedCorner {
+            values: &UV,
+            indices: &[0, 1, 2, 0, 2, 1],
+        };
+        let render = |set| {
+            t.to_trimesh_with_tangents(
+                Face(&[Z; 2]),
+                Some(Vertex(&UV)),
+                &[(second.name(), reflected)],
+                set,
+            )
+            .unwrap()
+        };
+        let (primary, report) = render(TangentUv::Primary);
+        assert_eq!(report, PolygonTangentReport::default());
+        assert_eq!(primary.positions.len(), 4);
+        let (mesh, report) = render(TangentUv::Attribute(second));
+        assert_eq!(report.splits, 2);
+        assert!(report.fallback_corners.is_empty());
+        assert!(!report.missing_uv_set);
+        assert_eq!(mesh.indices, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(mesh.tangents[0][3], -mesh.tangents[3][3]);
+        let Some(AttributeBuffer::Vec2(alt)) = mesh.attribute(second) else {
+            panic!()
+        };
+        for (triangle, render) in t.triangles().zip(mesh.indices.as_chunks::<3>().0) {
+            for (i, &id) in render.iter().enumerate() {
+                assert_eq!(mesh.uvs[id as usize], UV[triangle.vertices[i] as usize]);
+                assert_eq!(
+                    alt[id as usize],
+                    UV[[0, 1, 2, 0, 2, 1][triangle.corners[i]]]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn missing_tangent_stream_reports_original_corners_after_cleanup() {
+        let p = IndexedPolygons::new(&POINTS, &[2_i32, 4], &[0, 1, 0, 1, 2, 3]).unwrap();
+        let t = p
+            .triangulate(&PrepareParams {
+                degenerate_faces: crate::DegenerateFacePolicy::Drop,
+                ..Default::default()
+            })
+            .unwrap();
+        let (mesh, report) = t
+            .to_trimesh_with_tangents(
+                Vertex(&[Z; 4]),
+                Some(Vertex(&UV)),
+                &[],
+                TangentUv::Attribute(crate::attr::CORNER_UV1),
+            )
+            .unwrap();
+        assert!(report.missing_uv_set);
+        assert_eq!(report.fallback_corners.len(), 6);
+        for (&id, source) in mesh.indices.iter().zip(report.fallback_corners) {
+            assert_eq!(source.face, 1);
+            assert_eq!(mesh.positions[id as usize], POINTS[source.corner]);
+        }
     }
 
     #[test]

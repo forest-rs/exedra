@@ -4,7 +4,7 @@
 use crate::PartitionError;
 
 mod render;
-pub use render::{PolygonAttribute, PolygonRenderError, PolygonStream};
+pub use render::{PolygonAttribute, PolygonRenderError, PolygonStream, PolygonTangentReport};
 mod triangles;
 pub use triangles::{IndexedTriangle, TriangulatedPolygons};
 

@@ -448,11 +448,12 @@ pub enum TangentUv {
 
 /// Adds MikkTSpace tangents to `mesh`, splitting render vertices whose
 /// corners disagree. Returns the output mesh and updates `stats`.
-pub(super) fn apply<const BOUNDED: bool>(
+pub(crate) fn apply<const BOUNDED: bool>(
     mesh: crate::TriMesh,
     uv_set: TangentUv,
     stats: &mut crate::ExtractStats,
     maximum: u32,
+    mut fallback: impl FnMut(usize),
 ) -> Result<crate::TriMesh, super::RenderVertexLimit> {
     let uvs: Option<&[[f32; 2]]> = match uv_set {
         TangentUv::Primary => Some(&mesh.uvs),
@@ -482,6 +483,9 @@ pub(super) fn apply<const BOUNDED: bool>(
     let mut indices = Vec::with_capacity(mesh.indices.len());
     let mut seen = vec![false; mesh.positions.len()];
     for (c, &source) in mesh.indices.iter().enumerate() {
+        if corner.fallback[c] {
+            fallback(c);
+        }
         let tangent = corner.tangents[c];
         let key = (source, tangent.map(f32::to_bits));
         if BOUNDED && sources.len() >= maximum as usize && !key_to_index.contains_key(&key) {
