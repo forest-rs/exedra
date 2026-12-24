@@ -245,53 +245,23 @@ impl Statements<'_> {
     }
 
     fn next(&mut self) -> Result<Option<Range<usize>>, ReadError> {
-        let bytes = self.source.as_bytes();
         let limit = self.at.saturating_add(self.limits.statement_bytes);
-        let mut start = None;
-        let mut quoted = false;
-        let mut comment = None;
+        // Bound the entire scan, including lookahead, before entering the loop.
+        // The byte limit can split a UTF-8 code point. Only take string slices
+        // at the ASCII delimiters of a complete statement.
+        let bytes = &self.source.as_bytes()[..self.source.len().min(limit)];
         let mut depth = 0_usize;
-        while self.at < bytes.len() {
-            let i = self.at;
-            if i >= limit {
-                return Err(ReadError::Limit {
-                    limit: Limit::StatementBytes,
-                    offset: limit,
-                });
-            }
+        let mut start = self.at;
+        let mut at = start;
+        while at < bytes.len() {
+            let i = at;
             let b = bytes[i];
-            self.at += 1;
-            if comment.is_some() {
-                if b == b'*' && bytes.get(self.at) == Some(&b'/') {
-                    self.at += 1;
-                    if self.at > limit {
-                        return Err(ReadError::Limit {
-                            limit: Limit::StatementBytes,
-                            offset: limit,
-                        });
-                    }
-                    comment = None;
-                }
-                continue;
-            }
-            if quoted {
-                if b == b'\'' {
-                    quoted = false;
-                }
-                continue;
-            }
-            if b == b'/' && bytes.get(self.at) == Some(&b'*') {
-                comment = Some(i);
-                self.at += 1;
-                continue;
-            }
-            if b.is_ascii_whitespace() {
-                continue;
-            }
-            let first = *start.get_or_insert(i);
+            at += 1;
             match b {
-                b'\'' => quoted = true,
-                b';' => return Ok(Some(first..self.at)),
+                b';' => {
+                    self.at = at;
+                    return Ok(Some(start..at));
+                }
                 b'(' => {
                     depth += 1;
                     if depth > self.limits.depth {
@@ -302,12 +272,71 @@ impl Statements<'_> {
                     }
                 }
                 b')' => depth = depth.saturating_sub(1),
+                b'\'' => {
+                    let Some(end) = bytes[at..].iter().position(|&c| c == b'\'') else {
+                        break;
+                    };
+                    at += end + 1;
+                }
+                b'/' if bytes.get(at) == Some(&b'*') => {
+                    let body = at + 1;
+                    let Some(end) = bytes[body..].windows(2).position(|w| w == b"*/") else {
+                        start = i;
+                        break;
+                    };
+                    at = body + end + 2;
+                    if start == i {
+                        start = at;
+                    }
+                }
+                _ if start == i && b.is_ascii_whitespace() => start = at,
                 _ => {}
             }
         }
-        if let Some(i) = comment.or(start) {
-            return Err(ReadError::Syntax { span: i..self.at });
+        if limit < self.source.len() {
+            return Err(ReadError::Limit {
+                limit: Limit::StatementBytes,
+                offset: limit,
+            });
+        }
+        self.at = bytes.len();
+        if start < self.at {
+            return Err(ReadError::Syntax {
+                span: start..self.at,
+            });
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn statement_limits_include_trivia_and_can_split_utf8_or_a_delimiter() {
+        let source = " /*;*/ #1=A('β;''x',/* ) */());";
+        let scan = |statement_bytes| {
+            let limits = Limits {
+                statement_bytes,
+                ..Limits::default()
+            };
+            Statements {
+                source,
+                at: 0,
+                limits: &limits,
+            }
+            .next()
+        };
+        for offset in 0..source.len() {
+            assert_eq!(
+                scan(offset),
+                Err(ReadError::Limit {
+                    limit: Limit::StatementBytes,
+                    offset
+                })
+            );
+        }
+        assert_eq!(scan(source.len()), Ok(Some(7..source.len())));
     }
 }
