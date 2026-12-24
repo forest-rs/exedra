@@ -205,7 +205,7 @@ the caller's limits.
 
 With `analytic`, use `representation.boundary(item_id, &policy)` for a
 single closed shell that can include cylinders, cones, spherical caps,
-ring tori and planar holes. Check
+ring tori, [full spline patches](#b-spline-surfaces) and planar holes. Check
 `report.all_trims_checked()` before relying on face arrangements. For each
 unsupported entry in `report.face_trims`, the face at the same index carries
 the STEP number in its role. A rounded outer outline can have full elliptic holes when the whole-curve

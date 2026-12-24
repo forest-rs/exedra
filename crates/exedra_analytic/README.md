@@ -126,6 +126,15 @@ ellipse can be a single turn, two exactly complementary half turns, or a
 cycle of contiguous intervals on a common basis with exactly one wrap.
 Nearby endpoints alone do not qualify.
 
+**Migration.** Handle `TrimProof::PlanarBezier` (`planarBezier` in the
+authoring bridge) for planar profiles of lines and full clamped splines.
+Each interior knot must have multiplicity equal to the degree. This lets
+the profile validator use the original rational Bézier segments with
+exactly matching endpoints, including on holes. Each span counts toward
+the pair budget. The validator can still return an unresolved arrangement
+if subdivision cannot prove the requested separation. No circle fitting
+or sampling enters this proof.
+
 `TrimProof::PlanarEllipses` also covers a single planar outline of lines
 and elliptic arcs with optional polygonal or full elliptic holes. For validation
 only, bisect arcs until each piece spans at most a quarter turn. This gives

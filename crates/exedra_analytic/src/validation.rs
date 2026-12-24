@@ -58,6 +58,8 @@ impl Default for BoundaryValidationPolicy {
 pub enum TrimProof {
     /// Full natural spline rectangle, including any matched seams or poles.
     SplineRectangle,
+    /// Planar lines and exact rational Bezier spans checked as one profile.
+    PlanarBezier,
     /// Straight chart loops checked for winding, crossings, separation and nesting.
     Polygon,
     /// Planar polygons and full ellipses, or one outline with straight
@@ -116,7 +118,7 @@ pub struct BoundaryValidationReport {
     /// Actual used regular and collapsed edge occurrences.
     pub coedges: usize,
     /// Conservative trim-pair count admitted before checking any arrangement,
-    /// including subdivisions used to bound long planar arcs.
+    /// including long planar arc subdivisions and exact Bezier spans.
     pub pair_test_bound: usize,
 }
 impl BoundaryValidationReport {
@@ -172,7 +174,7 @@ pub enum BoundaryValidationError {
         /// Degenerate loop.
         loop_id: LoopId,
     },
-    /// A straight chart arrangement has wrong winding, contact or invalid nesting.
+    /// A chart profile has wrong winding, contact or invalid nesting.
     PolygonArrangement {
         /// Native face.
         face: FaceId,
@@ -193,7 +195,7 @@ pub enum BoundaryValidationError {
         /// Boundary loop excluded by the face domain.
         loop_id: LoopId,
     },
-    /// A supported closed ellipse or polygon loop has the wrong traversal.
+    /// A supported chart loop has the wrong traversal.
     Winding {
         /// Native face.
         face: FaceId,
@@ -328,12 +330,11 @@ impl<F, E> Body<F, E> {
                 .iter()
                 .enumerate()
                 .try_fold(0_usize, |n, (i, &id)| {
-                    let count =
-                        if i == 0 && matches!(face.surface, crate::geometry::Surface::Plane(_)) {
-                            trims::outer_work(self, id, trim_index[id.index()])?
-                        } else {
-                            self.loops()[id.index()].coedges.len()
-                        };
+                    let count = if matches!(face.surface, crate::geometry::Surface::Plane(_)) {
+                        trims::planar_work(i == 0, self, id, trim_index[id.index()])?
+                    } else {
+                        self.loops()[id.index()].coedges.len()
+                    };
                     n.checked_add(count.max(4))
                 })?;
             n.checked_mul(n).and_then(|n| sum.checked_add(n))
