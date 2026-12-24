@@ -521,11 +521,7 @@ impl<'a, const N: usize> PreparedNurbsEnclosure<'a, N> {
             max_work,
         } = limits;
         let curve = source.curve();
-        let domain = source.domain();
-        if range[0] < domain[0] || range[1] > domain[1] {
-            return Err(EnclosureError::InvalidInput);
-        }
-        parameter(range, reversed, I::UNIT)?;
+        Self::check_traversal(source, traversal)?;
         let count = curve.points.len();
         if count > max_controls {
             return Err(EnclosureError::Capacity);
@@ -628,6 +624,38 @@ impl<'a, const N: usize> PreparedNurbsEnclosure<'a, N> {
             preparation_work_bound: work,
         })
     }
+    fn check_traversal(
+        source: ValidNurbs<'_, N>,
+        traversal: SourceRange,
+    ) -> Result<(), EnclosureError> {
+        let SourceRange {
+            parameters: range,
+            reversed,
+        } = traversal;
+        let domain = source.domain();
+        if range[0] < domain[0] || range[1] > domain[1] {
+            return Err(EnclosureError::InvalidInput);
+        }
+        parameter(range, reversed, I::UNIT)?;
+        Ok(())
+    }
+
+    /// Select another interval and direction on the original source curve.
+    ///
+    /// Preparation covers all knot spans. Changing traversal takes constant
+    /// time and reuses those hulls, even for disjoint intervals. Subsequent
+    /// queries interpret fractions in the new traversal.
+    ///
+    /// # Errors
+    /// Invalid or numerically unresolved intervals leave the current
+    /// traversal unchanged. The same checks apply as in [`Self::prepare`].
+    pub fn set_traversal(&mut self, traversal: SourceRange) -> Result<(), EnclosureError> {
+        Self::check_traversal(self.source, traversal)?;
+        self.range = traversal.parameters;
+        self.reversed = traversal.reversed;
+        Ok(())
+    }
+
     /// Source order, determining scratch row capacity.
     #[must_use]
     pub fn order(&self) -> usize {
@@ -1349,20 +1377,27 @@ mod tests {
             Some(vec![1., 0.5, 2., 1., 0.75, 1.]),
         )
         .unwrap();
-        for range in [[2., 5.], [2.5, 4.5], [3., 4.]] {
+        let mut prepared = PreparedNurbsEnclosure::prepare(
+            curve.view(),
+            SourceRange {
+                parameters: [2., 3.],
+                reversed: false,
+            },
+            PreparationLimits {
+                max_controls: 6,
+                max_work: 100_000,
+            },
+        )
+        .unwrap();
+        for range in [[4., 5.], [2., 5.], [2.5, 4.5], [3., 4.]] {
             for reversed in [false, true] {
-                let prepared = PreparedNurbsEnclosure::prepare(
-                    curve.view(),
-                    SourceRange {
+                prepared
+                    .set_traversal(SourceRange {
                         parameters: range,
                         reversed,
-                    },
-                    PreparationLimits {
-                        max_controls: 6,
-                        max_work: 100_000,
-                    },
-                )
-                .unwrap();
+                    })
+                    .unwrap();
+                assert!(prepared.set_traversal(SourceRange::UNIT).is_err());
                 let mut scratch = EnclosureScratch::new(4).unwrap();
                 let capacity = scratch.capacity_bytes();
                 for fraction in [[0., 0.], [0.2, 0.8], [0., 1.], [0.5, 0.5], [1., 1.]] {
