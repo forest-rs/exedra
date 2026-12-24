@@ -284,9 +284,28 @@ fn arc(
     }
     let start = a + TAU * libm::round((lo - a) / TAU);
     let correction = (start - lo).abs().max((start + sweep - hi).abs()) + guard;
-    // The cylinder proof includes frame reconstruction. The remaining
-    // motion is parallel to local Z and along the conic. The checked
-    // rigid frame stretches either by less than 1 + 8e-12.
-    let gap = radial + (1. + 8e-12) * (height + major * correction);
-    Ok(gap.is_finite().then_some(gap.next_up()))
+    // The column dot products of the checked frame A differ from
+    // identity by at most FRAME_TOLERANCE up to rounding. The row sum
+    // bound on AᵀA - I also bounds AAᵀ - I. Leave room for roundoff.
+    let defect = 8. * crate::geometry::FRAME_TOLERANCE;
+    let stretch = 1. + defect;
+    let gap = radial + stretch * (height + major * correction);
+    if gap <= tol || major != minor {
+        return Ok(gap.is_finite().then_some(gap.next_up()));
+    }
+    // On a circle, radial and angular errors combine by the cosine
+    // law. The local squared gap is (rho-R)² + z² + 2 rho R (1-cos θ).
+    // Bound the last term by max(rho,R)² θ². On an ellipse the radial
+    // direction need not be perpendicular to the tangent.
+    let add = |a: f64, b: f64| (a + b).next_up();
+    let mul = |a: f64, b: f64| (a * b).next_up();
+    // For source displacement d and projected cylinder coordinates q,
+    // |d - A q| <= radial. Bound |Aᵀd - q| and |d - A Aᵀd| separately.
+    let size = add(major, height);
+    let r = add(mul(stretch, radial), mul(defect, size));
+    let reconstruction = mul(defect, add(radial, mul(stretch, size)));
+    let tangent = mul(add(major, r), correction);
+    let local = super::PointEnclosure::point([r, height, tangent])?.distance_bounds([0.; 3])?[1];
+    let bound = add(reconstruction, mul(stretch, local));
+    Ok(bound.is_finite().then_some(bound))
 }
