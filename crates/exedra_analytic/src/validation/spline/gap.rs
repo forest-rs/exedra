@@ -3,8 +3,8 @@
 
 //! Whole-curve correspondence for the sides of a clamped net.
 
-use super::{Curve, Error, Point, SourceBudget, distance, ends};
-use crate::geometry::{NurbsCurve, ParameterRange};
+use super::{Curve, Error, Point, distance, ends};
+use crate::geometry::{NurbsCurve, ParameterRange, SourceBudget};
 use alloc::vec;
 use core::f64::consts::TAU;
 use exedra_curves::enclosure::{
@@ -12,11 +12,57 @@ use exedra_curves::enclosure::{
     line_enclosure,
 };
 
+// Face-local proof state. Borrowing the same two sets of rows across
+// edges avoids allocating de Casteljau scratch for every comparison.
+#[derive(Default)]
+struct Scratch(Option<(usize, EnclosureScratch)>);
+
+impl Scratch {
+    fn rows(&mut self, order: usize) -> Result<&mut EnclosureScratch, Error> {
+        if self
+            .0
+            .as_ref()
+            .is_none_or(|(capacity, _)| *capacity < order)
+        {
+            self.0 = Some((order, EnclosureScratch::new(order)?));
+        }
+        Ok(&mut self.0.as_mut().unwrap().1)
+    }
+}
+
+pub(super) struct Work {
+    pub(super) budget: SourceBudget,
+    left: Scratch,
+    right: Scratch,
+}
+
+impl Work {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            budget: SourceBudget::new(limit, limit as u64),
+            left: Scratch::default(),
+            right: Scratch::default(),
+        }
+    }
+
+    pub(super) fn endpoint_gap(
+        &mut self,
+        source: &Prepared<'_>,
+        t: f64,
+        p: Point,
+    ) -> Result<f64, Error> {
+        let scratch = self.left.rows(source.order())?;
+        Ok(source
+            .enclose([t, t], scratch, || self.budget.enclosure())?
+            .distance_bounds(p)?[1])
+    }
+}
+
 pub(super) fn prepare<'a>(
     curve: &'a Curve,
     range: Option<ParameterRange>,
     reversed: bool,
-    work: &mut SourceBudget,
+    work: &mut Work,
 ) -> Result<Prepared<'a>, Error> {
     let Curve::Nurbs(n) = curve else {
         return Err(Error::Input);
@@ -25,7 +71,7 @@ pub(super) fn prepare<'a>(
         parameters: range.unwrap_or_else(|| n.domain()).bounds(),
         reversed,
     };
-    let limits = work.source(curve).ok_or(Error::Limit)?;
+    let limits = work.budget.source(curve).ok_or(Error::Limit)?;
     Ok(Prepared::prepare(n.curve().view(), traversal, limits)?)
 }
 
@@ -34,16 +80,16 @@ fn compare(
     b: &Prepared<'_>,
     points: Option<[Point; 2]>,
     tol: f64,
-    work: &mut SourceBudget,
+    work: &mut Work,
 ) -> Result<f64, Error> {
-    let left = EnclosureScratch::new(a.order())?;
-    let mut right = EnclosureScratch::new(b.order())?;
-    let mut admit = || work.enclosure();
+    let left = work.left.rows(a.order())?;
+    let right = work.right.rows(b.order())?;
+    let mut admit = || work.budget.enclosure();
     let mut endpoints = 0_f64;
     if let Some([p, q]) = points {
         for (t, vertex) in [(0., p), (1., q)] {
             let gap = b
-                .enclose([t, t], &mut right, &mut admit)?
+                .enclose([t, t], right, &mut admit)?
                 .distance_bounds(vertex)?[1];
             endpoints = endpoints.max(gap);
         }
@@ -63,15 +109,15 @@ fn compare(
     Ok(endpoints.max(gap))
 }
 
-struct Pair<'a> {
+struct Pair<'a, 's> {
     side: &'a Prepared<'a>,
     edge: &'a Prepared<'a>,
-    left: EnclosureScratch,
-    right: EnclosureScratch,
+    left: &'s mut EnclosureScratch,
+    right: &'s mut EnclosureScratch,
     tol: f64,
 }
 
-impl Pair<'_> {
+impl Pair<'_, '_> {
     // Every accepted leaf covers its whole interval, including both
     // shared endpoints. Guesses affect the partition, never acceptance.
     fn check(
@@ -83,7 +129,7 @@ impl Pair<'_> {
         let gap = self.side.traversal_gap_upper(
             self.edge,
             intervals,
-            [&mut self.left, &mut self.right],
+            [self.left, self.right],
             &mut *admit,
         )?;
         if gap <= self.tol || depth == 0 {
@@ -93,7 +139,7 @@ impl Pair<'_> {
         let mid = (a + b) * 0.5;
         let p = self
             .edge
-            .enclose([mid; 2], &mut self.right, &mut *admit)?
+            .enclose([mid; 2], self.right, &mut *admit)?
             .midpoint();
         let Some(cut) = self.corresponding(p, [s, t], admit)? else {
             return Ok(gap);
@@ -115,7 +161,7 @@ impl Pair<'_> {
         admit: &mut impl FnMut() -> bool,
     ) -> Result<Option<f64>, Error> {
         use exedra_math::{dot, sub};
-        let mut sample = |t| self.side.enclose([t; 2], &mut self.left, &mut *admit);
+        let mut sample = |t| self.side.enclose([t; 2], self.left, &mut *admit);
         let mut t = 0.5 * (a + b);
         let h = (b - a) / 1024.;
         for _ in 0..6 {
@@ -136,7 +182,7 @@ impl Pair<'_> {
     }
 }
 
-pub(super) fn seam(a: &Curve, b: &Curve, tol: f64, work: &mut SourceBudget) -> Result<f64, Error> {
+pub(super) fn seam(a: &Curve, b: &Curve, tol: f64, work: &mut Work) -> Result<f64, Error> {
     let a = prepare(a, None, false, work)?;
     let b = prepare(b, None, false, work)?;
     compare(&a, &b, None, tol, work)
@@ -149,7 +195,7 @@ pub(super) fn edge(
     range: ParameterRange,
     vertices: [Point; 2],
     tol: f64,
-    work: &mut SourceBudget,
+    work: &mut Work,
 ) -> Result<Option<f64>, Error> {
     let a = prepare(side, None, reverse, work)?;
     let mut pair = ends(side);
@@ -166,7 +212,7 @@ pub(super) fn piece(
     range: ParameterRange,
     vertices: [Point; 2],
     tol: f64,
-    work: &mut SourceBudget,
+    work: &mut Work,
 ) -> Result<Option<f64>, Error> {
     match edge {
         Curve::Nurbs(_) => {
@@ -221,10 +267,10 @@ fn arc(
     edge: &Curve,
     range: ParameterRange,
     tol: f64,
-    work: &mut SourceBudget,
+    work: &mut Work,
 ) -> Result<Option<f64>, Error> {
-    let mut scratch = EnclosureScratch::new(source.order())?;
-    let mut admit = || work.enclosure();
+    let scratch = work.left.rows(source.order())?;
+    let mut admit = || work.budget.enclosure();
     let [lo, hi] = range.bounds();
     let (frame, [major, minor]) = edge.harmonic().ok_or(Error::Input)?;
     if range.span() >= TAU || lo.abs().max(hi.abs()) > 2. * TAU {
@@ -232,14 +278,14 @@ fn arc(
     }
     // Positive scaling of Y preserves strict angular orientation
     // and whole turns, though it changes the angle within a turn.
-    let Some(travel) = source.angular_traversal(frame, &mut scratch, &mut admit)? else {
+    let Some(travel) = source.angular_traversal(frame, scratch, &mut admit)? else {
         return Ok(None);
     };
     if travel.direction != AngularDirection::Increasing || travel.complete_turns != Some(0) {
         return Ok(None);
     }
     let radial =
-        source.elliptic_cylinder_gap_upper(frame, [major, minor], tol, &mut scratch, &mut admit)?;
+        source.elliptic_cylinder_gap_upper(frame, [major, minor], tol, scratch, &mut admit)?;
     if radial >= minor * 0.25 || radial > tol {
         return Ok(None);
     }
@@ -248,7 +294,7 @@ fn arc(
             [0., 1.],
             frame.rows.map(|r| r[3]),
             frame.rows.map(|r| r[2]),
-            &mut scratch,
+            scratch,
             &mut admit,
         )?
         .bounds();
@@ -261,7 +307,7 @@ fn arc(
     } else {
         let mut pair = [[0.; 3]; 2];
         for (p, t) in pair.iter_mut().zip([0., 1.]) {
-            let bounds = source.enclose([t, t], &mut scratch, &mut admit)?;
+            let bounds = source.enclose([t, t], scratch, &mut admit)?;
             *p = bounds.midpoint();
             uncertainty = uncertainty.max(bounds.distance_bounds(*p)?[1]);
         }
