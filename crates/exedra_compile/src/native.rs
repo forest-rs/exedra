@@ -883,6 +883,24 @@ impl Identity {
                 self.frame(v.frame());
                 self.values([v.major_radius(), v.minor_radius()]);
             }
+            Surface::Spline(net) => {
+                self.word(6);
+                for (order, knots) in net.orders().into_iter().zip(net.knots()) {
+                    self.word(u64::from(order));
+                    self.word(knots.len() as u64);
+                    for &k in knots {
+                        self.word(k.to_bits());
+                    }
+                }
+                self.word(net.points().len() as u64);
+                for &p in net.points() {
+                    self.values(p);
+                }
+                self.word(u64::from(net.weights().is_some()));
+                for &w in net.weights().unwrap_or_default() {
+                    self.word(w.to_bits());
+                }
+            }
             Surface::Ruled(v) => {
                 self.word(5);
                 for span in v.curves() {

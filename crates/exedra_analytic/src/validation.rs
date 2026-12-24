@@ -10,7 +10,7 @@
 //! or that nested shells bound correctly oriented material. No mesh is created.
 
 mod convex;
-mod spline;
+pub(crate) mod spline;
 #[cfg(test)]
 mod tests;
 mod topology;
@@ -56,6 +56,8 @@ impl Default for BoundaryValidationPolicy {
 /// A continuous face-arrangement proof used by this inspection.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TrimProof {
+    /// Full natural spline rectangle, including any matched seams or poles.
+    SplineRectangle,
     /// Straight chart loops checked for winding, crossings, separation and nesting.
     Polygon,
     /// Planar polygons and full ellipses, or one outline with straight

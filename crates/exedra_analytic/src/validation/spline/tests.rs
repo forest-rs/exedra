@@ -137,7 +137,7 @@ fn same_endpoints_do_not_prove_the_plane_radius_or_direction_of_an_arc() {
                 ParameterRange::new(0., FRAC_PI_2).unwrap(),
                 [[2., 0., 0.], [0., minor, 0.]],
                 1e-9,
-                &mut Work::new(1_000_000),
+                &mut Work::new(&mut SourceBudget::new(1_000_000, 1_000_000)),
             )
             .unwrap()
             .is_some_and(|g| g <= 1e-9)
@@ -170,7 +170,7 @@ fn arc_across_the_angle_cut_keeps_the_bounded_branch() {
             ParameterRange::new(TAU - FRAC_PI_2, end).unwrap(),
             ends(&side),
             1e-9,
-            &mut Work::new(1_000_000),
+            &mut Work::new(&mut SourceBudget::new(1_000_000, 1_000_000)),
         )
         .unwrap()
     };
@@ -194,7 +194,7 @@ fn a_different_parameter_speed_can_match_without_moving_an_endpoint() {
         NurbsCurve::new(2, vec![0., 0., 1., 1.], vec![[0.; 3], [2.; 3]], None).unwrap(),
     )
     .unwrap();
-    let check = |work: &mut Work| {
+    let check = |work: &mut Work<'_>| {
         gap::edge(
             &side,
             false,
@@ -205,8 +205,16 @@ fn a_different_parameter_speed_can_match_without_moving_an_endpoint() {
             work,
         )
     };
-    assert!(check(&mut Work::new(1_000_000)).unwrap().unwrap() < 1e-9);
-    assert_eq!(check(&mut Work::new(1)), Err(Error::Limit));
+    assert!(
+        check(&mut Work::new(&mut SourceBudget::new(1_000_000, 1_000_000)))
+            .unwrap()
+            .unwrap()
+            < 1e-9
+    );
+    assert_eq!(
+        check(&mut Work::new(&mut SourceBudget::new(1, 1))),
+        Err(Error::Limit)
+    );
 }
 
 #[test]
@@ -315,7 +323,7 @@ fn circle_gap_accounts_for_radial_axial_and_angular_offsets() {
             range,
             vertices,
             0.01,
-            &mut Work::new(1_000_000),
+            &mut Work::new(&mut SourceBudget::new(1_000_000, 1_000_000)),
         )
         .unwrap()
         .unwrap()
@@ -326,4 +334,95 @@ fn circle_gap_accounts_for_radial_axial_and_angular_offsets() {
     let bound = check(0.006);
     assert!(actual <= bound && bound < 0.01, "{actual} vs {bound}");
     assert!(check(0.009) > 0.01);
+}
+
+#[test]
+fn body_requires_a_regular_interior_and_the_full_domain() {
+    use crate::{
+        body::{Body, BodyError, BodyParts, Face, FaceId, LoopId, ValidationPolicy},
+        geometry::{ParameterDomain, Surface},
+    };
+    let make = |middle: f64| {
+        let mut points = vec![];
+        for x in [0., 0.5, 1.] {
+            for y in [0., 0.5, 1.] {
+                points.push([if x == 0.5 && y == 0.5 { middle } else { x }, y, 0.]);
+            }
+        }
+        NurbsSurface::new(
+            [3, 3],
+            core::array::from_fn(|_| vec![0., 0., 0., 1., 1., 1.]),
+            points,
+            None,
+        )
+        .unwrap()
+    };
+    let net = make(0.5);
+    let vertices = vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
+    let edges = (0..4)
+        .map(|i| {
+            let j = (i + 1) % 4;
+            let a = vertices[i as usize];
+            let b = vertices[j as usize];
+            Edge::new(
+                Curve::line(a, core::array::from_fn(|k| b[k] - a[k])).unwrap(),
+                ParameterRange::UNIT,
+                VertexId(i),
+                VertexId(j),
+                (),
+            )
+        })
+        .collect();
+    let mut parts = BodyParts {
+        vertices,
+        edges,
+        loops: vec![BoundaryLoop {
+            coedges: (0..4)
+                .map(|i| Coedge {
+                    edge: EdgeId(i),
+                    reversed: false,
+                })
+                .collect(),
+        }],
+        faces: vec![Face {
+            surface: Surface::spline(net),
+            domain: ParameterDomain {
+                u: ParameterRange::UNIT,
+                v: ParameterRange::UNIT,
+            },
+            sense: Sense::Forward,
+            loops: vec![LoopId(0)],
+            role: (),
+        }],
+        ..BodyParts::default()
+    };
+    let policy = ValidationPolicy { max_gap: 1e-9 };
+    let body = Body::try_from_parts(parts.clone(), &policy).unwrap();
+    let e = body.faces()[0].surface.evaluate([0.25, 0.75]).unwrap();
+    assert_eq!(e.normal, [0., 0., 1.]);
+    assert_eq!(e.point, [0.25, 0.75, 0.]);
+    assert_eq!(body.validate(&policy).unwrap().coedges, 4);
+    let mut budget = SourceBudget::new(8, 1_000_000);
+    assert!(matches!(
+        body.validate_with_source_budget(&policy, &mut budget),
+        Err(BodyError::SplineBoundary {
+            error: Error::Limit,
+            ..
+        })
+    ));
+    parts.faces[0].domain.u = ParameterRange::new(0., 0.5).unwrap();
+    assert!(matches!(
+        Body::try_from_parts(parts.clone(), &policy),
+        Err(BodyError::SplineBoundary {
+            error: Error::Input,
+            ..
+        })
+    ));
+    parts.faces[0].domain.u = ParameterRange::UNIT;
+    // The outline still agrees, but the U derivative changes sign.
+    parts.faces[0].surface = Surface::spline(make(3.));
+    assert!(matches!(
+        Body::try_from_parts(parts, &policy),
+        Err(BodyError::NonRegularSurface { face: FaceId(0) })
+    ));
 }

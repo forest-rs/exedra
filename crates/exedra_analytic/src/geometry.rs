@@ -7,7 +7,8 @@
 //! height are model lengths; a NURBS curve's parameter is its own knot
 //! parameter, from `exedra_curves`. Derivatives are with respect to those
 //! parameters, without normalization. Ruled patches use normalized unit parameters and
-//! certify that bounded square's regularity. Other supporting geometry is
+//! certify that bounded square's regularity. Spline patches retain their knot
+//! coordinates. Other supporting geometry is
 //! untrimmed: body topology owns
 //! the bounded portions and their oriented uses. Texture coordinates are not
 //! surface parameters.
@@ -529,7 +530,8 @@ impl Torus {
 }
 
 /// Supporting geometry. A face separately owns its trim and sense.
-/// Ruled patches have a certified unit domain; other families are untrimmed
+/// Spline patches retain their knot domain. Ruled patches have a certified
+/// unit domain. Other families are untrimmed
 /// within their documented regular regions.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Surface {
@@ -546,6 +548,9 @@ pub enum Surface {
     Sphere(Sphere),
     /// A certified regular unit patch interpolating two bounded source curves.
     Ruled(Ruled),
+    /// Tensor-product patch in body-local coordinates. Body admission
+    /// checks regularity and coverage of the entire natural knot domain.
+    Spline(alloc::boxed::Box<NurbsSurface>),
 }
 
 /// Surface position, first and second partials, and geometric unit normal.
@@ -568,6 +573,12 @@ pub struct SurfaceEvaluation {
 }
 
 impl Surface {
+    /// Retains the original knots, controls and optional rational weights.
+    /// Use [`NurbsSurface::evaluation`] for partials even at singular points.
+    pub fn spline(net: NurbsSurface) -> Self {
+        Self::Spline(alloc::boxed::Box::new(net))
+    }
+
     /// Creates a ruled unit patch between bounded line/circle curves.
     /// Coordinates are body-local; U follows each normalized source traversal
     /// and V interpolates between them. Evaluation is restricted to `[0,1]²`.
@@ -665,7 +676,7 @@ impl Surface {
             Self::Cone(c) => c.frame,
             Self::Torus(t) => t.frame,
             Self::Sphere(s) => s.frame(),
-            Self::Ruled(_) => Placement3::IDENTITY,
+            Self::Ruled(_) | Self::Spline(_) => Placement3::IDENTITY,
         }
     }
 
@@ -673,7 +684,7 @@ impl Surface {
     #[must_use]
     pub fn periods(&self) -> [Option<f64>; 2] {
         match self {
-            Self::Plane(_) | Self::Ruled(_) => [None, None],
+            Self::Plane(_) | Self::Ruled(_) | Self::Spline(_) => [None, None],
             Self::Cylinder(_) | Self::Cone(_) | Self::Sphere(_) => {
                 [Some(core::f64::consts::TAU), None]
             }
@@ -689,7 +700,7 @@ impl Surface {
     /// has no unique closest angle and returns `None`, as do non-finite inputs
     /// and overflow. Neither a face domain nor its trims are classified.
     /// Spheres use radial projection in their defining frame and return `None`
-    /// on the polar axis, where longitude is not unique. Ruled patches return
+    /// on the polar axis, where longitude is not unique. Spline and ruled patches return
     /// `None` here; [`crate::query::RuledProjection`] provides an explicit prepared
     /// search with global distance bounds on a rectangular ruled subdomain.
     #[must_use]
@@ -710,7 +721,7 @@ impl Surface {
             return None;
         }
         match self {
-            Self::Ruled(_) | Self::Sphere(_) => None,
+            Self::Ruled(_) | Self::Spline(_) | Self::Sphere(_) => None,
             Self::Plane(_) => Some([local[0], local[1]]),
             Self::Torus(t) => {
                 let radial = libm::hypot(local[0], local[1]);
@@ -773,6 +784,7 @@ impl Surface {
     }
 
     /// Evaluates without face-trim classification or parameter clamping.
+    /// Splines use native knot units and require independent partials.
     /// Ruled patches accept only their certified unit square. Spheres accept
     /// latitude in `[-PI/2, PI/2]`, including both coordinate poles; their normal
     /// remains unique although the U derivative vanishes there.
@@ -781,6 +793,27 @@ impl Surface {
     pub fn evaluate(&self, uv: [f64; 2]) -> Option<SurfaceEvaluation> {
         if !uv.into_iter().all(f64::is_finite) {
             return None;
+        }
+        if let Self::Spline(net) = self {
+            use exedra_math::{cross, normalize};
+            let SurfacePartials {
+                point,
+                du,
+                dv,
+                duu,
+                duv,
+                dvv,
+            } = net.evaluation(uv)?;
+            let normal = normalize(cross(normalize(du)?, normalize(dv)?))?;
+            return Some(SurfaceEvaluation {
+                point,
+                du,
+                dv,
+                duu,
+                duv,
+                dvv,
+                normal,
+            });
         }
         if let Self::Ruled(ruled) = self {
             return ruled.evaluation(uv);
@@ -803,7 +836,11 @@ impl Surface {
                 let (radius, slope) = match self {
                     Self::Cylinder(c) => (c.radius, 0.0),
                     Self::Cone(c) => (c.radius_at(uv[1])?, c.slope),
-                    Self::Plane(_) | Self::Torus(_) | Self::Sphere(_) | Self::Ruled(_) => {
+                    Self::Plane(_)
+                    | Self::Torus(_)
+                    | Self::Sphere(_)
+                    | Self::Ruled(_)
+                    | Self::Spline(_) => {
                         unreachable!()
                     }
                 };
@@ -834,7 +871,7 @@ impl Surface {
                     [cv * cu, cv * su, sv],
                 )
             }
-            Self::Ruled(_) | Self::Sphere(_) => unreachable!(),
+            Self::Ruled(_) | Self::Spline(_) | Self::Sphere(_) => unreachable!(),
         };
         let result = SurfaceEvaluation {
             point: frame.transform_point(point),
@@ -1026,7 +1063,9 @@ pub(crate) fn ellipse_support_gap(ellipse: &Ellipse, surface: &Surface) -> f64 {
                 + norm(radial(b[0] - ideal_b[0], b[1] - ideal_b[1]))
         }
         Surface::Sphere(sphere) => sphere::harmonic_gap(sphere, center, a, b),
-        Surface::Cone(_) | Surface::Torus(_) | Surface::Ruled(_) => f64::INFINITY,
+        Surface::Cone(_) | Surface::Torus(_) | Surface::Ruled(_) | Surface::Spline(_) => {
+            f64::INFINITY
+        }
     };
     let magnitude = ef
         .rows

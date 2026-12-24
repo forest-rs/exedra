@@ -66,6 +66,10 @@ pub(super) fn surface_support(
             minor_radius: t.minor_radius(),
         }),
         Surface::Sphere(s) => Ok(SurfaceSupport::Sphere { radius: s.radius() }),
+        Surface::Spline(_) => Err(StepError::UnsupportedSurface {
+            face,
+            family: "tensor-product spline",
+        }),
         Surface::Ruled(ruled) => {
             let rows = ruled.nurbs_rows().ok_or(StepError::UnsupportedSurface {
                 face,

@@ -248,6 +248,18 @@ impl Surface {
                 bounds.point(core::array::from_fn(|k| center[k] - extent[k]))?;
                 bounds.point(core::array::from_fn(|k| center[k] + extent[k]))?;
             }
+            Self::Spline(net) => {
+                for (axis, [lo, hi]) in [domain.u, domain.v].into_iter().zip(net.domain()) {
+                    let [a, b] = axis.bounds();
+                    if a < lo || b > hi {
+                        return Err(numeric());
+                    }
+                }
+                // Positive weights keep the entire patch inside its control hull.
+                for &p in net.points() {
+                    bounds.point(p)?;
+                }
+            }
             Self::Ruled(r) => {
                 for span in r.curves() {
                     bounds.include(span.curve().conservative_bounds(span.range())?)?;

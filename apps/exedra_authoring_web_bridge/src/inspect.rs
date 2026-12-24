@@ -153,6 +153,7 @@ fn faces(
                 Surface::Torus(_) => "torus",
                 Surface::Sphere(_) => "sphere",
                 Surface::Ruled(_) => "ruled",
+                Surface::Spline(_) => "spline",
             };
             let mut features: Vec<_> = face
                 .role

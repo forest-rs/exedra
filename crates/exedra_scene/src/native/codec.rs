@@ -9,7 +9,8 @@ use exedra_analytic::{
         Sense, TrimCurve, ValidationPolicy, VertexId,
     },
     geometry::{
-        Curve, CurveSpan, GeometryError, NurbsCurve, ParameterDomain, ParameterRange, Surface,
+        Curve, CurveSpan, GeometryError, NurbsCurve, NurbsSurface, ParameterDomain, ParameterRange,
+        Surface,
     },
 };
 use exedra_compile::NativeSource;
@@ -90,6 +91,18 @@ impl Encoder {
                 self.frame(v.frame());
                 self.scalars.extend([v.major_radius(), v.minor_radius()]);
             }
+            Surface::Spline(net) => {
+                self.words.push(6);
+                self.words.extend(net.orders());
+                for knots in net.knots() {
+                    self.count(knots.len())?;
+                    self.scalars.extend(knots);
+                }
+                self.count(net.points().len())?;
+                self.words.push(u32::from(net.weights().is_some()));
+                self.scalars.extend(net.points().iter().flatten());
+                self.scalars.extend(net.weights().unwrap_or_default());
+            }
             Surface::Ruled(v) => {
                 self.words.push(5);
                 for span in v.curves() {
@@ -140,6 +153,17 @@ fn surface_size(surface: &Surface) -> (usize, usize) {
         Surface::Plane(_) => (1, 12),
         Surface::Cylinder(_) | Surface::Sphere(_) => (1, 13),
         Surface::Cone(_) | Surface::Torus(_) => (1, 14),
+        Surface::Spline(net) => {
+            let [u, v] = net.knots();
+            (
+                7,
+                u.len().saturating_add(v.len()).saturating_add(
+                    net.points()
+                        .len()
+                        .saturating_mul(3 + usize::from(net.weights().is_some())),
+                ),
+            )
+        }
         Surface::Ruled(v) => v.curves().iter().fold((1, 0), |(words, scalars), span| {
             let (w, s) = curve_size(span.curve());
             (
@@ -528,6 +552,32 @@ impl Decoder<'_> {
     }
     fn surface(&mut self) -> Result<Surface, ArchiveError> {
         let kind = self.word("surface kind")?;
+        if kind == 6 {
+            let orders = [self.word("spline U order")?, self.word("spline V order")?];
+            let u = self.count("spline U knot count", 0, 1)?;
+            let v = self.count("spline V knot count", 0, 1)?;
+            let points = self.count("spline control count", 0, 3)?;
+            let weighted = self.boolean("spline weights")?;
+            let mut knots = |n| {
+                (0..n)
+                    .map(|_| self.values::<1>("spline knot").map(|[k]| k))
+                    .collect::<Result<Vec<_>, _>>()
+            };
+            let knots = [knots(u)?, knots(v)?];
+            let controls = (0..points)
+                .map(|_| self.values("spline control"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let weights = weighted
+                .then(|| {
+                    (0..points)
+                        .map(|_| self.values::<1>("spline weight").map(|[w]| w))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?;
+            return NurbsSurface::new(orders, knots, controls, weights)
+                .map(Surface::spline)
+                .map_err(|_| self.error("spline surface"));
+        }
         if kind == 5 {
             let mut span = || {
                 let curve = self.curve()?;
@@ -868,6 +918,15 @@ mod tests {
             Surface::sphere(frame, 3.45678901234567).unwrap(),
             Surface::torus(frame, 8.34567890123456, 1.23456789012345).unwrap(),
             Surface::ruled(a, b).unwrap(),
+            Surface::spline(
+                NurbsSurface::new(
+                    [2, 2],
+                    [vec![0., 0., 1., 1.], vec![1., 1., 5., 5.]],
+                    vec![[0.; 3], [0., 1., 0.], [1., 0., 0.], [1., 1., 1.]],
+                    Some(vec![1., 2., 1., 1.]),
+                )
+                .unwrap(),
+            ),
         ];
         let mut original = Encoder {
             words: vec![],
@@ -877,7 +936,15 @@ mod tests {
             original.curve(c).unwrap();
         }
         for s in &surfaces {
+            let before = (original.words.len(), original.scalars.len());
             original.surface(s).unwrap();
+            assert_eq!(
+                surface_size(s),
+                (
+                    original.words.len() - before.0,
+                    original.scalars.len() - before.1
+                )
+            );
         }
         let mut input = decoder(&original.words, &original.scalars);
         let mut again = Encoder {

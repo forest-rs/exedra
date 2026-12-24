@@ -69,15 +69,10 @@ impl SourceBudget {
         self.enclosure_work += amount;
         true
     }
-    pub(crate) fn source(&mut self, source: &Curve) -> Option<PreparationLimits> {
+    pub(crate) fn admit_controls(&mut self, count: usize) -> Option<()> {
         if self.refusal.is_some() {
             return None;
         }
-        let count = match source {
-            Curve::Nurbs(n) => n.curve().points().len(),
-            Curve::Line(_) => 2,
-            _ => return None,
-        };
         let required = self.controls.checked_add(count);
         if required.is_none_or(|required| required > self.max_controls) {
             self.refusal = Some(SourceRefusal {
@@ -89,6 +84,19 @@ impl SourceBudget {
             });
             return None;
         }
+        self.controls = required?;
+        Some(())
+    }
+    pub(crate) fn source(&mut self, source: &Curve) -> Option<PreparationLimits> {
+        if self.refusal.is_some() {
+            return None;
+        }
+        let count = match source {
+            Curve::Nurbs(n) => n.curve().points().len(),
+            Curve::Line(_) => 2,
+            _ => return None,
+        };
+        self.admit_controls(count)?;
         let metadata = match source {
             Curve::Nurbs(n) => u64::try_from(n.curve().knots().len()).ok()?,
             _ => 0,
@@ -106,7 +114,6 @@ impl SourceBudget {
         if !self.work(preparation) {
             return None;
         }
-        self.controls = required.expect("source controls admitted");
         self.preparation_work += preparation;
         Some(PreparationLimits {
             max_controls: count,

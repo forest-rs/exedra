@@ -160,7 +160,10 @@ impl Extrusion {
                     Surface::Plane(_) => [along, uv[1]],
                     Surface::Cylinder(c) => [along, uv[1] * c.frame().rows[2][2]],
                     Surface::Ruled(_) => [along, up(uv[1])],
-                    Surface::Cone(_) | Surface::Torus(_) | Surface::Sphere(_) => return None,
+                    Surface::Cone(_)
+                    | Surface::Torus(_)
+                    | Surface::Sphere(_)
+                    | Surface::Spline(_) => return None,
                 })
             }
             VertexSource::Vertex(id) => {

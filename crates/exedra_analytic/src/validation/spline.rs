@@ -6,7 +6,7 @@
 use super::BoundaryValidationPolicy;
 use crate::{
     body::{BoundaryLoop, Coedge, Edge, EdgeId, Sense, VertexId},
-    geometry::{Curve, NurbsSurface},
+    geometry::{Curve, NurbsSurface, SourceBudget},
 };
 use exedra_curves::enclosure::{EnclosureError, PointEnclosure};
 mod gap;
@@ -163,7 +163,7 @@ fn whole_side<E>(
     edges: &[Edge<E>],
     vertices: &[Point],
     tol: f64,
-    work: &mut Work,
+    work: &mut Work<'_>,
 ) -> Result<f64, Error> {
     let edge = &edges[co.edge.index()];
     let points = [vertices[edge.start.index()], vertices[edge.end.index()]];
@@ -219,6 +219,33 @@ pub fn validate_spline_boundary<E>(
     loops: &[BoundaryLoop],
     policy: &BoundaryValidationPolicy,
 ) -> Result<SplineBoundary, Error> {
+    let limits = policy.max_pair_tests;
+    let mut budget = SourceBudget::new(limits, limits as u64);
+    let rings: &[&BoundaryLoop] = match loops {
+        [a] => &[a],
+        [a, b] => &[a, b],
+        _ => return Err(Error::Layout),
+    };
+    check(
+        surface,
+        sense,
+        vertices,
+        edges,
+        rings,
+        policy,
+        &mut Work::new(&mut budget),
+    )
+}
+
+fn check<E>(
+    surface: &NurbsSurface,
+    sense: Sense,
+    vertices: &[Point],
+    edges: &[Edge<E>],
+    loops: &[&BoundaryLoop],
+    policy: &BoundaryValidationPolicy,
+    work: &mut Work<'_>,
+) -> Result<SplineBoundary, Error> {
     use SplineSide::{Edge as Use, Pole, Seam};
     let tol = policy.max_gap;
     if !tol.is_finite() || tol < 0. {
@@ -232,7 +259,15 @@ pub fn validate_spline_boundary<E>(
     if let [boundary] = loops
         && boundary.coedges.len() > 4
     {
-        return split::validate(surface, sense, vertices, edges, &boundary.coedges, policy);
+        return split::validate(
+            surface,
+            sense,
+            vertices,
+            edges,
+            &boundary.coedges,
+            policy,
+            work,
+        );
     }
     let rims = match loops {
         [l] if matches!(l.coedges.len(), 3 | 4) => false,
@@ -294,7 +329,6 @@ pub fn validate_spline_boundary<E>(
         }
         sides[k] = Pole;
     }
-    let mut work = Work::new(limit);
     for (k, side) in sides.iter().enumerate() {
         let Use(co) = *side else { continue };
         let gap = whole_side(
@@ -304,7 +338,7 @@ pub fn validate_spline_boundary<E>(
             edges,
             vertices,
             tol,
-            &mut work,
+            work,
         )?;
         max_gap = max_gap.max(gap);
     }
@@ -333,11 +367,69 @@ pub fn validate_spline_boundary<E>(
             return Err(Error::Closure);
         }
         let a = k ^ 1;
-        let gap = gap::seam(&curves[a], &curves[a ^ 2], tol, &mut work)?;
+        let gap = gap::seam(&curves[a], &curves[a ^ 2], tol, work)?;
         if gap > tol {
             return Err(Error::Closure);
         }
         max_gap = max_gap.max(gap);
     }
     Ok(SplineBoundary { sides, max_gap })
+}
+
+/// Body admission also requires local regularity and exact pole collapse.
+/// The shared budget spans all faces, including ruled sources.
+pub(crate) fn admit<F, E>(
+    body: &super::Body<F, E>,
+    id: super::FaceId,
+    net: &NurbsSurface,
+    max_gap: f64,
+    budget: &mut SourceBudget,
+) -> Result<(usize, f64), super::BodyError> {
+    use super::BodyError;
+    use exedra_curves::enclosure::{EnclosureScratch, SurfaceRegularity};
+    let face = &body.faces()[id.index()];
+    let fail = |error| BodyError::SplineBoundary { face: id, error };
+    if [face.domain.u.bounds(), face.domain.v.bounds()] != net.domain() {
+        return Err(fail(Error::Input));
+    }
+    let ring = |loop_id| {
+        body.boundary_loop(loop_id)
+            .ok_or(BodyError::MissingLoop { face: id, loop_id })
+    };
+    let loops: &[&BoundaryLoop] = match *face.loops.as_slice() {
+        [a] => &[ring(a)?],
+        [a, b] => &[ring(a)?, ring(b)?],
+        _ => return Err(fail(Error::Layout)),
+    };
+    budget
+        .admit_controls(net.points().len())
+        .ok_or_else(|| fail(Error::Limit))?;
+    let policy = BoundaryValidationPolicy {
+        max_gap,
+        ..Default::default()
+    };
+    let matched = check(
+        net,
+        face.sense,
+        body.vertices(),
+        body.edges(),
+        loops,
+        &policy,
+        &mut Work::new(budget),
+    )
+    .map_err(fail)?;
+    let [u, v] = net.orders();
+    let mut scratch = EnclosureScratch::new(u.max(v) as usize).map_err(|e| fail(e.into()))?;
+    let SurfaceRegularity::Regular { collapsed: [u, v] } = net
+        .regularity(&mut scratch, || budget.enclosure())
+        .map_err(|e| fail(e.into()))?
+    else {
+        return Err(BodyError::NonRegularSurface { face: id });
+    };
+    for (side, collapsed) in matched.sides.iter().zip([v[0], u[1], v[1], u[0]]) {
+        if collapsed != matches!(side, SplineSide::Pole) {
+            return Err(fail(Error::Closure));
+        }
+    }
+    Ok((loops.iter().map(|l| l.coedges.len()).sum(), matched.max_gap))
 }

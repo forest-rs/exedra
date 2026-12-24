@@ -48,7 +48,9 @@ impl Extrusion {
                     let [low, high] = self.band_of(segment.boundary).heights;
                     (uv[1] - low) / (high - low)
                 }
-                Surface::Cone(_) | Surface::Torus(_) | Surface::Sphere(_) => return None,
+                Surface::Cone(_) | Surface::Torus(_) | Surface::Sphere(_) | Surface::Spline(_) => {
+                    return None;
+                }
             };
             if !record.domain.v.contains(v) {
                 return None;
@@ -283,6 +285,7 @@ mod tests {
                     Surface::Cone(_)
                     | Surface::Torus(_)
                     | Surface::Sphere(_)
+                    | Surface::Spline(_)
                     | Surface::Ruled(_) => {
                         unreachable!("extrusions construct planes and cylinders")
                     }
@@ -316,6 +319,7 @@ mod tests {
                 | Surface::Cone(_)
                 | Surface::Torus(_)
                 | Surface::Sphere(_)
+                | Surface::Spline(_)
                 | Surface::Ruled(_) => {
                     unreachable!()
                 }

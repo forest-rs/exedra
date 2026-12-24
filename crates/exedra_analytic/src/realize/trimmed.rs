@@ -52,6 +52,7 @@ fn hessian<F>(face: &Face<F>) -> [f64; 3] {
             t.minor_radius(),
             t.minor_radius(),
         ],
+        Surface::Spline(_) => [f64::INFINITY; 3],
         Surface::Ruled(r) => {
             let [a, b] = r.curves();
             [

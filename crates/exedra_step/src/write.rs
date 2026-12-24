@@ -621,6 +621,7 @@ pub(super) fn export<F, E>(
                 Real(t.major_radius()),
                 Real(t.minor_radius())
             ))?,
+            Surface::Spline(_) => unreachable!("preflight rejects spline nets"),
             Surface::Ruled(ruled) => out.ruled(
                 &ruled
                     .nurbs_rows()
