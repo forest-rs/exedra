@@ -170,9 +170,9 @@ pub(super) fn unwrap_loop(
     Ok(())
 }
 
-// At a join between independently rounded conics, translate only a chart
-// arc whose other end meets a line. That line can take the adjusted corner
-// in the second pass. No correction propagates along a chain of arcs.
+// At a join between independently rounded conics, prefer translating
+// an arc whose other end meets a line. Otherwise fix the opposite end
+// so the correction stays local, even in a loop made entirely of arcs.
 fn join_planar_arcs(uses: &[Coedge], curves: &mut [TrimCurve]) {
     let n = curves.len();
     for i in 0..n {
@@ -194,6 +194,10 @@ fn join_planar_arcs(uses: &[Coedge], curves: &mut [TrimCurve]) {
         ) {
             (i, j)
         } else {
+            let Some(target) = curves[j].evaluate(if uses[j].reversed { 1. } else { 0. }) else {
+                continue;
+            };
+            fit_arc_end(&mut curves[i], uses[i].reversed, target);
             continue;
         };
         let corner =
@@ -207,6 +211,48 @@ fn join_planar_arcs(uses: &[Coedge], curves: &mut [TrimCurve]) {
             }
         }
     }
+}
+
+// The direct similarity mapping one chord to another preserves conics
+// and their angle parameter. Apply just its displacement about the fixed
+// endpoint, avoiding cancellation when the correction is tiny.
+fn fit_arc_end(curve: &mut TrimCurve, reversed: bool, target: [f64; 2]) {
+    let (Some(a), Some(b)) = (
+        curve.evaluate(if reversed { 1. } else { 0. }),
+        curve.evaluate(if reversed { 0. } else { 1. }),
+    ) else {
+        return;
+    };
+    let TrimCurve::Harmonic {
+        origin,
+        cosine,
+        sine,
+        range,
+        ..
+    } = curve
+    else {
+        return;
+    };
+    if range.span() >= TAU || b == target {
+        return;
+    }
+    let [x, y] = [b[0] - a[0], b[1] - a[1]];
+    let [dx, dy] = [target[0] - b[0], target[1] - b[1]];
+    let d = x * x + y * y;
+    // Never collapse or reverse a chord to close a missing piece.
+    if !d.is_finite() || dx * dx + dy * dy >= d {
+        return;
+    }
+    let scale = (dx * x + dy * y) / d;
+    let turn = (dy * x - dx * y) / d;
+    let adjust = |p: &mut [f64; 2], base: [f64; 2]| {
+        let [u, v] = [p[0] - base[0], p[1] - base[1]];
+        p[0] += scale * u - turn * v;
+        p[1] += turn * u + scale * v;
+    };
+    adjust(origin, a);
+    adjust(cosine, [0.; 2]);
+    adjust(sine, [0.; 2]);
 }
 
 // A vertex and its incident curves may have independently rounded coordinates.
@@ -382,5 +428,39 @@ mod tests {
             .correspondence_bound(&surface, &right, range)
             .unwrap();
         assert!(gap > 1e-11 && gap < 1e-9);
+    }
+
+    #[test]
+    fn a_ring_of_arcs_closes_without_moving_the_other_end() {
+        let plane = Surface::plane(Placement3::IDENTITY).unwrap();
+        let arcs = [0., 1e-10, -2e-10, 3e-10].map(|x| {
+            Curve::circle(Placement3::rotate_y_then_translate(0., x, 0., 0.), 1.).unwrap()
+        });
+        let quarter = core::f64::consts::FRAC_PI_2;
+        let ranges = [0, 1, 2, 3].map(|i| {
+            ParameterRange::new(f64::from(i) * quarter, f64::from(i + 1) * quarter).unwrap()
+        });
+        for reversed in [false, true] {
+            let order = if reversed { [3, 2, 1, 0] } else { [0, 1, 2, 3] };
+            let uses = order.map(|i| Coedge {
+                edge: EdgeId(i),
+                reversed,
+            });
+            let mut curves = order.map(|i| {
+                TrimCurve::from_conic(&plane, &arcs[i as usize], ranges[i as usize]).unwrap()
+            });
+            let start = if reversed { 1. } else { 0. };
+            let fixed = curves.each_ref().map(|c| c.evaluate(start).unwrap());
+            join_planar_arcs(&uses, &mut curves);
+            for (i, c) in curves.iter().enumerate() {
+                for (t, target) in [(start, fixed[i]), (1. - start, fixed[(i + 1) % 4])] {
+                    let p = c.evaluate(t).unwrap();
+                    assert!((0..2).all(|k| (p[k] - target[k]).abs() < 1e-14));
+                }
+                let j = uses[i].edge.index();
+                let gap = c.correspondence_bound(&plane, &arcs[j], ranges[j]).unwrap();
+                assert!(gap > 1e-11 && gap < 2e-9);
+            }
+        }
     }
 }
