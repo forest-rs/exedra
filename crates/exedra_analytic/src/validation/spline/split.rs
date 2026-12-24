@@ -5,7 +5,7 @@
 
 use super::*;
 use alloc::vec::Vec;
-use exedra_curves::enclosure::{EnclosureScratch, SourceRange};
+use exedra_curves::enclosure::SourceRange;
 use exedra_math::{distance_squared, dot, sub};
 
 // Locate each corner once. Coincident positions never connect distinct
@@ -64,7 +64,7 @@ fn starts<E>(
 
 // Only propose a cut. The caller checks the vertex against the enclosed
 // point and proves both neighboring pieces over their full intervals.
-fn project(curve: &Curve, point: Point, work: &mut SourceBudget) -> Result<f64, Error> {
+fn project(curve: &Curve, point: Point, work: &mut Work) -> Result<f64, Error> {
     let Curve::Nurbs(n) = curve else {
         return Err(Error::Input);
     };
@@ -84,7 +84,7 @@ fn project(curve: &Curve, point: Point, work: &mut SourceBudget) -> Result<f64, 
             .saturating_mul(order.saturating_add(2))
             .saturating_mul(sample),
     );
-    if !work.enclosures(bound) {
+    if !work.budget.enclosures(bound) {
         return Err(Error::Limit);
     }
     let mut best = (f64::INFINITY, lo);
@@ -156,7 +156,7 @@ pub(super) fn validate<E>(
         return Err(Error::Layout);
     }
     let limit = policy.max_pair_tests;
-    let mut work = SourceBudget::new(limit, limit as u64);
+    let mut work = Work::new(limit);
     let mut sides = [const { SplineSide::Seam }; 4];
     for (k, curve) in sections(surface)?.iter().enumerate() {
         let backwards = inverted(k, sense);
@@ -171,7 +171,6 @@ pub(super) fn validate<E>(
         }
         let mut prepared = gap::prepare(curve, None, false, &mut work)?;
         let mut spans = Vec::with_capacity(counts[k]);
-        let mut scratch = EnclosureScratch::new(prepared.order())?;
         for i in 0..counts[k] {
             let co = chain[(starts[k] + i) % n];
             let id = co.edge;
@@ -199,9 +198,7 @@ pub(super) fn validate<E>(
             })?;
             if cut {
                 let t = if co.reversed { 0. } else { 1. };
-                let gap = prepared
-                    .enclose([t, t], &mut scratch, || work.enclosure())?
-                    .distance_bounds(vertex)?[1];
+                let gap = work.endpoint_gap(&prepared, t, vertex)?;
                 if gap > tol {
                     return Err(Error::Corners(id));
                 }

@@ -137,7 +137,7 @@ fn same_endpoints_do_not_prove_the_plane_radius_or_direction_of_an_arc() {
                 ParameterRange::new(0., FRAC_PI_2).unwrap(),
                 [[2., 0., 0.], [0., minor, 0.]],
                 1e-9,
-                &mut SourceBudget::default(),
+                &mut Work::new(1_000_000),
             )
             .unwrap()
             .is_some_and(|g| g <= 1e-9)
@@ -170,7 +170,7 @@ fn arc_across_the_angle_cut_keeps_the_bounded_branch() {
             ParameterRange::new(TAU - FRAC_PI_2, end).unwrap(),
             ends(&side),
             1e-9,
-            &mut SourceBudget::default(),
+            &mut Work::new(1_000_000),
         )
         .unwrap()
     };
@@ -194,7 +194,7 @@ fn a_different_parameter_speed_can_match_without_moving_an_endpoint() {
         NurbsCurve::new(2, vec![0., 0., 1., 1.], vec![[0.; 3], [2.; 3]], None).unwrap(),
     )
     .unwrap();
-    let check = |work: &mut SourceBudget| {
+    let check = |work: &mut Work| {
         gap::edge(
             &side,
             false,
@@ -205,8 +205,8 @@ fn a_different_parameter_speed_can_match_without_moving_an_endpoint() {
             work,
         )
     };
-    assert!(check(&mut SourceBudget::default()).unwrap().unwrap() < 1e-9);
-    assert_eq!(check(&mut SourceBudget::new(100, 1)), Err(Error::Limit));
+    assert!(check(&mut Work::new(1_000_000)).unwrap().unwrap() < 1e-9);
+    assert_eq!(check(&mut Work::new(1)), Err(Error::Limit));
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn circle_gap_accounts_for_radial_axial_and_angular_offsets() {
             range,
             vertices,
             0.01,
-            &mut SourceBudget::default(),
+            &mut Work::new(1_000_000),
         )
         .unwrap()
         .unwrap()

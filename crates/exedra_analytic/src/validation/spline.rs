@@ -6,10 +6,11 @@
 use super::BoundaryValidationPolicy;
 use crate::{
     body::{BoundaryLoop, Coedge, Edge, EdgeId, Sense, VertexId},
-    geometry::{Curve, NurbsSurface, SourceBudget},
+    geometry::{Curve, NurbsSurface},
 };
 use exedra_curves::enclosure::{EnclosureError, PointEnclosure};
 mod gap;
+use gap::Work;
 mod split;
 #[cfg(test)]
 mod tests;
@@ -162,7 +163,7 @@ fn whole_side<E>(
     edges: &[Edge<E>],
     vertices: &[Point],
     tol: f64,
-    work: &mut SourceBudget,
+    work: &mut Work,
 ) -> Result<f64, Error> {
     let edge = &edges[co.edge.index()];
     let points = [vertices[edge.start.index()], vertices[edge.end.index()]];
@@ -293,7 +294,7 @@ pub fn validate_spline_boundary<E>(
         }
         sides[k] = Pole;
     }
-    let mut work = SourceBudget::new(limit, limit as u64);
+    let mut work = Work::new(limit);
     for (k, side) in sides.iter().enumerate() {
         let Use(co) = *side else { continue };
         let gap = whole_side(
