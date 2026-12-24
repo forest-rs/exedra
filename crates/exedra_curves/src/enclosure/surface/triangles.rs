@@ -1,15 +1,25 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Pointwise error of a triangulated rectangle inside one knot cell.
+//! Pointwise error of a triangulated rectangle across knot cells.
 
-use super::{Control, EnclosureScratch, Error, I, NurbsSurface, Piece, span_at};
+use super::{Control, EnclosureScratch, Error, I, NurbsSurface, Piece, alpha, pieces};
 use crate::enclosure::checked;
 use core::array::from_fn;
 
 type Point = [I; 3];
 
 impl Piece<'_> {
+    fn fractions(self, [a, b]: [f64; 2], order: usize, domain_end: f64) -> Result<[I; 2], Error> {
+        let I { lo, hi } = self.parameter;
+        // A full-multiplicity interior knot can have a different value
+        // on the right, outside the preceding span's Bezier hull.
+        if hi < domain_end && hi == self.knots[self.index + order] {
+            return Err(Error::InvalidInput);
+        }
+        Ok([alpha(I::p(lo), a, b)?, alpha(I::p(hi), a, b)?])
+    }
+
     // The ith Bezier control on [a,b] is the blossom evaluated with
     // degree-i copies of a followed by i copies of b.
     fn bezier(
@@ -43,8 +53,8 @@ impl NurbsSurface {
     /// at minimum U and V and moving first in increasing U.
     ///
     /// The rectangle `[[u_min,u_max], [v_min,v_max]]` must have positive
-    /// widths and fit within one knot span in each direction. Subdivide at
-    /// intervening knots first. Each triangle interpolates the supplied
+    /// widths. Interior knots split the proof internally. The triangles
+    /// can cross those knots. Each triangle interpolates the supplied
     /// points affinely in knot coordinates. The bound covers every parameter
     /// pair and includes any discrepancy at the corners, for example from
     /// rounding positions or sharing vertices with adjacent faces.
@@ -55,7 +65,7 @@ impl NurbsSurface {
     /// measures position error alone, without checking orientation or topology.
     ///
     /// # Errors
-    /// Refuses invalid inputs, interior knots, jumps at the upper bounds,
+    /// Refuses invalid inputs, jumps inside or at the upper bounds,
     /// insufficient scratch, denied work or unresolved arithmetic.
     pub fn triangle_pair_gap_upper(
         &self,
@@ -73,28 +83,56 @@ impl NurbsSurface {
         if scratch.row.len() < count {
             return Err(Error::Capacity);
         }
-        let mut piece = |axis: usize| {
-            let [lo, hi] = range[axis];
-            let [a, b] = self.domain()[axis];
+        for ([lo, hi], [a, b]) in range.into_iter().zip(self.domain()) {
             if !(a <= lo && lo < hi && hi <= b) {
                 return Err(Error::InvalidInput);
             }
-            charge(&mut admit)?;
-            let knots = self.knots()[axis];
-            let n = orders[axis];
-            let index = span_at(knots, n, lo);
-            // An interior knot with full multiplicity has a different
-            // right-hand value, outside this span's Bezier hull.
-            if hi > knots[index + 1] || (hi < b && hi == knots[index + n]) {
-                return Err(Error::InvalidInput);
+        }
+        let [a, b, c, d] = corners.map(|p| p.map(I::p));
+        // Keep the bilinear interpolant of the original four vertices.
+        // Evaluate it at knot cuts without inserting any new mesh vertices.
+        let [ku, kv] = self.knots();
+        charge(&mut admit)?;
+        let vs = pieces(kv, nv, range[1]);
+        charge(&mut admit)?;
+        let mut gap = 0_f64;
+        for u in pieces(ku, nu, range[0]) {
+            if u.parameter.lo == u.parameter.hi {
+                continue;
             }
-            Ok(Piece {
-                knots,
-                index,
-                parameter: I { lo, hi },
-            })
-        };
-        let (u, v) = (piece(0)?, piece(1)?);
+            let us = u.fractions(range[0], nu, self.domain()[0][1])?;
+            for v in vs.clone() {
+                if v.parameter.lo == v.parameter.hi {
+                    continue;
+                }
+                charge(&mut admit)?;
+                let ts = v.fractions(range[1], nv, self.domain()[1][1])?;
+                let clipped = us.map(|x| {
+                    ts.map(|y| from_fn(|k| a[k].lerp(b[k], x).lerp(d[k].lerp(c[k], x), y)))
+                });
+                self.bezier_patch(u, v, scratch, &mut admit)?;
+                gap = gap.max(bilinear_gap(
+                    &scratch.right[..count],
+                    self.orders(),
+                    clipped,
+                    &mut admit,
+                )?);
+            }
+        }
+        // xy differs from its piecewise affine interpolant on either
+        // diagonal by at most 1/4. All other terms interpolate exactly.
+        let twist: Point = from_fn(|k| (a[k] - b[k]) + (c[k] - d[k]));
+        Ok(checked(I::p(gap) + I::p(0.25) * I::norm(twist))?.hi)
+    }
+
+    fn bezier_patch(
+        &self,
+        u: Piece<'_>,
+        v: Piece<'_>,
+        scratch: &mut EnclosureScratch,
+        admit: &mut impl FnMut() -> bool,
+    ) -> Result<(), Error> {
+        let [nu, nv] = self.orders().map(|n| n as usize);
         let stride = self.dimensions()[1];
         let row = &mut scratch.row;
         let columns = &mut scratch.left;
@@ -105,30 +143,25 @@ impl NurbsSurface {
             let start = (u.index + 1 - nu + i) * stride + (v.index + 1 - nv);
             for j in 0..nv {
                 for (k, slot) in row[..nv].iter_mut().enumerate() {
-                    charge(&mut admit)?;
+                    charge(admit)?;
                     *slot = Control {
                         point: self.points()[start + k].map(I::p),
                         weight: I::p(self.weights().map_or(1., |w| w[start + k])),
                     };
                 }
-                columns[j * nu + i] = v.bezier(&mut row[..nv], j, &mut admit)?;
+                columns[j * nu + i] = v.bezier(&mut row[..nv], j, admit)?;
             }
         }
         for j in 0..nv {
             for i in 0..nu {
                 for k in 0..nu {
-                    charge(&mut admit)?;
+                    charge(admit)?;
                     row[k] = columns[j * nu + k];
                 }
-                patch[i * nv + j] = u.bezier(&mut row[..nu], i, &mut admit)?;
+                patch[i * nv + j] = u.bezier(&mut row[..nu], i, admit)?;
             }
         }
-        let [a, b, c, d] = corners.map(|p| p.map(I::p));
-        let gap = bilinear_gap(&patch[..count], self.orders(), [[a, d], [b, c]], &mut admit)?;
-        // xy differs from its piecewise affine interpolant on either
-        // diagonal by at most 1/4. All other terms interpolate exactly.
-        let twist: Point = from_fn(|k| (a[k] - b[k]) + (c[k] - d[k]));
-        Ok(checked(I::p(gap) + I::p(0.25) * I::norm(twist))?.hi)
+        Ok(())
     }
 }
 
@@ -232,7 +265,7 @@ mod tests {
         )
         .unwrap();
         let mut scratch = EnclosureScratch::new(6).unwrap();
-        for [a, b] in [[2., 3.], [3., 6.], [3.1, 3.4]] {
+        for [a, b] in [[2., 3.], [3., 6.], [3.1, 3.4], [2.9, 3.1]] {
             let [c, d] = [-2.3, -1.9];
             let mut corners = [[a, c], [b, c], [b, d], [a, d]].map(|uv| s.evaluate(uv).unwrap());
             corners[1][2] += 0.002;
@@ -252,10 +285,45 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            s.triangle_pair_gap_upper([[2.9, 3.1], [-1., 0.]], [[0.; 3]; 4], &mut scratch, || true),
-            Err(Error::InvalidInput)
-        );
+    }
+
+    #[test]
+    fn intervening_knots_are_proof_cuts_only() {
+        let nodes = [0., 0.45, 0.45_f64.next_up(), 1.];
+        let knots = vec![0., 0., nodes[1], nodes[2], 1., 1.];
+        let surface = |bump| {
+            NurbsSurface::new(
+                [2, 2],
+                [knots.clone(), knots.clone()],
+                nodes
+                    .into_iter()
+                    .flat_map(|x| {
+                        nodes.map(move |y| {
+                            [
+                                x,
+                                y,
+                                if x == nodes[2] && y == nodes[1] {
+                                    bump
+                                } else {
+                                    0.
+                                },
+                            ]
+                        })
+                    })
+                    .collect(),
+                None,
+            )
+            .unwrap()
+        };
+        let corners = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
+        let mut scratch = EnclosureScratch::new(4).unwrap();
+        let mut gap = |height| {
+            surface(height)
+                .triangle_pair_gap_upper([[0., 1.]; 2], corners, &mut scratch, || true)
+                .unwrap()
+        };
+        assert!(gap(0.) < 1e-12);
+        assert!((0.125..0.125000000001).contains(&gap(0.125)));
     }
 
     #[test]
