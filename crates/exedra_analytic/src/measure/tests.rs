@@ -24,6 +24,35 @@ fn close(a: f64, b: f64) {
 }
 
 #[test]
+fn shallow_spherical_caps_keep_their_centroid_above_the_base_at_either_pole() {
+    let h = 1e-9;
+    let rim = libm::sqrt(h * (2. - h));
+    let latitude = libm::atan2(1. - h, rim);
+    for (sign, base, top) in [(1., latitude, FRAC_PI_2), (-1., -FRAC_PI_2, -latitude)] {
+        // Place the integration origin on the rim. The planar disk and
+        // the lower latitude then contribute zero flux and first moment.
+        let mut cap = Integrals::default();
+        cap.zone(
+            Placement3::IDENTITY,
+            [-rim, 0., sign * (h - 1.)],
+            1.,
+            base,
+            &TrimCurve::Line {
+                start: [0., top],
+                end: [TAU, top],
+            },
+            -1.,
+        )
+        .unwrap();
+        let volume = cap.flux.value() / 3.;
+        let z = cap.moment.map(Sum::value)[2] / (4. * volume);
+        let expected = sign * h * (4. - h) / (4. * (3. - h));
+        assert!((volume / (PI * h * h * (1. - h / 3.)) - 1.).abs() < 1e-6);
+        assert!((z / expected - 1.).abs() < 1e-6, "{z} vs {expected}");
+    }
+}
+
+#[test]
 fn off_axis_spherical_zone_between_two_disks() {
     use crate::body::{Coedge, EdgeId, LoopId, Sense};
     // Two 2-unit disks, three units apart, bound a zone of a sphere
