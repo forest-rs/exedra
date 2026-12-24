@@ -306,6 +306,36 @@ pub(super) fn reduce(
                     stats.uv_rejections += 1;
                     continue;
                 }
+                if !options.uv_quality.is_empty()
+                    && stars.at(from).any(|(i, j)| {
+                        let mut ids = rows[i].ids;
+                        if ids.contains(&to) {
+                            return false;
+                        }
+                        let mut corners = rows[i].corners;
+                        ids[j] = to;
+                        corners[j] = sample;
+                        options.uv_quality.iter().any(|q| {
+                            if let Err(issue) =
+                                q.check(&options.protected_uvs[q.set], positions, ids, corners)
+                            {
+                                stats.first_uv_quality_rejection.get_or_insert(
+                                    super::UvQualityRejection {
+                                        set: q.set,
+                                        face: rows[i].face,
+                                        source_corners: corners,
+                                        issue,
+                                    },
+                                );
+                                return true;
+                            }
+                            false
+                        })
+                    })
+                {
+                    stats.uv_quality_rejections += 1;
+                    continue;
+                }
                 let merged = quadrics[a].translated(delta(a, b));
                 quadrics[b].merge(&merged);
                 travel[b] = travel[b].max(travel[a] + length);

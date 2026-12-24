@@ -12,8 +12,9 @@ use crate::measure::{SurfaceDistanceError, SurfaceIndex, TriangleRelation};
 
 mod collapse;
 mod uv;
+use crate::uv::quality::UvQualityIssue;
 use collapse::reduce;
-pub use uv::ProtectedUv;
+pub use uv::{ProtectedUv, UvQualityConstraint};
 
 /// Constraints on reduction of one triangle buffer.
 #[derive(Clone, Debug)]
@@ -31,6 +32,10 @@ pub struct SimplifyOptions<'a> {
     /// check cannot prevent global chart overlap or excessive stretch.
     /// Defaults to no UV constraints.
     pub protected_uvs: &'a [ProtectedUv<'a>],
+    /// Optional absolute quality bounds for selected protected maps. Each
+    /// constraint applies to the input and every surviving triangle. An empty
+    /// slice (the default) retains the seam and orientation checks alone.
+    pub uv_quality: &'a [UvQualityConstraint],
     /// Inclusive limit in object units on the accumulated path length of any
     /// source vertex through successive collapses. Defaults to infinity.
     /// This is a rounded travel budget, not a certified surface error.
@@ -50,10 +55,25 @@ impl SimplifyOptions<'_> {
             locked_vertices: &[],
             triangle_regions: None,
             protected_uvs: &[],
+            uv_quality: &[],
             max_displacement: f64::INFINITY,
             max_intersection_pairs: None,
         }
     }
+}
+
+/// The first proposed surviving triangle to fail a quality check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvQualityRejection {
+    /// Offset in the protected maps.
+    pub set: usize,
+    /// Original triangle that would have changed.
+    pub face: usize,
+    /// Proposed samples as flat offsets into the input corner stream. Use
+    /// these to gather both position indices and independent UV indices.
+    pub source_corners: [usize; 3],
+    /// Failed measurement or limit.
+    pub issue: UvQualityIssue,
 }
 
 /// Work and constraints encountered in successive independent batches.
@@ -75,6 +95,10 @@ pub struct SimplifyStats {
     pub orientation_rejections: usize,
     /// Attempts that would collapse or reverse a protected texture triangle.
     pub uv_rejections: usize,
+    /// Attempts exceeding a protected map's quality bounds after passing orientation checks.
+    pub uv_quality_rejections: usize,
+    /// First rejected quality candidate, for remeasurement against the source.
+    pub first_uv_quality_rejection: Option<UvQualityRejection>,
     /// Largest accumulated source vertex travel, in object units.
     pub max_displacement: f64,
 }
@@ -161,6 +185,22 @@ pub enum SimplifyError {
         /// Original triangle.
         face: usize,
     },
+    /// A constraint names an absent map or has invalid bounds.
+    InvalidUvQuality {
+        /// Requested offset in the protected maps.
+        set: usize,
+        /// Invalid field name.
+        field: &'static str,
+    },
+    /// A source triangle fails a requested quality constraint before reduction.
+    UvQuality {
+        /// Offset in the protected maps.
+        set: usize,
+        /// Original triangle.
+        face: usize,
+        /// Failed measurement or limit.
+        issue: UvQualityIssue,
+    },
     /// Global check could not complete. Row numbers refer to reduced rows.
     Check(SurfaceDistanceError),
     /// A pair of surviving triangles intersects in their interiors.
@@ -206,6 +246,13 @@ impl fmt::Display for SimplifyError {
             Self::DegenerateUv { set, face } => {
                 write!(f, "UV set {set} triangle {face} is degenerate")
             }
+            Self::InvalidUvQuality { set, field } => {
+                write!(f, "UV set {set} has invalid quality parameter {field}")
+            }
+            Self::UvQuality { set, face, issue } => write!(
+                f,
+                "UV set {set} triangle {face} failed quality check: {issue:?}"
+            ),
             Self::Check(e) => e.fmt(f),
             Self::Intersection {
                 source_faces,
@@ -307,6 +354,9 @@ pub fn simplify_indexed<I: Copy + Into<i64>>(
     drop(used);
     for (set, uv) in options.protected_uvs.iter().enumerate() {
         uv.validate(set, positions.len(), &rows)?;
+    }
+    for constraint in options.uv_quality {
+        constraint.validate(options.protected_uvs, positions, &rows)?;
     }
     for edge in edges.edges() {
         match edge.kind {
