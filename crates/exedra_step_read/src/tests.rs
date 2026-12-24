@@ -1263,3 +1263,43 @@ fn malformed_splines_keep_their_source_and_cannot_expand_arbitrary_knot_runs() {
         assert!(doc.entity(9).unwrap().spline_curve::<2>().is_ok());
     }
 }
+
+#[test]
+fn empty_and_nested_values_keep_siblings_in_their_own_component() {
+    let source = file("#1=(A((),T(()),1.) B((),U(2.),())); #2=C();");
+    let doc = Document::parse(&source, &Limits::default()).unwrap();
+    let mut components = doc.entity(1).unwrap().components();
+    let a = components.next().unwrap();
+    let b = components.next().unwrap();
+    assert_eq!(
+        a.children().map(Value::text).collect::<Vec<_>>(),
+        ["()", "T(())", "1."]
+    );
+    assert_eq!(
+        b.children().map(Value::text).collect::<Vec<_>>(),
+        ["()", "U(2.)", "()"]
+    );
+    let typed = a.children().nth(1).unwrap();
+    assert_eq!(typed.children().next().unwrap().text(), "()");
+    let empty = doc.entity(2).unwrap().components().next().unwrap();
+    assert_eq!(empty.children().count(), 0);
+}
+
+#[test]
+fn malformed_record_keeps_absolute_grammar_diagnostic_before_value_errors() {
+    let record = "#1=A(#18446744073709551616,);";
+    let src = file(&format!("#3=B('µ'); /* next */ {record}"));
+    let offset = src.find(record).unwrap();
+    let grammar = arbeto::Grammar::compile(include_str!("part21.arbeto")).unwrap();
+    let error = grammar
+        .parser()
+        .parse("record", record, offset)
+        .err()
+        .unwrap();
+    assert_eq!(
+        Document::parse(&src, &Limits::default()).unwrap_err(),
+        ReadError::Syntax {
+            span: error.span.start..error.span.end
+        }
+    );
+}

@@ -57,7 +57,11 @@ or CPU budget for the parser.
 
 The index stores child ranges and contiguous IDs. Nested lists and shared
 references do not require recursive ownership. Each statement is matched
-separately. The reader sorts a dense lookup table by file number, so a
+separately. Arbeto generates the DATA record parser at build time from
+`src/part21.arbeto`. The reader reuses its parser and reduction buffers
+across records. The interpreter handles the envelope and recovers precise
+error spans on a record mismatch. Both use the same grammar.
+The reader sorts a dense lookup table by file number, so a
 single large number does not require a large sparse array. Entity lookup
 is logarithmic. The missing-reference iterator scans indexed values and
 performs one lookup per reference.

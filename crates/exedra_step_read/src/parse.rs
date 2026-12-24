@@ -3,8 +3,18 @@
 
 use super::{Document, Kind, Limit, Limits, Node, ReadError, Record};
 use alloc::vec::Vec;
-use arbeto::{Grammar, SyntaxElement, SyntaxEvent};
+use arbeto::{CollectInto, Grammar, SyntaxEvent};
 use core::ops::Range;
+
+#[expect(
+    unreachable_pub,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    reason = "Arbeto emits a public module with allowances for unused entry points"
+)]
+mod record {
+    include!(concat!(env!("OUT_DIR"), "/record.rs"));
+}
 
 // The file size and number of nodes are checked before storing offsets.
 // Each child slot belongs to exactly one indexed node.
@@ -63,6 +73,7 @@ pub(super) fn document<'s>(source: &'s str, limits: &Limits) -> Result<Document<
             .map_err(syntax)?;
     }
     let mut builder = Builder::default();
+    let mut records = record::Parser::default();
     loop {
         let span = input.required()?;
         let text = &source[span.clone()];
@@ -78,23 +89,19 @@ pub(super) fn document<'s>(source: &'s str, limits: &Limits) -> Result<Document<
                 offset: span.start,
             });
         }
-        let start = compact(doc.nodes.len());
-        let mut result = Ok(());
-        parser
-            .visit("record", text, span.start, |event| {
-                if result.is_ok() {
-                    result = builder.event(event, &mut doc, limits.values);
-                }
-            })
-            .map_err(syntax)?;
-        result?;
-        let components = builder.collect(&mut doc, 0);
-        doc.records.push(Record {
-            number: builder.number,
-            span: compact(span.start)..compact(span.end),
-            components,
-            nodes: start..compact(doc.nodes.len()),
-        });
+        builder.items.clear();
+        let mut out = CollectInto::new(&mut builder.items, item);
+        // A generated mismatch may point into a discarded alternative.
+        // Recover the original grammar diagnostic on this cold path only.
+        records.reduce(text, span.start, &mut out).map_err(|e| {
+            if matches!(e, arbeto::ReduceError::NoMatch { .. })
+                && let Err(err) = parser.parse("record", text, span.start)
+            {
+                return syntax(err);
+            }
+            ReadError::Syntax { span: span.clone() }
+        })?;
+        builder.append(&mut doc, limits.values, span)?;
     }
     let span = input.required()?;
     parser
@@ -127,12 +134,36 @@ fn syntax(error: arbeto::ParseError<'_>) -> ReadError {
     }
 }
 
-// Flush immediate child IDs together as each aggregate closes. Children
-// of a nested aggregate have already been drained from the pending stack.
+// The generated parser can backtrack during a reduction. Collect only
+// semantic items in reusable statement scratch until the record matches.
+struct Item {
+    // The first item is the definition ID, which has no value kind.
+    kind: Option<Kind>,
+    span: Range<u32>,
+}
+
+fn item(m: arbeto::Reduction<'_, '_>) -> Option<Item> {
+    let kind = match m.rule {
+        "id" => None,
+        "typed" => Some(Kind::Typed),
+        "list" => Some(Kind::List),
+        "reference" => Some(Kind::Reference),
+        "number" => Some(Kind::Number),
+        "string" => Some(Kind::String),
+        "enumeration" => Some(Kind::Enumeration),
+        "omitted" => Some(Kind::Omitted),
+        "derived" => Some(Kind::Derived),
+        _ => return None,
+    };
+    Some(Item {
+        kind,
+        span: compact(m.span.start)..compact(m.span.end),
+    })
+}
+
 #[derive(Default)]
 struct Builder {
-    number: u64,
-    frames: Vec<Option<(Node, usize)>>,
+    items: Vec<Item>,
     pending: Vec<u32>,
 }
 
@@ -144,69 +175,57 @@ impl Builder {
         start..compact(doc.children.len())
     }
 
-    fn event(
+    fn append(
         &mut self,
-        event: SyntaxEvent<'_, '_>,
         doc: &mut Document<'_>,
         max: u32,
+        span: Range<usize>,
     ) -> Result<(), ReadError> {
-        match event {
-            SyntaxEvent::Start(e) => {
-                let node = self.node(e)?;
-                self.frames.push(node.map(|n| (n, self.pending.len())));
+        let start = compact(doc.nodes.len());
+        let mut id = None;
+        for i in 0..self.items.len() {
+            let item = &self.items[i];
+            let range = item.span.start as usize..item.span.end as usize;
+            let Some(kind) = item.kind else {
+                id = Some(number(&doc.source[range.clone()], range)?);
+                continue;
+            };
+            if kind == Kind::Reference {
+                number(&doc.source[range.clone()], range.clone())?;
             }
-            SyntaxEvent::Token(e) => {
-                if let Some(n) = self.node(e)? {
-                    self.push(doc, n, max)?;
+            if doc.nodes.len() >= max as usize {
+                return Err(ReadError::Limit {
+                    limit: Limit::Values,
+                    offset: range.start,
+                });
+            }
+            let span = item.span.clone();
+            // Postorder leaves an aggregate's immediate children at the
+            // end of the pending list, after any earlier siblings.
+            let children = if matches!(kind, Kind::Typed | Kind::List) {
+                let mut at = self.pending.len();
+                while at > 0 && doc.nodes[self.pending[at - 1] as usize].span.start > span.start {
+                    at -= 1;
                 }
-            }
-            SyntaxEvent::Finish => {
-                if let Some((mut n, at)) = self.frames.pop().expect("balanced grammar events") {
-                    n.children = self.collect(doc, at);
-                    self.push(doc, n, max)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn push(&mut self, doc: &mut Document<'_>, node: Node, max: u32) -> Result<(), ReadError> {
-        if doc.nodes.len() >= max as usize {
-            return Err(ReadError::Limit {
-                limit: Limit::Values,
-                offset: node.span.start as usize,
+                self.collect(doc, at)
+            } else {
+                0..0
+            };
+            self.pending.push(compact(doc.nodes.len()));
+            doc.nodes.push(Node {
+                kind,
+                span,
+                children,
             });
         }
-        self.pending.push(compact(doc.nodes.len()));
-        doc.nodes.push(node);
-        Ok(())
-    }
-
-    fn node(&mut self, e: SyntaxElement<'_, '_>) -> Result<Option<Node>, ReadError> {
-        let span = e.span.start..e.span.end;
-        let kind = match e.kind.name() {
-            Some("id") => {
-                self.number = number(e.text, span)?;
-                return Ok(None);
-            }
-            Some("typed") => Kind::Typed,
-            Some("list") => Kind::List,
-            Some("reference") => {
-                number(e.text, span.clone())?;
-                Kind::Reference
-            }
-            Some("number") => Kind::Number,
-            Some("string") => Kind::String,
-            Some("enumeration") => Kind::Enumeration,
-            Some("omitted") => Kind::Omitted,
-            Some("derived") => Kind::Derived,
-            _ => return Ok(None),
-        };
-        Ok(Some(Node {
-            kind,
+        let components = self.collect(doc, 0);
+        doc.records.push(Record {
+            number: id.expect("a matched record has a definition ID"),
             span: compact(span.start)..compact(span.end),
-            children: 0..0,
-        }))
+            components,
+            nodes: start..compact(doc.nodes.len()),
+        });
+        Ok(())
     }
 }
 
