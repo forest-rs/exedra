@@ -60,10 +60,13 @@ impl SourceBudget {
         }
     }
     pub(crate) fn enclosure(&mut self) -> bool {
-        if !self.work(1) {
+        self.enclosures(1)
+    }
+    pub(crate) fn enclosures(&mut self, amount: u64) -> bool {
+        if !self.work(amount) {
             return false;
         }
-        self.enclosure_work += 1;
+        self.enclosure_work += amount;
         true
     }
     pub(crate) fn source(&mut self, source: &Curve) -> Option<PreparationLimits> {

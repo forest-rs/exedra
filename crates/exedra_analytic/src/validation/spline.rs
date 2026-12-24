@@ -10,16 +10,29 @@ use crate::{
 };
 use exedra_curves::enclosure::{EnclosureError, PointEnclosure};
 mod gap;
+mod split;
 #[cfg(test)]
 mod tests;
 
 type Point = [f64; 3];
 
+/// One portion of a split side, in face traversal order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplineSpan {
+    /// Original oriented edge use.
+    pub coedge: Coedge,
+    /// Start and end along the varying knot axis in face traversal order.
+    /// These decrease when the face traverses the side backwards.
+    pub parameters: [f64; 2],
+}
+
 /// The use of one side of the spline's parameter rectangle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SplineSide {
     /// An input edge in face traversal order.
     Edge(Coedge),
+    /// Two or more consecutive edge uses covering this entire side.
+    Split(alloc::boxed::Box<[SplineSpan]>),
     /// One of two coincident opposite sides joining closed rims.
     Seam,
     /// An implicit side whose entire control hull lies within the gap
@@ -28,7 +41,7 @@ pub enum SplineSide {
 }
 
 /// Correspondence of the four natural sides of a spline patch.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SplineBoundary {
     /// Sides at V minimum, U maximum, V maximum and U minimum, in that
     /// order regardless of face sense or the source loop's starting edge.
@@ -43,7 +56,7 @@ pub struct SplineBoundary {
 pub enum SplineBoundaryError {
     /// Invalid tolerance, unclamped net or a possible interior jump.
     Input,
-    /// Expected three or four connected edges, or one or two single-edge rims.
+    /// Expected a connected loop of at least three edges, or one or two single-edge rims.
     Layout,
     /// Invalid edge reference, vertex incidence or edge geometry.
     Edge(EdgeId),
@@ -141,11 +154,41 @@ fn match_side(
     found.ok_or(Error::Corners(co.edge))
 }
 
+// Both layout checks establish edge and vertex incidence before this call.
+fn whole_side<E>(
+    curve: &Curve,
+    backwards: bool,
+    co: Coedge,
+    edges: &[Edge<E>],
+    vertices: &[Point],
+    tol: f64,
+    work: &mut SourceBudget,
+) -> Result<f64, Error> {
+    let edge = &edges[co.edge.index()];
+    let points = [vertices[edge.start.index()], vertices[edge.end.index()]];
+    let (source, range) = edge.regular().ok_or(Error::Edge(co.edge))?;
+    gap::edge(
+        curve,
+        backwards != co.reversed,
+        source,
+        range,
+        points,
+        tol,
+        work,
+    )?
+    .filter(|g| *g <= tol)
+    .ok_or(Error::Correspondence(co.edge))
+}
+
 /// Match an oriented boundary to the full parameter rectangle of a
 /// clamped, continuous spline surface. Coordinates and `policy.max_gap`
 /// must have the same units. No input geometry is moved or healed.
 ///
-/// Supply one loop of four distinct edges in face order. A three-edge
+/// Supply a loop of distinct edges in face order. For more than four
+/// edges each corner must match a unique loop vertex. Consecutive edges
+/// may divide a side at interior knots or within spans. The search for
+/// split parameters is approximate. Acceptance requires ordered cuts,
+/// vertex agreement and whole-interval bounds on every piece. A three-edge
 /// loop is also accepted if every control on the missing side coincides
 /// exactly at a pole. Its two neighbors must share the same vertex ID.
 /// Alternatively, supply one or two single-edge loops on closed rims.
@@ -159,13 +202,14 @@ fn match_side(
 ///
 /// This checks a proposed boundary only. It does not establish regularity
 /// or injectivity inside the rectangle, or certify a shell. No interior
-/// cuts, split sides or holes are inferred.
+/// cuts or holes are inferred.
 ///
 /// # Errors
 /// Returns a structured refusal for invalid topology, ambiguous corners,
 /// unsupported curves, inconclusive correspondence or budget exhaustion.
-/// The four sides count against `max_coedges`. The combined curve control
-/// count and proof work are each limited by `max_pair_tests`.
+/// The larger of four and the input count must fit `max_coedges`.
+/// Corner comparisons for split sides, combined curve controls and proof
+/// work (including the split search) each have a `max_pair_tests` limit.
 pub fn validate_spline_boundary<E>(
     surface: &NurbsSurface,
     sense: Sense,
@@ -184,13 +228,18 @@ pub fn validate_spline_boundary<E>(
     if policy.max_coedges < 4 || nu.saturating_add(nv) > limit / 2 {
         return Err(Error::Limit);
     }
+    if let [boundary] = loops
+        && boundary.coedges.len() > 4
+    {
+        return split::validate(surface, sense, vertices, edges, &boundary.coedges, policy);
+    }
     let rims = match loops {
         [l] if matches!(l.coedges.len(), 3 | 4) => false,
         [_] | [_, _] if loops.iter().all(|l| l.coedges.len() == 1) => true,
         _ => return Err(Error::Layout),
     };
     let endpoints = side_endpoints(surface)?;
-    let mut sides = [Seam; 4];
+    let mut sides = [const { Seam }; 4];
     let mut corners = [None; 4];
     let mut max_gap = 0_f64;
     for boundary in loops {
@@ -247,14 +296,15 @@ pub fn validate_spline_boundary<E>(
     let mut work = SourceBudget::new(limit, limit as u64);
     for (k, side) in sides.iter().enumerate() {
         let Use(co) = *side else { continue };
-        // The incidence pass checked both the edge and its vertex IDs.
-        let edge = &edges[co.edge.index()];
-        let points = [vertices[edge.start.index()], vertices[edge.end.index()]];
-        let (source, range) = edge.regular().ok_or(Error::Edge(co.edge))?;
-        let reverse = co.reversed != inverted(k, sense);
-        let gap = gap::edge(&curves[k], reverse, source, range, points, tol, &mut work)?
-            .filter(|g| *g <= tol)
-            .ok_or(Error::Correspondence(co.edge))?;
+        let gap = whole_side(
+            &curves[k],
+            inverted(k, sense),
+            co,
+            edges,
+            vertices,
+            tol,
+            &mut work,
+        )?;
         max_gap = max_gap.max(gap);
     }
     if rims {

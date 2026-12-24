@@ -208,3 +208,85 @@ fn a_different_parameter_speed_can_match_without_moving_an_endpoint() {
     assert!(check(&mut SourceBudget::default()).unwrap().unwrap() < 1e-9);
     assert_eq!(check(&mut SourceBudget::new(100, 1)), Err(Error::Limit));
 }
+
+#[test]
+fn multiple_cuts_require_monotone_coverage_and_distinct_vertices() {
+    let net = NurbsSurface::new(
+        [2, 2],
+        [vec![0., 0., 3., 3.], vec![0., 0., 1., 1.]],
+        vec![[0., 0., 0.], [0., 1., 0.], [3., 0., 0.], [3., 1., 0.]],
+        None,
+    )
+    .unwrap();
+    let check = |a, b, policy: &BoundaryValidationPolicy| {
+        let points = [[0., 0., 0.], a, b, [3., 0., 0.], [3., 1., 0.], [0., 1., 0.]];
+        let mut edges = vec![];
+        let mut coedges = vec![];
+        for i in 0..6 {
+            let j = (i + 1) % 6;
+            let line = Curve::line(points[i], exedra_math::sub(points[j], points[i])).unwrap();
+            let id = crate::usize_to_u32(i);
+            edges.push(Edge::new(
+                line,
+                ParameterRange::UNIT,
+                VertexId(id),
+                VertexId(crate::usize_to_u32(j)),
+                (),
+            ));
+            coedges.push(Coedge {
+                edge: EdgeId(id),
+                reversed: false,
+            });
+        }
+        validate_spline_boundary(
+            &net,
+            Sense::Forward,
+            &points,
+            &edges,
+            &[BoundaryLoop { coedges }],
+            policy,
+        )
+    };
+    let policy = BoundaryValidationPolicy::default();
+    let a = [1., 0., 0.];
+    let b = [2., 0., 0.];
+    let boundary = check(a, b, &policy).unwrap();
+    let SplineSide::Split(parts) = &boundary.sides[0] else {
+        panic!()
+    };
+    assert_eq!(parts.len(), 3);
+    for (part, expected) in parts.iter().zip([[0., 1.], [1., 2.], [2., 3.]]) {
+        assert_eq!(part.parameters, expected);
+    }
+    assert_eq!(check(b, a, &policy), Err(Error::Corners(EdgeId(1))));
+    assert_eq!(
+        check([1., 0.1, 0.], b, &policy),
+        Err(Error::Corners(EdgeId(0)))
+    );
+    assert_eq!(
+        check([1e-11, 0., 0.], b, &policy),
+        Err(Error::Corners(EdgeId(1)))
+    );
+    assert_eq!(
+        check(
+            a,
+            b,
+            &BoundaryValidationPolicy {
+                max_coedges: 5,
+                ..policy
+            }
+        ),
+        Err(Error::Limit)
+    );
+    assert_eq!(
+        check(
+            a,
+            b,
+            &BoundaryValidationPolicy {
+                max_pair_tests: 1000,
+                ..policy
+            }
+        ),
+        Err(Error::Limit)
+    );
+}
