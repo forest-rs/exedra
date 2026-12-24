@@ -340,7 +340,12 @@ against the same spline decoding budget as the edges.
 Its implicit boundaries have no `LoopTrims` entries. Use loop IDs for
 lookup and inspect `report.face_trims` for each face, including neighboring
 planar caps. A `TrimProof::SplineRectangle` applies only to that patch.
-Mesh realization and mass properties currently refuse spline faces.
+`Body::realize` now accepts spline rectangles bounded by explicit edges,
+including split sides. Imported faces retain source entity numbers in
+`body.faces()[id.index()].role` for each native face ID in `mesh_faces`.
+Check mesh accuracy and trim validation separately. Realization still refuses
+implicit spline seams and collapsed sides. Mass properties still refuse
+spline faces.
 
 ## B-spline curves
 

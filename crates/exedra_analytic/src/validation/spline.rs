@@ -384,7 +384,7 @@ pub(crate) fn admit<F, E>(
     net: &NurbsSurface,
     max_gap: f64,
     budget: &mut SourceBudget,
-) -> Result<(usize, f64), super::BodyError> {
+) -> Result<(usize, SplineBoundary), super::BodyError> {
     use super::BodyError;
     use exedra_curves::enclosure::{EnclosureScratch, SurfaceRegularity};
     let face = &body.faces()[id.index()];
@@ -431,5 +431,5 @@ pub(crate) fn admit<F, E>(
             return Err(fail(Error::Closure));
         }
     }
-    Ok((loops.iter().map(|l| l.coedges.len()).sum(), matched.max_gap))
+    Ok((loops.iter().map(|l| l.coedges.len()).sum(), matched))
 }

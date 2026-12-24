@@ -536,6 +536,17 @@ impl<F, E> Body<F, E> {
         policy: &ValidationPolicy,
         source_budget: &mut crate::geometry::SourceBudget,
     ) -> Result<ValidationReport, BodyError> {
+        self.validate_collecting_splines(policy, source_budget, |_| {})
+    }
+
+    // Realization consumes the matched spans in face order. Other callers
+    // can discard them without allocating a second per-face table.
+    pub(crate) fn validate_collecting_splines(
+        &self,
+        policy: &ValidationPolicy,
+        source_budget: &mut crate::geometry::SourceBudget,
+        mut collect: impl FnMut(crate::validation::SplineBoundary),
+    ) -> Result<ValidationReport, BodyError> {
         if !policy.max_gap.is_finite() || policy.max_gap < 0.0 {
             return Err(BodyError::InvalidTolerance {
                 max_gap: policy.max_gap,
@@ -674,10 +685,11 @@ impl<F, E> Body<F, E> {
                 return Err(BodyError::EmptyFace { face: id });
             }
             if let Surface::Spline(net) = &face.surface {
-                let (count, gap) =
+                let (count, matched) =
                     crate::validation::spline::admit(self, id, net, policy.max_gap, source_budget)?;
                 report.coedges += count;
-                report.max_gap = report.max_gap.max(gap);
+                report.max_gap = report.max_gap.max(matched.max_gap);
+                collect(matched);
                 continue;
             }
             if let Surface::Sphere(_) = &face.surface

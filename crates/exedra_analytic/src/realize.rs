@@ -8,6 +8,8 @@
 //! require explicit face-local parameter trims: their chart polygons are
 //! triangulated and refined by conforming interior-edge splits, preserving every
 //! shared boundary chain. Surface Hessian bounds govern that refinement.
+//! Natural spline rectangles with explicit edges use the validated side
+//! correspondence and bound each triangle against the original control net.
 //! Planar trims are checked in emitted coordinates. Unsupported correspondence,
 //! multi-period charts and invalid emitted arrangements are explicit refusals.
 //! This path never heals geometry or certifies global solid validity.
@@ -207,7 +209,7 @@ pub struct RealizationReport {
     /// intervals, before placement and narrowing.
     pub max_curve_deviation: f64,
     /// Largest conservative supporting-surface interpolation bound, including
-    /// explicit-chart Hessian bounds or specialized grid alignment arithmetic,
+    /// explicit-chart Hessian bounds, spline enclosures or grid alignment arithmetic,
     /// before placement and narrowing. This is a geometric bound. Rectangular
     /// cone and ring torus charts can use a radius-weighted angle at each
     /// interpolated profile parameter.
@@ -555,6 +557,12 @@ impl<F, E> Body<F, E> {
     /// Realizes supported faces under an explicit rigid placement and policy.
     /// Regions are native face indices; source metadata is never interpreted.
     ///
+    /// A full spline rectangle may have multiple edges per side. Each shared
+    /// chain uses the same vertex IDs on both faces. Implicit seams and poles
+    /// on spline surfaces are unsupported. Check [`RealizationReport::within_tolerance`]
+    /// on the result, including for a closed mesh. The requested tolerance
+    /// guides sampling and the report bounds the geometry actually produced.
+    ///
     /// # Errors
     /// Returns [`RealizationError`] for unsupported trims, invalid native data,
     /// exhausted budgets or an invalid arrangement after f32 narrowing.
@@ -729,10 +737,15 @@ impl<F, E> Body<F, E> {
             return Err(RealizationError::InvalidPolicy);
         }
         crate::geometry::rigid(placement).map_err(RealizationError::Frame)?;
+        let mut splines = Vec::new();
         let validation = self
-            .validate(&ValidationPolicy {
-                max_gap: policy.geometry_gap,
-            })
+            .validate_collecting_splines(
+                &ValidationPolicy {
+                    max_gap: policy.geometry_gap,
+                },
+                &mut crate::geometry::SourceBudget::default(),
+                |s| splines.push(trimmed::SplinePlan::new(s)),
+            )
             .map_err(RealizationError::Boundary)?;
         if self.faces().is_empty() {
             return Err(RealizationError::EmptyBoundary);
@@ -758,11 +771,10 @@ impl<F, E> Body<F, E> {
                     item.count += 1;
                 }
             }
-            if matches!(face.surface, Surface::Spline(_)) {
-                return Err(RealizationError::UnsupportedSurfaceTrim { face: id });
-            }
             let explicit = self.has_explicit_trims(id);
-            let patch = if has_pole {
+            let patch = if matches!(face.surface, Surface::Spline(_)) {
+                Patch::Trimmed
+            } else if has_pole {
                 pole_output = true;
                 Patch::Pole(PolePatch::prepare(self, id, policy)?)
             } else if matches!(face.surface, Surface::Sphere(_)) {
@@ -802,7 +814,8 @@ impl<F, E> Body<F, E> {
             patches.push(patch);
         }
         let mut counts = alloc::vec![0; self.edges().len()];
-        trimmed::prepare_counts(self, &patches, &mut counts, policy)?;
+        trimmed::prepare_counts(self, &patches, &mut counts, policy, &mut splines)?;
+        let mut splines = splines.iter();
         // Keep the prepared error bound for emission in edge order.
         let mut spline_bounds = Vec::new();
         for (i, edge) in self.edges().iter().enumerate() {
@@ -1301,6 +1314,11 @@ impl<F, E> Body<F, E> {
                     &mut native_faces,
                     &mut trim_normals,
                     &mut trim_work,
+                    if matches!(face.surface, Surface::Spline(_)) {
+                        splines.next()
+                    } else {
+                        None
+                    },
                 )?);
             } else if matches!(patches[i], Patch::Planar) {
                 let frame = placement * self.planar_frame(id, [0.0; 2]).expect("planar support");
