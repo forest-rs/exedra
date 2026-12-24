@@ -12,25 +12,27 @@ use exedra_math::predicates::{MAX_COORDINATE, Orientation, orient2d};
 struct Control {
     homogeneous: [I; 3],
     exact: Option<[f64; 2]>,
-    /// The point's identity and its one representative, kept when the
-    /// control is only reweighted, so pieces sharing it agree on it.
-    point: Arc<[f64; 2]>,
+    // Exact points use their coordinates as identity. Only derived
+    // endpoints need shared storage across pieces and reweightings.
+    point: Option<Arc<[f64; 2]>>,
 }
 impl Control {
-    /// A control with a fresh identity, represented by its exact point or
-    /// the middle of its enclosure; `None` where that cannot be formed.
     fn fresh(homogeneous: [I; 3], exact: Option<[f64; 2]>) -> Option<Self> {
         let mut control = Self {
             homogeneous,
             exact,
-            point: Arc::new([0.0; 2]),
+            point: None,
         };
-        let representative = match exact {
-            Some(p) => p,
-            None => control.bounds()?.map(I::mid),
-        };
-        control.point = Arc::new(representative);
+        if exact.is_none() {
+            control.point = Some(Arc::new(control.bounds()?.map(I::mid)));
+        }
         Some(control)
+    }
+
+    fn endpoint(&self) -> [f64; 2] {
+        self.exact
+            .or_else(|| self.point.as_deref().copied())
+            .expect("endpoint has a representative")
     }
 
     fn bounds(&self) -> Option<[I; 2]> {
@@ -47,8 +49,13 @@ impl Control {
             .then_some(p)
     }
 }
-fn same(a: &Arc<Control>, b: &Arc<Control>) -> bool {
-    Arc::ptr_eq(&a.point, &b.point) || a.exact.zip(b.exact).is_some_and(|(a, b)| a == b)
+fn same(a: &Control, b: &Control) -> bool {
+    core::ptr::eq(a, b)
+        || a.exact.zip(b.exact).is_some_and(|(a, b)| a == b)
+        || a.point
+            .as_ref()
+            .zip(b.point.as_ref())
+            .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
 }
 
 /// A proved relation between two complete rational Bezier control hulls.
@@ -70,7 +77,7 @@ pub enum HullSeparation {
 /// curves whose control hulls or interval uncertainty cannot be separated.
 #[derive(Clone, Debug)]
 pub struct BezierEnclosure {
-    controls: Vec<Arc<Control>>,
+    controls: Vec<Control>,
 }
 impl BezierEnclosure {
     /// Encloses the exact polynomial or positive-weight rational Bezier curve
@@ -111,9 +118,7 @@ impl BezierEnclosure {
                 if homogeneous.iter().any(|v| !v.valid()) {
                     return Err(EnclosureError::NumericLimit);
                 }
-                Control::fresh(homogeneous, Some(p))
-                    .map(Arc::new)
-                    .ok_or(EnclosureError::NumericLimit)
+                Control::fresh(homogeneous, Some(p)).ok_or(EnclosureError::NumericLimit)
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self { controls }.balanced())
@@ -155,7 +160,7 @@ impl BezierEnclosure {
             {
                 return self;
             }
-            controls.push(Arc::new(reweighted));
+            controls.push(reweighted);
         }
         Self { controls }
     }
@@ -166,28 +171,40 @@ impl BezierEnclosure {
     /// Returns [`EnclosureError::NumericLimit`] if finite positive enclosures cannot
     /// be maintained. The input remains available unchanged.
     pub fn bisect(&self) -> Result<(Self, Self), EnclosureError> {
-        let n = self.controls.len();
-        let mut row = self.controls.clone();
-        let mut left = Vec::with_capacity(n);
+        self.clone().into_halves()
+    }
+
+    // The left child reuses the parent's storage. Each pass leaves
+    // one more control of the left diagonal in place and emits the
+    // last control of the row for the right diagonal.
+    pub(crate) fn into_halves(self) -> Result<(Self, Self), EnclosureError> {
+        let mut left = self.controls;
+        let n = left.len();
         let mut right = Vec::with_capacity(n);
-        left.push(row[0].clone());
-        right.push(row[n - 1].clone());
-        for width in (1..n).rev() {
-            for i in 0..width {
-                let homogeneous = core::array::from_fn(|k| {
-                    (row[i].homogeneous[k] + row[i + 1].homogeneous[k]) * I::p(0.5)
-                });
-                let exact = row[i]
+        right.push(left[n - 1].clone());
+        for depth in 1..n {
+            for i in (depth..n).rev() {
+                let (a, b) = (&left[i - 1], &left[i]);
+                let homogeneous =
+                    core::array::from_fn(|k| (a.homogeneous[k] + b.homogeneous[k]) * I::p(0.5));
+                let exact = a
                     .exact
-                    .zip(row[i + 1].exact)
+                    .zip(b.exact)
                     .and_then(|(a, b)| (a == b).then_some(a));
-                let control = Arc::new(
-                    Control::fresh(homogeneous, exact).ok_or(EnclosureError::NumericLimit)?,
-                );
-                row[i] = control;
+                let mut control = Control {
+                    homogeneous,
+                    exact,
+                    point: None,
+                };
+                if exact.is_none() {
+                    let bounds = control.bounds().ok_or(EnclosureError::NumericLimit)?;
+                    if depth == n - 1 {
+                        control.point = Some(Arc::new(bounds.map(I::mid)));
+                    }
+                }
+                left[i] = control;
             }
-            left.push(row[0].clone());
-            right.push(row[width - 1].clone());
+            right.push(left[n - 1].clone());
         }
         right.reverse();
         Ok((
@@ -214,11 +231,10 @@ impl BezierEnclosure {
         }
         let exact = |p: [f64; 2]| {
             Control::fresh([I::p(p[0]), I::p(p[1]), I::ONE], Some(p))
-                .map(Arc::new)
                 .ok_or(EnclosureError::NumericLimit)
         };
         let (start, end) = (exact(from)?, exact(to)?);
-        let ends = |c: &Arc<Control>| c.bounds().ok_or(EnclosureError::NumericLimit);
+        let ends = |c: &Control| c.bounds().ok_or(EnclosureError::NumericLimit);
         if b.lo.abs().max(b.hi.abs()) < 0.5 {
             let middle = quadratic_middle(ends(&start)?, ends(&end)?, b)?;
             return Ok(alloc::vec![Self {
@@ -234,10 +250,8 @@ impl BezierEnclosure {
             (p[0] + q[0]) * half + d[1] * b * half,
             (p[1] + q[1]) * half - d[0] * b * half,
         ];
-        let mid = Arc::new(
-            Control::fresh([midpoint[0], midpoint[1], I::ONE], None)
-                .ok_or(EnclosureError::NumericLimit)?,
-        );
+        let mid = Control::fresh([midpoint[0], midpoint[1], I::ONE], None)
+            .ok_or(EnclosureError::NumericLimit)?;
         let m = mid.bounds().ok_or(EnclosureError::NumericLimit)?;
         let halves = b / (I::ONE + (I::ONE + b.square()).sqrt());
         Ok(alloc::vec![
@@ -305,13 +319,13 @@ impl BezierEnclosure {
                     let control = Control {
                         homogeneous,
                         exact: None,
-                        point: Arc::new(if i == 0 { from } else { to }),
+                        point: Some(Arc::new(if i == 0 { from } else { to })),
                     };
                     control.bounds().is_some().then_some(control)
                 } else {
                     Control::fresh(homogeneous, None)
                 };
-                control.map(Arc::new).ok_or(EnclosureError::NumericLimit)
+                control.ok_or(EnclosureError::NumericLimit)
             })
             .collect::<Result<Vec<_>, _>>()?;
         directions
@@ -333,7 +347,6 @@ impl BezierEnclosure {
                 let homogeneous = [c[0] * cos + radius * m[0], c[1] * cos + radius * m[1], cos];
                 let middle = Control::fresh(homogeneous, None)
                     .filter(|_| homogeneous.iter().all(|v| v.valid()))
-                    .map(Arc::new)
                     .ok_or(EnclosureError::NumericLimit)?;
                 Ok(Self {
                     controls: alloc::vec![ends[0].clone(), middle, ends[1].clone()],
@@ -349,7 +362,7 @@ impl BezierEnclosure {
             .into_iter()
             .map(|c| {
                 let b = c.bounds().expect("checked controls");
-                let p = *c.point;
+                let p = c.endpoint();
                 let off = |k: usize| (b[k].lo - p[k]).abs().max((b[k].hi - p[k]).abs());
                 (off(0) + off(1)).next_up()
             })
@@ -398,7 +411,7 @@ impl BezierEnclosure {
             self.controls.first().expect("nonempty"),
             self.controls.last().expect("nonempty"),
         ]
-        .map(|p| *p.point)
+        .map(Control::endpoint)
     }
     /// Whether one coordinate is proved strictly monotone along the curve.
     /// Positive rational weights and ordered Bezier control projections establish
@@ -455,7 +468,7 @@ impl BezierEnclosure {
         // exact collinearity of a straight continuation to interval subtraction.
         if let Some(join) = shared {
             for k in 0..2 {
-                let side = |p: &Arc<Control>| {
+                let side = |p: &Control| {
                     if same(p, join) {
                         I::ZERO
                     } else {
@@ -473,7 +486,7 @@ impl BezierEnclosure {
                     if same(from, to) {
                         continue;
                     }
-                    let side = |p: &Arc<Control>| {
+                    let side = |p: &Control| {
                         if same(p, from) || same(p, to) {
                             return I::ZERO;
                         }
@@ -522,8 +535,8 @@ impl BezierEnclosure {
 /// Whether a line perpendicular to an axis, or to the direction between
 /// two controls of either hull, has the hulls on its two sides at least
 /// `margin` apart (strictly apart for no margin).
-fn across(a: &[Arc<Control>], b: &[Arc<Control>], margin: f64) -> bool {
-    let bounds = |controls: &[Arc<Control>]| -> Option<Vec<[I; 2]>> {
+fn across(a: &[Control], b: &[Control], margin: f64) -> bool {
+    let bounds = |controls: &[Control]| -> Option<Vec<[I; 2]>> {
         controls.iter().map(|c| c.bounds()).collect()
     };
     let (Some(pa), Some(pb)) = (bounds(a), bounds(b)) else {
@@ -572,7 +585,7 @@ fn across(a: &[Arc<Control>], b: &[Arc<Control>], margin: f64) -> bool {
 /// from `p` to `q` with bulge `b`, `|b| < 1`: the tangents' meeting point
 /// `tan(sweep / 2) = 2 b / (1 - b^2)` half chords to the chord's right,
 /// with weight `cos(sweep / 2) = (1 - b^2) / (1 + b^2)`.
-fn quadratic_middle(p: [I; 2], q: [I; 2], b: I) -> Result<Arc<Control>, EnclosureError> {
+fn quadratic_middle(p: [I; 2], q: [I; 2], b: I) -> Result<Control, EnclosureError> {
     let b2 = b.square();
     let (minus, plus) = (I::ONE - b2, I::ONE + b2);
     if minus.lo <= 0.0 {
@@ -590,9 +603,7 @@ fn quadratic_middle(p: [I; 2], q: [I; 2], b: I) -> Result<Arc<Control>, Enclosur
     if homogeneous.iter().any(|v| !v.valid()) {
         return Err(EnclosureError::NumericLimit);
     }
-    Control::fresh(homogeneous, None)
-        .map(Arc::new)
-        .ok_or(EnclosureError::NumericLimit)
+    Control::fresh(homogeneous, None).ok_or(EnclosureError::NumericLimit)
 }
 
 /// Whether the line `side` measures separates the hulls: `Disjoint` when
@@ -600,10 +611,10 @@ fn quadratic_middle(p: [I; 2], q: [I; 2], b: I) -> Result<Arc<Control>, Enclosur
 /// strict separation when `gap` is zero), `SharedEndpoint` when they meet
 /// only at `shared`. An infinite `gap` asks only for the latter.
 fn separates(
-    a: &[Arc<Control>],
-    b: &[Arc<Control>],
-    shared: Option<&Arc<Control>>,
-    side: impl Fn(&Arc<Control>) -> I,
+    a: &[Control],
+    b: &[Control],
+    shared: Option<&Control>,
+    side: impl Fn(&Control) -> I,
     gap: f64,
 ) -> Option<HullSeparation> {
     let a_sides: [I; MAX_ORDER] = core::array::from_fn(|i| a.get(i).map_or(I::ZERO, &side));
@@ -643,6 +654,25 @@ fn separates(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_new_join_needs_an_identity_when_splitting_exact_controls() {
+        for order in 2..=MAX_ORDER {
+            let points: Vec<_> = (0..order).map(|i| [i as f64, 1.]).collect();
+            let curve = BezierEnclosure::new(&points, None).unwrap();
+            let (left, right) = curve.into_halves().unwrap();
+            for (i, (a, b)) in left.controls.iter().zip(&right.controls).enumerate() {
+                let x = i as f64 * 0.5;
+                for (control, target) in [(a, x), (b, x + 0.5 * (order - 1) as f64)] {
+                    let [u, v] = control.bounds().unwrap();
+                    assert!(u.lo <= target && target <= u.hi && v.lo <= 1. && 1. <= v.hi);
+                }
+                assert_eq!(a.point.is_some(), i + 1 == order);
+                assert_eq!(b.point.is_some(), i == 0);
+            }
+            assert!(same(&left.controls[order - 1], &right.controls[0]));
+        }
+    }
+
     #[test]
     fn rounded_splits_keep_shared_identity_and_refuse_near_crossings() {
         for scale in [1e-12, 1.0, 1e12] {
