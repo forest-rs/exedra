@@ -30,16 +30,16 @@ impl Scratch {
     }
 }
 
-pub(super) struct Work {
-    pub(super) budget: SourceBudget,
+pub(super) struct Work<'a> {
+    pub(super) budget: &'a mut SourceBudget,
     left: Scratch,
     right: Scratch,
 }
 
-impl Work {
-    pub(super) fn new(limit: usize) -> Self {
+impl<'a> Work<'a> {
+    pub(super) fn new(budget: &'a mut SourceBudget) -> Self {
         Self {
-            budget: SourceBudget::new(limit, limit as u64),
+            budget,
             left: Scratch::default(),
             right: Scratch::default(),
         }
@@ -62,7 +62,7 @@ pub(super) fn prepare<'a>(
     curve: &'a Curve,
     range: Option<ParameterRange>,
     reversed: bool,
-    work: &mut Work,
+    work: &mut Work<'_>,
 ) -> Result<Prepared<'a>, Error> {
     let Curve::Nurbs(n) = curve else {
         return Err(Error::Input);
@@ -80,7 +80,7 @@ fn compare(
     b: &Prepared<'_>,
     points: Option<[Point; 2]>,
     tol: f64,
-    work: &mut Work,
+    work: &mut Work<'_>,
 ) -> Result<f64, Error> {
     let left = work.left.rows(a.order())?;
     let right = work.right.rows(b.order())?;
@@ -182,7 +182,7 @@ impl Pair<'_, '_> {
     }
 }
 
-pub(super) fn seam(a: &Curve, b: &Curve, tol: f64, work: &mut Work) -> Result<f64, Error> {
+pub(super) fn seam(a: &Curve, b: &Curve, tol: f64, work: &mut Work<'_>) -> Result<f64, Error> {
     let a = prepare(a, None, false, work)?;
     let b = prepare(b, None, false, work)?;
     compare(&a, &b, None, tol, work)
@@ -195,7 +195,7 @@ pub(super) fn edge(
     range: ParameterRange,
     vertices: [Point; 2],
     tol: f64,
-    work: &mut Work,
+    work: &mut Work<'_>,
 ) -> Result<Option<f64>, Error> {
     let a = prepare(side, None, reverse, work)?;
     let mut pair = ends(side);
@@ -212,7 +212,7 @@ pub(super) fn piece(
     range: ParameterRange,
     vertices: [Point; 2],
     tol: f64,
-    work: &mut Work,
+    work: &mut Work<'_>,
 ) -> Result<Option<f64>, Error> {
     match edge {
         Curve::Nurbs(_) => {
@@ -267,7 +267,7 @@ fn arc(
     edge: &Curve,
     range: ParameterRange,
     tol: f64,
-    work: &mut Work,
+    work: &mut Work<'_>,
 ) -> Result<Option<f64>, Error> {
     let scratch = work.left.rows(source.order())?;
     let mut admit = || work.budget.enclosure();

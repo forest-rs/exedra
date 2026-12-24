@@ -309,6 +309,16 @@ pub(super) fn check<F, E>(
     trim_index: &[Option<&LoopTrims>],
 ) -> Result<TrimValidation, Error> {
     let f = &body.faces()[face.index()];
+    if matches!(f.surface, Surface::Spline(_)) {
+        // Local admission proved coverage in side order and ruled out other trims.
+        return Ok(
+            if f.domain.u.span().min(f.domain.v.span()) > policy.chart_separation {
+                TrimValidation::Certified(TrimProof::SplineRectangle)
+            } else {
+                TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved)
+            },
+        );
+    }
     let repeated = match f.surface {
         Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) => {
             f.domain.u.span() > core::f64::consts::TAU

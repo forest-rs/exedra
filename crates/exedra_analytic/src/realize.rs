@@ -758,6 +758,9 @@ impl<F, E> Body<F, E> {
                     item.count += 1;
                 }
             }
+            if matches!(face.surface, Surface::Spline(_)) {
+                return Err(RealizationError::UnsupportedSurfaceTrim { face: id });
+            }
             let explicit = self.has_explicit_trims(id);
             let patch = if has_pole {
                 pole_output = true;

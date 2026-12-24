@@ -69,7 +69,7 @@ pub(super) fn inspect(source: &NativeSource, gap: f64, options: Options) -> Resu
         })?;
     let trims:Vec<_>=report.face_trims.iter().enumerate().map(|(face,status)|match status {
         TrimValidation::Certified(proof)=>serde_json::json!({"face":face,"status":"certified","proof":match proof {
-            TrimProof::Polygon=>"polygon",TrimProof::PlanarEllipses=>"planarEllipses",TrimProof::CylindricalGraphs=>"cylindricalGraphs"}}),
+            TrimProof::SplineRectangle=>"splineRectangle",TrimProof::Polygon=>"polygon",TrimProof::PlanarEllipses=>"planarEllipses",TrimProof::CylindricalGraphs=>"cylindricalGraphs"}}),
         TrimValidation::Unsupported(reason)=>serde_json::json!({"face":face,"status":"unsupported","reason":match reason {
             UnsupportedTrim::MissingChart=>"missingChart",UnsupportedTrim::CurveFamily=>"curveFamily",
             UnsupportedTrim::SeparationUnresolved=>"separationUnresolved",UnsupportedTrim::NumericLimit=>"numericLimit"}}),

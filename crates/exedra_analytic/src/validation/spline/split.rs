@@ -64,7 +64,7 @@ fn starts<E>(
 
 // Only propose a cut. The caller checks the vertex against the enclosed
 // point and proves both neighboring pieces over their full intervals.
-fn project(curve: &Curve, point: Point, work: &mut Work) -> Result<f64, Error> {
+fn project(curve: &Curve, point: Point, work: &mut Work<'_>) -> Result<f64, Error> {
     let Curve::Nurbs(n) = curve else {
         return Err(Error::Input);
     };
@@ -134,6 +134,7 @@ pub(super) fn validate<E>(
     edges: &[Edge<E>],
     chain: &[Coedge],
     policy: &BoundaryValidationPolicy,
+    work: &mut Work<'_>,
 ) -> Result<SplineBoundary, Error> {
     let n = chain.len();
     if n > policy.max_coedges || n > policy.max_pair_tests / 4 {
@@ -155,8 +156,6 @@ pub(super) fn validate<E>(
     if counts.iter().sum::<usize>() != n {
         return Err(Error::Layout);
     }
-    let limit = policy.max_pair_tests;
-    let mut work = Work::new(limit);
     let mut sides = [const { SplineSide::Seam }; 4];
     for (k, curve) in sections(surface)?.iter().enumerate() {
         let backwards = inverted(k, sense);
@@ -164,12 +163,12 @@ pub(super) fn validate<E>(
         let [mut start, last] = if backwards { [hi, lo] } else { [lo, hi] };
         if counts[k] == 1 {
             let co = chain[starts[k]];
-            let gap = whole_side(curve, backwards, co, edges, vertices, tol, &mut work)?;
+            let gap = whole_side(curve, backwards, co, edges, vertices, tol, work)?;
             max_gap = max_gap.max(gap);
             sides[k] = SplineSide::Edge(co);
             continue;
         }
-        let mut prepared = gap::prepare(curve, None, false, &mut work)?;
+        let mut prepared = gap::prepare(curve, None, false, work)?;
         let mut spans = Vec::with_capacity(counts[k]);
         for i in 0..counts[k] {
             let co = chain[(starts[k] + i) % n];
@@ -180,7 +179,7 @@ pub(super) fn validate<E>(
             let vertex = points[usize::from(!co.reversed)];
             let cut = i + 1 < counts[k];
             let end = if cut {
-                project(curve, vertex, &mut work)?
+                project(curve, vertex, work)?
             } else {
                 last
             };
@@ -204,7 +203,7 @@ pub(super) fn validate<E>(
                 }
                 max_gap = max_gap.max(gap);
             }
-            let gap = gap::piece(&prepared, None, source, range, points, tol, &mut work)?
+            let gap = gap::piece(&prepared, None, source, range, points, tol, work)?
                 .filter(|g| *g <= tol)
                 .ok_or(Error::Correspondence(id))?;
             max_gap = max_gap.max(gap);

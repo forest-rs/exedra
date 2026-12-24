@@ -568,6 +568,9 @@ impl<F, E> Body<F, E> {
                 return Err(fail("curve count differs from coedge count"));
             }
             let face = &self.faces()[face_id.index()];
+            if matches!(face.surface, Surface::Spline(_)) {
+                return Err(fail("spline faces require implicit natural boundaries"));
+            }
             for (i, (coedge, trim)) in ring.coedges.iter().zip(&trims.curves).enumerate() {
                 let bad_domain = || BodyError::TrimDomain {
                     face: face_id,
@@ -692,6 +695,7 @@ fn correspondence_roundoff(
         Surface::Cone(c) => 1.0 + c.radius() + c.slope().abs(),
         Surface::Sphere(s) => 1.0 + s.radius(),
         Surface::Torus(t) => 1.0 + t.major_radius() + t.minor_radius(),
+        Surface::Spline(_) => return f64::INFINITY,
         Surface::Ruled(r) => {
             1.0 + r
                 .curves()

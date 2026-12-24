@@ -215,6 +215,7 @@ pub(super) fn export_cases(
                 exedra_analytic::geometry::Surface::Cone(_) => "cone",
                 exedra_analytic::geometry::Surface::Torus(_) => "torus",
                 exedra_analytic::geometry::Surface::Ruled(_) => "ruled",
+                exedra_analytic::geometry::Surface::Spline(_) => "spline",
                 exedra_analytic::geometry::Surface::Sphere(_) => "sphere",
             };
             let entry = counts.entry(name).or_insert(serde_json::json!(0));

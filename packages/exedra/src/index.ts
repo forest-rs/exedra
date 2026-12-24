@@ -1114,7 +1114,8 @@ export interface NativeFace {
   feature?: string;
   end?: End;
   role: "cap" | "wall" | "floor" | "boundary";
-  surface: "plane" | "cylinder" | "cone" | "torus" | "sphere" | "ruled";
+  surface:
+    "plane" | "cylinder" | "cone" | "torus" | "sphere" | "ruled" | "spline";
 }
 /** Completed work that generated this output; retained on cache hits. Current-call counters are separate. */
 export interface RealizationWork {
@@ -1224,7 +1225,11 @@ export type NativeTrimValidation =
   | {
       readonly face: number;
       readonly status: "certified";
-      readonly proof: "polygon" | "planarEllipses" | "cylindricalGraphs";
+      readonly proof:
+        | "polygon"
+        | "planarEllipses"
+        | "cylindricalGraphs"
+        | "splineRectangle";
     }
   | {
       readonly face: number;

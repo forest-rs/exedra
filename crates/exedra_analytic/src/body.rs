@@ -187,6 +187,7 @@ pub struct Face<F = ()> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BodyParts<F = (), E = ()> {
     /// Explicit face-local parameter correspondence, indexed by boundary loop.
+    /// Spline faces use their natural domain and require no records.
     /// Missing records retain support-only validation for legacy constructors.
     pub trims: Vec<LoopTrims>,
     /// Authoritative body-local vertex positions.
@@ -672,6 +673,13 @@ impl<F, E> Body<F, E> {
             if face.loops.is_empty() {
                 return Err(BodyError::EmptyFace { face: id });
             }
+            if let Surface::Spline(net) = &face.surface {
+                let (count, gap) =
+                    crate::validation::spline::admit(self, id, net, policy.max_gap, source_budget)?;
+                report.coedges += count;
+                report.max_gap = report.max_gap.max(gap);
+                continue;
+            }
             if let Surface::Sphere(_) = &face.surface
                 && face
                     .domain
@@ -823,6 +831,13 @@ fn collapsed_gap(surface: &Surface, domain: ParameterDomain, point: [f64; 3]) ->
 /// A boundary-table, incidence or geometric-support violation.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum BodyError {
+    /// The face could not be identified with its natural spline rectangle.
+    SplineBoundary {
+        /// Offending face.
+        face: FaceId,
+        /// Failed correspondence or proof limit.
+        error: crate::validation::SplineBoundaryError,
+    },
     /// An explicit trim table does not match its unique owning loop.
     TrimStructure {
         /// Offending boundary loop.
@@ -1131,6 +1146,9 @@ fn support_gap_in(
     }
 }
 fn support_gap(curve: &Curve, range: ParameterRange, surface: &Surface) -> f64 {
+    if matches!(surface, Surface::Spline(_)) {
+        return f64::INFINITY;
+    }
     if let Surface::Ruled(ruled) = surface {
         // Full-curve comparison against the patch's exact four boundaries.
         // This is sufficient, not complete for arbitrary interior trims.
@@ -1180,7 +1198,7 @@ fn support_gap(curve: &Curve, range: ParameterRange, surface: &Surface) -> f64 {
             }
             let (a, b) = (coordinates(frame, a.point), coordinates(frame, b.point));
             match surface {
-                Surface::Ruled(_) | Surface::Plane(_) => unreachable!(),
+                Surface::Ruled(_) | Surface::Spline(_) | Surface::Plane(_) => unreachable!(),
                 Surface::Sphere(_) => f64::INFINITY,
                 Surface::Torus(t) => {
                     // Distance to a closed set is 1-Lipschitz. Each point of
@@ -1262,7 +1280,7 @@ fn support_gap(curve: &Curve, range: ParameterRange, surface: &Surface) -> f64 {
             let normal = frame.rows.map(|r| r[2]);
             let tilt = libm::hypot(dot(axis(0), normal), dot(axis(1), normal));
             match surface {
-                Surface::Ruled(_) => unreachable!(),
+                Surface::Ruled(_) | Surface::Spline(_) => unreachable!(),
                 Surface::Sphere(sphere) => crate::geometry::sphere_harmonic_gap(
                     sphere,
                     cf.rows.map(|r| r[3]),

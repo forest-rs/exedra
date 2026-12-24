@@ -7,7 +7,7 @@ is not a general B-rep kernel; the scope is recorded in
 [ADR-0001](docs/adr-0001-analytic-head-scope.md).
 
 `geometry` provides checked f64 lines, circles, ellipses and NURBS curves, and
-planes, cylinders, regular cones, spheres, ring tori and ruled patches, with
+planes, cylinders, regular cones, spheres, ring tori, ruled and spline patches, with
 first and second derivatives in their native parameter units.
 Use `Circle::parameter` and `Ellipse::parameter` to locate projected points.
 `TrimCurve::from_conic` constructs a candidate planar or cylindrical chart
@@ -34,7 +34,21 @@ owns its spans and the report no longer implements `Copy`.
 It checks endpoint identities and whole sides, including circular and
 elliptical arcs whose angles vary nonlinearly. Use `NurbsSurface::regularity`
 separately to check for local folds. Neither check excludes global overlap.
-These additive checks leave the set of surfaces accepted by `Body` unchanged.
+To retain the net, use `Surface::spline(net)` with the full knot domain
+and the original loop IDs. Leave out explicit trim records for these loops.
+`Body::try_from_parts` checks both correspondence and local regularity.
+It requires exact collapse at any implicit pole. Implicit seams and poles
+add no edges to the body. Body validation shares a source budget across
+faces (65,536 controls and one million work units, including edge proofs).
+The control hull supplies a conservative bound. Evaluation returns no
+normal at a singular point. Inverse projection, mesh realization, STEP
+writing and analytic mass properties remain unsupported for these faces.
+
+**Migration.** Exhaustive matches must handle `Surface::Spline`,
+`BodyError::SplineBoundary` and `TrimProof::SplineRectangle`. The authoring
+bridge reports `spline` and `splineRectangle`. Native scene archives use
+surface tag 6 for nets. Existing tags are unchanged. Older readers reject
+the new tag.
 
 Rotational angles are radians; axial height and plane coordinates are model
 lengths. A cone uses `radius + slope * height` and excludes its apex and the
