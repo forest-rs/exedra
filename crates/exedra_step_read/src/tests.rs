@@ -1312,3 +1312,20 @@ fn malformed_record_keeps_absolute_grammar_diagnostic_before_value_errors() {
         }
     );
 }
+
+#[test]
+fn ordered_sparse_ids_need_no_permutation_or_sentinel_value() {
+    let source = file("#0=(A(1,2) B()); #18446744073709551615=C((),(1,(2)),A());");
+    let doc = Document::parse(&source, &Limits::default()).unwrap();
+    assert!(doc.by_number.is_empty());
+    assert_eq!(doc.entity(0).unwrap().components().len(), 2);
+    assert!(doc.entity(1).is_none());
+    let c = doc.entity(u64::MAX).unwrap().components().next().unwrap();
+    assert_eq!(
+        c.children().map(|v| v.children().len()).collect::<Vec<_>>(),
+        [0, 2, 0]
+    );
+    let middle = c.children().nth(1).unwrap();
+    let nested = middle.children().nth(1).unwrap();
+    assert_eq!(nested.children().next().unwrap().text(), "2");
+}

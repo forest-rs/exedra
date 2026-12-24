@@ -143,7 +143,9 @@ pub enum Kind {
 struct Node {
     kind: Kind,
     span: Range<u32>,
-    children: Range<u32>,
+    // Cumulative end in Document::children, even for scalar values.
+    children_end: u32,
+    has_children: bool,
 }
 
 #[derive(Debug)]
@@ -159,7 +161,8 @@ pub struct Document<'s> {
     source: &'s str,
     schemas: Vec<&'s str>,
     records: Vec<Record>,
-    by_number: Vec<usize>,
+    // Empty when the records themselves are in strictly increasing order.
+    by_number: Vec<u32>,
     nodes: Vec<Node>,
     children: Vec<u32>,
 }
@@ -200,13 +203,20 @@ impl<'s> Document<'s> {
     /// Look up a file number, regardless of the order of definitions.
     #[must_use]
     pub fn entity(&self, number: u64) -> Option<Entity<'_>> {
-        let slot = self
-            .by_number
-            .binary_search_by_key(&number, |&i| self.records[i].number)
-            .ok()?;
+        let index = if self.by_number.is_empty() {
+            self.records
+                .binary_search_by_key(&number, |r| r.number)
+                .ok()?
+        } else {
+            let slot = self
+                .by_number
+                .binary_search_by_key(&number, |&i| self.records[i as usize].number)
+                .ok()?;
+            self.by_number[slot] as usize
+        };
         Some(Entity {
             doc: self,
-            record: &self.records[self.by_number[slot]],
+            record: &self.records[index],
         })
     }
 
@@ -215,10 +225,7 @@ impl<'s> Document<'s> {
     pub fn unresolved(&self) -> impl Iterator<Item = (Entity<'_>, Value<'_>)> {
         self.entities().flat_map(move |entity| {
             entity.record.nodes.clone().filter_map(move |id| {
-                let value = Value {
-                    doc: self,
-                    node: &self.nodes[id as usize],
-                };
+                let value = Value { doc: self, id };
                 let target = value.reference()?;
                 self.entity(target).is_none().then_some((entity, value))
             })
@@ -228,10 +235,7 @@ impl<'s> Document<'s> {
     fn values(&self, range: Range<u32>) -> impl ExactSizeIterator<Item = Value<'_>> {
         self.children[range.start as usize..range.end as usize]
             .iter()
-            .map(|&id| Value {
-                doc: self,
-                node: &self.nodes[id as usize],
-            })
+            .map(|&id| Value { doc: self, id })
     }
 }
 
@@ -264,19 +268,20 @@ impl<'a> Entity<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct Value<'a> {
     doc: &'a Document<'a>,
-    node: &'a Node,
+    id: u32,
 }
 impl<'a> Value<'a> {
     /// Syntactic category.
     #[must_use]
     pub const fn kind(self) -> Kind {
-        self.node.kind
+        self.doc.nodes.as_slice()[self.id as usize].kind
     }
 
     /// Half-open byte range within the original input.
     #[must_use]
     pub fn span(self) -> Range<usize> {
-        self.node.span.start as usize..self.node.span.end as usize
+        let node = &self.doc.nodes[self.id as usize];
+        node.span.start as usize..node.span.end as usize
     }
 
     /// Exact token or value spelling including quotes, markers and internal trivia.
@@ -309,6 +314,17 @@ impl<'a> Value<'a> {
     /// Direct parameters of a typed value or entries of a list, in order.
     /// Scalars have no children.
     pub fn children(self) -> impl ExactSizeIterator<Item = Self> {
-        self.doc.values(self.node.children.clone())
+        let i = self.id as usize;
+        let node = &self.doc.nodes[i];
+        let end = node.children_end;
+        // Postorder puts the last child immediately before its parent.
+        // A leaf may follow a record's component list, so never infer a
+        // nonempty range from the preceding offset alone.
+        let start = if node.has_children {
+            self.doc.nodes[i - 1].children_end
+        } else {
+            end
+        };
+        self.doc.values(start..end)
     }
 }

@@ -61,10 +61,11 @@ separately. Arbeto generates the DATA record parser at build time from
 `src/part21.arbeto`. The reader reuses its parser and reduction buffers
 across records. The interpreter handles the envelope and recovers precise
 error spans on a record mismatch. Both use the same grammar.
-The reader sorts a dense lookup table by file number, so a
-single large number does not require a large sparse array. Entity lookup
-is logarithmic. The missing-reference iterator scans indexed values and
-performs one lookup per reference.
+The reader searches ordered records directly. For records out of order
+it sorts a compact table of 32-bit record indices, preserving file order
+and full 64-bit entity numbers. Entity lookup is logarithmic. The
+missing-reference iterator scans indexed values and performs one lookup
+per reference.
 
 ## Direct assembly relationships
 

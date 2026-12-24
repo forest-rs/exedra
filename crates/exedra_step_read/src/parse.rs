@@ -111,12 +111,21 @@ pub(super) fn document<'s>(source: &'s str, limits: &Limits) -> Result<Document<
         return Err(ReadError::Syntax { span });
     }
 
-    doc.by_number = (0..doc.records.len()).collect();
+    // Already ordered files need no permutation. Equal numbers must
+    // still reach the duplicate check below.
+    if doc
+        .records
+        .windows(2)
+        .all(|pair| pair[0].number < pair[1].number)
+    {
+        return Ok(doc);
+    }
+    doc.by_number = (0..compact(doc.records.len())).collect();
     doc.by_number
-        .sort_unstable_by_key(|&i| (doc.records[i].number, i));
+        .sort_unstable_by_key(|&i| (doc.records[i as usize].number, i));
     for pair in doc.by_number.windows(2) {
-        let a = &doc.records[pair[0]];
-        let b = &doc.records[pair[1]];
+        let a = &doc.records[pair[0] as usize];
+        let b = &doc.records[pair[1] as usize];
         if a.number == b.number {
             return Err(ReadError::Duplicate {
                 number: a.number,
@@ -202,20 +211,20 @@ impl Builder {
             let span = item.span.clone();
             // Postorder leaves an aggregate's immediate children at the
             // end of the pending list, after any earlier siblings.
-            let children = if matches!(kind, Kind::Typed | Kind::List) {
+            let before = doc.children.len();
+            if matches!(kind, Kind::Typed | Kind::List) {
                 let mut at = self.pending.len();
                 while at > 0 && doc.nodes[self.pending[at - 1] as usize].span.start > span.start {
                     at -= 1;
                 }
-                self.collect(doc, at)
-            } else {
-                0..0
-            };
+                self.collect(doc, at);
+            }
             self.pending.push(compact(doc.nodes.len()));
             doc.nodes.push(Node {
                 kind,
                 span,
-                children,
+                children_end: compact(doc.children.len()),
+                has_children: before != doc.children.len(),
             });
         }
         let components = self.collect(doc, 0);
