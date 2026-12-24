@@ -62,8 +62,8 @@ pub enum TrimProof {
     PlanarBezier,
     /// Straight chart loops checked for winding, crossings, separation and nesting.
     Polygon,
-    /// Planar polygons and full ellipses, or one outline with straight
-    /// segments, elliptic arcs and optional polygonal or full elliptic holes,
+    /// Planar polygons and full ellipses, or one outline of elliptic arcs
+    /// with optional lines and polygonal or full elliptic holes,
     /// checked using whole-curve bounds.
     PlanarEllipses,
     /// One cylinder chart bounded by two separated height graphs and two seams.

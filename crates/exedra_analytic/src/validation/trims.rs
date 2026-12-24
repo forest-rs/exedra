@@ -268,7 +268,7 @@ fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape
     })
 }
 
-// Count exact Bezier spans on all rings and arc subdivisions on mixed
+// Count exact Bezier spans on all rings and arc subdivisions on composite
 // outer loops. Only one proof runs, so charge the larger count before
 // building hulls. Inferred charts use the canonical edge interval.
 pub(super) fn planar_work<F, E>(
@@ -278,7 +278,6 @@ pub(super) fn planar_work<F, E>(
     chart: Option<&LoopTrims>,
 ) -> Option<usize> {
     let uses = &body.loops()[id.index()].coedges;
-    let mut has_line = false;
     let mut bezier_count = uses.len();
     let count = uses.iter().enumerate().try_fold(0_usize, |n, (i, co)| {
         let span = if let Some(record) = chart {
@@ -289,10 +288,6 @@ pub(super) fn planar_work<F, E>(
                     None
                 }
                 TrimCurve::Harmonic { range, .. } => Some(range.span()),
-                TrimCurve::Line { .. } => {
-                    has_line = true;
-                    None
-                }
                 _ => None,
             }
         } else {
@@ -303,16 +298,12 @@ pub(super) fn planar_work<F, E>(
                     None
                 }
                 Some((Curve::Circle(_) | Curve::Ellipse(_), range)) => Some(range.span()),
-                Some((Curve::Line(_), _)) => {
-                    has_line = true;
-                    None
-                }
                 _ => None,
             }
         };
         n.checked_add(span.map_or(1, outlines::pieces) as usize)
     })?;
-    Some(if outer && has_line {
+    Some(if outer && uses.len() >= 3 {
         count.max(bezier_count)
     } else {
         bezier_count
@@ -445,11 +436,15 @@ pub(super) fn check<F, E>(
         return Ok(status);
     }
     let outer = if planar {
-        outlines::check(
+        match outlines::check(
             &charts[0],
             &body.loops()[f.loops[0].index()].coedges,
             policy.chart_separation,
-        )
+        ) {
+            Ok(outline) => Some(outline),
+            Err(UnsupportedTrim::CurveFamily) => None,
+            Err(reason) => return Ok(TrimValidation::Unsupported(reason)),
+        }
     } else {
         None
     };

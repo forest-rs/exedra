@@ -150,8 +150,10 @@ the pair budget. The validator can still return an unresolved arrangement
 if subdivision cannot prove the requested separation. No circle fitting
 or sampling enters this proof.
 
-`TrimProof::PlanarEllipses` also covers a single planar outline of lines
-and elliptic arcs with optional polygonal or full elliptic holes. For validation
+`TrimProof::PlanarEllipses` also covers a single planar outline of three or
+more segments made of elliptic arcs with or without lines. The outline may
+contain polygonal or full elliptic holes. A cycle of concentric arcs still
+requires the full ellipse proof above. For validation
 only, bisect arcs until each piece spans at most a quarter turn. This gives
 at most four positive-weight rational quadratics per arc. Each piece counts
 toward the pair budget. Arcs just over a quarter or half turn may need more
@@ -159,7 +161,9 @@ pair tests than in earlier versions. Source edges and sample intervals
 remain unchanged. For nonadjacent pieces, only the region within half the
 control triangle's altitude from its chord needs to clear the other piece.
 The middle control's contribution never exceeds one half. Adjacent triangles
-must meet only at shared ends. Two arcs on the same basis can share a corner
+must meet only at shared ends. Independently parameterized arcs must have
+exactly equal evaluated corners. The model tolerance cannot bridge a gap
+or resolve a tangential reversal. Two arcs on the same basis can share a corner
 across the angle cut when their directed parameters wrap by exactly one turn.
 Under these checks each arc can straighten continuously to its chord without
 changing winding.
