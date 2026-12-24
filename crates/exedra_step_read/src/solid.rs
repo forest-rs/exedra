@@ -853,7 +853,13 @@ impl Reader {
             }
         }
         if projected_only || matches!(surface, Surface::Torus(_)) {
-            round::join_projected(surface, &self.parts.edges, &coedges, &mut curves);
+            round::join_projected(
+                surface,
+                &self.parts.edges,
+                &coedges,
+                &mut curves,
+                self.max_gap,
+            );
         }
         for (curve, coedge) in curves.iter_mut().zip(&coedges) {
             let edge = &self.parts.edges[coedge.edge.index()];
