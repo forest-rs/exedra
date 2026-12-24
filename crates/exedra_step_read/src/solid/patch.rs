@@ -55,6 +55,35 @@ impl core::fmt::Display for SplineFaceError {
 }
 impl core::error::Error for SplineFaceError {}
 
+// A split loop must visit all four corners. Eliminate impossible loops
+// before decoding the complete net and edge geometry. A box hit never
+// establishes a match: the native check still verifies order and distance.
+fn visits_corners(
+    support: Entity<'_>,
+    chain: Entity<'_>,
+    list: crate::Value<'_>,
+    tol: f64,
+) -> Result<bool> {
+    let corners = support.spline_corners()?;
+    let mut seen = [false; 4];
+    for v in list.children() {
+        let item = chain.resolve(v)?;
+        let edge = item.follow("ORIENTED_EDGE", 3)?;
+        let start = if item.flag("ORIENTED_EDGE", 4)? { 1 } else { 2 };
+        let point: [f64; 3] = edge
+            .follow("EDGE_CURVE", start)?
+            .follow("VERTEX_POINT", 1)?
+            .coordinates("CARTESIAN_POINT")?;
+        for (hit, corner) in seen.iter_mut().zip(corners) {
+            *hit |= (0..3).all(|k| (point[k] - corner[k]).abs() <= tol);
+        }
+        if seen == [true; 4] {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Entity<'_> {
     /// Inspect a spline-supported `ADVANCED_FACE` in source coordinates.
     /// Supply `policy.max_gap` in file length units. No representation
@@ -110,6 +139,23 @@ impl Entity<'_> {
                     source: chain.number(),
                     error: Error::Layout,
                 });
+            }
+            if n > 4 {
+                if n > policy.max_pair_tests / 4 {
+                    return Err(SplineFaceError::Boundary {
+                        source: chain.number(),
+                        error: Error::Limit,
+                    });
+                }
+                if !visits_corners(support, chain, list, policy.max_gap)? {
+                    return Err(SplineFaceError::Boundary {
+                        source: chain.number(),
+                        error: Error::Layout,
+                    });
+                }
+                reader.parts.edges.reserve_exact(n);
+                reader.parts.vertices.reserve_exact(n);
+                reader.vertex_sources.reserve_exact(n);
             }
             let mut coedges = Vec::with_capacity(n);
             for v in list.children() {
@@ -258,6 +304,31 @@ mod tests {
             Err(SplineFaceError::Boundary {
                 source: 35,
                 error: SplineBoundaryError::Correspondence(_)
+            })
+        ));
+    }
+
+    #[test]
+    fn split_loop_screen_only_rejects_impossible_corner_matches() {
+        let moved = split_loop().replace("#11=VERTEX_POINT('',#1)", "#11=VERTEX_POINT('',#99)")
+            + "#99=CARTESIAN_POINT('',(8.E-10,8.E-10,0.));";
+        // Both coordinates fit the screen but the Euclidean gap is too large.
+        assert!(matches!(
+            read(&moved),
+            Err(SplineFaceError::Boundary {
+                source: 53,
+                error: SplineBoundaryError::Layout
+            })
+        ));
+        // A missing corner can be detected before following the edge curves.
+        let absent = moved
+            .replace("8.E-10", "0.25")
+            .replace("#12,#15,#25", "#12,#15,#999");
+        assert!(matches!(
+            read(&absent),
+            Err(SplineFaceError::Boundary {
+                source: 51,
+                error: SplineBoundaryError::Layout
             })
         ));
     }
