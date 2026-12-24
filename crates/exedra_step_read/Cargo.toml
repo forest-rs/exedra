@@ -15,7 +15,7 @@ publish = false
 analytic = ["dep:exedra_analytic"]
 
 [dependencies]
-arbeto = { git = "https://github.com/forest-rs/interloko", rev = "e8360ac9285aa92d4d7350c53a243cbfcc94b7f7" }
+arbeto = "0.1.0"
 exedra_analytic = { features = ["libm"], optional = true, workspace = true }
 exedra_math = { features = ["libm"], workspace = true }
 

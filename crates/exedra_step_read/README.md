@@ -2,7 +2,7 @@
 
 Inspect a STEP Part 21 exchange file in memory. This independent reader uses
 Rust 1.91, `no_std` and `alloc`. Existing callers of the [writer](../exedra_step/)
-need no changes. The reader uses a pinned Arbeto revision pending a release.
+need no changes.
 
 ```rust
 use exedra_step_read::{Document, Limits};
