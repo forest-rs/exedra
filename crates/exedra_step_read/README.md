@@ -376,6 +376,14 @@ corners from adjacent conics and splines. Two independently rounded
 conics can share a corner by translating one projected arc if its
 opposite end meets a line. Within an arc chain, a rotation and uniform
 scale about the far endpoint can close a gap smaller than the chord.
+If an all-arc loop still has arithmetic-scale discrepancies between
+independently centered conics, the reader can express each projected arc
+about its mid-angle and solve for both shared corners on a common binary
+grid. This may change the projected basis and angular interval by small
+amounts. It keeps the original projections from the first pass unless
+every corner evaluates identically on both incident arcs and every
+adjusted arc passes the whole-curve correspondence bound. A shared
+corner alone does not establish a simple outline.
 Projected splines use shared vertex coordinates at clamped ends.
 All of these operations leave the spatial edges unchanged.
 The complete adjusted trims must still meet the caller's geometry

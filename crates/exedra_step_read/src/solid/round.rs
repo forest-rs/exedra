@@ -213,6 +213,124 @@ fn join_planar_arcs(uses: &[Coedge], curves: &mut [TrimCurve]) {
     }
 }
 
+// A similarity can leave a few bits of cancellation at either end.
+// Rephase around the mid-angle. In this basis the endpoints are the
+// chord midpoint plus or minus sine * sin(half). Keep the radial vector
+// and solve for the translation and the other basis vector.
+fn centered_arc(curve: &TrimCurve, a: [f64; 2], b: [f64; 2]) -> Option<TrimCurve> {
+    let TrimCurve::Harmonic {
+        cosine,
+        sine,
+        range,
+        ..
+    } = *curve
+    else {
+        return None;
+    };
+    if a == b || range.span() >= TAU {
+        return None;
+    }
+    let (s, c) = exedra_math::Real::sin_cos(range.at(0.5)?);
+    let radial: [f64; 2] = core::array::from_fn(|k| cosine[k] * c + sine[k] * s);
+    let mut half = range.span() * 0.5;
+    // A rounded quotient need not multiply back to the dividend.
+    // Try nearby representable half angles and radial coefficients.
+    // Require exact evaluation at both corners.
+    for _ in 0..16 {
+        let (s, c) = exedra_math::Real::sin_cos(half);
+        let mut cosine = radial;
+        let mut origin = [0.; 2];
+        for k in 0..2 {
+            let mid = a[k].midpoint(b[k]);
+            for trial in 0..4 {
+                origin[k] = mid - cosine[k] * c;
+                if origin[k] + cosine[k] * c == mid || trial == 3 {
+                    break;
+                }
+                cosine[k] = cosine[k].next_up();
+            }
+        }
+        let candidate = TrimCurve::Harmonic {
+            origin,
+            linear: [0.; 2],
+            cosine,
+            sine: core::array::from_fn(|k| 0.5 * (b[k] - a[k]) / s),
+            range: ParameterRange::new(-half, half).ok()?,
+        };
+        if candidate.evaluate(0.) == Some(a) && candidate.evaluate(1.) == Some(b) {
+            return Some(candidate);
+        }
+        half = half.next_down();
+    }
+    None
+}
+
+// Only for inferred loops of independently centered conics. Leave
+// common bases intact for the validator's directed period check.
+fn centered_outline(uses: &[Coedge], curves: &[TrimCurve]) -> Option<Vec<TrimCurve>> {
+    if curves.len() < 3 {
+        return None;
+    }
+    let mut scale = 0_f64;
+    let mut residual = 0_f64;
+    let corner = |i: usize| curves[i].evaluate(if uses[i].reversed { 1. } else { 0. });
+    for (i, curve) in curves.iter().enumerate() {
+        let j = (i + 1) % curves.len();
+        let TrimCurve::Harmonic {
+            origin,
+            cosine,
+            sine,
+            ..
+        } = *curve
+        else {
+            return None;
+        };
+        let TrimCurve::Harmonic { origin: next, .. } = curves[j] else {
+            return None;
+        };
+        if origin == next {
+            return None;
+        }
+        let end = curve.evaluate(if uses[i].reversed { 0. } else { 1. })?;
+        let start = corner(j)?;
+        for k in 0..2 {
+            scale = scale.max(origin[k].abs() + cosine[k].abs() + sine[k].abs());
+            residual = residual.max((end[k] - start[k]).abs());
+        }
+    }
+    if residual == 0. || residual > 256. * f64::EPSILON * scale || !scale.is_normal() {
+        return None;
+    }
+    // Put all corners on one binary grid so their midpoint and half
+    // difference survive cancellation. For unit <= scale < 2*unit,
+    // 6*unit + x stays in [4*unit, 8*unit]. Double the grid step on
+    // failure, keeping the rounding within the arithmetic allowance.
+    let unit = f64::from_bits((scale.to_bits() >> 52) << 52);
+    let mut result = Vec::with_capacity(curves.len());
+    for guard in [6., 12., 24., 48., 96., 192.] {
+        let base = guard * unit;
+        if !base.is_finite() {
+            return None;
+        }
+        let rounded = |i| corner(i).map(|p| p.map(|x| (base + x) - base));
+        let mut a = rounded(0)?;
+        result.clear();
+        for (i, curve) in curves.iter().enumerate() {
+            let b = rounded((i + 1) % curves.len())?;
+            let (start, end) = if uses[i].reversed { (b, a) } else { (a, b) };
+            let Some(piece) = centered_arc(curve, start, end) else {
+                break;
+            };
+            result.push(piece);
+            a = b;
+        }
+        if result.len() == curves.len() {
+            return Some(result);
+        }
+    }
+    None
+}
+
 // The direct similarity mapping one chord to another preserves conics
 // and their angle parameter. Apply just its displacement about the fixed
 // endpoint, avoiding cancellation when the correction is tiny.
@@ -263,10 +381,23 @@ pub(super) fn join_projected(
     edges: &[Edge<u64>],
     uses: &[Coedge],
     curves: &mut [TrimCurve],
+    max_gap: f64,
 ) {
     let planar = matches!(surface, Surface::Plane(_));
     if planar {
         join_planar_arcs(uses, curves);
+        // Replace the entire loop or none of it. Short chords can make
+        // the basis solve ill-conditioned even with a tiny residual.
+        if let Some(mut candidate) = centered_outline(uses, curves)
+            && candidate.iter().zip(uses).all(|(trim, co)| {
+                let (edge, range) = edges[co.edge.index()].regular().unwrap();
+                trim.correspondence_bound(surface, edge, range)
+                    .is_some_and(|bound| bound <= max_gap)
+            })
+        {
+            curves.swap_with_slice(&mut candidate);
+            return;
+        }
     }
     let geometry = |i: usize| edges[uses[i].edge.index()].regular().unwrap().0;
     for i in 0..uses.len() {
@@ -390,7 +521,7 @@ mod tests {
             edge: EdgeId(i),
             reversed: i == 0,
         });
-        join_projected(&surface, &edges, &uses, &mut trims);
+        join_projected(&surface, &edges, &uses, &mut trims, 1e-9);
         assert_eq!(trims[1].evaluate(0.), Some([1., 1e-11]));
         assert_eq!(trims[2].evaluate(1.), Some([0., 1e-11]));
     }
@@ -451,6 +582,16 @@ mod tests {
             });
             let start = if reversed { 1. } else { 0. };
             let fixed = curves.each_ref().map(|c| c.evaluate(start).unwrap());
+            let edges = [0, 1, 2, 3].map(|i| {
+                Edge::new(
+                    arcs[i as usize].clone(),
+                    ranges[i as usize],
+                    VertexId(i),
+                    VertexId((i + 1) % 4),
+                    u64::from(i),
+                )
+            });
+            let projected = curves.clone();
             join_planar_arcs(&uses, &mut curves);
             for (i, c) in curves.iter().enumerate() {
                 for (t, target) in [(start, fixed[i]), (1. - start, fixed[(i + 1) % 4])] {
@@ -460,6 +601,19 @@ mod tests {
                 let j = uses[i].edge.index();
                 let gap = c.correspondence_bound(&plane, &arcs[j], ranges[j]).unwrap();
                 assert!(gap > 1e-11 && gap < 2e-9);
+            }
+
+            // The fallback is atomic. An insufficient budget leaves even
+            // the first arc in its original phase.
+            let mut strict = projected.clone();
+            join_projected(&plane, &edges, &uses, &mut strict, 1e-13);
+            assert_eq!(strict, curves);
+            let mut joined = projected;
+            join_projected(&plane, &edges, &uses, &mut joined, 2e-9);
+            for (i, c) in joined.iter().enumerate() {
+                assert_eq!(c.evaluate(1. - start), joined[(i + 1) % 4].evaluate(start));
+                let j = uses[i].edge.index();
+                assert!(c.correspondence_bound(&plane, &arcs[j], ranges[j]).unwrap() <= 2e-9);
             }
         }
     }
