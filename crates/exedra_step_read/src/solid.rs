@@ -13,7 +13,7 @@ use exedra_analytic::{
     geometry::{Curve, ParameterDomain, ParameterRange, Surface},
     validation::{
         BoundaryValidationError, BoundaryValidationPolicy, BoundaryValidationReport,
-        ConvexSolidError, ConvexSolidReport,
+        ConvexSolidError, ConvexSolidReport, SplineBoundaryError,
     },
 };
 use exedra_math::{add, dot, normalize, scale, sub};
@@ -130,8 +130,10 @@ fn boundary_source(body: &Body<u64, u64>, solid: u64, error: &BoundaryValidation
 }
 
 impl Entity<'_> {
-    /// Reconstruct one closed shell of planes, cylinders, cones, spheres and
-    /// ring tori bounded by lines, conics or supported B-splines. Coordinates
+    /// Reconstruct one closed shell of planes, cylinders, cones, spheres,
+    /// ring tori and full spline patches bounded by lines, conics or supported
+    /// B-splines. Spline patches require the natural boundaries described by
+    /// [`Self::spline_face`], local regularity and exact pole collapse. Coordinates
     /// are local metres. Cone semi-angles require a radian context.
     ///
     /// Two full circular rims can bound a cylinder, cone or sphere when
@@ -148,7 +150,8 @@ impl Entity<'_> {
     ///
     /// A B-spline edge uses its full knot domain. Each 3D spline
     /// and each of its parameter curves charges control count times order
-    /// squared against a separate phase of `policy.max_pair_tests`.
+    /// squared against a separate phase of `policy.max_pair_tests`. A surface
+    /// charges its control count times the sum of its two squared orders.
     ///
     /// Inspect `report.face_trims` for unsupported arrangements. For the
     /// stronger planar convex certificate use [`Self::convex_solid`].
@@ -279,7 +282,15 @@ impl Entity<'_> {
                 BodyError::EndpointGap { edge, .. } | BodyError::NonFiniteCurve { edge } => {
                     edge_source(edge)
                 }
-                BodyError::SurfaceGap { face, .. }
+                BodyError::SplineBoundary {
+                    error:
+                        SplineBoundaryError::Edge(id)
+                        | SplineBoundaryError::Corners(id)
+                        | SplineBoundaryError::Correspondence(id),
+                    ..
+                } => edge_source(id),
+                BodyError::SplineBoundary { face, .. }
+                | BodyError::SurfaceGap { face, .. }
                 | BodyError::TrimCorrespondence { face, .. }
                 | BodyError::TrimDomain { face, .. }
                 | BodyError::TrimClosure { face, .. }
@@ -397,6 +408,14 @@ impl Reader {
 
     fn face(&mut self, source: Entity<'_>) -> Result<()> {
         let support = source.follow("ADVANCED_FACE", 2)?;
+        let sense = if source.flag("ADVANCED_FACE", 3)? {
+            Sense::Forward
+        } else {
+            Sense::Reverse
+        };
+        if support.is_spline_surface()? {
+            return self.spline_solid_face(source, support, sense);
+        }
         let surface = if support.find("CYLINDRICAL_SURFACE")?.is_some() {
             let (frame, radius) = support.round_parameters("CYLINDRICAL_SURFACE", self.unit)?;
             Surface::cylinder(frame, radius)
@@ -424,13 +443,8 @@ impl Reader {
                 .map_err(|_| support.problem(Problem::Axes))?
         } else {
             return Err(support.problem(Problem::Expected(
-                "plane, cylinder, cone, sphere or ring torus",
+                "plane, cylinder, cone, sphere, ring torus or spline surface",
             )));
-        };
-        let sense = if source.flag("ADVANCED_FACE", 3)? {
-            Sense::Forward
-        } else {
-            Sense::Reverse
         };
         let bounds = source.arg("ADVANCED_FACE", 1)?;
         let n = bounds.children().len();
@@ -461,6 +475,7 @@ impl Reader {
             return Err(source.problem(Problem::Expected("one periodic boundary loop")));
         }
         let mut loops = Vec::with_capacity(n);
+        let trim_start = self.parts.trims.len();
         let mut outer = None;
         let mut extent = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
         for value in bounds.children() {
@@ -478,7 +493,7 @@ impl Reader {
         }
         if n > 1 {
             let i = outer
-                .or_else(|| self.infer_outer(&loops, sense))
+                .or_else(|| self.infer_outer(&self.parts.trims[trim_start..], sense))
                 .ok_or_else(|| source.problem(Problem::Expected("unambiguous outer bound")))?;
             loops[..=i].rotate_right(1);
         }
@@ -503,11 +518,11 @@ impl Reader {
     // Some writers use FACE_BOUND throughout. Only choose a candidate
     // when exactly one ring winds with the face. Native validation checks
     // simplicity, separation and nesting independently.
-    fn infer_outer(&self, loops: &[LoopId], sense: Sense) -> Option<usize> {
+    fn infer_outer(&self, trims: &[LoopTrims], sense: Sense) -> Option<usize> {
         let mut outer = None;
-        for (i, id) in loops.iter().enumerate() {
-            let curves = self.parts.trims[id.index()].curves.as_slice();
-            let uses = &self.parts.loops[id.index()].coedges;
+        for (i, trim) in trims.iter().enumerate() {
+            let curves = trim.curves.as_slice();
+            let uses = &self.parts.loops[trim.loop_id.index()].coedges;
             let det = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
             let sign = |co: &Coedge| if co.reversed { -1. } else { 1. };
             let area = match curves {
