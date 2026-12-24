@@ -11,7 +11,9 @@ planes, cylinders, regular cones, spheres, ring tori, ruled and spline patches, 
 first and second derivatives in their native parameter units.
 Use `Circle::parameter` and `Ellipse::parameter` to locate projected points.
 `TrimCurve::from_conic` constructs a candidate planar or cylindrical chart
-for a bounded interval. Body validation checks correspondence independently.
+for a bounded interval. Use `TrimCurve::from_planar_nurbs_with_vertices`
+to project a whole spline edge with shared corners at its clamped ends.
+Body validation checks correspondence independently.
 These additions require no changes to existing callers.
 
 For a clamped spline surface, `validation::validate_spline_boundary`

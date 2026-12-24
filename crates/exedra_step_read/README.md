@@ -369,7 +369,10 @@ knots, weights and domain. The body compares the entire curves.
 When all the trims of a planar loop are inferred, lines take their
 corners from adjacent conics and splines. Two independently rounded
 conics can share a corner by translating one projected arc if its
-opposite end meets a line. This leaves the spatial edges unchanged.
+opposite end meets a line. Within an arc chain, a rotation and uniform
+scale about the far endpoint can close a gap smaller than the chord.
+Projected splines use shared vertex coordinates at clamped ends.
+All of these operations leave the spatial edges unchanged.
 The complete adjusted trims must still meet the caller's geometry
 tolerance and pass the independent closure check. Explicit parameter
 curves never receive this adjustment.
