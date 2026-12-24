@@ -3,6 +3,34 @@
 
 //! UV projection and affine authoring in mesh coordinates.
 //!
+//! # Choosing the representation
+//!
+//! [`map_indexed_uvs`] returns a replacement target channel in original
+//! polygon order. [`map_uvs`] writes through a half-edge edit session. Both
+//! feed [`UvInput`] to [`UvMapping::map_face_into`] for existing, planar,
+//! box, face, cylindrical, spherical, toroidal and perspective projection,
+//! affine transforms, angular seam lifting and pole recovery. They share
+//! primary/secondary selection, missing-only semantics and [`UvOutput`].
+//!
+//! - On indexed polygons, pass [`IndexedUvOutput::attribute`] to
+//!   [`exedra_mesh::TriangulatedPolygons::to_trimesh_with_tangents`]. A
+//!   mirrored chart can split render vertices, preserving carried channels.
+//!   Use original triangle corner offsets to measure
+//!   [`quality::UvTriangleMetrics::from_indexed`] and protect independently
+//!   indexed seams during [`crate::simplify::simplify_indexed`].
+//! - [`inspect_uvs`], [`preview_uvs`], the aggregate [`quality::inspect_uv_quality`]
+//!   and [`quality::visit_uv_quality`] use half-edge IDs. Indexed mapping is
+//!   already nondestructive. Its report and errors use original face and
+//!   corner offsets, and per-triangle measurements can be aggregated by the
+//!   caller. Legacy projection helpers such as [`project_planar`] take a mesh.
+//!
+//! Existing mesh calls keep their signatures. When declaring a scope,
+//! parameters or output without a call to infer the face type, annotate
+//! the binding with [`UvScope`], [`UvMappingParams`] or [`UvOutput`] for the
+//! default [`FaceId`], or specify `<usize>` for indexed polygons.
+//!
+//! # Half-edge authoring
+//!
 //! Projection resolves every selected face and pending UV before writing.
 //! Invalid selections, parameters and nonfinite results leave the source untouched.
 //! Writes use the caller's eager edit session and change sink; a kernel write
@@ -30,6 +58,9 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod indexed;
+pub use indexed::{IndexedUvChannels, IndexedUvMappingError, IndexedUvOutput, map_indexed_uvs};
+
 /// Differential UV measurements, acceptance bounds and bounded issue witnesses.
 pub mod quality;
 
@@ -49,12 +80,13 @@ use exedra_mesh::{
     ChangeSink, CornerId, DEFAULT_BOX_NORMAL_EPSILON, EditSession, FaceId, Mesh, op,
 };
 
-/// Parameters for [`map_uvs`]. Existing projection requires every selected
-/// corner to have UVs unless it is skipped by `write_missing_only`.
+/// Parameters for [`map_uvs`] (default [`FaceId`]) or [`map_indexed_uvs`]
+/// (original `usize` face offsets). Existing projection requires UVs at
+/// every selected corner unless skipped by `write_missing_only`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct UvMappingParams {
+pub struct UvMappingParams<F = FaceId> {
     /// Face selection, canonicalized before execution.
-    pub scope: UvScope,
+    pub scope: UvScope<F>,
     /// Projection and transform in mesh coordinates.
     pub mapping: UvMapping,
     /// Source/target channels and angular recovery policies.
@@ -185,14 +217,7 @@ fn finish_mapping_batch(
                 .and_then(|index| scratch.corners.get(index).copied()),
             error: error.error,
         })?;
-    output.seam_corners_adjusted += scratch.face.seam_corners_adjusted;
-    output.pole_corners_repaired += scratch.face.pole_corners_repaired;
-    if let Some(face) = face.filter(|_| scratch.face.normal_fallback) {
-        output.fallback_faces.push(face);
-    }
-    if let Some(face) = face.filter(|_| scratch.face.wide_periodic_axes.into_iter().any(|x| x)) {
-        output.wide_periodic_faces.push(face);
-    }
+    output.record_projection(face, &scratch.face);
     for ((&corner, &uv), input) in scratch
         .corners
         .iter()
@@ -448,11 +473,11 @@ pub fn inspect_uvs(mesh: &Mesh, scope: &UvScope, set: UvSet) -> Result<UvInspect
 
 /// Face selection scope for UV projection.
 #[derive(Clone, Debug, PartialEq)]
-pub enum UvScope {
+pub enum UvScope<F = FaceId> {
     /// Process all faces in arena order.
     WholeMesh,
     /// Process an explicit face set (canonicalized before execution).
-    FaceSet(FaceSet),
+    FaceSet(Vec<F>),
 }
 
 /// Projection plane mode.
@@ -627,8 +652,8 @@ impl core::fmt::Display for UvError {
 impl core::error::Error for UvError {}
 
 /// Completed UV projection and geometric fallback evidence.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct UvOutput {
+#[derive(Clone, Debug, PartialEq)]
+pub struct UvOutput<F = FaceId> {
     /// Mapped corners already equal to their target values; no writes issued.
     pub corners_unchanged: u64,
     /// Corners lifted by an integer turn to preserve angular continuity.
@@ -638,13 +663,13 @@ pub struct UvOutput {
     /// Includes geometric context retained for missing-only angular mapping.
     pub pole_corners_repaired: u64,
     /// Coarse periodic faces spanning more than half a turn after correction.
-    pub wide_periodic_faces: FaceSet,
+    pub wide_periodic_faces: Vec<F>,
     /// Finite bounds of mapped values, excluding corners skipped by missing-only.
     pub mapped_bounds: Option<UvBounds>,
     /// Operation buffer capacity bytes, excluding mesh/report/allocator overhead.
     pub scratch_bytes: u64,
     /// Processed faces in deterministic selection order.
-    pub faces: FaceSet,
+    pub faces: Vec<F>,
     /// Successfully authored corner UV values.
     pub corners_written: u64,
     /// Existing values retained by `write_missing_only`.
@@ -653,7 +678,38 @@ pub struct UvOutput {
     pub selections_canonicalized: bool,
     /// Faces with degenerate normals that used the fallback projection.
     /// Planar projection falls back to XY; box projection to positive Z.
-    pub fallback_faces: FaceSet,
+    pub fallback_faces: Vec<F>,
+}
+
+impl<F> Default for UvOutput<F> {
+    fn default() -> Self {
+        Self {
+            corners_unchanged: 0,
+            seam_corners_adjusted: 0,
+            pole_corners_repaired: 0,
+            wide_periodic_faces: Vec::new(),
+            mapped_bounds: None,
+            scratch_bytes: 0,
+            faces: Vec::new(),
+            corners_written: 0,
+            corners_skipped_existing: 0,
+            selections_canonicalized: false,
+            fallback_faces: Vec::new(),
+        }
+    }
+}
+
+impl<F: Copy> UvOutput<F> {
+    fn record_projection(&mut self, face: Option<F>, mapped: &UvFaceMapping) {
+        self.seam_corners_adjusted += mapped.seam_corners_adjusted;
+        self.pole_corners_repaired += mapped.pole_corners_repaired;
+        if let Some(face) = face.filter(|_| mapped.normal_fallback) {
+            self.fallback_faces.push(face);
+        }
+        if let Some(face) = face.filter(|_| mapped.wide_periodic_axes.into_iter().any(|x| x)) {
+            self.wide_periodic_faces.push(face);
+        }
+    }
 }
 
 /// Authors planar UVs, preserving existing values when requested.
