@@ -14,7 +14,7 @@ mod attribute_tests;
 mod attributes;
 #[cfg(test)]
 mod tangent_tests;
-mod tangents;
+pub(crate) mod tangents;
 mod validate;
 pub use attributes::{
     AttributeBuffer, AttributeKind, AttributeStream, AttributeValue, ExtractAttribute, StreamValue,
@@ -533,7 +533,7 @@ impl Mesh {
             ..
         } = out;
         if let Some(uv_set) = params.tangents {
-            mesh = tangents::apply::<BOUNDED>(mesh, uv_set, &mut stats, maximum)?;
+            mesh = tangents::apply::<BOUNDED>(mesh, uv_set, &mut stats, maximum, |_| {})?;
         }
         stats.render_vertex_count = mesh.positions.len() as u64;
         Ok((mesh, stats))
