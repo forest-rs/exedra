@@ -67,13 +67,32 @@ pub(super) fn inspect(source: &NativeSource, gap: f64, options: Options) -> Resu
             }
             diagnostic
         })?;
-    let trims:Vec<_>=report.face_trims.iter().enumerate().map(|(face,status)|match status {
-        TrimValidation::Certified(proof)=>serde_json::json!({"face":face,"status":"certified","proof":match proof {
-            TrimProof::SplineRectangle=>"splineRectangle",TrimProof::Polygon=>"polygon",TrimProof::PlanarEllipses=>"planarEllipses",TrimProof::CylindricalGraphs=>"cylindricalGraphs"}}),
-        TrimValidation::Unsupported(reason)=>serde_json::json!({"face":face,"status":"unsupported","reason":match reason {
-            UnsupportedTrim::MissingChart=>"missingChart",UnsupportedTrim::CurveFamily=>"curveFamily",
-            UnsupportedTrim::SeparationUnresolved=>"separationUnresolved",UnsupportedTrim::NumericLimit=>"numericLimit"}}),
-    }).collect();
+    let trims: Vec<_> = report
+        .face_trims
+        .iter()
+        .enumerate()
+        .map(|(face, status)| match status {
+            TrimValidation::Certified(proof) => {
+                let proof = match proof {
+                    TrimProof::PlanarBezier => "planarBezier",
+                    TrimProof::SplineRectangle => "splineRectangle",
+                    TrimProof::Polygon => "polygon",
+                    TrimProof::PlanarEllipses => "planarEllipses",
+                    TrimProof::CylindricalGraphs => "cylindricalGraphs",
+                };
+                serde_json::json!({"face":face,"status":"certified","proof":proof})
+            }
+            TrimValidation::Unsupported(reason) => {
+                let reason = match reason {
+                    UnsupportedTrim::MissingChart => "missingChart",
+                    UnsupportedTrim::CurveFamily => "curveFamily",
+                    UnsupportedTrim::SeparationUnresolved => "separationUnresolved",
+                    UnsupportedTrim::NumericLimit => "numericLimit",
+                };
+                serde_json::json!({"face":face,"status":"unsupported","reason":reason})
+            }
+        })
+        .collect();
     Ok(json(
         &serde_json::json!({"scope":"localBoundary","globalSolidValidity":"notChecked",
         "policy":{"maxGap":policy.max_gap,"chartSeparation":policy.chart_separation,"maxCoedges":policy.max_coedges,"maxPairTests":policy.max_pair_tests},

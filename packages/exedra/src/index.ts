@@ -1229,6 +1229,7 @@ export type NativeTrimValidation =
         | "polygon"
         | "planarEllipses"
         | "cylindricalGraphs"
+        | "planarBezier"
         | "splineRectangle";
     }
   | {

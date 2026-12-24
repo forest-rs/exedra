@@ -1,6 +1,7 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+mod bezier;
 mod outlines;
 
 use super::{
@@ -267,19 +268,26 @@ fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape
     })
 }
 
-// A planar outer loop that mixes lines and arcs may need several
-// control triangles per arc. Charge those pieces before constructing
-// any hulls. Inferred charts use the canonical edge interval.
-pub(super) fn outer_work<F, E>(
+// Count exact Bezier spans on all rings and arc subdivisions on mixed
+// outer loops. Only one proof runs, so charge the larger count before
+// building hulls. Inferred charts use the canonical edge interval.
+pub(super) fn planar_work<F, E>(
+    outer: bool,
     body: &Body<F, E>,
     id: LoopId,
     chart: Option<&LoopTrims>,
 ) -> Option<usize> {
     let uses = &body.loops()[id.index()].coedges;
     let mut has_line = false;
+    let mut bezier_count = uses.len();
     let count = uses.iter().enumerate().try_fold(0_usize, |n, (i, co)| {
         let span = if let Some(record) = chart {
             match &record.curves[i] {
+                TrimCurve::Nurbs { curve, range } => {
+                    bezier_count =
+                        bezier_count.checked_add(bezier::pieces(curve, *range).unwrap_or(1) - 1)?;
+                    None
+                }
                 TrimCurve::Harmonic { range, .. } => Some(range.span()),
                 TrimCurve::Line { .. } => {
                     has_line = true;
@@ -289,6 +297,11 @@ pub(super) fn outer_work<F, E>(
             }
         } else {
             match body.edges()[co.edge.index()].regular() {
+                Some((Curve::Nurbs(n), range)) => {
+                    bezier_count = bezier_count
+                        .checked_add(bezier::pieces(n.curve(), range).unwrap_or(1) - 1)?;
+                    None
+                }
                 Some((Curve::Circle(_) | Curve::Ellipse(_), range)) => Some(range.span()),
                 Some((Curve::Line(_), _)) => {
                     has_line = true;
@@ -299,7 +312,11 @@ pub(super) fn outer_work<F, E>(
         };
         n.checked_add(span.map_or(1, outlines::pieces) as usize)
     })?;
-    Some(if has_line { count } else { uses.len() })
+    Some(if outer && has_line {
+        count.max(bezier_count)
+    } else {
+        bezier_count
+    })
 }
 
 pub(super) fn check<F, E>(
@@ -453,6 +470,9 @@ pub(super) fn check<F, E>(
     for (i, curves) in charts.iter().enumerate().skip(shapes.len()) {
         let ring = &body.loops()[f.loops[i].index()];
         let Some(s) = shape(curves, &ring.coedges, planar) else {
+            if planar && curves.iter().any(|c| matches!(c, TrimCurve::Nurbs { .. })) {
+                return bezier::check(body, face, &charts, policy);
+            }
             return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));
         };
         if let Some(outline) = &outer {
