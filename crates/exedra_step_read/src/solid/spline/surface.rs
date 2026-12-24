@@ -125,6 +125,31 @@ impl Entity<'_> {
         })
     }
 
+    // Only a clamped rectangle can pass the natural boundary check.
+    // Read its four extreme controls without expanding knots or weights.
+    pub(in crate::solid) fn spline_corners(self) -> Result<[[f64; 3]; 4]> {
+        let grid = if self.components().len() == 1 {
+            self.arg(KNOTS, 3)?
+        } else {
+            self.arg(BASE, 2)?
+        };
+        let [rows, columns] = self.grid_size(grid)?;
+        let corner = |i, j| {
+            let reference = grid
+                .children()
+                .nth(i)
+                .and_then(|row| row.children().nth(j))
+                .ok_or_else(|| self.problem(Problem::Expected("spline corner")))?;
+            self.resolve(reference)?.coordinates("CARTESIAN_POINT")
+        };
+        Ok([
+            corner(0, 0)?,
+            corner(0, columns - 1)?,
+            corner(rows - 1, 0)?,
+            corner(rows - 1, columns - 1)?,
+        ])
+    }
+
     fn grid_size(self, grid: Value<'_>) -> Result<[usize; 2]> {
         self.spline_list(grid)?;
         let rows = grid.children().len();
