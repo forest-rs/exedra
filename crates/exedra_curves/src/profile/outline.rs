@@ -1126,27 +1126,26 @@ fn proved_chords(
             let same = a.loop_index == b.loop_index && a.segment == b.segment;
             // The corners the two segments share: two where they are a
             // loop's only segments.
-            let shared: Vec<&Corner> = if a.loop_index == b.loop_index && !same {
-                corners[a.loop_index]
-                    .iter()
-                    .filter(|c| c.joins(a.segment, b.segment))
-                    .collect()
-            } else {
-                Vec::new()
+            // Corner k follows segment k, so only these two can join the pair.
+            let shared = || {
+                [a.segment, b.segment].into_iter().filter_map(|k| {
+                    if same || a.loop_index != b.loop_index {
+                        return None;
+                    }
+                    let corner = &corners[a.loop_index][k];
+                    corner.joins(a.segment, b.segment).then_some(corner)
+                })
             };
-            let cornered = shared.iter().any(|c| c.holds(p) && c.holds(q));
+            let cornered = shared().any(|c| c.holds(p) && c.holds(q));
             let crosses_corner = adjacent && !same;
             // Where a center-defined arc meets another segment, the
             // pieces meeting there share no exact vertex, only a box about
             // it: they are proved once both lie within the vertex's ball.
             let balled = crosses_corner
                 && (a.slack > 0.0 || b.slack > 0.0)
-                && corners[a.loop_index]
-                    .iter()
+                && shared()
                     // The corner they meet at: its vertex in both boxes.
-                    .filter(|c| {
-                        c.joins(a.segment, b.segment) && within(c.vertex, p) && within(c.vertex, q)
-                    })
+                    .filter(|c| within(c.vertex, p) && within(c.vertex, q))
                     .any(|c| {
                         // Never finer than the coordinates resolve.
                         let ball = Corner {
@@ -1170,10 +1169,9 @@ fn proved_chords(
             if separated {
                 // Only not yet within the corner they meet at: bring
                 // whichever piece reaches past it nearer the vertex.
-                let corner = shared
-                    .iter()
+                let corner = shared()
                     .find(|c| within(c.vertex, p) && within(c.vertex, q))
-                    .or(shared.first())
+                    .or_else(|| shared().next())
                     .expect("adjacent pieces of two segments meet at a corner");
                 for (k, bounds) in [(i, p), (j, q)] {
                     if !corner.holds(bounds) && halve[k].is_none() {
@@ -1192,7 +1190,7 @@ fn proved_chords(
             // separation, outside any corner the two segments share: no
             // subdivision can prove them apart.
             let ends = [a.enclosure.endpoints(), b.enclosure.endpoints()];
-            let clear = |p: [f64; 2]| shared.iter().all(|c| length(sub(p, c.vertex)) > c.radius);
+            let clear = |p: [f64; 2]| shared().all(|c| length(sub(p, c.vertex)) > c.radius);
             let violated = ends[0].iter().any(|&p| {
                 ends[1]
                     .iter()
@@ -1257,7 +1255,7 @@ fn proved_chords(
                 parts.push(at..at + 1);
                 continue;
             }
-            let (left, right) = piece.enclosure.bisect().map_err(|_| unresolved)?;
+            let (left, right) = piece.enclosure.into_halves().map_err(|_| unresolved)?;
             for enclosure in [left, right] {
                 refined.push(Proved { enclosure, ..piece });
             }
