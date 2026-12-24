@@ -26,6 +26,15 @@ A bound above tolerance leaves the match undecided. Retry on smaller
 fraction intervals to tighten the bound without preparing new curves.
 Agreement alone cannot establish that a loop bounds a valid face.
 
+For a proposed tessellation use `surface.triangle_pair_gap_upper` on a
+rectangle inside one knot cell. Pass the four actual vertex positions
+around its perimeter, starting at minimum U and V and moving along U.
+They can come from shared edge samples or a lower precision mesh.
+The result bounds position error over the whole rectangle for either
+diagonal. Allocate scratch for the product of the orders. Split at
+interior knots before querying and refine cells whose bounds are too
+large. Check face orientation and connectivity separately.
+
 For conservative position bounds use `surface.enclose(rect, scratch, admit)`.
 It visits all touched nonempty knot spans using outward arithmetic on the
 original net. Allocate `enclosure::EnclosureScratch` for the higher order
