@@ -43,8 +43,23 @@ It requires exact collapse at any implicit pole. Implicit seams and poles
 add no edges to the body. Body validation shares a source budget across
 faces (65,536 controls and one million work units, including edge proofs).
 The control hull supplies a conservative bound. Evaluation returns no
-normal at a singular point. Inverse projection, mesh realization, STEP
-writing and analytic mass properties remain unsupported for these faces.
+normal at a singular point. Inverse projection, STEP writing and analytic
+mass properties remain unsupported for these faces.
+
+`Body::realize` accepts a full spline rectangle with four explicit sides,
+including sides split across several edges. Both faces use the same vertex
+IDs along a shared edge. Opposite sides may have different sample counts.
+The interior grid connects to those chains in parameter order. A nonlinear
+edge parameterization can require a one-dimensional search along its side.
+A failed monotonicity check refuses the chart. Implicit spline seams and
+poles still return `UnsupportedSurfaceTrim`.
+
+Sampled second derivatives guide grid spacing. The error report uses
+outward bounds over the original control net, including shared vertex
+offsets and knot crossings. The spline triangle proofs share a limit of
+100 million enclosure work units per realization attempt. As with other
+faces, check `report.within_tolerance()` separately from mesh closure.
+Local error bounds do not establish absence of global self-intersections.
 
 **Migration.** Exhaustive matches must handle `Surface::Spline`,
 `BodyError::SplineBoundary` and `TrimProof::SplineRectangle`. The authoring

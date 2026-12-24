@@ -360,14 +360,26 @@ mod tests {
             assert_eq!(net.domain(), [[-1., 4.], [2., 6.]]);
             assert_eq!(net.points()[4], [0.001, 0.0005, 0.001]);
             assert!(b.body.mass_properties(&policy).is_err());
-            assert!(
-                b.body
-                    .realize(
-                        exedra_math::Placement3::IDENTITY,
-                        &exedra_analytic::realize::RealizationPolicy::default()
-                    )
-                    .is_err()
-            );
+            let mesh = b
+                .body
+                .realize(
+                    exedra_math::Placement3::IDENTITY,
+                    &exedra_analytic::realize::RealizationPolicy {
+                        tolerance: 1e-5,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert!(mesh.report.within_tolerance(), "{:?}", mesh.report);
+            assert!(mesh.mesh.boundary_loops().unwrap().is_empty());
+            assert_eq!(mesh.edge_chains.len(), 4);
+            for source in [53, 69] {
+                assert!(
+                    mesh.mesh_faces
+                        .iter()
+                        .any(|&(_, id)| b.body.faces()[id.index()].role == source)
+                );
+            }
         }
     }
 

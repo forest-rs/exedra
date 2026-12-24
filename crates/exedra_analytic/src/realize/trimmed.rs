@@ -4,6 +4,8 @@
 //! Explicit chart polygons and conforming, boundary-preserving refinement.
 
 mod rectangle;
+mod spline;
+pub(super) use spline::Plan as SplinePlan;
 
 use super::{
     Body, Chains, FaceId, RealizationError, RealizationPolicy, VertexSource, distance, emit,
@@ -20,6 +22,7 @@ use exedra_triangulate::{PolygonInput, TriParams, triangulate_preserving_boundar
 
 #[derive(Default)]
 pub(super) struct Work {
+    spline_proof_work: u32,
     pub batches: usize,
     pub triangle_tests: usize,
     pub vertices: usize,
@@ -140,13 +143,25 @@ pub(super) fn prepare_counts<F, E>(
     patches: &[super::Patch],
     counts: &mut [u32],
     policy: &RealizationPolicy,
+    splines: &mut [SplinePlan],
 ) -> Result<(), RealizationError> {
+    let mut splines = splines.iter_mut();
     for (i, patch) in patches.iter().enumerate() {
         if !matches!(patch, super::Patch::Trimmed) {
             continue;
         }
         let id = FaceId(crate::usize_to_u32(i));
         let face = &body.faces()[i];
+        if let Surface::Spline(net) = &face.surface {
+            spline::prepare(
+                net,
+                id,
+                splines.next().expect("validated spline"),
+                counts,
+                policy,
+            )?;
+            continue;
+        }
         if [face.domain.u, face.domain.v]
             .into_iter()
             .zip(face.surface.periods())
@@ -284,6 +299,7 @@ pub(super) fn emit_face<F, E>(
     faces: &mut Vec<FaceId>,
     normals: &mut Vec<TriangleNormals>,
     work: &mut Work,
+    plan: Option<&SplinePlan>,
 ) -> Result<f64, RealizationError> {
     let face = &body.faces()[id.index()];
     let initial_vertices = emitted.len();
@@ -300,35 +316,48 @@ pub(super) fn emit_face<F, E>(
     let mut points = Vec::with_capacity(boundary);
     let mut indices = Vec::with_capacity(boundary);
     let mut holes = Vec::with_capacity(face.loops.len() - 1);
-    for &loop_id in &face.loops {
-        let start = points.len();
-        for (occurrence, coedge) in coedges(loop_id).iter().enumerate() {
-            let chain = chains.get(coedge.edge);
-            let trim = body
-                .trim_curve(loop_id, occurrence)
-                .expect("complete explicit trims");
-            for k in 0..chain.len() - 1 {
-                let j = if coedge.reversed {
-                    chain.len() - 1 - k
-                } else {
-                    k
-                };
-                let uv = trim
-                    .evaluate(j as f64 / (chain.len() - 1) as f64)
-                    .ok_or(RealizationError::UnsupportedSurfaceTrim { face: id })?;
-                points.push(uv);
-                indices.push(chain[j]);
+    let mut spline = if let Surface::Spline(net) = &face.surface {
+        Some(spline::Chart::new(
+            body,
+            id,
+            net,
+            plan.expect("validated spline"),
+            chains,
+            &mut points,
+            &mut indices,
+        )?)
+    } else {
+        for &loop_id in &face.loops {
+            let start = points.len();
+            for (occurrence, coedge) in coedges(loop_id).iter().enumerate() {
+                let chain = chains.get(coedge.edge);
+                let trim = body
+                    .trim_curve(loop_id, occurrence)
+                    .expect("complete explicit trims");
+                for k in 0..chain.len() - 1 {
+                    let j = if coedge.reversed {
+                        chain.len() - 1 - k
+                    } else {
+                        k
+                    };
+                    let uv = trim
+                        .evaluate(j as f64 / (chain.len() - 1) as f64)
+                        .ok_or(RealizationError::UnsupportedSurfaceTrim { face: id })?;
+                    points.push(uv);
+                    indices.push(chain[j]);
+                }
+            }
+            // The triangulator always consumes forward-chart CCW outers/CW holes.
+            if face.sense == Sense::Reverse {
+                points[start..].reverse();
+                indices[start..].reverse();
+            }
+            if start > 0 {
+                holes.push(start..points.len());
             }
         }
-        // The triangulator always consumes forward-chart CCW outers/CW holes.
-        if face.sense == Sense::Reverse {
-            points[start..].reverse();
-            indices[start..].reverse();
-        }
-        if start > 0 {
-            holes.push(start..points.len());
-        }
-    }
+        None
+    };
     let rectangle = matches!(face.surface, Surface::Cone(_) | Surface::Torus(_))
         && rectangular_chart(body, face);
     let strip = if rectangle && matches!(face.surface, Surface::Cone(_)) {
@@ -338,7 +367,7 @@ pub(super) fn emit_face<F, E>(
     } else {
         None
     };
-    let mut h = hessian(face);
+    let mut h = spline.as_ref().map_or_else(|| hessian(face), |s| s.spacing);
     if rectangle {
         // At fixed interpolated v, weight the angle by the vertex radii:
         // w_i = lambda_i * r_i / sum(lambda_j * r_j). Interpolating the
@@ -350,7 +379,7 @@ pub(super) fn emit_face<F, E>(
         // so every horizontal slice still covers the entire interval.
         h[1] = 0.;
     }
-    let mut cover = if matches!(face.surface, Surface::Torus(_))
+    let mut cover = if (spline.is_some() || matches!(face.surface, Surface::Torus(_)))
         && holes.is_empty()
         && let Some(corners) = rectangle::corners(&points)
     {
@@ -373,6 +402,7 @@ pub(super) fn emit_face<F, E>(
                     displacement,
                     points,
                     &mut indices,
+                    spline.as_mut().map(|s| &mut s.xyz),
                 )
             },
         )?
@@ -396,15 +426,22 @@ pub(super) fn emit_face<F, E>(
     // every incident triangle sees the same split in a deterministic batch.
     // This preserves shared native chains, seam copies and hole boundaries.
     let mut bad = Vec::new();
+    let mut bound;
     loop {
+        bound = 0.0_f64;
         work.triangle_tests += cover.len();
         bad.clear();
-        bad.extend(
-            cover
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &t)| (deviation(&points, t, h) > target).then_some(i)),
-        );
+        if let Some(s) = &spline {
+            bound = s.measure(&points, &cover, &mut work.spline_proof_work)?;
+        } else {
+            for (i, &t) in cover.iter().enumerate() {
+                let gap = deviation(&points, t, h);
+                bound = bound.max(gap);
+                if gap > target {
+                    bad.push(i);
+                }
+            }
+        }
         if bad.is_empty() {
             break;
         }
@@ -451,6 +488,7 @@ pub(super) fn emit_face<F, E>(
                 displacement,
                 &mut points,
                 &mut indices,
+                None,
             )?;
             midpoint.insert((a, b), index);
         }
@@ -510,6 +548,7 @@ pub(super) fn emit_face<F, E>(
                     displacement,
                     &mut points,
                     &mut indices,
+                    None,
                 )?;
                 refined.extend([
                     [t[0], t[1], center],
@@ -544,9 +583,7 @@ pub(super) fn emit_face<F, E>(
     }
     super::check_table_capacity::<TriangleNormals>("trim triangle normals", records)?;
     normals.reserve(cover.len());
-    let mut bound = 0.0_f64;
     for t in cover {
-        bound = bound.max(deviation(&points, t, h));
         let mut corners = t.map(|j| indices[j as usize]);
         if face.sense == Sense::Reverse {
             corners.swap(1, 2);
@@ -602,6 +639,7 @@ fn push_point<F, E>(
     displacement: &mut f64,
     points: &mut Vec<[f64; 2]>,
     indices: &mut Vec<u32>,
+    xyz: Option<&mut Vec<[f64; 3]>>,
 ) -> Result<u32, RealizationError> {
     let required_parameters = points.len().saturating_add(1);
     if required_parameters > u32::MAX as usize {
@@ -623,6 +661,10 @@ fn push_point<F, E>(
         .evaluate_support(id, uv)
         .ok_or(RealizationError::NonFiniteFaceSample { face: id, uv })?
         .point;
+    if let Some(xyz) = xyz {
+        super::check_table_capacity::<[f64; 3]>("spline triangle positions", required_parameters)?;
+        xyz.push(p);
+    }
     let exact = placement.transform_point(p);
     let value = narrow(exact);
     if !value.iter().all(|v| v.is_finite()) {

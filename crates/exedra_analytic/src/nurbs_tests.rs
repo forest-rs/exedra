@@ -475,3 +475,94 @@ fn line_and_arc_constructors_refuse_bezier_profile_segments() {
         Err(crate::revolve::RevolutionError::UnsupportedCurve { segment: s }) if s == segment
     ));
 }
+
+// Replace the reversed curved wall with a rational net. Split one of its
+// straight sides away from the midpoint and rotate the loop through the cut.
+fn split_spline_prism() -> Body {
+    let mut parts = prism().into_parts();
+    let row = bulge(0.);
+    let net = crate::geometry::NurbsSurface::new(
+        [row.order(), 2],
+        [row.knots().to_vec(), vec![0., 0., 1., 1.]],
+        row.points()
+            .iter()
+            .flat_map(|&[x, y, _]| [[x, y, 0.], [x, y, 1.]])
+            .collect(),
+        Some(
+            row.weights()
+                .unwrap()
+                .iter()
+                .flat_map(|&w| [w, w])
+                .collect(),
+        ),
+    )
+    .unwrap();
+    parts.faces[2].surface = Surface::spline(net);
+    parts.faces[2].domain.u = ParameterRange::new(0., 2.).unwrap();
+    let p = [0., 0., 0.25];
+    parts.vertices.push(p);
+    parts.edges[4] = edge(Curve::line([0.; 3], p).unwrap(), ParameterRange::UNIT, 0, 4);
+    parts.edges.push(edge(
+        Curve::line(p, [0., 0., 0.75]).unwrap(),
+        ParameterRange::UNIT,
+        4,
+        2,
+    ));
+    parts.loops[2].coedges.insert(1, coedge(6, false));
+    parts.loops[2].coedges.rotate_left(1);
+    parts.loops[3].coedges.insert(3, coedge(6, true));
+    Body::try_from_parts(parts, &POLICY).unwrap()
+}
+
+#[test]
+fn a_reversed_split_spline_wall_keeps_each_shared_chain() {
+    let body = split_spline_prism();
+    for tolerance in [0.05, 0.005] {
+        let out = body
+            .realize(
+                Placement3::IDENTITY,
+                &RealizationPolicy {
+                    tolerance,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(out.report.within_tolerance(), "{:?}", out.report);
+        assert!(out.mesh.boundary_loops().unwrap().is_empty());
+        let first = out.edge_chains.get(EdgeId(4)).unwrap();
+        let second = out.edge_chains.get(EdgeId(6)).unwrap();
+        assert_eq!(first.last(), second.first());
+        assert!(out.edge_chains.get(EdgeId(0)).unwrap().len() > 4);
+        assert!(out.mesh_vertices.iter().any(|&(_, source)| matches!(
+            source,
+            crate::realize::VertexSource::Face {
+                face: crate::body::FaceId(2),
+                ..
+            }
+        )));
+    }
+}
+
+#[test]
+fn spline_realization_respects_shared_sampling_and_storage_budgets() {
+    use crate::realize::RealizationError;
+    let body = split_spline_prism();
+    let realize = |policy| body.realize(Placement3::IDENTITY, &policy);
+    assert!(matches!(
+        realize(RealizationPolicy {
+            max_edge_segments: 4,
+            ..Default::default()
+        }),
+        Err(RealizationError::SurfaceSampling { .. })
+    ));
+    assert!(matches!(
+        realize(RealizationPolicy {
+            max_vertices: 4,
+            ..Default::default()
+        }),
+        Err(RealizationError::Budget {
+            storage: "vertices",
+            ..
+        })
+    ));
+}

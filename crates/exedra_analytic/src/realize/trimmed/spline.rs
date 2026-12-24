@@ -1,0 +1,269 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Natural spline rectangles with independently sampled, possibly split sides.
+
+use super::{Body, Chains, FaceId, RealizationError as Error, RealizationPolicy, Sense};
+use crate::{
+    geometry::NurbsSurface,
+    validation::{SplineBoundary, SplineSide, SplineSpan},
+};
+use alloc::vec::Vec;
+use exedra_curves::enclosure::{EnclosureError, EnclosureScratch};
+use exedra_math::{dot, norm, sub};
+
+type Point = [f64; 3];
+
+pub(in crate::realize) struct Plan {
+    boundary: SplineBoundary,
+    spacing: [f64; 3],
+}
+
+impl Plan {
+    pub(in crate::realize) fn new(boundary: SplineBoundary) -> Self {
+        Self {
+            boundary,
+            spacing: [0.; 3],
+        }
+    }
+}
+
+// Derivatives guide the initial spacing only. Each emitted triangle is
+// checked independently against the original rational net below.
+fn spacing(s: &NurbsSurface, id: FaceId) -> Result<[f64; 3], Error> {
+    let mut h = [0_f64; 3];
+    for i in 0..=4 {
+        for j in 0..=4 {
+            let uv = core::array::from_fn(|k| {
+                let [a, b] = s.domain()[k];
+                let index = [i, j][k];
+                if index == 4 {
+                    b
+                } else {
+                    a + (b - a) * (f64::from(index) / 4.)
+                }
+            });
+            let e = s
+                .evaluation(uv)
+                .ok_or(Error::NonFiniteFaceSample { face: id, uv })?;
+            for (d, v) in h.iter_mut().zip([e.duu, e.duv, e.dvv]) {
+                *d = d.max(norm(v));
+            }
+        }
+    }
+    let [du, dv] = s.domain().map(|[a, b]| b - a);
+    // Distribute the mixed term even for a bilinear saddle.
+    let h = [h[0] + h[1] * (dv / du), 0., h[2] + h[1] * (du / dv)];
+    if h.iter().any(|d| !d.is_finite()) {
+        return Err(Error::UnsupportedSurfaceTrim { face: id });
+    }
+    Ok(h)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the interval count is checked against the u32 limit"
+)]
+pub(super) fn prepare(
+    s: &NurbsSurface,
+    id: FaceId,
+    plan: &mut Plan,
+    counts: &mut [u32],
+    policy: &RealizationPolicy,
+) -> Result<(), Error> {
+    let h = spacing(s, id)?;
+    plan.spacing = h;
+    for (side, boundary) in plan.boundary.sides.iter().enumerate() {
+        let axis = side % 2;
+        let mut request = |edge: crate::body::EdgeId, [a, b]: [f64; 2]| {
+            let n = libm::ceil((b - a).abs() * libm::sqrt(h[2 * axis] / policy.tolerance)).max(1.);
+            if n > f64::from(policy.max_edge_segments) {
+                let mut intervals = [0; 2];
+                intervals[axis] = n as u32;
+                return Err(Error::SurfaceSampling {
+                    face: id,
+                    intervals,
+                    maximum: policy.max_edge_segments,
+                });
+            }
+            counts[edge.index()] = counts[edge.index()].max(n as u32);
+            Ok(())
+        };
+        match boundary {
+            SplineSide::Edge(co) => request(co.edge, s.domain()[axis])?,
+            SplineSide::Split(spans) => {
+                for span in spans {
+                    request(span.coedge.edge, span.parameters)?;
+                }
+            }
+            SplineSide::Seam | SplineSide::Pole => {
+                return Err(Error::UnsupportedSurfaceTrim { face: id });
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) struct Chart<'a> {
+    net: &'a NurbsSurface,
+    face: FaceId,
+    pub(super) xyz: Vec<Point>,
+    pub(super) spacing: [f64; 3],
+}
+
+impl<'a> Chart<'a> {
+    pub(super) fn new<F, E>(
+        body: &Body<F, E>,
+        id: FaceId,
+        net: &'a NurbsSurface,
+        plan: &Plan,
+        chains: &Chains,
+        points: &mut Vec<[f64; 2]>,
+        indices: &mut Vec<u32>,
+    ) -> Result<Self, Error> {
+        super::super::check_table_capacity::<Point>(
+            "spline triangle positions",
+            points.capacity(),
+        )?;
+        let mut xyz = Vec::with_capacity(points.capacity());
+        let reverse = body.faces()[id.index()].sense == Sense::Reverse;
+        let refuse = || Error::UnsupportedSurfaceTrim { face: id };
+        // Walk counterclockwise in parameter space. Source edge direction
+        // and chart traversal direction are independent.
+        for (side, boundary) in plan.boundary.sides.iter().enumerate() {
+            let axis = side % 2;
+            let fixed = net.domain()[1 - axis][usize::from(side == 1 || side == 2)];
+            let mut append = |span: SplineSpan| -> Result<(), Error> {
+                let mut ab = span.parameters;
+                if reverse {
+                    ab.reverse();
+                }
+                let [a, b] = ab;
+                let edge = span.coedge.edge;
+                let chain = chains.get(edge);
+                let n = chain.len() - 1;
+                for k in 0..n {
+                    let j = if reverse != span.coedge.reversed {
+                        n - k
+                    } else {
+                        k
+                    };
+                    let p = body
+                        .edge_point(edge, j as f64 / n as f64)
+                        .ok_or_else(refuse)?;
+                    let mut uv = [fixed; 2];
+                    uv[axis] = a;
+                    if k > 0 {
+                        uv[axis] = a + (b - a) * (k as f64 / n as f64);
+                        // A circular edge and a rational conic, for example,
+                        // need not have the same speed. Project in one axis
+                        // only. The triangle bound includes any residual.
+                        for _ in 0..8 {
+                            let e = net.evaluation(uv).ok_or_else(refuse)?;
+                            let d = [e.du, e.dv][axis];
+                            let next = uv[axis] + dot(sub(p, e.point), d) / dot(d, d);
+                            if next == uv[axis] || !(a.min(b) < next && next < a.max(b)) {
+                                break;
+                            }
+                            uv[axis] = next;
+                        }
+                    }
+                    points.push(uv);
+                    indices.push(chain[j]);
+                    xyz.push(p);
+                }
+                Ok(())
+            };
+            match boundary {
+                SplineSide::Edge(coedge) => {
+                    let mut parameters = net.domain()[axis];
+                    if reverse != (side >= 2) {
+                        parameters.reverse();
+                    }
+                    append(SplineSpan {
+                        coedge: *coedge,
+                        parameters,
+                    })?;
+                }
+                SplineSide::Split(spans) => {
+                    for k in 0..spans.len() {
+                        append(spans[if reverse { spans.len() - 1 - k } else { k }])?;
+                    }
+                }
+                _ => return Err(refuse()),
+            }
+        }
+        super::rectangle::corners(points).ok_or_else(refuse)?;
+        Ok(Self {
+            net,
+            face: id,
+            xyz,
+            spacing: plan.spacing,
+        })
+    }
+
+    // The interior lattice emits consecutive triangle pairs. Test the
+    // actual parameter layout before sharing a proof. Transition triangles
+    // on the rim need an individual proof on their own parameter boxes.
+    pub(super) fn measure(
+        &self,
+        points: &[[f64; 2]],
+        mut cover: &[[u32; 3]],
+        work: &mut u32,
+    ) -> Result<f64, Error> {
+        debug_assert_eq!(
+            self.xyz.len(),
+            points.len(),
+            "each chart vertex needs one source position"
+        );
+        let [u, v] = self.net.orders();
+        let refuse = || Error::UnsupportedSurfaceTrim { face: self.face };
+        let mut scratch =
+            EnclosureScratch::new((u as usize).checked_mul(v as usize).ok_or_else(refuse)?)
+                .map_err(|_| refuse())?;
+        let mut bound = 0_f64;
+        const LIMIT: u32 = 100_000_000;
+        while let Some((&t, rest)) = cover.split_first() {
+            cover = rest;
+            let uv = t.map(|i| points[i as usize]);
+            let admit = || {
+                *work += 1;
+                *work <= LIMIT
+            };
+            let gap = if let Some(&[a, c, d]) = cover.first()
+                && a == t[0]
+                && c == t[2]
+                && uv[1] == [uv[2][0], uv[0][1]]
+                && points[d as usize] == [uv[0][0], uv[2][1]]
+                && uv[0][0] < uv[2][0]
+                && uv[0][1] < uv[2][1]
+            {
+                cover = &cover[1..];
+                let range = core::array::from_fn(|k| [uv[0][k], uv[2][k]]);
+                let xyz = [a, t[1], c, d].map(|i| self.xyz[i as usize]);
+                self.net
+                    .triangle_pair_gap_upper(range, xyz, &mut scratch, admit)
+            } else {
+                self.net.triangle_gap_upper(
+                    uv,
+                    t.map(|i| self.xyz[i as usize]),
+                    &mut scratch,
+                    admit,
+                )
+            }
+            .map_err(|e| {
+                if e == EnclosureError::WorkLimit {
+                    Error::Budget {
+                        storage: "spline proof work",
+                        required: *work as usize,
+                        maximum: LIMIT,
+                    }
+                } else {
+                    refuse()
+                }
+            })?;
+            bound = bound.max(gap);
+        }
+        Ok(bound)
+    }
+}
