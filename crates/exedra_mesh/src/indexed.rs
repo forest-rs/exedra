@@ -122,6 +122,24 @@ impl<'a, I: Copy + Into<i64>> IndexedPolygons<'a, I> {
         self.positions
     }
 
+    /// Number of original corners, including short and degenerate loops.
+    #[must_use]
+    pub fn corner_count(&self) -> usize {
+        self.indices.len()
+    }
+
+    /// Unit normal from the oriented area of a loop returned by [`Self::faces`].
+    /// Uses the same area calculation as [`crate::geometric_face_normal`].
+    /// Returns `None` for invalid indices, nonfinite geometry or zero area.
+    #[must_use]
+    pub fn geometric_normal(&self, face: &[I]) -> Option<[f64; 3]> {
+        crate::polygon_area::area_vector(|| {
+            face.iter()
+                .map(|&i| self.positions.get(usize::try_from(i.into()).ok()?).copied())
+        })
+        .and_then(exedra_math::normalize)
+    }
+
     /// Face loops in source order. The iterator borrows the original buffers,
     /// so callers can retain individual slices and replay it without copying.
     pub fn faces(&self) -> impl ExactSizeIterator<Item = &'a [I]> + Clone + use<'a, I> {
