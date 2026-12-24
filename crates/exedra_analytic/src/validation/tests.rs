@@ -290,6 +290,45 @@ fn double_face(points: Vec<[f64; 2]>, holes: Vec<Vec<[f64; 2]>>) -> Body {
     }
     Body::try_from_parts(parts, &ValidationPolicy { max_gap: 1e-9 }).unwrap()
 }
+
+#[test]
+fn all_arc_outlines_charge_every_piece_and_require_exact_joins() {
+    // Four two-radian arcs around a square. Each needs two hulls. The
+    // second face follows the same arcs in the opposite direction.
+    let r = libm::sin(1.);
+    let d = r - libm::cos(1.);
+    let mut body = double_face(vec![[r, -r], [r, r], [-r, r], [-r, -r]], vec![]);
+    let normals = [[1., 0.], [0., 1.], [-1., 0.], [0., -1.]];
+    for (edge, [x, y]) in body.parts.edges.iter_mut().zip(normals) {
+        let frame =
+            Placement3::from_axes([x, y, 0.], [-y, x, 0.], [0., 0., 1.], [d * x, d * y, 0.]);
+        let (curve, range) = edge.regular_mut().unwrap();
+        *curve = Curve::circle(frame, 1.).unwrap();
+        *range = ParameterRange::new(-1., 1.).unwrap();
+    }
+    let mut policy = BoundaryValidationPolicy {
+        max_pair_tests: 127,
+        ..Default::default()
+    };
+    assert!(matches!(
+        body.validate_boundary(&policy),
+        Err(BoundaryValidationError::WorkLimit { .. })
+    ));
+    policy.max_pair_tests = 128;
+    assert_eq!(
+        body.validate_boundary(&policy).unwrap().face_trims,
+        [TrimValidation::Certified(TrimProof::PlanarEllipses); 2]
+    );
+
+    // Closure within arithmetic precision is insufficient to prove
+    // that these two independent arcs meet only at one point.
+    *body.parts.edges[0].regular_mut().unwrap().1 = ParameterRange::new(-1., 1. + 1e-14).unwrap();
+    assert_eq!(
+        body.validate_boundary(&policy).unwrap().face_trims,
+        [TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved); 2]
+    );
+}
+
 #[test]
 fn polygon_holes_must_clear_the_arc_as_well_as_its_chord() {
     let quarter = core::f64::consts::FRAC_PI_2;

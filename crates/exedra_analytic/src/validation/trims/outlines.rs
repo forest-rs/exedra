@@ -7,7 +7,7 @@
 //! regions disjoint except at shared ends. Each arc can then deform
 //! to its chord without changing the winding.
 
-use super::{Coedge, TrimCurve, dot, minimum_scale, norm, sub};
+use super::{Coedge, TrimCurve, UnsupportedTrim, dot, minimum_scale, norm, sub};
 use crate::geometry::ParameterRange;
 use alloc::vec::Vec;
 use exedra_math::predicates::{Orientation, orient2d};
@@ -265,18 +265,46 @@ fn wraps(a: &TrimCurve, b: &TrimCurve) -> bool {
             })
 }
 
-pub(super) fn check(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option<Outline> {
-    if curves.len() < 3
-        || !curves.iter().any(|c| matches!(c, TrimCurve::Line { .. }))
-        || !curves
-            .iter()
-            .any(|c| matches!(c, TrimCurve::Harmonic { .. }))
-    {
-        return None;
+// Leave single-center cycles to the exact one-turn check. In
+// particular, rounded endpoint equality cannot prove a period.
+fn hull_count(curves: &[TrimCurve]) -> Option<usize> {
+    let mut count = 0_usize;
+    let mut center = None;
+    let mut composite = false;
+    for curve in curves {
+        match *curve {
+            TrimCurve::Line { .. } => {
+                composite = true;
+                count += 1;
+            }
+            TrimCurve::Harmonic {
+                origin,
+                linear,
+                range,
+                ..
+            } if linear == [0.; 2] && range.span() < core::f64::consts::TAU => {
+                composite |= *center.get_or_insert(origin) != origin;
+                count += pieces(range.span()) as usize;
+            }
+            _ => return None,
+        }
     }
+    (curves.len() >= 3 && center.is_some() && composite).then_some(count)
+}
+
+pub(super) fn check(
+    curves: &[TrimCurve],
+    uses: &[Coedge],
+    gap: f64,
+) -> Result<Outline, UnsupportedTrim> {
+    let count = hull_count(curves).ok_or(UnsupportedTrim::CurveFamily)?;
+    prove(curves, uses, gap, count).ok_or(UnsupportedTrim::SeparationUnresolved)
+}
+
+fn prove(curves: &[TrimCurve], uses: &[Coedge], gap: f64, count: usize) -> Option<Outline> {
     // The caller has bounded all chart operands' arithmetic error by
     // gap/4. Leave an extra gap at each nonincident hull pair.
-    let mut hulls = Vec::with_capacity(curves.len());
+    let mut hulls = Vec::with_capacity(count);
     for (i, (curve, coedge)) in curves.iter().zip(uses).enumerate() {
         append(&mut hulls, curve, coedge.reversed, gap)?;
         let j = (i + 1) % curves.len();
@@ -357,6 +385,7 @@ mod tests {
             ],
             1e-8,
         )
+        .ok()
         .map(|o| o.winding)
     }
 
