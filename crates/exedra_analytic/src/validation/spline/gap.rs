@@ -12,7 +12,7 @@ use exedra_curves::enclosure::{
     line_enclosure,
 };
 
-fn prepare<'a>(
+pub(super) fn prepare<'a>(
     curve: &'a Curve,
     range: Option<ParameterRange>,
     reversed: bool,
@@ -152,10 +152,26 @@ pub(super) fn edge(
     work: &mut SourceBudget,
 ) -> Result<Option<f64>, Error> {
     let a = prepare(side, None, reverse, work)?;
+    let mut pair = ends(side);
+    if reverse {
+        pair.reverse();
+    }
+    piece(&a, Some(pair), edge, range, vertices, tol, work)
+}
+
+pub(super) fn piece(
+    a: &Prepared<'_>,
+    exact_ends: Option<[Point; 2]>,
+    edge: &Curve,
+    range: ParameterRange,
+    vertices: [Point; 2],
+    tol: f64,
+    work: &mut SourceBudget,
+) -> Result<Option<f64>, Error> {
     match edge {
         Curve::Nurbs(_) => {
             let b = prepare(edge, Some(range), false, work)?;
-            Ok(Some(compare(&a, &b, Some(vertices), tol, work)?))
+            Ok(Some(compare(a, &b, Some(vertices), tol, work)?))
         }
         Curve::Line(line) => {
             // Represent the segment by its rounded endpoints. Affinity
@@ -177,15 +193,11 @@ pub(super) fn edge(
                 .map_err(|_| Error::Numeric)?;
             let segment = Curve::nurbs(segment).map_err(|_| Error::Numeric)?;
             let b = prepare(&segment, None, false, work)?;
-            let gap = compare(&a, &b, None, tol, work)?;
+            let gap = compare(a, &b, None, tol, work)?;
             Ok(Some((gap + error).next_up().max(endpoint)))
         }
         Curve::Circle(_) | Curve::Ellipse(_) => {
-            let mut pair = ends(side);
-            if reverse {
-                pair.reverse();
-            }
-            let Some(gap) = arc(&a, pair, edge, range, tol, work)? else {
+            let Some(gap) = arc(a, exact_ends, edge, range, tol, work)? else {
                 return Ok(None);
             };
             let (frame, [major, _]) = edge.harmonic().ok_or(Error::Input)?;
@@ -205,7 +217,7 @@ pub(super) fn edge(
 // the two projected ends to the bounded edge's actual end angles.
 fn arc(
     source: &Prepared<'_>,
-    pair: [Point; 2],
+    exact_ends: Option<[Point; 2]>,
     edge: &Curve,
     range: ParameterRange,
     tol: f64,
@@ -241,6 +253,20 @@ fn arc(
         )?
         .bounds();
     let height = z[0].abs().max(z[1].abs());
+    // A cut inside a knot span has no exact endpoint control. Enclose
+    // both endpoints and propagate midpoint uncertainty into the angles.
+    let mut uncertainty = 0_f64;
+    let pair = if let Some(pair) = exact_ends {
+        pair
+    } else {
+        let mut pair = [[0.; 3]; 2];
+        for (p, t) in pair.iter_mut().zip([0., 1.]) {
+            let bounds = source.enclose([t, t], &mut scratch, &mut admit)?;
+            *p = bounds.midpoint();
+            uncertainty = uncertainty.max(bounds.distance_bounds(*p)?[1]);
+        }
+        pair
+    };
     let [Some(a), Some(b)] = pair.map(|p| match edge {
         Curve::Circle(c) => c.parameter(p),
         Curve::Ellipse(e) => e.parameter(p),
@@ -251,7 +277,7 @@ fn arc(
     let scale = frame.rows.iter().map(|r| r[3].abs()).fold(major, f64::max);
     // The radial bound keeps both projected endpoints off the axis.
     // Guard subtraction in a translated frame and the angle branch.
-    let guard = 1024. * f64::EPSILON * (scale / minor);
+    let guard = 1024. * f64::EPSILON * (scale / minor) + 4. * uncertainty / minor;
     let sweep = if b < a { b - a + TAU } else { b - a };
     if sweep <= guard || TAU - sweep <= guard {
         return Ok(None);

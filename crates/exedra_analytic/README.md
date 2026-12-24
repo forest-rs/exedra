@@ -16,10 +16,21 @@ These additions require no changes to existing callers.
 
 For a clamped spline surface, `validation::validate_spline_boundary`
 checks correspondence to the entire parameter rectangle before building
-a body. Supply a four-edge loop or closed rims in face order. A three-edge
+a body. Supply a loop or closed rims in face order. A three-edge
 loop is supported when the fourth side collapses exactly to a point
 within tolerance of the shared vertex. The report lists the edge uses,
-implicit seams and collapsed sides in chart order.
+implicit seams and collapsed sides in chart order. A loop with more
+than four edges must have exactly one vertex at each corner within
+tolerance. Intermediate vertices divide the side into consecutive
+intervals in the original knot domain. Each interval and its source edge
+must agree along their entire length. A failed search leaves the match
+unresolved and never changes the source geometry.
+
+**Migration from the single-edge preview.** Handle `SplineSide::Split` by
+iterating its spans in face order. Each span has a `coedge` and directed
+`parameters`. Borrow the sides when reusing a report, since a split side
+owns its spans and the report no longer implements `Copy`.
+
 It checks endpoint identities and whole sides, including circular and
 elliptical arcs whose angles vary nonlinearly. Use `NurbsSurface::regularity`
 separately to check for local folds. Neither check excludes global overlap.

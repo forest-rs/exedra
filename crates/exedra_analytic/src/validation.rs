@@ -16,7 +16,9 @@ mod tests;
 mod topology;
 mod trims;
 pub use convex::{ConvexSolidError, ConvexSolidReport};
-pub use spline::{SplineBoundary, SplineBoundaryError, SplineSide, validate_spline_boundary};
+pub use spline::{
+    SplineBoundary, SplineBoundaryError, SplineSide, SplineSpan, validate_spline_boundary,
+};
 pub(crate) use trims::{inferred_planar_trim, separated_cylinder_rims};
 
 use crate::body::{
