@@ -35,6 +35,11 @@ diagonal. Allocate scratch for the product of the orders. The proof visits
 intervening knots without requiring extra mesh vertices. Refine cells
 whose bounds are too large. Check face orientation and connectivity separately.
 
+For an individual triangle, including one joining unequal boundary samples
+to an interior row, pass three knot coordinates and three spatial vertices
+to `surface.triangle_gap_upper`. It includes displacement of each supplied
+vertex and uses the same scratch. Existing rectangle calls are unchanged.
+
 For conservative position bounds use `surface.enclose(rect, scratch, admit)`.
 It visits all touched nonempty knot spans using outward arithmetic on the
 original net. Allocate `enclosure::EnclosureScratch` for the higher order
