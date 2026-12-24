@@ -52,7 +52,7 @@ pub(super) fn document<'s>(source: &'s str, limits: &Limits) -> Result<Document<
     ] {
         let span = input.required()?;
         parser
-            .visit_lossless(rule, &source[span.clone()], span.start, |event| {
+            .visit(rule, &source[span.clone()], span.start, |event| {
                 if rule == "schemas"
                     && let SyntaxEvent::Token(e) = event
                     && e.kind.name() == Some("string")
@@ -81,7 +81,7 @@ pub(super) fn document<'s>(source: &'s str, limits: &Limits) -> Result<Document<
         let start = compact(doc.nodes.len());
         let mut result = Ok(());
         parser
-            .visit_lossless("record", text, span.start, |event| {
+            .visit("record", text, span.start, |event| {
                 if result.is_ok() {
                     result = builder.event(event, &mut doc, limits.values);
                 }

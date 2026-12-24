@@ -37,7 +37,8 @@ dependencies = [
 [[package]]
 name = "arbeto"
 version = "0.1.0"
-source = "git+https://github.com/forest-rs/interloko?rev=e8360ac9285aa92d4d7350c53a243cbfcc94b7f7#e8360ac9285aa92d4d7350c53a243cbfcc94b7f7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b11f91927759f3895bb8d52b9cb9d7719e0fd7583c4179e8e9b530fe5d332c90"
 dependencies = [
  "opinionated",
 ]
