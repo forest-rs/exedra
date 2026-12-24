@@ -131,6 +131,24 @@ fn rejects_damaged_or_extra_sections() {
 }
 
 #[test]
+fn record_boundaries_preserve_trivia_offsets_across_prefix_windows() {
+    let first = "#1=A('a;''b',/* ; */'β');";
+    let second = "#2=B(#1);";
+    let source = file(&format!("/* ; */ {first} /* ; */ {second}"));
+    let at = source.find("DATA;").unwrap() + "DATA;".len();
+    let end = source.find(first).unwrap() + first.len();
+    for depth in 2..=end - at + 1 {
+        let limits = Limits {
+            depth,
+            ..Limits::default()
+        };
+        let doc = Document::parse(&source, &limits).unwrap();
+        assert_eq!(&source[doc.entity(1).unwrap().span()], first);
+        assert_eq!(&source[doc.entity(2).unwrap().span()], second);
+    }
+}
+
+#[test]
 fn bounds_work_before_large_or_deep_records() {
     let src = file(&format!("#1=A('{}');", ";()".repeat(40)));
     let defaults = Limits::default();

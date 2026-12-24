@@ -58,8 +58,11 @@ or CPU budget for the parser.
 The index stores child ranges and contiguous IDs. Nested lists and shared
 references do not require recursive ownership. Each statement is matched
 separately. Arbeto generates the DATA record parser at build time from
-`src/part21.arbeto`. The reader reuses its parser and reduction buffers
-across records. The interpreter handles the envelope and recovers precise
+`src/part21.arbeto`. Short records are consumed directly by the grammar
+within a byte window small enough to guarantee the nesting limit. For
+longer records the reader checks the actual depth before parsing. The
+reader reuses its parser and reduction buffers across records.
+The interpreter handles the envelope and recovers precise
 error spans on a record mismatch. Both use the same grammar.
 The reader searches ordered records directly. For records out of order
 it sorts a compact table of 32-bit record indices, preserving file order

@@ -75,6 +75,12 @@ pub(super) fn document<'s>(source: &'s str, limits: &Limits) -> Result<Document<
     let mut builder = Builder::default();
     let mut records = record::Parser::default();
     loop {
+        if doc.records.len() < limits.entities
+            && let Some(span) = input.record_prefix(&mut records, &mut builder.items)
+        {
+            builder.append(&mut doc, limits.values, span)?;
+            continue;
+        }
         let span = input.required()?;
         let text = &source[span.clone()];
         if !text.starts_with('#') {
@@ -238,15 +244,39 @@ impl Builder {
     }
 }
 
-// Bound each match before giving it to Arbeto. Quoted semicolons and comment
-// delimiters can occur in product names. A doubled quote closes and immediately
-// reopens the quoted run, leaving the framing state unchanged.
+// Bound each match before giving it to Arbeto.
 struct Statements<'a> {
     source: &'a str,
     at: usize,
     limits: &'a Limits,
 }
 impl Statements<'_> {
+    // Each byte can open at most one parenthesis. Within this window the
+    // grammar can consume a record without a separate nesting check, even
+    // on malformed input. Leave long records and errors to the full scan.
+    fn record_prefix(
+        &mut self,
+        parser: &mut record::Parser,
+        items: &mut Vec<Item>,
+    ) -> Option<Range<usize>> {
+        let window = self.limits.statement_bytes.min(self.limits.depth);
+        let end = self
+            .source
+            .floor_char_boundary(self.at.saturating_add(window));
+        let mut rest = &self.source[self.at..end];
+        // Avoid parsing long records twice. Only the grammar knows which
+        // semicolon terminates the record.
+        if !rest.as_bytes().contains(&b';') {
+            return None;
+        }
+        items.clear();
+        let mut out = CollectInto::new(items, item);
+        parser.reduce_prefix(&mut rest, self.at, &mut out).ok()?;
+        self.at = end - rest.len();
+        // The first reduction is the definition ID, after leading trivia.
+        Some(items[0].span.start as usize..self.at)
+    }
+
     fn required(&mut self) -> Result<Range<usize>, ReadError> {
         self.next()?.ok_or(ReadError::Syntax {
             span: self.at..self.at,
@@ -282,6 +312,7 @@ impl Statements<'_> {
                 }
                 b')' => depth = depth.saturating_sub(1),
                 b'\'' => {
+                    // A doubled quote closes and immediately reopens the run.
                     let Some(end) = bytes[at..].iter().position(|&c| c == b'\'') else {
                         break;
                     };
