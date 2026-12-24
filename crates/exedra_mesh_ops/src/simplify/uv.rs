@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use super::{Row, SimplifyError};
+use crate::uv::quality::{self, UvQualityIssue, UvQualityLimits};
 use exedra_math::predicates::{Orientation, orient2d};
 use exedra_mesh::SourceCorner;
 
@@ -102,4 +103,62 @@ impl ProtectedUv<'_> {
 fn orientation(uv: [[f32; 2]; 3]) -> Orientation {
     let [a, b, c] = uv.map(|p| p.map(f64::from));
     orient2d(a, b, c)
+}
+
+/// Require a protected map to stay within absolute differential bounds.
+///
+/// Each check uses the same measurements as [UV inspection](crate::uv::quality).
+/// The input must already satisfy the bounds. Contractions that would exceed
+/// them are skipped, so reduction may stop short of the requested count.
+/// These local checks cannot detect overlap between distant triangles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UvQualityConstraint {
+    /// Index into [the protected maps](super::SimplifyOptions::protected_uvs).
+    pub set: usize,
+    /// Image dimensions in texels. Use `[1, 1]` for repeats per position unit.
+    pub texture_size: [u32; 2],
+    /// Inclusive thresholds and reflection policy.
+    pub limits: UvQualityLimits,
+}
+
+impl UvQualityConstraint {
+    pub(super) fn validate(
+        &self,
+        maps: &[ProtectedUv<'_>],
+        positions: &[[f32; 3]],
+        rows: &[Row],
+    ) -> Result<(), SimplifyError> {
+        let set = self.set;
+        let map = maps
+            .get(set)
+            .ok_or(SimplifyError::InvalidUvQuality { set, field: "set" })?;
+        if let Some(field) = quality::invalid_limit(self.texture_size, self.limits) {
+            return Err(SimplifyError::InvalidUvQuality { set, field });
+        }
+        for row in rows {
+            self.check(map, positions, row.ids, row.corners)
+                .map_err(|issue| SimplifyError::UvQuality {
+                    set,
+                    face: row.face,
+                    issue,
+                })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check(
+        &self,
+        map: &ProtectedUv<'_>,
+        positions: &[[f32; 3]],
+        ids: [u32; 3],
+        corners: [usize; 3],
+    ) -> Result<(), UvQualityIssue> {
+        let points = ids.map(|i| positions[i as usize]);
+        let uv = core::array::from_fn(|i| map.sample(ids[i], corners[i]).expect("validated UV").0);
+        let metrics = quality::measure(points, uv, self.texture_size)?;
+        if self.limits.check(metrics).any() {
+            return Err(UvQualityIssue::LimitExceeded);
+        }
+        Ok(())
+    }
 }

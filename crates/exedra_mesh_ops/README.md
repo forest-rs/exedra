@@ -95,8 +95,12 @@ locked vertices and counts of rejected attempts.
   values or separate signed or unsigned corner indices. Both endpoints of
   every seam are locked. Distinct UV indices count even for equal values.
   The reducer skips contractions that flatten or turn a surviving texture
-  triangle. An already mirrored chart keeps its direction. Inspect
-  `stats.uv_rejections` and remeasure stretch and overlap independently.
+  triangle. An already mirrored chart keeps its direction.
+- To bound stretch or texel density, add a `UvQualityConstraint` per selected
+  protected map to `SimplifyOptions::uv_quality`. The input must meet the
+  limits. Inspect `stats.first_uv_quality_rejection` for a proposed triangle
+  that would exceed them. Existing callers retain orientation and seam
+  protection without a quality pass. Check global overlap independently.
 - For other corner data, lock vertices along every discontinuity first. Gather
   each corner stream or its own index stream with `source_corners`. These
   rows identify samples, even when an adjacent triangle supplied the sample.

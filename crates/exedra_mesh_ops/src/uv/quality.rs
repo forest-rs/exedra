@@ -285,39 +285,42 @@ impl core::fmt::Display for UvQualityError {
 impl core::error::Error for UvQualityError {}
 
 fn validate(params: &UvQualityParams) -> Result<(), UvQualityError> {
-    let bad = if params.texture_size.contains(&0) {
+    let bad = invalid_limit(params.texture_size, params.limits);
+    bad.map_or(Ok(()), |field| {
+        Err(UvQualityError::InvalidParameter { field })
+    })
+}
+
+pub(crate) fn invalid_limit(
+    texture_size: [u32; 2],
+    limits: UvQualityLimits,
+) -> Option<&'static str> {
+    if texture_size.contains(&0) {
         Some("texture_size")
-    } else if params
-        .limits
+    } else if limits
         .max_anisotropy
         .is_some_and(|v| !v.is_finite() || v < 1.0)
     {
         Some("limits.max_anisotropy")
-    } else if params
-        .limits
+    } else if limits
         .min_density
         .is_some_and(|v| !v.is_finite() || v <= 0.0)
     {
         Some("limits.min_density")
-    } else if params
-        .limits
+    } else if limits
         .max_density
         .is_some_and(|v| !v.is_finite() || v <= 0.0)
     {
         Some("limits.max_density")
-    } else if params
-        .limits
+    } else if limits
         .min_density
-        .zip(params.limits.max_density)
+        .zip(limits.max_density)
         .is_some_and(|(a, b)| a > b)
     {
         Some("limits.min_density")
     } else {
         None
-    };
-    bad.map_or(Ok(()), |field| {
-        Err(UvQualityError::InvalidParameter { field })
-    })
+    }
 }
 
 /// Surveys stored UV quality without mutation. Retain scratch between calls;
@@ -514,7 +517,7 @@ impl UvQualityReport {
     }
 }
 impl UvQualityLimits {
-    fn check(self, metrics: UvTriangleMetrics) -> UvQualityViolations {
+    pub(crate) fn check(self, metrics: UvTriangleMetrics) -> UvQualityViolations {
         UvQualityViolations {
             anisotropy: self.max_anisotropy.is_some_and(|v| metrics.anisotropy > v),
             density_below: self.min_density.is_some_and(|v| metrics.density < v),
@@ -544,7 +547,7 @@ fn update_extreme(
     }
 }
 
-fn measure(
+pub(crate) fn measure(
     positions: [[f32; 3]; 3],
     uvs: [[f32; 2]; 3],
     texture_size: [u32; 2],

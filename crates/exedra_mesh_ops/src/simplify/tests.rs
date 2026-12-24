@@ -422,3 +422,126 @@ fn invalid_protected_maps_are_diagnosed_even_when_the_target_is_met() {
         Error::NonFiniteUv { set: 1, .. }
     ));
 }
+
+#[test]
+fn quality_checks_use_the_destination_corner_of_each_contraction() {
+    use crate::uv::quality::{UvQualityLimits, UvTriangleMetrics};
+    let side = 11_u32;
+    let points: Vec<_> = (0..side * side)
+        .map(|i| [(i % side) as f32, (i / side) as f32, 0.])
+        .collect();
+    let mut faces = Vec::new();
+    for y in 0..side - 1 {
+        for x in 0..side - 1 {
+            let v = y * side + x;
+            faces.extend([[v, v + 1, v + side], [v + 1, v + side + 1, v + side]]);
+        }
+    }
+    let primary: Vec<_> = points.iter().map(|&[x, y, _]| [x, y]).collect();
+    // A mirrored, alternating shear. Every original triangle has unit density.
+    // Leave unreferenced rows at the front so position-based gathering fails.
+    let mut uv = vec![[f32::NAN; 2]; points.len()];
+    uv.extend(points.iter().map(|&[x, y, _]| [-x, y + 0.25 * (x % 2.)]));
+    let indices: Vec<_> = faces.iter().flatten().map(|&v| v + side * side).collect();
+    let maps = [
+        ProtectedUv::Vertex(&primary),
+        ProtectedUv::IndexedU32(&uv, &indices),
+    ];
+    let mut options = SimplifyOptions::new(60);
+    options.protected_uvs = &maps;
+    let unconstrained = simplify_indexed(&points, &faces, &options).unwrap();
+    let limits = UvQualityLimits {
+        max_anisotropy: Some(1.45),
+        min_density: Some(0.9),
+        max_density: Some(1.1),
+        forbid_mirrored: false,
+    };
+    let acceptable = |result: &SimplifiedTriangles| {
+        result
+            .triangles
+            .iter()
+            .zip(&result.source_corners)
+            .all(|(&t, &c)| {
+                assert_eq!(t, c.map(|i| faces[i / 3][i % 3]));
+                let m =
+                    UvTriangleMetrics::from_indexed(&points, t, &uv, c.map(|j| indices[j]), [1, 1])
+                        .unwrap();
+                assert!(m.mirrored);
+                !limits.check(m).any()
+            })
+    };
+    assert!(!acceptable(&unconstrained));
+    let constraints = [UvQualityConstraint {
+        set: 1,
+        texture_size: [1, 1],
+        limits,
+    }];
+    options.uv_quality = &constraints;
+    let guarded = simplify_indexed(&points, &faces, &options).unwrap();
+    assert!(guarded.stats.uv_quality_rejections > 0);
+    assert!(guarded.stats.collapses > 0);
+    let rejection = guarded.stats.first_uv_quality_rejection.unwrap();
+    assert_eq!(rejection.set, 1);
+    assert_eq!(rejection.issue, UvQualityIssue::LimitExceeded);
+    let c = rejection.source_corners;
+    let proposal = c.map(|i| faces[i / 3][i % 3]);
+    assert_ne!(proposal, faces[rejection.face]);
+    let m = UvTriangleMetrics::from_indexed(&points, proposal, &uv, c.map(|i| indices[i]), [1, 1])
+        .unwrap();
+    assert!(limits.check(m).any());
+    assert!(
+        guarded
+            .source_corners
+            .iter()
+            .flatten()
+            .any(|i| !guarded.source_faces.contains(&(i / 3)))
+    );
+    assert!(acceptable(&guarded));
+}
+
+#[test]
+fn invalid_quality_constraints_and_source_violations_are_distinct() {
+    use crate::uv::quality::UvQualityLimits;
+    let points = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+    let maps = [ProtectedUv::Corner(&[[0., 0.], [1., 0.], [0., 1.]])];
+    let check = |q| {
+        let mut options = SimplifyOptions::new(1);
+        options.protected_uvs = &maps;
+        let constraints = [q];
+        options.uv_quality = &constraints;
+        simplify_indexed(&points, &[[0, 1, 2]], &options).unwrap_err()
+    };
+    let q = UvQualityConstraint {
+        set: 0,
+        texture_size: [1024, 512],
+        limits: UvQualityLimits {
+            max_anisotropy: Some(1.5),
+            ..Default::default()
+        },
+    };
+    assert_eq!(
+        check(UvQualityConstraint { set: 1, ..q }),
+        Error::InvalidUvQuality {
+            set: 1,
+            field: "set"
+        }
+    );
+    assert_eq!(
+        check(UvQualityConstraint {
+            texture_size: [0, 1],
+            ..q
+        }),
+        Error::InvalidUvQuality {
+            set: 0,
+            field: "texture_size"
+        }
+    );
+    assert_eq!(
+        check(q),
+        Error::UvQuality {
+            set: 0,
+            face: 0,
+            issue: UvQualityIssue::LimitExceeded
+        }
+    );
+}
