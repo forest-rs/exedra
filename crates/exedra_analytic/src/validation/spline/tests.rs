@@ -426,3 +426,38 @@ fn body_requires_a_regular_interior_and_the_full_domain() {
         Err(BodyError::NonRegularSurface { face: FaceId(0) })
     ));
 }
+
+#[test]
+fn relaxing_the_gap_keeps_the_same_parameter_correspondence() {
+    // Same unit segment, traversed as x = 0.1t + 0.9t² and x = t.
+    // Stopping a projection at the first acceptable point made the
+    // looser tolerance choose a worse split and exhaust the depth limit.
+    let side = Curve::nurbs(
+        NurbsCurve::new(
+            3,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![[0.; 3], [0.05, 0., 0.], [1., 0., 0.]],
+            None,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let edge = Curve::nurbs(
+        NurbsCurve::new(2, vec![0., 0., 1., 1.], vec![[0.; 3], [1., 0., 0.]], None).unwrap(),
+    )
+    .unwrap();
+    for tol in [0.00091, 0.00092] {
+        let bound = gap::edge(
+            &side,
+            false,
+            &edge,
+            ParameterRange::UNIT,
+            ends(&side),
+            tol,
+            &mut Work::new(&mut SourceBudget::new(1_000_000, 1_000_000)),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(bound <= tol, "{bound} exceeds {tol}");
+    }
+}

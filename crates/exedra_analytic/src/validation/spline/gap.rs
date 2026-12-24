@@ -164,13 +164,22 @@ impl Pair<'_, '_> {
         let mut sample = |t| self.side.enclose([t; 2], self.left, &mut *admit);
         let mut t = 0.5 * (a + b);
         let h = (b - a) / 1024.;
+        // Keep the split independent of the acceptance threshold. An
+        // early near miss can spend the entire error allowance at one
+        // end of a child interval and make its interior unprovable.
+        let mut best = (f64::INFINITY, t);
         for _ in 0..6 {
             if !(a < t && t < b) {
                 break;
             }
             let q = sample(t)?;
-            if q.distance_bounds(p)?[1] <= self.tol {
-                return Ok(Some(t));
+            let [lower, upper] = q.distance_bounds(p)?;
+            if upper >= best.0 {
+                break;
+            }
+            best = (upper, t);
+            if lower == 0. {
+                break;
             }
             let l = (t - h).max(a);
             let r = (t + h).min(b);
@@ -178,7 +187,7 @@ impl Pair<'_, '_> {
             let step = dot(sub(p, q.midpoint()), d) / dot(d, d);
             t += (r - l) * step;
         }
-        Ok(None)
+        Ok((best.0 <= self.tol).then_some(best.1))
     }
 }
 
