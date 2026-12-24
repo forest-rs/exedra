@@ -285,28 +285,27 @@ impl Integrals {
             return None;
         }
         let v = start[1];
-        let a = libm::sin(base);
-        let b = libm::sin(v);
+        let (a, ca) = libm::sincos(base);
+        let (b, cb) = libm::sincos(v);
         // A difference of sines loses the area of shallow polar caps.
         let height = 2. * libm::cos((base + v) / 2.) * libm::sin((v - base) / 2.);
         let area = -direction * angle * radius * radius * height;
         let mean = (a + b) / 2.;
-        let square = (a * a + a * b + b * b) / 3.;
         let axis = frame.rows.map(|r| r[2]);
         let axial = dot(offset, axis);
         let transverse = sub(offset, scale(axis, axial));
-        let flux = area * (radius + axial * mean);
-        // For x = offset + r n, integrate x (x · n) using the first
-        // and second normal moments above.
-        let weighted_normal = add(
-            scale(axis, radius * mean + axial * square),
-            scale(transverse, (1. - square) / 2.),
+        // Center the normal before taking the moment. For x = offset + r n,
+        // E[x (x · n)] = E[x] E[x · n] + r Cov(n) offset. This keeps a
+        // shallow cap's axial moment from disappearing in cancellation.
+        let variance = height * height / 12.;
+        let radial_variance = (ca * ca + cb * cb) / 4. + variance;
+        let density = radius + axial * mean;
+        let z = axial + radius * mean;
+        let moment = add(
+            scale(axis, z * density + radius * axial * variance),
+            scale(transverse, density + radius * radial_variance),
         );
-        self.record(
-            area,
-            flux,
-            add(scale(offset, flux), scale(weighted_normal, area * radius)),
-        );
+        self.record(area, area * density, scale(moment, area));
         Some(())
     }
 
