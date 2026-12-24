@@ -48,6 +48,65 @@ fn charge(admit: &mut impl FnMut() -> bool) -> Result<(), Error> {
 }
 
 impl NurbsSurface {
+    /// Bound pointwise position error on one parameter triangle.
+    ///
+    /// Supply knot coordinates and corresponding spatial vertices in the
+    /// same order. Vertices may be sampled from adjacent patches. The bound
+    /// compares the surface with affine interpolation of those vertices over
+    /// the entire triangle, including any intervening knots. It does not
+    /// check winding, degeneracy or connectivity.
+    ///
+    /// Use [`Self::triangle_pair_gap_upper`] for a rectangular cell with two
+    /// triangles. Scratch capacity and work accounting are the same, plus
+    /// up to four surface evaluations for the enclosing rectangle. Each
+    /// evaluation requires admission and uses [`Self::evaluate`]'s scratch.
+    ///
+    /// # Errors
+    /// Requires finite vertices, a bounding rectangle of positive width
+    /// on both axes and the same conditions as [`Self::triangle_pair_gap_upper`].
+    pub fn triangle_gap_upper(
+        &self,
+        uv: [[f64; 2]; 3],
+        vertices: [[f64; 3]; 3],
+        scratch: &mut EnclosureScratch,
+        mut admit: impl FnMut() -> bool,
+    ) -> Result<f64, Error> {
+        if !uv
+            .iter()
+            .flatten()
+            .chain(vertices.iter().flatten())
+            .all(|x| x.is_finite())
+        {
+            return Err(Error::InvalidInput);
+        }
+        let range = from_fn(|axis| {
+            let [a, b, c] = uv.map(|p| p[axis]);
+            [a.min(b).min(c), a.max(b).max(c)]
+        });
+        let [[u, v], [s, t]] = range;
+        let mut corners = [[0.; 3]; 4];
+        for (corner, p) in corners.iter_mut().zip([[u, s], [v, s], [v, t], [u, t]]) {
+            charge(&mut admit)?;
+            *corner = self.evaluate(p).ok_or(Error::InvalidInput)?;
+        }
+        let gap = self.triangle_pair_gap_upper(range, corners, scratch, admit)?;
+        // The rectangle proof bounds S-B and adds |twist|/4 for the
+        // bilinear interpolant B. This term also covers any triangle:
+        // E[xy]-E[x]E[y] is a covariance under its barycentric weights.
+        // Each coordinate in [0,1] has variance <= 1/4. The remaining
+        // vertex residuals interpolate convexly, so take their maximum.
+        let [a, b, c, d] = corners.map(|p| p.map(I::p));
+        let mut residual = 0_f64;
+        for ([x, y], p) in uv.into_iter().zip(vertices) {
+            let x = alpha(I::p(x), u, v)?;
+            let y = alpha(I::p(y), s, t)?;
+            let delta: Point =
+                from_fn(|k| a[k].lerp(b[k], x).lerp(d[k].lerp(c[k], x), y) - I::p(p[k]));
+            residual = residual.max(checked(I::norm(delta))?.hi);
+        }
+        Ok(checked(I::p(gap) + I::p(residual))?.hi)
+    }
+
     /// Bound the distance from a spline rectangle to either triangulation
     /// of four supplied points. Supply corners in perimeter order, starting
     /// at minimum U and V and moving first in increasing U.
@@ -243,6 +302,33 @@ mod tests {
                 || true
             ),
             Err(Error::Capacity)
+        );
+    }
+
+    #[test]
+    fn a_transition_triangle_includes_the_shared_edge_displacement() {
+        let s = NurbsSurface::new(
+            [2, 2],
+            [vec![0., 0., 1., 1.], vec![0., 0., 1., 1.]],
+            vec![[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 1., 1.]],
+            None,
+        )
+        .unwrap();
+        let mut scratch = EnclosureScratch::new(4).unwrap();
+        let uv = [[0., 0.], [1., 0.25], [0.4, 1.]];
+        let mut xyz = uv.map(|p| s.evaluate(p).unwrap());
+        xyz[2][2] += 0.5;
+        let gap = s
+            .triangle_gap_upper(uv, xyz, &mut scratch, || true)
+            .unwrap();
+        assert!((0.75..0.750000000001).contains(&gap));
+        assert_eq!(
+            s.triangle_gap_upper(uv, xyz, &mut scratch, || false),
+            Err(Error::WorkLimit)
+        );
+        assert_eq!(
+            s.triangle_gap_upper([[0.; 2]; 3], xyz, &mut scratch, || true),
+            Err(Error::InvalidInput)
         );
     }
 
