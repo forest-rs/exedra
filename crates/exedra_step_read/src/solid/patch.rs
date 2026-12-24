@@ -60,7 +60,7 @@ impl Entity<'_> {
     /// Supply `policy.max_gap` in file length units. No representation
     /// context, scale conversion or shell is required.
     ///
-    /// Checks one three- or four-edge loop or one or two closed rims
+    /// Checks one loop of at least three edges or one or two closed rims
     /// against the entire clamped knot rectangle. A three-edge loop
     /// requires an exactly collapsed side. Only direct 3D edge geometry is
     /// accepted. Each spline edge uses its full domain. An edge's sense,
@@ -105,7 +105,7 @@ impl Entity<'_> {
             let (forward, chain) = bound.bound_loop()?;
             let list = reader.edge_list(chain)?;
             let n = list.children().len();
-            if n != 1 && !(matches!(n, 3 | 4) && bounds.children().len() == 1) {
+            if n != 1 && !(n >= 3 && bounds.children().len() == 1) {
                 return Err(SplineFaceError::Boundary {
                     source: chain.number(),
                     error: Error::Layout,
@@ -212,6 +212,54 @@ mod tests {
             });
             assert_eq!(sides, [(31, false), (32, false), (33, false), (34, true)]);
         }
+    }
+
+    fn split_loop() -> alloc::string::String {
+        // Start halfway along the bottom edge. The second piece has
+        // reversed geometry, and the knot domain is [-1, 4].
+        DATA.replace("#11,#12,#21", "#11,#15,#21")
+            .replace("(#1,#2)", "(#1,#5)")
+            .replace("(#42,#43,#44,#41)", "(#45,#42,#43,#44,#41)")
+            + "
+#15=VERTEX_POINT('',#5);
+#25=B_SPLINE_CURVE_WITH_KNOTS('',1,(#2,#5),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#35=EDGE_CURVE('',#12,#15,#25,.T.);
+#45=ORIENTED_EDGE('',*,*,#35,.F.);"
+    }
+
+    #[test]
+    fn split_side_preserves_original_uses_and_directed_knot_ranges() {
+        let data = split_loop();
+        let reversed = data
+            .replace("#51,.T.", "#51,.F.")
+            .replace("#7,.T.", "#7,.F.");
+        for (text, ids, cuts) in [
+            (&data, [31, 35], [-1., 1.5, 4.]),
+            (&reversed, [35, 31], [4., 1.5, -1.]),
+        ] {
+            let face = read(text).unwrap();
+            let SplineSide::Split(parts) = &face.boundary.sides[0] else {
+                panic!()
+            };
+            assert_eq!(parts.len(), 2);
+            for (i, part) in parts.iter().enumerate() {
+                assert_eq!(face.edges[part.coedge.edge.index()].role, ids[i]);
+                assert_eq!(part.coedge.reversed, i == 1);
+                assert_eq!(part.parameters, [cuts[i], cuts[i + 1]]);
+            }
+        }
+        // An excursion inside the second piece keeps both ends intact.
+        let bowed = data.replace("1,(#2,#5)", "2,(#2,#6,#5)").replace(
+            "(2,2),(0.,1.),.UNSPECIFIED.);\n#35",
+            "(3,3),(0.,1.),.UNSPECIFIED.);\n#35",
+        );
+        assert!(matches!(
+            read(&bowed),
+            Err(SplineFaceError::Boundary {
+                source: 35,
+                error: SplineBoundaryError::Correspondence(_)
+            })
+        ));
     }
 
     #[test]
