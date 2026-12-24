@@ -10,6 +10,7 @@ use super::{
 use crate::{NurbsSurface, nurbs::span_at};
 
 pub(super) mod regularity;
+mod triangles;
 
 type Control = RationalControl<3>;
 
@@ -43,12 +44,21 @@ fn pieces(
 
 impl Piece<'_> {
     fn reduce(self, d: &mut [Control], admit: &mut impl FnMut() -> bool) -> Result<Control, Error> {
+        self.reduce_with(d, |_| self.parameter, admit)
+    }
+
+    fn reduce_with(
+        self,
+        d: &mut [Control],
+        parameter: impl Fn(usize) -> I,
+        admit: &mut impl FnMut() -> bool,
+    ) -> Result<Control, Error> {
         let n = d.len();
         for r in 1..n {
             for j in (r..n).rev() {
                 let (a, b) = (d[j - 1], d[j]);
                 let t = alpha(
-                    self.parameter,
+                    parameter(r),
                     self.knots[j + self.index + 1 - n],
                     self.knots[j + self.index + 1 - r],
                 )?;
