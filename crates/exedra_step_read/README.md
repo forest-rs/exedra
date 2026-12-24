@@ -329,8 +329,18 @@ The result identifies exactly collapsed sides or a region where local
 regularity could not be established. Tolerance-based boundary agreement
 alone does not establish that a side is an exact pole.
 
-**Migration.** Both queries are additive. They do not certify the face
-interior or add a spline support to the closed-shell reader `boundary()`.
+For a closed shell, call `representation.boundary(item_id, &policy)`
+with the gap in **metres**. This scales the controls and shared edges
+once, preserving knot units, weights and source IDs. It checks both the
+natural boundary and local regularity and requires exact pole collapse.
+The reader charges the control count times the sum of squared orders
+against the same spline decoding budget as the edges.
+
+**Migration.** A successful import can now include `Surface::Spline`.
+Its implicit boundaries have no `LoopTrims` entries. Use loop IDs for
+lookup and inspect `report.face_trims` for each face, including neighboring
+planar caps. A `TrimProof::SplineRectangle` applies only to that patch.
+Mesh realization and mass properties currently refuse spline faces.
 
 ## B-spline curves
 

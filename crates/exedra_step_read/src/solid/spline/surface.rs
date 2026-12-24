@@ -22,6 +22,18 @@ impl Entity<'_> {
     /// Reports invalid components, unresolved control references, ragged
     /// points or weights, malformed knot runs or unrepresentable numbers.
     pub fn spline_surface(self) -> Result<NurbsSurface> {
+        self.read_spline_surface(1., None)
+    }
+
+    pub(in crate::solid) fn is_spline_surface(self) -> Result<bool> {
+        Ok(self.find(KNOTS)?.is_some())
+    }
+
+    pub(in crate::solid) fn read_spline_surface(
+        self,
+        unit: f64,
+        work: Option<&mut usize>,
+    ) -> Result<NurbsSurface> {
         let invalid = |why| self.problem(Problem::Expected(why));
         let knots = self.find(KNOTS)?.ok_or_else(|| invalid(KNOTS))?;
         let (base, start, k, weights) = if self.components().len() == 1 {
@@ -99,14 +111,23 @@ impl Entity<'_> {
                 orders[i],
             )
         };
-        let knots = [axis(0)?, axis(1)?];
         let count = dims[0]
             .checked_mul(dims[1])
             .ok_or_else(|| invalid("bounded control net"))?;
+        if let Some(work) = work {
+            for order in orders {
+                super::charge(self, work, count, order)?;
+            }
+        }
+        let knots = [axis(0)?, axis(1)?];
         let mut points = Vec::with_capacity(count);
         for row in grid.children() {
             for reference in row.children() {
-                points.push(self.resolve(reference)?.coordinates("CARTESIAN_POINT")?);
+                points.push(
+                    self.resolve(reference)?
+                        .coordinates("CARTESIAN_POINT")?
+                        .map(|x| x * unit),
+                );
             }
         }
         let weights = if let Some(values) = weights {

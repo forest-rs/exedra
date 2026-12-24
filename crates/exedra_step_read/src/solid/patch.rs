@@ -6,7 +6,7 @@
 use super::*;
 use exedra_analytic::{
     geometry::NurbsSurface,
-    validation::{SplineBoundary, SplineBoundaryError, validate_spline_boundary},
+    validation::{SplineBoundary, validate_spline_boundary},
 };
 
 /// One spline face in original file units, with a checked natural boundary.
@@ -62,6 +62,7 @@ fn visits_corners(
     support: Entity<'_>,
     chain: Entity<'_>,
     list: crate::Value<'_>,
+    unit: f64,
     tol: f64,
 ) -> Result<bool> {
     let corners = support.spline_corners()?;
@@ -75,13 +76,123 @@ fn visits_corners(
             .follow("VERTEX_POINT", 1)?
             .coordinates("CARTESIAN_POINT")?;
         for (hit, corner) in seen.iter_mut().zip(corners) {
-            *hit |= (0..3).all(|k| (point[k] - corner[k]).abs() <= tol);
+            *hit |= (0..3).all(|k| (point[k] * unit - corner[k] * unit).abs() <= tol);
         }
         if seen == [true; 4] {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+impl Reader {
+    fn spline_patch(
+        &mut self,
+        source: Entity<'_>,
+        support: Entity<'_>,
+    ) -> core::result::Result<NurbsSurface, SplineFaceError> {
+        use SplineBoundaryError as Error;
+        let bounds = source.arg("ADVANCED_FACE", 1)?;
+        if bounds.kind() != Kind::List || !(1..=2).contains(&bounds.children().len()) {
+            return Err(source
+                .problem(Problem::Expected("one or two spline face bounds"))
+                .into());
+        }
+        let mut outer = false;
+        for v in bounds.children() {
+            let bound = source.resolve(v)?;
+            if bound.find("FACE_OUTER_BOUND")?.is_some() {
+                if outer {
+                    return Err(bound.problem(Problem::Ambiguous("outer bound")).into());
+                }
+                outer = true;
+            }
+            let (forward, chain) = bound.bound_loop()?;
+            let list = self.edge_list(chain)?;
+            let n = list.children().len();
+            if n != 1 && !(n >= 3 && bounds.children().len() == 1) {
+                return Err(SplineFaceError::Boundary {
+                    source: chain.number(),
+                    error: Error::Layout,
+                });
+            }
+            if n > 4 {
+                if n > self.spline_work / 4 {
+                    return Err(SplineFaceError::Boundary {
+                        source: chain.number(),
+                        error: Error::Limit,
+                    });
+                }
+                if !visits_corners(support, chain, list, self.unit, self.max_gap)? {
+                    return Err(SplineFaceError::Boundary {
+                        source: chain.number(),
+                        error: Error::Layout,
+                    });
+                }
+                if self.parts.loops.is_empty() {
+                    self.parts.edges.reserve_exact(n);
+                    self.parts.vertices.reserve_exact(n);
+                    self.vertex_sources.reserve_exact(n);
+                }
+            }
+            let mut coedges = Vec::with_capacity(n);
+            for v in list.children() {
+                let item = chain.resolve(v)?;
+                let (co, _, chart, _) = self.edge_use(item, support, forward)?;
+                if !matches!(chart, Chart::Projected) {
+                    return Err(item
+                        .problem(Problem::Expected("direct spline face edge geometry"))
+                        .into());
+                }
+                coedges.push(co);
+            }
+            if !forward {
+                coedges.reverse();
+            }
+            self.loop_sources.push(source.number());
+            self.parts.loops.push(BoundaryLoop { coedges });
+        }
+        Ok(support.read_spline_surface(self.unit, Some(&mut self.spline_work))?)
+    }
+
+    pub(super) fn spline_solid_face(
+        &mut self,
+        source: Entity<'_>,
+        support: Entity<'_>,
+        sense: Sense,
+    ) -> Result<()> {
+        let start = self.parts.loops.len();
+        let net = self.spline_patch(source, support).map_err(|e| match e {
+            SplineFaceError::Data(e) => e,
+            SplineFaceError::Boundary { source, error } => DataError {
+                source,
+                problem: Problem::Expected(match error {
+                    SplineBoundaryError::Limit => "spline work within budget",
+                    _ => "natural spline boundary",
+                }),
+            },
+        })?;
+        let loops = (start..self.parts.loops.len())
+            .map(|i| index(source, i).map(LoopId))
+            .collect::<Result<Vec<_>>>()?;
+        let interval = |[lo, hi]: [f64; 2]| {
+            ParameterRange::new(lo, hi)
+                .map_err(|_| support.problem(Problem::Expected("finite spline domain")))
+        };
+        let [u, v] = net.domain();
+        let domain = ParameterDomain {
+            u: interval(u)?,
+            v: interval(v)?,
+        };
+        self.parts.faces.push(Face {
+            surface: Surface::spline(net),
+            domain,
+            sense,
+            loops,
+            role: source.number(),
+        });
+        Ok(())
+    }
 }
 
 impl Entity<'_> {
@@ -110,70 +221,14 @@ impl Entity<'_> {
         } else {
             Sense::Reverse
         };
-        let bounds = self.arg("ADVANCED_FACE", 1)?;
-        if bounds.kind() != Kind::List || !(1..=2).contains(&bounds.children().len()) {
-            return Err(self
-                .problem(Problem::Expected("one or two spline face bounds"))
-                .into());
-        }
         let mut reader = Reader {
             unit: 1.,
+            max_gap: policy.max_gap,
             remaining: policy.max_coedges,
             spline_work: policy.max_pair_tests,
             ..Reader::default()
         };
-        let mut outer = false;
-        for v in bounds.children() {
-            let bound = self.resolve(v)?;
-            if bound.find("FACE_OUTER_BOUND")?.is_some() {
-                if outer {
-                    return Err(bound.problem(Problem::Ambiguous("outer bound")).into());
-                }
-                outer = true;
-            }
-            let (forward, chain) = bound.bound_loop()?;
-            let list = reader.edge_list(chain)?;
-            let n = list.children().len();
-            if n != 1 && !(n >= 3 && bounds.children().len() == 1) {
-                return Err(SplineFaceError::Boundary {
-                    source: chain.number(),
-                    error: Error::Layout,
-                });
-            }
-            if n > 4 {
-                if n > policy.max_pair_tests / 4 {
-                    return Err(SplineFaceError::Boundary {
-                        source: chain.number(),
-                        error: Error::Limit,
-                    });
-                }
-                if !visits_corners(support, chain, list, policy.max_gap)? {
-                    return Err(SplineFaceError::Boundary {
-                        source: chain.number(),
-                        error: Error::Layout,
-                    });
-                }
-                reader.parts.edges.reserve_exact(n);
-                reader.parts.vertices.reserve_exact(n);
-                reader.vertex_sources.reserve_exact(n);
-            }
-            let mut coedges = Vec::with_capacity(n);
-            for v in list.children() {
-                let item = chain.resolve(v)?;
-                let (co, _, chart, _) = reader.edge_use(item, support, forward)?;
-                if !matches!(chart, Chart::Projected) {
-                    return Err(item
-                        .problem(Problem::Expected("direct spline face edge geometry"))
-                        .into());
-                }
-                coedges.push(co);
-            }
-            if !forward {
-                coedges.reverse();
-            }
-            reader.parts.loops.push(BoundaryLoop { coedges });
-        }
-        let surface = support.spline_surface()?;
+        let surface = reader.spline_patch(self, support)?;
         let parts = reader.parts;
         let boundary = validate_spline_boundary(
             &surface,
@@ -258,6 +313,89 @@ mod tests {
             });
             assert_eq!(sides, [(31, false), (32, false), (33, false), (34, true)]);
         }
+    }
+
+    // A bowed patch and its flat back use the same four edges.
+    fn shell() -> alloc::string::String {
+        let data = DATA
+            .replace(
+                "2,1,((#1,#4),(#5,#6),(#2,#3))",
+                "2,2,((#1,#61,#4),(#5,#62,#6),(#2,#63,#3))",
+            )
+            .replace("(3,3),(2,2)", "(3,3),(3,3)")
+            + "
+#61=CARTESIAN_POINT('',(0.,0.5,0.)); #62=CARTESIAN_POINT('',(1.,0.5,1.));
+#63=CARTESIAN_POINT('',(2.,0.5,0.));
+#64=DIRECTION('',(0.,0.,1.)); #65=DIRECTION('',(1.,0.,0.));
+#66=AXIS2_PLACEMENT_3D('',#1,#64,#65); #67=PLANE('',#66);
+#68=FACE_OUTER_BOUND('',#51,.F.); #69=ADVANCED_FACE('',(#68),#67,.F.);
+#70=CLOSED_SHELL('',(#53,#69)); #71=MANIFOLD_SOLID_BREP('',#70);
+#72=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+#73=(GLOBAL_UNIT_ASSIGNED_CONTEXT((#72)) REPRESENTATION_CONTEXT('',''));
+#74=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#71),#73);";
+        file(&data)
+    }
+
+    #[test]
+    fn solid_scales_only_coordinates_and_shares_edges_in_either_face_order() {
+        use exedra_analytic::validation::{TrimProof, TrimValidation};
+        for text in [shell(), shell().replace("#53,#69", "#69,#53")] {
+            let doc = Document::parse(&text, &Limits::default()).unwrap();
+            let rep = doc.entity(74).unwrap();
+            let policy = BoundaryValidationPolicy::default();
+            let b = rep.boundary(71, &policy).unwrap();
+            assert_eq!(b.body.edges().len(), 4);
+            assert_eq!(b.body.vertices().len(), 4);
+            assert_eq!(b.body.trims().len(), 1);
+            assert_eq!(b.report.coedges, 8);
+            assert!(b.report.all_trims_checked());
+            let i = b.body.faces().iter().position(|f| f.role == 53).unwrap();
+            assert_eq!(
+                b.report.face_trims[i],
+                TrimValidation::Certified(TrimProof::SplineRectangle)
+            );
+            let Surface::Spline(net) = &b.body.faces()[i].surface else {
+                panic!()
+            };
+            assert_eq!(net.domain(), [[-1., 4.], [2., 6.]]);
+            assert_eq!(net.points()[4], [0.001, 0.0005, 0.001]);
+            assert!(b.body.mass_properties(&policy).is_err());
+            assert!(
+                b.body
+                    .realize(
+                        exedra_math::Placement3::IDENTITY,
+                        &exedra_analytic::realize::RealizationPolicy::default()
+                    )
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn spline_body_refusals_keep_source_ids() {
+        let text = shell().replace("#7,.T.", "#7,.F.");
+        let doc = Document::parse(&text, &Limits::default()).unwrap();
+        assert!(matches!(
+            doc.entity(74)
+                .unwrap()
+                .boundary(71, &BoundaryValidationPolicy::default()),
+            Err(SolidError::Geometry {
+                source: 31..=34 | 53,
+                error: BodyError::SplineBoundary { .. }
+            })
+        ));
+        let text = shell();
+        let doc = Document::parse(&text, &Limits::default()).unwrap();
+        assert!(matches!(
+            doc.entity(74).unwrap().boundary(
+                71,
+                &BoundaryValidationPolicy {
+                    max_pair_tests: 128,
+                    ..Default::default()
+                }
+            ),
+            Err(SolidError::Data(DataError { source: 7, .. }))
+        ));
     }
 
     fn split_loop() -> alloc::string::String {
