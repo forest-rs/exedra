@@ -290,3 +290,40 @@ fn multiple_cuts_require_monotone_coverage_and_distinct_vertices() {
         Err(Error::Limit)
     );
 }
+
+#[test]
+fn circle_gap_accounts_for_radial_axial_and_angular_offsets() {
+    let circle = Curve::circle(Placement3::IDENTITY, 1.).unwrap();
+    let range = ParameterRange::new(0.003, FRAC_PI_2).unwrap();
+    let check = |z| {
+        let r = 1.006;
+        let side = Curve::nurbs(
+            NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![[r, 0., z], [r, r, z], [0., r, z]],
+                Some(vec![1., FRAC_1_SQRT_2, 1.]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let vertices = range.bounds().map(|t| circle.evaluate(t).unwrap().point);
+        gap::edge(
+            &side,
+            false,
+            &circle,
+            range,
+            vertices,
+            0.01,
+            &mut SourceBudget::default(),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    // At the start, the entire angular offset contributes to the distance.
+    let start = circle.evaluate(0.003).unwrap().point;
+    let actual = libm::sqrt(exedra_math::distance_squared(start, [1.006, 0., 0.006]));
+    let bound = check(0.006);
+    assert!(actual <= bound && bound < 0.01, "{actual} vs {bound}");
+    assert!(check(0.009) > 0.01);
+}
