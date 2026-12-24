@@ -115,6 +115,32 @@ three mappings for an OS profiler to attach. Stack-log flush allocations happen
 outside this batch under their own stack; exclude them from mapping counts.
 Capacity stability alone is not evidence of zero transient allocations.
 
+### Indexed polygon UV edits
+
+```sh
+cargo run --release -p constructive_wind_tunnel --bin indexed_uv
+EXEDRA_INDEXED_UV_PROFILE=transform/indexed/warm python3 \
+  benchmarks/constructive_wind_tunnel/profile_authoring.py \
+  --workload indexed_uv --output .local/indexed-uv-profile
+```
+
+Choose `project` or `transform`, then `indexed` or `roundtrip`, then `cold` or
+`warm`. The benchmark checks every source corner on a 128 by 128 quad grid.
+Projection creates a new set. Transform edits an independently indexed set
+whose row numbers run opposite to position indices. The round trip builds a
+fresh mesh, imports any authored UVs, maps them and gathers the original
+corner order. Warm measurements reuse authoring scratch and output storage.
+Input generation, warmup and comparison fall outside the timed and profiled
+calls. The isolated dhat driver measures one call and writes `counts.json`.
+
+Local dhat results in allocated blocks and total bytes per edit follow.
+Warm counts exclude buffers retained across calls.
+
+| Operation | Cold indexed | Warm indexed | Cold round trip | Warm round trip |
+| --- | ---: | ---: | ---: | ---: |
+| Projection | 5 / 655,616 | 0 / 0 | 112 / 16,525,336 | 95 / 14,921,976 |
+| Transform | 8 / 1,874,208 | 0 / 0 | 127 / 18,622,424 | 110 / 17,019,064 |
+
 ## Analytic profile regions
 
 ```sh

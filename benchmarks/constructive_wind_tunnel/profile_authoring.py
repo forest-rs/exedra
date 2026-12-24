@@ -11,16 +11,20 @@ import sys
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--repo", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2])
 parser.add_argument("--output", type=pathlib.Path, required=True)
-parser.add_argument("--workload", choices=["authoring", "render_vertices", "native_poles", "generic_brep", "native_manifold", "native_solid_query", "native_spline_wall", "native_ruled_projection", "native_ruled_split"], default="authoring")
+parser.add_argument("--workload", choices=["authoring", "indexed_uv", "render_vertices", "native_poles", "generic_brep", "native_manifold", "native_solid_query", "native_spline_wall", "native_ruled_projection", "native_ruled_split"], default="authoring")
 parser.add_argument("--prepare-only", action="store_true", help="write the isolated profiler without building or running it")
 args = parser.parse_args()
 repo, output = args.repo.resolve(), args.output.resolve()
 output.mkdir(parents=True, exist_ok=True)
 (output / "src").mkdir(exist_ok=True)
-bridge = repo / "apps/exedra_authoring_web_bridge"
-worker_name = {"authoring": "authoring_bridge.rs", "render_vertices": "render_vertex_budget.rs", "native_poles": "native_poles.rs", "generic_brep": "generic_brep.rs", "native_manifold": "native_manifold.rs", "native_solid_query": "native_solid_query.rs", "native_spline_wall": "native_spline_wall.rs", "native_ruled_projection": "native_ruled_projection.rs", "native_ruled_split": "native_ruled_split.rs"}[args.workload]
+driver = repo / ("crates/exedra_mesh_ops" if args.workload == "indexed_uv" else "apps/exedra_authoring_web_bridge")
+worker_name = {
+    "authoring": "authoring_bridge.rs",
+    "render_vertices": "render_vertex_budget.rs",
+}.get(args.workload, f"{args.workload}.rs")
 worker = (repo / "examples/geometry_queries/src/bin" / worker_name) if args.workload == "native_solid_query" else pathlib.Path(__file__).resolve().parent / "src/bin" / worker_name
 scope = {
+    "indexed_uv": "one edit on 16,384 quads selected by EXEDRA_INDEXED_UV_PROFILE. Setup and warmup excluded. Cold includes destruction. Warm reuses scratch and output. Roundtrip always rebuilds topology.",
     "authoring": "three bridge edits including Rust host metadata/report parsing, output staging and destruction; requests and warmup excluded; not Wasm JS copies",
     "render_vertices": "one render extraction; fixed 1000-triangle source and profiler setup excluded; custom-only normals avoid global normal derivation; output destruction included",
     "generic_brep": "one explicit retained BRep realization selected by EXEDRA_BREP_PROFILE; fixed source and profiler setup excluded; topology, correspondence, normals and release included; no compile/STEP/Wasm/JS/GPU",
@@ -42,7 +46,7 @@ version = "0.0.0"
 edition = "2024"
 [workspace]
 [dependencies]
-exedra_authoring_web_bridge = {{ path = {json.dumps(str(bridge))} }}
+{driver.name} = {{ path = {json.dumps(str(driver))} }}
 exedra_mesh = {{ path = {json.dumps(str(repo / "crates/exedra_mesh"))} }}
 serde_json = {{ version = "=1.0.151", features = ["float_roundtrip"] }}
 dhat = "=0.3.3"
