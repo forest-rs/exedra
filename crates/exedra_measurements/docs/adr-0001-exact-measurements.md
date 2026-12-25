@@ -23,8 +23,8 @@ analysis, or geometry.
 - `AngularOffset` is the signed angular counterpart.
 - Angular values do not implicitly normalize or wrap; an accumulated two-turn
   value remains distinct from one turn.
-- Conversion to meters, degrees, or radians is explicit and belongs at the
-  floating-point geometry boundary.
+- Conversion to meters, millimeters, degrees, or radians is explicit and belongs
+  at the floating-point geometry boundary.
 - Arithmetic that can leave a type's domain or overflow is checked.
 
 The angular basis represents whole degrees, arcminutes, and arcseconds exactly.
