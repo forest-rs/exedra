@@ -486,6 +486,18 @@ outward-rounded products and sums, including large-coordinate cancellation.
 The query returns a typed numeric limit instead of non-finite bounds. These
 support enclosures are independent of display quality and are not tight extrema
 or a solid-interior test.
+
+For repeated face-pair searches, build `bounds::FaceIndex` once per body
+revision. The index includes the full native support rectangles, incident
+3D curves and authoritative vertices. Its bounds can therefore extend beyond
+the support-only body bounds. `visit_pairs` traverses the hierarchy without
+allocating a pair table. A gap of zero retains touching boxes. A positive
+gap in body units also retains boxes within that distance on each axis.
+Adjacent faces stay in the search because they may meet away from their
+shared edge. Test candidate geometry separately before drawing conclusions
+about contact. Discard incomplete results on a work limit. Existing support
+queries need no migration.
+
 `geometry::Curve::Ellipse` retains a rigid frame, ordered positive finite
 semiaxes and a radian parameter. `geometry::intersection::plane_cylinder`
 constructs a complete nonparallel section with explicit ellipse-angle/cylinder-

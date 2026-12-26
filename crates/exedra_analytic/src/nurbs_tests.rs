@@ -614,3 +614,17 @@ fn loose_spline_correspondence_can_be_tightened_for_display() {
     assert_eq!(retry.initial_deviation, out.report.max_deviation);
     assert!(matches!(retry.outcome, CurveRefinementOutcome::Refused(_)));
 }
+
+#[test]
+fn face_index_rounds_outward_after_including_an_offset_rational_edge() {
+    let mut parts = d_face();
+    let z = 1e-10;
+    *parts.edges[0].regular_mut().unwrap().0 = Curve::nurbs(bulge(z)).unwrap();
+    let body = Body::try_from_parts(parts, &POLICY).unwrap();
+    let index = crate::bounds::FaceIndex::build(&body).unwrap();
+    let [_, hi] = index.bounds(crate::body::FaceId(0)).unwrap();
+    for i in 0..=128 {
+        let p = body.edge_point(EdgeId(0), f64::from(i) / 128.).unwrap();
+        assert!(p[2] <= hi[2], "sample {i} at {} exceeds {}", p[2], hi[2]);
+    }
+}
