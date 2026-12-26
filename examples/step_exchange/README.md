@@ -158,6 +158,48 @@ to read the writer's blocks, rings and cylinders into native bodies. The
 tests check source correspondence, topology, physical measures and the open
 bore at two display tolerances.
 
+## Check and replay STEP boundaries
+
+`check_step` reads each direct `MANIFOLD_SOLID_BREP` in an advanced B-rep
+shape representation. It emits one JSON line per item in file order.
+It records source face numbers, shell Euler characteristics and findings
+with source IDs. It works in representation space without healing, meshing
+or expanding assembly instances.
+
+```sh
+cargo build --release -p step_exchange --features analytic --bin check_step
+target/release/check_step --gap 0.00001 fixtures/*.step > observed.jsonl
+```
+
+The default gap is 1 nm. The command above requests 10 µm in metres.
+In ordinary use any result other than `verified` exits nonzero.
+
+- `verified` requires one closed shell and a proof for each face.
+- `unverified` means at least one face lacks a proof.
+- `invalid` means at least one check failed, even if other proofs are missing.
+- `refused` means the input or requested work could not be admitted. A
+  parse failure, dangling item or file without direct solids cannot silently pass.
+
+These checks do not establish global non-intersection or outward orientation.
+Use the [native inspection scope](../../crates/exedra_analytic/docs/adr-0001-analytic-head-scope.md)
+when interpreting local results.
+
+After reviewing the observations, keep a reference alongside the fixture
+set. Use the same paths, order and tolerance on replay.
+
+```sh
+target/release/check_step --gap 0.00001 --expect reviewed.jsonl fixtures/*.step > observed.jsonl
+diff -u reviewed.jsonl observed.jsonl
+```
+
+With `--expect`, a match is a successful regression check even for a known
+invalid fixture. A changed verdict, source identity, finding, shell
+characteristic or missing or extra record fails the run. Review newly
+successful cases too. The command never updates the reference.
+The output is a comparison aid for a fixed corpus. It does not detect all
+coordinate changes. Keep separate physical assertions for dimensions,
+volume, mesh deviation and intersection behavior.
+
 ## Measure and export an assembly
 
 ```sh

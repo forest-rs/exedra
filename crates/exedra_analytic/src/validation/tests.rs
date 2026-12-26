@@ -400,6 +400,14 @@ fn duplicate_loop_ownership_is_rejected() {
         body.validate_boundary(&BoundaryValidationPolicy::default()),
         Err(BoundaryValidationError::LoopOwnership { owners: 2, .. })
     ));
+    let report = body
+        .inspect_boundary(&BoundaryValidationPolicy::default())
+        .unwrap();
+    assert!(matches!(
+        report.violations.as_slice(),
+        [BoundaryValidationError::LoopOwnership { .. }]
+    ));
+    assert_eq!(report.face_trims.len(), 7);
 }
 
 fn elliptic_double_face(ellipses: &[([f64; 2], [f64; 2])]) -> Body {
@@ -926,4 +934,112 @@ fn wavy_rim_samples_are_shared_and_stay_on_the_source_curve() {
         assert!(samples > previous);
         previous = samples;
     }
+}
+
+#[test]
+fn inspection_keeps_independent_faults_in_native_order() {
+    let mut body = cube([0.; 3], 4.);
+    body.parts.faces.pop();
+    for i in [0, 3] {
+        body.parts.faces[i].domain.u = ParameterRange::new(0.25, 0.75).unwrap();
+    }
+    let policy = BoundaryValidationPolicy::default();
+    let before = body.clone();
+    let report = body.inspect_boundary(&policy).unwrap();
+    assert_eq!(report.status(), BoundaryStatus::Invalid);
+    assert!(report.shells.is_empty());
+    assert_eq!(report.violations.len(), 6);
+    assert_eq!(
+        body.validate_boundary(&policy),
+        Err(report.violations[0].clone())
+    );
+    let mut previous = None;
+    for issue in &report.violations[..4] {
+        let BoundaryValidationError::EdgeIncidence { edge, uses } = issue else {
+            panic!("{issue}")
+        };
+        assert_eq!(uses[0] + uses[1], 1);
+        assert!(previous.is_none_or(|i| edge.index() > i));
+        previous = Some(edge.index());
+    }
+    for (issue, i) in report.violations[4..].iter().zip([0, 3]) {
+        assert!(
+            matches!(issue, BoundaryValidationError::ChartDomain { face, .. } if face.index() == i)
+        );
+    }
+    let polygon = Some(TrimValidation::Certified(TrimProof::Polygon));
+    assert_eq!(report.face_trims, [None, polygon, polygon, None, polygon]);
+    assert_eq!(body, before);
+    assert_eq!(body.inspect_boundary(&policy).unwrap(), report);
+    let unresolved = body
+        .inspect_boundary(&BoundaryValidationPolicy {
+            chart_separation: 1e-15,
+            ..policy
+        })
+        .unwrap();
+    assert_eq!(unresolved.status(), BoundaryStatus::Invalid);
+    assert!(
+        unresolved
+            .face_trims
+            .contains(&Some(TrimValidation::Unsupported(
+                UnsupportedTrim::NumericLimit
+            )))
+    );
+}
+
+#[test]
+fn inspection_distinguishes_unknown_arrangements_and_work_refusals() {
+    let body = cube([0.; 3], 4.);
+    let policy = BoundaryValidationPolicy::default();
+    let checked = body.validate_boundary(&policy).unwrap();
+    let report = body.inspect_boundary(&policy).unwrap();
+    assert_eq!(report.status(), BoundaryStatus::Verified);
+    assert_eq!(report.geometry, checked.geometry);
+    assert_eq!(report.shells, checked.shells);
+    assert_eq!(report.pair_test_bound, checked.pair_test_bound);
+    assert!(
+        report
+            .face_trims
+            .into_iter()
+            .eq(checked.face_trims.into_iter().map(Some))
+    );
+    let strict = BoundaryValidationPolicy {
+        chart_separation: 1e-15,
+        ..policy
+    };
+    let report = body.inspect_boundary(&strict).unwrap();
+    assert_eq!(report.status(), BoundaryStatus::Unverified);
+    assert!(report.violations.is_empty());
+    assert!(
+        report
+            .face_trims
+            .iter()
+            .all(|t| *t == Some(TrimValidation::Unsupported(UnsupportedTrim::NumericLimit)))
+    );
+    for policy in [
+        BoundaryValidationPolicy {
+            max_pair_tests: 1,
+            ..policy
+        },
+        BoundaryValidationPolicy {
+            max_coedges: 1,
+            ..policy
+        },
+        BoundaryValidationPolicy {
+            max_gap: -1.,
+            ..policy
+        },
+    ] {
+        assert_eq!(
+            body.inspect_boundary(&policy).unwrap_err(),
+            body.validate_boundary(&policy).unwrap_err()
+        );
+    }
+    assert_eq!(
+        Body::<(), ()>::default()
+            .inspect_boundary(&policy)
+            .unwrap()
+            .status(),
+        BoundaryStatus::Invalid
+    );
 }

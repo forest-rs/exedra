@@ -227,6 +227,61 @@ impl core::fmt::Display for BoundaryValidationError {
 }
 impl core::error::Error for BoundaryValidationError {}
 
+/// Outcome of checking local support, closed incidence and face arrangements.
+/// Even a verified boundary may have intersections between distant faces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundaryStatus {
+    /// Every check in this scope has a certificate.
+    Verified,
+    /// No violation was found, but at least one arrangement lacks a proof.
+    Unverified,
+    /// At least one boundary requirement failed under the supplied policy.
+    Invalid,
+}
+
+/// Diagnostic evidence from [`Body::inspect_boundary`].
+///
+/// Check [`Self::status`] before interpreting the results. Successful
+/// inspection means the checks ran, even when they found violations.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoundaryInspection {
+    /// Local geometric agreement, a prerequisite for further checks.
+    pub geometry: ValidationReport,
+    /// Connected components. Empty if the topology check failed.
+    pub shells: Vec<BoundaryShell>,
+    /// Indexed by native face ID. A missing entry means that face failed
+    /// with a corresponding error in [`Self::violations`]. An unsupported
+    /// arrangement retains its reason in [`TrimValidation::Unsupported`].
+    pub face_trims: Vec<Option<TrimValidation>>,
+    /// Topology findings followed by at most one arrangement error per face.
+    pub violations: Vec<BoundaryValidationError>,
+    /// Conservative trim-pair work admitted before checking arrangements.
+    pub pair_test_bound: usize,
+}
+
+impl BoundaryInspection {
+    /// Summarize the evidence. A known violation takes precedence over unknowns.
+    #[must_use]
+    pub fn status(&self) -> BoundaryStatus {
+        if !self.violations.is_empty() {
+            BoundaryStatus::Invalid
+        } else if self
+            .face_trims
+            .iter()
+            .all(|t| matches!(t, Some(TrimValidation::Certified(_))))
+        {
+            BoundaryStatus::Verified
+        } else {
+            BoundaryStatus::Unverified
+        }
+    }
+}
+
+struct ArrangementChecks<'a> {
+    trims: Vec<Option<&'a crate::body::LoopTrims>>,
+    pair_test_bound: usize,
+}
+
 pub(crate) struct IndexedBoundary<'a> {
     pub(crate) report: BoundaryValidationReport,
     pub(crate) trims: Vec<Option<&'a crate::body::LoopTrims>>,
@@ -264,12 +319,79 @@ impl<F, E> Body<F, E> {
         Ok(self.indexed_boundary(policy, source_budget)?.report)
     }
 
+    /// Inspect independent faults without modifying the body or creating a mesh.
+    ///
+    /// A loop ownership failure prevents reliable edge counts. A topology
+    /// failure prevents shell construction. Each face can still be checked
+    /// independently once local geometry has passed. Findings follow native
+    /// traversal order and the same policy as [`Self::validate_boundary`].
+    /// Use that method for fail-fast admission to modeling operations.
+    ///
+    /// # Errors
+    /// Invalid policies, exhausted budgets and local geometry failures stop
+    /// inspection. A refusal supplies no verdict about the entire boundary.
+    pub fn inspect_boundary(
+        &self,
+        policy: &BoundaryValidationPolicy,
+    ) -> Result<BoundaryInspection, BoundaryValidationError> {
+        let (geometry, _) =
+            self.admit_boundary(policy, &mut crate::geometry::SourceBudget::default())?;
+        let mut violations = Vec::new();
+        let shells = topology::check(self, |issue| {
+            violations.push(issue);
+            Ok(())
+        })?;
+        let checks = self.arrangement_checks(policy)?;
+        let mut face_trims = Vec::with_capacity(self.faces().len());
+        for i in 0..self.faces().len() {
+            let face = FaceId(crate::usize_to_u32(i));
+            match trims::check(self, face, policy, &checks.trims) {
+                Ok(status) => face_trims.push(Some(status)),
+                Err(error) => {
+                    violations.push(error);
+                    face_trims.push(None);
+                }
+            }
+        }
+        Ok(BoundaryInspection {
+            geometry,
+            shells,
+            face_trims,
+            violations,
+            pair_test_bound: checks.pair_test_bound,
+        })
+    }
+
     // Keep the verified loop index for downstream per-edge work when requested.
     pub(crate) fn indexed_boundary(
         &self,
         policy: &BoundaryValidationPolicy,
         source_budget: &mut crate::geometry::SourceBudget,
     ) -> Result<IndexedBoundary<'_>, BoundaryValidationError> {
+        let (geometry, coedges) = self.admit_boundary(policy, source_budget)?;
+        let shells = topology::check(self, Err)?;
+        let checks = self.arrangement_checks(policy)?;
+        let face_trims = (0..self.faces().len())
+            .map(|i| trims::check(self, FaceId(crate::usize_to_u32(i)), policy, &checks.trims))
+            .collect::<Result<_, _>>()?;
+        let report = BoundaryValidationReport {
+            geometry,
+            shells,
+            face_trims,
+            coedges,
+            pair_test_bound: checks.pair_test_bound,
+        };
+        Ok(IndexedBoundary {
+            report,
+            trims: checks.trims,
+        })
+    }
+
+    fn admit_boundary(
+        &self,
+        policy: &BoundaryValidationPolicy,
+        source_budget: &mut crate::geometry::SourceBudget,
+    ) -> Result<(ValidationReport, usize), BoundaryValidationError> {
         use BoundaryValidationError as Error;
         if !policy.max_gap.is_finite()
             || policy.max_gap < 0.0
@@ -320,7 +442,14 @@ impl<F, E> Body<F, E> {
                 source_budget,
             )
             .map_err(Error::Geometry)?;
-        let shells = topology::check(self)?;
+        Ok((geometry, coedges.expect("bounded count")))
+    }
+
+    fn arrangement_checks(
+        &self,
+        policy: &BoundaryValidationPolicy,
+    ) -> Result<ArrangementChecks<'_>, BoundaryValidationError> {
+        use BoundaryValidationError as Error;
         // One indexed view avoids rescanning/cloning every explicit trim table
         // for each face and occurrence in patterned machined bodies.
         let mut trim_index = alloc::vec![None; self.loops().len()];
@@ -348,19 +477,9 @@ impl<F, E> Body<F, E> {
                 maximum: policy.max_pair_tests,
             });
         }
-        let face_trims = (0..self.faces().len())
-            .map(|i| trims::check(self, FaceId(crate::usize_to_u32(i)), policy, &trim_index))
-            .collect::<Result<_, _>>()?;
-        let report = BoundaryValidationReport {
-            geometry,
-            shells,
-            face_trims,
-            coedges: coedges.expect("bounded count"),
-            pair_test_bound: pair_test_bound.expect("bounded count"),
-        };
-        Ok(IndexedBoundary {
-            report,
+        Ok(ArrangementChecks {
             trims: trim_index,
+            pair_test_bound: pair_test_bound.expect("bounded count"),
         })
     }
 }

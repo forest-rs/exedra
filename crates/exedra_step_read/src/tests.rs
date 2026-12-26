@@ -1368,3 +1368,40 @@ fn ordered_sparse_ids_need_no_permutation_or_sentinel_value() {
     let nested = middle.children().nth(1).unwrap();
     assert_eq!(nested.children().next().unwrap().text(), "2");
 }
+
+#[cfg(feature = "analytic")]
+#[test]
+fn inspection_preserves_source_edges_when_a_washer_loses_its_base() {
+    use exedra_analytic::validation::{
+        BoundaryStatus, BoundaryValidationError, BoundaryValidationPolicy,
+    };
+    let policy = BoundaryValidationPolicy::default();
+    let text = two_rim_washer();
+    let doc = Document::parse(&text, &Limits::default()).unwrap();
+    let rep = doc.entity(1).unwrap();
+    let closed = rep.inspect_boundary(2, &policy).unwrap();
+    assert_eq!(closed.status(), BoundaryStatus::Verified);
+    assert_eq!(closed.body, rep.boundary(2, &policy).unwrap().body);
+
+    let open = text.replace("#40,#41,#42,#43", "#41,#42,#43");
+    let doc = Document::parse(&open, &Limits::default()).unwrap();
+    let rep = doc.entity(1).unwrap();
+    let inspected = rep.inspect_boundary(2, &policy).unwrap();
+    assert_eq!(inspected.status(), BoundaryStatus::Invalid);
+    let edges = inspected
+        .violations()
+        .map(|(source, error)| {
+            assert!(matches!(
+                error,
+                BoundaryValidationError::EdgeIncidence { .. }
+            ));
+            source
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(edges, [27, 37]);
+    assert_eq!(inspected.report.face_trims.len(), 3);
+    assert!(matches!(
+        rep.boundary(2, &policy),
+        Err(solid::SolidError::Boundary { source: 27, .. })
+    ));
+}

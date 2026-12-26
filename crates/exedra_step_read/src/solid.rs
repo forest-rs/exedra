@@ -12,8 +12,8 @@ use exedra_analytic::{
     },
     geometry::{Curve, ParameterDomain, ParameterRange, Surface},
     validation::{
-        BoundaryValidationError, BoundaryValidationPolicy, BoundaryValidationReport,
-        ConvexSolidError, ConvexSolidReport, SplineBoundaryError,
+        BoundaryInspection, BoundaryStatus, BoundaryValidationError, BoundaryValidationPolicy,
+        BoundaryValidationReport, ConvexSolidError, ConvexSolidReport, SplineBoundaryError,
     },
 };
 use exedra_math::{add, dot, normalize, scale, sub};
@@ -55,6 +55,45 @@ impl Boundary {
                     (!co.reversed && !edge.is_collapsed() && edge.role == face.role)
                         .then_some((co.edge, face.role))
                 })
+        })
+    }
+}
+
+/// Diagnostic reconstruction of one STEP solid, including failed checks.
+///
+/// Unlike [`Boundary`], the body may be open or disconnected. Check
+/// [`Self::status`] before relying on local boundary evidence.
+#[derive(Debug)]
+pub struct InspectedBoundary {
+    /// Source `MANIFOLD_SOLID_BREP` number.
+    pub solid: u64,
+    /// Locally admitted geometry. Face and edge roles follow [`Boundary::body`].
+    pub body: Body<u64, u64>,
+    /// Source vertex numbers, including face numbers for inferred poles.
+    pub vertex_sources: Vec<u64>,
+    /// Native results. A native boundary may have multiple shells.
+    pub report: BoundaryInspection,
+}
+
+impl InspectedBoundary {
+    /// Apply the STEP single-shell requirement in addition to native checks.
+    /// Global intersections and material orientation remain outside this scope.
+    #[must_use]
+    pub fn status(&self) -> BoundaryStatus {
+        if self.report.shells.len() != 1 {
+            BoundaryStatus::Invalid
+        } else {
+            self.report.status()
+        }
+    }
+
+    /// Pair each native violation with its STEP entity number, falling back
+    /// to the solid for a whole-body issue. Check [`Self::status`] separately
+    /// for unsupported trims and the single-shell requirement.
+    pub fn violations(&self) -> impl Iterator<Item = (u64, &BoundaryValidationError)> {
+        self.report.violations.iter().map(|error| {
+            let source = boundary_source(&self.body, &self.vertex_sources, self.solid, error);
+            (source, error)
         })
     }
 }
@@ -115,21 +154,60 @@ impl From<DataError> for SolidError {
     }
 }
 
-fn boundary_source(body: &Body<u64, u64>, solid: u64, error: &BoundaryValidationError) -> u64 {
+fn boundary_source(
+    body: &Body<u64, u64>,
+    vertices: &[u64],
+    solid: u64,
+    error: &BoundaryValidationError,
+) -> u64 {
     use BoundaryValidationError as E;
     match error {
-        E::EdgeIncidence { edge, .. } => body.edges()[edge.index()].role,
-        E::Winding { face, .. }
+        E::EdgeIncidence { edge, .. } => body.edges().get(edge.index()).map_or(solid, |e| e.role),
+        E::DisconnectedVertexLink { vertex } => {
+            vertices.get(vertex.index()).copied().unwrap_or(solid)
+        }
+        E::CollapsedLoop { face, .. }
+        | E::Winding { face, .. }
         | E::PolygonArrangement { face, .. }
         | E::ChartLoop { face, .. }
         | E::ChartDomain { face, .. }
         | E::HoleContainment { face, .. }
-        | E::CylinderWidth { face, .. } => body.faces()[face.index()].role,
+        | E::CylinderWidth { face, .. } => body.faces().get(face.index()).map_or(solid, |f| f.role),
         _ => solid,
     }
 }
 
 impl Entity<'_> {
+    /// Inspect a direct solid with the same reader and limits as [`Self::boundary`].
+    ///
+    /// An open boundary can still have useful face diagnostics. Successful
+    /// reconstruction retains the original source identities and all independent
+    /// findings. It makes no repairs. Use [`InspectedBoundary::status`] to
+    /// distinguish failed checks, incomplete evidence and a verified boundary.
+    ///
+    /// # Errors
+    /// Refuses unreadable or unsupported input, failed local geometry admission,
+    /// invalid policy and exhausted work budgets.
+    pub fn inspect_boundary(
+        self,
+        solid: u64,
+        policy: &BoundaryValidationPolicy,
+    ) -> core::result::Result<InspectedBoundary, SolidError> {
+        let (body, vertex_sources) = self.read_body(solid, policy)?;
+        let report = body
+            .inspect_boundary(policy)
+            .map_err(|error| SolidError::Boundary {
+                source: boundary_source(&body, &vertex_sources, solid, &error),
+                error,
+            })?;
+        Ok(InspectedBoundary {
+            solid,
+            body,
+            vertex_sources,
+            report,
+        })
+    }
+
     /// Reconstruct one closed shell of planes, cylinders, cones, spheres,
     /// ring tori and full spline patches bounded by lines, conics or supported
     /// B-splines. Spline patches require the rectangular boundaries described by
@@ -172,7 +250,7 @@ impl Entity<'_> {
         let report = body
             .validate_boundary(policy)
             .map_err(|error| SolidError::Boundary {
-                source: boundary_source(&body, solid, &error),
+                source: boundary_source(&body, &vertex_sources, solid, &error),
                 error,
             })?;
         if report.shells.len() != 1 {
@@ -208,7 +286,7 @@ impl Entity<'_> {
         let (body, vertex_sources) = self.read_body(solid, policy)?;
         let report = body.validate_convex_solid(policy).map_err(|error| {
             let source = match &error {
-                ConvexSolidError::Boundary(e) => boundary_source(&body, solid, e),
+                ConvexSolidError::Boundary(e) => boundary_source(&body, &vertex_sources, solid, e),
                 ConvexSolidError::Halfspace { face, .. }
                 | ConvexSolidError::NonconvexFace { face }
                 | ConvexSolidError::UnsupportedFace { face } => body.faces()[face.index()].role,
