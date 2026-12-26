@@ -14,6 +14,12 @@ At a collapsed boundary it may evaluate to a single point throughout.
 At a clamped endpoint the section copies the original points and weights
 exactly. Interior sections generally incur rounding.
 
+Use `surface.restrict([[u0, u1], [v0, v1]])` to keep a rectangle in the
+original parameter space. It clamps the resulting net at all four ends
+by knot insertion in homogeneous coordinates. Cuts at jumps retain the
+one-sided limit from inside the rectangle. The caller supplies the
+rectangle and remains responsible for checking any trimming curves.
+
 To compare an independent edge with a clamped boundary, prepare both
 curves with `enclosure::PreparedNurbsEnclosure::prepare`. Select each
 source range and direction, then call `traversal_gap_upper` with

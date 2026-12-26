@@ -13,6 +13,8 @@ use core::fmt;
 
 type H = WeightedPoint<3>;
 
+mod restrict;
+
 /// A checked tensor-product B-spline in 3D. Controls and optional weights
 /// run along V first, at offset `u * dimensions()[1] + v`.
 ///
@@ -499,5 +501,71 @@ mod tests {
             make(knots(), 4, Some(vec![1., 1., 1., 0.])),
             Err(NurbsSurfaceError::Controls(NurbsError::Weight { index: 3 }))
         ));
+    }
+
+    #[test]
+    fn rational_window_keeps_knot_coordinates_and_mixed_derivatives() {
+        let s = NurbsSurface::new(
+            [4, 3],
+            [
+                vec![-2., -2., -2., -2., -1., 1., 1., 4., 4., 4., 4.],
+                vec![0., 1., 2., 3., 4., 5., 6., 7.],
+            ],
+            (0..35)
+                .map(|i| [(i / 5) as f64, (i % 5) as f64, (i * i % 11) as f64])
+                .collect(),
+            Some((0..35).map(|i| 1. + (i % 3) as f64).collect()),
+        )
+        .unwrap();
+        for domain in [
+            s.domain(),
+            [[-1.75, 2.5], [2.25, 4.75]],
+            [[-1., 1.], [3., 4.]],
+            [[1., 2.], [3.2, 3.3]],
+            [[-1., 1.0_f64.next_up()], [2.5, 5.]],
+        ] {
+            let cut = s.restrict(domain).unwrap();
+            assert_eq!(cut.domain(), domain);
+            assert!(cut.weights().is_some());
+            for i in 0..=12 {
+                for j in 0..=12 {
+                    let uv = core::array::from_fn(|k| {
+                        let [a, b] = domain[k];
+                        a + (b - a) * ([i, j][k] as f64 / 12.)
+                    });
+                    let x = s.evaluation(uv).unwrap();
+                    let y = cut.evaluation(uv).unwrap();
+                    close(x.point, y.point);
+                    if i > 0 && i < 12 && j > 0 && j < 12 && uv[0] != 1. {
+                        close(x.duv, y.duv);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn jump_keeps_the_limit_on_the_retained_side() {
+        let s = NurbsSurface::new(
+            [2, 2],
+            [vec![0., 0., 1., 1., 2., 2.], vec![0., 0., 1., 1.]],
+            (0..8)
+                .map(|i| [(i / 2) as f64, (i % 2) as f64, 0.])
+                .collect(),
+            None,
+        )
+        .unwrap();
+        let cut = |u| s.restrict([u, [0., 1.]]);
+        assert_eq!(
+            cut([0., 1.]).unwrap().evaluate([1., 0.]),
+            Some([1., 0., 0.])
+        );
+        assert_eq!(
+            cut([1., 2.]).unwrap().evaluate([1., 0.]),
+            Some([2., 0., 0.])
+        );
+        for u in [[1., 1.], [1., 0.], [-1., 1.], [1., 3.], [f64::NAN, 1.]] {
+            assert!(cut(u).is_none());
+        }
     }
 }
