@@ -5,6 +5,14 @@
 
 #[path = "check_step/mesh.rs"]
 mod mesh;
+#[path = "check_step/pairs.rs"]
+mod pairs;
+
+#[derive(Clone, Copy)]
+struct PairCheck {
+    box_tests: usize,
+    polygon_tests: Option<usize>,
+}
 
 #[derive(Clone, Copy)]
 struct MeshCheck {
@@ -12,7 +20,6 @@ struct MeshCheck {
     max_pairs: usize,
 }
 
-use exedra_analytic::bounds::{FaceIndex, FacePairError};
 use exedra_analytic::validation::{
     BoundaryStatus, BoundaryValidationError as Issue, BoundaryValidationPolicy, TrimValidation,
     UnsupportedTrim,
@@ -87,56 +94,23 @@ fn evidence(b: &InspectedBoundary) -> Value {
     json!({"status":status, "faces":faces, "findings":findings, "euler":euler})
 }
 
-// A completed search only identifies where to look more closely. Keep
-// candidate counts separate from findings and traversal costs off stdout.
-fn candidates(b: &InspectedBoundary, gap: f64, limit: usize) -> Value {
-    let index = match FaceIndex::build(&b.body) {
-        Ok(index) => index,
-        Err(error) => {
-            eprintln!("solid #{} {error}", b.solid);
-            return json!({"status":"refused", "code":"bounds"});
-        }
-    };
-    let mut examples = std::collections::BinaryHeap::with_capacity(8);
-    let result = index.visit_pairs(gap, limit, |pair| {
-        let pair = pair.map(|id| b.body.faces()[id.index()].role);
-        if examples.len() < 8 {
-            examples.push(pair);
-        } else if let Some(mut largest) = examples.peek_mut()
-            && pair < *largest
-        {
-            *largest = pair;
-        }
-    });
-    match result {
-        Ok(work) => {
-            eprintln!(
-                "solid #{} face index {} bytes, {} box tests",
-                b.solid,
-                index.capacity_bytes(),
-                work.box_tests
-            );
-            json!({"status":"complete", "candidates":work.candidates, "examples":examples.into_sorted_vec()})
-        }
-        Err(FacePairError::SearchLimit(work)) => {
-            json!({"status":"refused", "code":"box_budget", "examined":work.box_tests})
-        }
-        Err(FacePairError::InvalidGap) => json!({"status":"refused", "code":"invalid_gap"}),
-    }
-}
-
 fn inspect(
     rep: Entity<'_>,
     solid: u64,
     policy: &BoundaryValidationPolicy,
     mesh_check: Option<MeshCheck>,
-    face_box_tests: Option<usize>,
+    pair_check: Option<PairCheck>,
 ) -> Value {
     match rep.inspect_boundary(solid, policy) {
         Ok(boundary) => {
             let mut result = evidence(&boundary);
-            if let Some(limit) = face_box_tests {
-                result["face_pairs"] = candidates(&boundary, policy.max_gap, limit);
+            if let Some(check) = pair_check {
+                result["face_pairs"] = pairs::check(
+                    &boundary,
+                    policy.max_gap,
+                    check.box_tests,
+                    check.polygon_tests,
+                );
             }
             if let Some(check) = mesh_check {
                 result["mesh"] = if boundary.status() == BoundaryStatus::Verified {
@@ -164,7 +138,7 @@ fn replay(
     text: &str,
     policy: &BoundaryValidationPolicy,
     mesh_check: Option<MeshCheck>,
-    face_box_tests: Option<usize>,
+    pair_check: Option<PairCheck>,
     mut emit: impl FnMut(Value),
 ) {
     let doc = match Document::parse(text, &Limits::default()) {
@@ -201,7 +175,7 @@ fn replay(
                 .any(|c| c.name() == Some("MANIFOLD_SOLID_BREP"))
             {
                 found = true;
-                let mut row = inspect(rep, item.number(), policy, mesh_check, face_box_tests);
+                let mut row = inspect(rep, item.number(), policy, mesh_check, pair_check);
                 row["representation"] = json!(id);
                 row["solid"] = json!(item.number());
                 emit(row);
@@ -220,6 +194,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut mesh_tolerance = None;
     let mut mesh_pairs = None;
     let mut face_box_tests = None;
+    let mut polygon_tests = None;
     while let Some(flag) = paths.next_if(|s| s.starts_with("--")) {
         match flag.as_str() {
             "--expect" => {
@@ -242,6 +217,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             "--face-box-tests" => {
                 face_box_tests = Some(paths.next().ok_or("missing box test limit")?.parse()?);
             }
+            "--polygon-tests" => {
+                polygon_tests = Some(paths.next().ok_or("missing corner pair limit")?.parse()?);
+            }
             "--gap" => {
                 policy.max_gap = paths.next().ok_or("missing gap in metres")?.parse()?;
                 if !policy.max_gap.is_finite() || policy.max_gap < 0. {
@@ -262,15 +240,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         tolerance,
         max_pairs: mesh_pairs.unwrap_or(10_000_000),
     });
+    let pair_check = face_box_tests
+        .or(polygon_tests.map(|_| policy.max_pair_tests))
+        .map(|box_tests| PairCheck {
+            box_tests,
+            polygon_tests,
+        });
     let mut failed = false;
     for path in paths {
         let mut text = String::new();
         File::open(&path)?
             .take(Limits::default().bytes as u64 + 1)
             .read_to_string(&mut text)?;
-        replay(&text, &policy, mesh_check, face_box_tests, |mut row| {
-            if let Some(limit) = face_box_tests {
-                row["face_box_limit"] = json!(limit);
+        replay(&text, &policy, mesh_check, pair_check, |mut row| {
+            if let Some(check) = pair_check {
+                row["face_box_limit"] = json!(check.box_tests);
+                if let Some(limit) = check.polygon_tests {
+                    row["polygon_test_limit"] = json!(limit);
+                }
             }
             row["file"] = json!(path);
             row["gap_m"] = json!(policy.max_gap);
@@ -292,7 +279,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                     );
                 }
             } else if row["status"] != "verified"
-                || (face_box_tests.is_some() && row["face_pairs"]["status"] != "complete")
+                || (polygon_tests.is_some() && row["face_pairs"]["polygons"]["status"] != "clear")
+                || (pair_check.is_some() && row["face_pairs"]["status"] != "complete")
                 || (mesh_check.is_some() && row["mesh"]["status"] != "outward")
             {
                 failed = true;
@@ -339,7 +327,10 @@ mod tests {
                     tolerance: 1e-5,
                     max_pairs,
                 }),
-                Some(max_pairs),
+                Some(PairCheck {
+                    box_tests: max_pairs,
+                    polygon_tests: Some(288),
+                }),
                 |row| {
                     rows.push(row);
                 },
@@ -353,6 +344,8 @@ mod tests {
         let search = &good["face_pairs"];
         assert_eq!(search["status"], "complete");
         assert_eq!(search["candidates"], 12);
+        assert_eq!(search["polygons"]["status"], "clear");
+        assert_eq!(search["polygons"]["shared_edges"], 12);
         let examples = search["examples"].as_array().unwrap();
         assert_eq!(examples.len(), 8);
         for id in examples.iter().flat_map(|pair| pair.as_array().unwrap()) {
