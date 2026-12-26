@@ -63,9 +63,54 @@ impl core::fmt::Display for FacePairError {
 }
 impl core::error::Error for FacePairError {}
 
+// Affine images of a local sector box include every angular extremum
+// even for a slightly nonorthogonal frame. Each radius is an interval.
+fn sector(
+    frame: exedra_math::Placement3,
+    u: super::ParameterRange,
+    radii: [[f64; 2]; 2],
+    z: [f64; 2],
+) -> Option<Enclosure> {
+    let axes = crate::geometry::unit_arc_bounds(u.bounds())?;
+    let mut local = [[0.; 3]; 2];
+    for k in 0..2 {
+        let [lo, hi] = axes[k];
+        let [small, large] = radii[k];
+        if small < 0.0 {
+            return None;
+        }
+        local[0][k] = (lo * if lo < 0. { large } else { small }).next_down();
+        local[1][k] = (hi * if hi > 0. { large } else { small }).next_up();
+    }
+    local[0][2] = z[0];
+    local[1][2] = z[1];
+    super::placed(local, frame).ok()
+}
+
+fn patch(surface: &super::Surface, domain: super::ParameterDomain) -> Option<Enclosure> {
+    let z = domain.v.bounds();
+    let radius = match surface {
+        super::Surface::Cylinder(c) => [c.radius(); 2],
+        super::Surface::Cone(c) => {
+            // Keep the regular full-orbit fallback at singular ends.
+            for v in z {
+                c.radius_at(v)?;
+            }
+            let [a, b] = z.map(|v| super::linear(c.radius(), c.slope(), v).ok());
+            let (a, b) = (a?, b?);
+            [a[0].min(b[0]), a[1].max(b[1])]
+        }
+        _ => return None,
+    };
+    sector(surface.frame(), domain.u, [radius; 2], z)
+}
+
 fn enclose<F, E>(body: &Body<F, E>, id: FaceId) -> Result<Enclosure, BoundsError> {
     let face = &body.faces()[id.index()];
-    let mut bounds = Bounds(face.surface.conservative_bounds(face.domain)?);
+    let mut bounds = Bounds(match patch(&face.surface, face.domain) {
+        Some(bounds) => bounds,
+        None => face.surface.conservative_bounds(face.domain)?,
+    });
     for &loop_id in &face.loops {
         for coedge in &body.loops()[loop_id.index()].coedges {
             let edge = &body.edges()[coedge.edge.index()];
@@ -79,7 +124,15 @@ fn enclose<F, E>(body: &Body<F, E>, id: FaceId) -> Result<Enclosure, BoundsError
                         bounds.point(p)?;
                     }
                 }
-                Some((curve, range)) => bounds.include(curve.conservative_bounds(range)?)?,
+                Some((curve, range)) => {
+                    let arc = curve
+                        .harmonic()
+                        .and_then(|(frame, r)| sector(frame, range, r.map(|x| [x; 2]), [0.; 2]));
+                    bounds.include(match arc {
+                        Some(bounds) => bounds,
+                        None => curve.conservative_bounds(range)?,
+                    })?;
+                }
                 None => {} // Collapsed boundary at an authoritative vertex.
             }
         }
@@ -252,6 +305,61 @@ impl<V: FnMut([FaceId; 2])> Search<'_, V> {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn arcs_cover_endpoints_and_extrema_across_seams_and_negative_quadrants() {
+        use crate::geometry::{ParameterRange, unit_arc_bounds};
+        use core::f64::consts::{FRAC_PI_2, TAU};
+        for i in -20..=20 {
+            let mid = f64::from(i) * FRAC_PI_2;
+            for [lo, hi] in [[mid.next_down(), mid.next_up()], [mid - 0.3, mid + 0.1]] {
+                let u = ParameterRange::new(lo, hi).unwrap();
+                let [x, y] = unit_arc_bounds([lo, hi]).unwrap();
+                for j in 0..=64 {
+                    let t = u.at(f64::from(j) / 64.).unwrap();
+                    let (s, c) = libm::sincos(t);
+                    assert!(x[0] <= c && c <= x[1] && y[0] <= s && s <= y[1]);
+                }
+            }
+        }
+        let [x, y] = unit_arc_bounds([-0.01, 0.01]).unwrap();
+        assert!(x[0] > 0.999 && x[1] >= 1. && y[0] > -0.011 && y[1] < 0.011);
+        assert!(unit_arc_bounds([0., TAU]).is_none());
+        assert!(unit_arc_bounds([100., 100.01]).is_none());
+    }
+
+    #[test]
+    fn rotated_sector_boxes_cover_curves_and_regular_patches() {
+        use crate::geometry::{ParameterDomain, ParameterRange, Surface};
+        let frame = exedra_math::Placement3::rotate_x_then_translate(0.73, 7., -9., 11.);
+        let u = ParameterRange::new(5.8, 6.6).unwrap();
+        let v = ParameterRange::new(-1., 2.).unwrap();
+        let inside =
+            |[lo, hi]: Enclosure, p: [f64; 3]| (0..3).all(|k| lo[k] <= p[k] && p[k] <= hi[k]);
+        let ellipse = Curve::ellipse(frame, 3., 1.).unwrap();
+        let bounds = sector(frame, u, [[3.; 2], [1.; 2]], [0.; 2]).unwrap();
+        assert!(bounds[0][0] > 9.);
+        for i in 0..=64 {
+            let t = u.at(f64::from(i) / 64.).unwrap();
+            assert!(inside(bounds, ellipse.evaluate(t).unwrap().point));
+        }
+        for surface in [
+            Surface::cylinder(frame, 3.).unwrap(),
+            Surface::cone(frame, 3., -0.25).unwrap(),
+        ] {
+            let bounds = patch(&surface, ParameterDomain { u, v }).unwrap();
+            assert!(bounds[0][0] > 9.);
+            for i in 0..=64 {
+                for j in 0..=16 {
+                    let uv = [
+                        u.at(f64::from(i) / 64.).unwrap(),
+                        v.at(f64::from(j) / 16.).unwrap(),
+                    ];
+                    assert!(inside(bounds, surface.evaluate(uv).unwrap().point));
+                }
+            }
+        }
+    }
 
     fn index(boxes: &[Enclosure]) -> FaceIndex {
         let mut nodes: Vec<_> = boxes

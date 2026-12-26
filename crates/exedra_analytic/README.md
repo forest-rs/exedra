@@ -490,7 +490,10 @@ or a solid-interior test.
 For repeated face-pair searches, build `bounds::FaceIndex` once per body
 revision. The index includes the full native support rectangles, incident
 3D curves and authoritative vertices. Its bounds can therefore extend beyond
-the support-only body bounds. `visit_pairs` traverses the hierarchy without
+the support-only body bounds. Short circular and elliptic arcs and regular
+cylindrical and conical sectors use their angular ranges. Intervals spanning
+a full turn or extending outside ±32 radians retain the full orbit, as do
+cones at an apex. `visit_pairs` traverses the hierarchy without
 allocating a pair table. A gap of zero retains touching boxes. A positive
 gap in body units also retains boxes within that distance on each axis.
 Adjacent faces stay in the search because they may meet away from their
