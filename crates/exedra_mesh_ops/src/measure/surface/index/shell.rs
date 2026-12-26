@@ -24,6 +24,48 @@ pub struct ShellOrientation {
     pub pairs_examined: usize,
 }
 
+/// A contact outside the shared source vertices and edges of two faces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShellContact {
+    /// Triangle pieces with original face and local corner offsets.
+    pub pieces: [PreparedTriangle; 2],
+    /// Crossing, positive-area overlap or unexpected point or segment contact.
+    pub relation: TriangleRelation,
+}
+
+/// Completed inspection of a single closed polygon shell.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShellInspection {
+    /// No unexpected contacts. An empty reversal list means outward winding.
+    Oriented(ShellOrientation),
+    /// Contacts prevent a reliable orientation or enclosed volume estimate.
+    /// Counts refer to triangle pairs. A polygon pair can contribute several.
+    Contacts {
+        /// Noncoplanar interior crossings.
+        crossings: usize,
+        /// Positive-area coplanar overlaps.
+        coplanar_overlaps: usize,
+        /// Other contacts outside shared source features, including T-junctions.
+        touches: usize,
+        /// Pairs from distinct faces tested after bounding-box rejection.
+        pairs_examined: usize,
+        /// Bounded examples in lexicographic preparation-row order.
+        examples: Vec<ShellContact>,
+    },
+}
+
+impl ShellInspection {
+    pub(crate) fn require_orientation(self) -> Result<ShellOrientation, ShellError> {
+        match self {
+            Self::Oriented(orientation) => Ok(orientation),
+            Self::Contacts { examples, .. } => {
+                let ShellContact { pieces, relation } = examples[0];
+                Err(ShellError::Contact { pieces, relation })
+            }
+        }
+    }
+}
+
 /// Why an outward winding could not be proposed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -125,6 +167,26 @@ pub fn orient_indexed_shell<'a, I: Copy + Into<i64> + 'a, F: AsRef<[I]> + ?Sized
     loops: impl IntoIterator<Item = &'a F>,
     max_pairs: usize,
 ) -> Result<ShellOrientation, ShellError> {
+    inspect_indexed_shell(positions, loops, max_pairs, 1)?.require_orientation()
+}
+
+/// Check contacts and winding on a single closed indexed shell.
+///
+/// Uses [`orient_indexed_shell`]'s geometry, topology and volume rules.
+/// Counts all unexpected contacts in one spatial search. Set `max_examples`
+/// to zero for counts alone. No corner permutation is applied.
+///
+/// # Errors
+///
+/// Reports the same refusals as [`orient_indexed_shell`] except that
+/// contacts are returned as [`ShellInspection::Contacts`]. Exceeding
+/// `max_pairs` yields no partial counts or orientation.
+pub fn inspect_indexed_shell<'a, I: Copy + Into<i64> + 'a, F: AsRef<[I]> + ?Sized + 'a>(
+    positions: &[[f32; 3]],
+    loops: impl IntoIterator<Item = &'a F>,
+    max_pairs: usize,
+    max_examples: usize,
+) -> Result<ShellInspection, ShellError> {
     let faces: Vec<_> = loops.into_iter().map(AsRef::as_ref).collect();
     let edges = inspect_indexed_edges(&faces, PartitionIndices::Original(positions.len()))
         .map_err(ShellError::Index)?;
@@ -157,7 +219,25 @@ pub fn orient_indexed_shell<'a, I: Copy + Into<i64> + 'a, F: AsRef<[I]> + ?Sized
     let flips = patch.flipped_faces.map_err(ShellError::Winding)?;
     let surface = PolygonSurface::from_faces(positions, &faces, &PrepareParams::default())
         .map_err(ShellError::Surface)?;
-    let pairs_examined = check_contacts(&surface, &faces, max_pairs)?;
+    let counts = check_contacts(&surface, &faces, max_pairs, max_examples)?;
+    if counts.touches + counts.crossings + counts.coplanar_overlaps != 0 {
+        let rows = &surface.preparation().triangles;
+        return Ok(ShellInspection::Contacts {
+            touches: counts.touches,
+            crossings: counts.crossings,
+            coplanar_overlaps: counts.coplanar_overlaps,
+            pairs_examined: counts.pairs_examined,
+            examples: counts
+                .examples
+                .into_sorted_vec()
+                .into_iter()
+                .map(|hit| ShellContact {
+                    pieces: [rows[hit.first], rows[hit.second]],
+                    relation: hit.relation,
+                })
+                .collect(),
+        });
+    }
     let bounds = surface.index.nodes[0].bounds;
     let extent = sub(bounds.hi, bounds.lo).into_iter().fold(0., f64::max);
     let mut volume = Sum::default();
@@ -190,22 +270,22 @@ pub fn orient_indexed_shell<'a, I: Copy + Into<i64> + 'a, F: AsRef<[I]> + ?Sized
     let flipped_faces = (0..faces.len())
         .filter(|f| flips.next_if_eq(f).is_some() != complemented)
         .collect();
-    Ok(ShellOrientation {
+    Ok(ShellInspection::Oriented(ShellOrientation {
         flipped_faces,
         volume: signed.abs(),
         complemented,
-        pairs_examined,
-    })
+        pairs_examined: counts.pairs_examined,
+    }))
 }
 
 fn check_contacts<I: Copy + Into<i64>>(
     surface: &PolygonSurface,
     faces: &[&[I]],
     max_pairs: usize,
-) -> Result<usize, ShellError> {
+    max_examples: usize,
+) -> Result<Counts, ShellError> {
     let rows = &surface.preparation().triangles;
     let mut work = Counts::default();
-    let mut first = None;
     surface
         .index
         .overlaps(|i, j, a, b| {
@@ -220,9 +300,7 @@ fn check_contacts<I: Copy + Into<i64>>(
             if relation == TriangleRelation::Touching && shared_contact(faces, pieces, segment) {
                 return Ok(());
             }
-            if first.is_none_or(|(pair, _)| (i, j) < pair) {
-                first = Some(((i, j), relation));
-            }
+            work.record(i, j, relation, max_examples);
             Ok(())
         })
         .map_err(|cause| {
@@ -231,13 +309,7 @@ fn check_contacts<I: Copy + Into<i64>>(
                 cause,
             })
         })?;
-    if let Some(((i, j), relation)) = first {
-        return Err(ShellError::Contact {
-            pieces: [rows[i], rows[j]],
-            relation,
-        });
-    }
-    Ok(work.pairs_examined)
+    Ok(work)
 }
 
 // A common point accounts for a point contact. A common segment must

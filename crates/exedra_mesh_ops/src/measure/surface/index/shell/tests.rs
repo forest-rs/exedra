@@ -204,3 +204,82 @@ fn scene_reflections_compose_independently_of_the_local_repair() {
     assert_eq!(child.transformed(&mirrored).unwrap().value, local.volume);
     assert!(local.flipped_faces.is_empty());
 }
+
+#[test]
+fn contact_examples_are_bounded_without_changing_the_search() {
+    // Fold both halves of an octahedron onto one another. The two
+    // tips occupy exactly the same point but keep distinct identities.
+    let points = [
+        [1., 0., 0.],
+        [0., 1., 0.],
+        [-1., 0., 0.],
+        [0., -1., 0.],
+        [0., 0., 1.],
+        [0., 0., 1.],
+    ];
+    let faces = [
+        [0, 1, 4],
+        [1, 2, 4],
+        [2, 3, 4],
+        [3, 0, 4],
+        [1, 0, 5],
+        [2, 1, 5],
+        [3, 2, 5],
+        [0, 3, 5],
+    ];
+    let mut all = Vec::new();
+    for limit in [usize::MAX, 0, 1, 5] {
+        let ShellInspection::Contacts {
+            touches,
+            crossings,
+            coplanar_overlaps,
+            pairs_examined,
+            examples,
+        } = inspect_indexed_shell(&points, &faces, 28, limit).unwrap()
+        else {
+            panic!("coincident faces")
+        };
+        assert_eq!(
+            (touches, crossings, coplanar_overlaps, pairs_examined),
+            (12, 0, 4, 28)
+        );
+        if limit == usize::MAX {
+            assert_eq!(examples.len(), 16);
+            for (i, example) in examples.iter().enumerate() {
+                let [a, b] = example.pieces;
+                assert_eq!((a.face, b.face), (i / 4, 4 + i % 4));
+                assert_eq!(
+                    example.relation,
+                    if a.face + 4 == b.face {
+                        TriangleRelation::CoplanarOverlap
+                    } else {
+                        TriangleRelation::Touching
+                    }
+                );
+            }
+            all = examples;
+        } else {
+            assert_eq!(examples, all[..limit]);
+        }
+    }
+    assert_eq!(
+        orient_indexed_shell(&points, &faces, 28),
+        Err(ShellError::Contact {
+            pieces: all[0].pieces,
+            relation: all[0].relation
+        })
+    );
+    assert!(matches!(
+        inspect_indexed_shell(&points, &faces, 27, 8),
+        Err(ShellError::Surface(PolygonSurfaceError::Surface {
+            cause: SurfaceDistanceError::SearchLimit { examined: 27 },
+            ..
+        }))
+    ));
+    let mut crossing = points;
+    crossing[5] = [0.25, 0.25, 1.];
+    assert!(matches!(
+        inspect_indexed_shell(&crossing, &faces, 28, 0),
+        Ok(ShellInspection::Contacts { crossings: 1.., .. })
+    ));
+}

@@ -11,7 +11,10 @@ mod deviation;
 pub use deviation::{DirectedDeviation, SurfaceDeviation};
 
 mod shell;
-pub use shell::{ShellError, ShellOrientation, orient_indexed_shell};
+pub use shell::{
+    ShellContact, ShellError, ShellInspection, ShellOrientation, inspect_indexed_shell,
+    orient_indexed_shell,
+};
 
 mod placed;
 mod polygons;
@@ -316,6 +319,7 @@ fn build(nodes: &mut Vec<Node>, triangles: &[Triangle], rows: &mut [usize], star
 
 #[derive(Default)]
 struct Counts {
+    touches: usize,
     crossings: usize,
     coplanar_overlaps: usize,
     pairs_examined: usize,
@@ -343,7 +347,8 @@ impl Counts {
         match relation {
             TriangleRelation::Crossing => self.crossings += 1,
             TriangleRelation::CoplanarOverlap => self.coplanar_overlaps += 1,
-            _ => return,
+            TriangleRelation::Touching => self.touches += 1,
+            TriangleRelation::Separated => return,
         }
         let hit = TriangleIntersection {
             first,
