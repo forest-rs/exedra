@@ -307,16 +307,29 @@ for the position and derivatives through order two. A pole may have
 dependent partials. Descriptive closure flags do not certify a shared seam.
 
 On an `ADVANCED_FACE`, call `entity.spline_face(&policy)` to check a
-natural boundary. Set `policy.max_gap` in **source length units**.
-A loop of four or more edges must match the clamped knot rectangle in
+rectangular boundary. Set `policy.max_gap` in **source length units**.
+A loop of four or more edges must match a clamped knot rectangle in
 face order. Each side can follow several consecutive source edges.
+
+When the supporting surface extends beyond the loop, the reader tries
+to recover a smaller rectangle. It projects the nearest loop vertex
+from each support corner. Both ends must indicate an inward cut before
+a side moves. The proposed rectangle must improve the worst corner gap
+and pass the same whole-edge checks as the full support. This bounded
+search can miss a valid rectangle on a folded or highly extended surface.
+
+**Migration.** `face.surface` now describes the checked patch. Its knot
+coordinates retain their source values, but its domain, controls and
+weights can differ from the original. To read the full net, call
+`spline_surface()` on the supporting surface entity.
+
 A three-edge loop can omit one side if all its controls coincide exactly
 and its neighbors share a vertex there. The pole occupies a side in the
 report without adding an edge or a vertex to the source tables.
 For two closed rims the opposite seam curves must agree. For one closed
 rim the remaining side must also collapse to a pole. The reader checks
 direct 3D B-splines, lines and sub-turn circular or elliptical arcs.
-Explicit parameter curves and interior cuts are unsupported.
+Explicit parameter curves and arbitrary interior trims are unsupported.
 
 `face.boundary.sides` lists the four sides starting at V minimum, then
 U maximum, V maximum and U minimum. For an edge use `co`, look up
@@ -336,7 +349,7 @@ alone does not establish that a side is an exact pole.
 For a closed shell, call `representation.boundary(item_id, &policy)`
 with the gap in **metres**. This scales the controls and shared edges
 once, preserving knot units, weights and source IDs. It checks both the
-natural boundary and local regularity and requires exact pole collapse.
+rectangular boundary and local regularity and requires exact pole collapse.
 The reader charges the control count times the sum of squared orders
 against the same spline decoding budget as the edges.
 

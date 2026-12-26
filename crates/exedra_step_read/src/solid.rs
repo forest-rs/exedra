@@ -132,7 +132,7 @@ fn boundary_source(body: &Body<u64, u64>, solid: u64, error: &BoundaryValidation
 impl Entity<'_> {
     /// Reconstruct one closed shell of planes, cylinders, cones, spheres,
     /// ring tori and full spline patches bounded by lines, conics or supported
-    /// B-splines. Spline patches require the natural boundaries described by
+    /// B-splines. Spline patches require the rectangular boundaries described by
     /// [`Self::spline_face`], local regularity and exact pole collapse. Coordinates
     /// are local metres. Cone semi-angles require a radian context.
     ///
@@ -152,6 +152,8 @@ impl Entity<'_> {
     /// and each of its parameter curves charges control count times order
     /// squared against a separate phase of `policy.max_pair_tests`. A surface
     /// charges its control count times the sum of its two squared orders.
+    /// An inferred rectangle additionally charges up to 48 corner evaluations
+    /// and one restriction at the same cost as decoding the surface.
     ///
     /// Inspect `report.face_trims` for unsupported arrangements. For the
     /// stronger planar convex certificate use [`Self::convex_solid`].
