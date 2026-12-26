@@ -163,8 +163,8 @@ bore at two display tolerances.
 `check_step` reads each direct `MANIFOLD_SOLID_BREP` in an advanced B-rep
 shape representation. It emits one JSON line per item in file order.
 It records source face numbers, shell Euler characteristics and findings
-with source IDs. It works in representation space without healing, meshing
-or expanding assembly instances.
+with source IDs. It works in representation space without healing or expanding
+assembly instances. Meshing is opt-in.
 
 ```sh
 cargo build --release -p step_exchange --features analytic --bin check_step
@@ -199,6 +199,35 @@ successful cases too. The command never updates the reference.
 The output is a comparison aid for a fixed corpus. It does not detect all
 coordinate changes. Keep separate physical assertions for dimensions,
 volume, mesh deviation and intersection behavior.
+
+### Check the realized shell
+
+Pass `--mesh-tolerance` in metres to also realize each locally verified solid
+and check its triangles for unexpected contacts and outward winding.
+
+```sh
+target/release/check_step --gap 1e-5 --mesh-tolerance 1e-5 --mesh-pairs 25000000 fixtures/*.step
+```
+
+The top-level verdict still describes the analytic boundary. The separate
+`mesh` result applies only to this realization. An outward mesh cannot rule
+out intersections between the original curved faces. In ordinary use the
+command now requires both `verified` and `outward`. For `--expect`, repeat
+the same mesh options as the reference run.
+
+- `contacts` counts crossing, overlapping and unexpectedly touching triangle
+  pairs. Up to eight examples link zero-based triangle rows to STEP face IDs.
+  No winding decision is made in this case.
+- `inward` and `mixed` report the number of triangles needing reversal and
+  examples. The command never changes winding.
+- `skipped` indicates a boundary that did not pass local inspection.
+  `over_tolerance` means the deviation bound exceeded the request.
+- `refused` includes incomplete work. The default limit of 10 million candidate
+  pairs per solid is independent of the analytic checks. Raising it cannot
+  override a realization storage budget. No partial search counts as a pass.
+
+Triangle counts, deviation bounds and completed search sizes go to stderr
+so they can be monitored separately from the regression verdicts.
 
 ## Measure and export an assembly
 
