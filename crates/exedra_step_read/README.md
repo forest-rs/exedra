@@ -314,7 +314,9 @@ face order. Each side can follow several consecutive source edges.
 When the supporting surface extends beyond the loop, the reader tries
 to recover a smaller rectangle. It projects the nearest loop vertex
 from each support corner. Both ends must indicate an inward cut before
-a side moves. The proposed rectangle must improve the worst corner gap
+a side moves. If a proposed cut leaves a knot fragment at floating-point
+resolution, the reader tries the neighboring knot to avoid losing the
+tangent to rounding. The rectangle must improve the worst corner gap
 and pass the same whole-edge checks as the full support. This bounded
 search can miss a valid rectangle on a folded or highly extended surface.
 
