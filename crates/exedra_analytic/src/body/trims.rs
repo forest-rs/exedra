@@ -280,6 +280,8 @@ impl TrimCurve {
     /// copy for a periodic seam. Returns `None` for an unsupported pairing,
     /// invalid interval or unrepresentable bound. Domain containment, vertex
     /// gaps and loop closure remain checks for [`Body::try_from_parts`].
+    /// When a circular edge uses a sloping segment in a cone chart, the
+    /// bound includes the maximum travel along a cone generator.
     #[must_use]
     pub fn correspondence_bound(
         &self,
@@ -287,8 +289,9 @@ impl TrimCurve {
         curve: &Curve,
         range: ParameterRange,
     ) -> Option<f64> {
-        let gap = match (self, curve) {
+        let gap = match (surface, self, curve) {
             (
+                _,
                 Self::Nurbs {
                     curve: trim,
                     range: interval,
@@ -302,8 +305,23 @@ impl TrimCurve {
                 }
                 nurbs_gap(surface, trim, *interval, curve, range)
             }
-            (Self::ProjectedRim { rim, .. }, Curve::Nurbs(n)) => rim.gap(surface, n, range)?,
-            (_, Curve::Nurbs(_)) => return None,
+            (_, Self::ProjectedRim { rim, .. }, Curve::Nurbs(n)) => rim.gap(surface, n, range)?,
+            (_, _, Curve::Nurbs(_)) => return None,
+            (Surface::Cone(cone), Self::Line { start, end }, Curve::Circle(_))
+                if start[1] != end[1] && start[0] != end[0] =>
+            {
+                // Compare at fixed height, then pay for the full motion
+                // along a generator. Its local length per unit height is
+                // hypot(1, slope). Both ends must stay above the apex.
+                cone.radius_at(end[1])?;
+                let reference = Self::Line {
+                    start: *start,
+                    end: [end[0], start[1]],
+                };
+                let motion = (end[1] - start[1]).abs() * libm::hypot(1., cone.slope());
+                composed(surface, &reference)?.gap(&curve_coefficients(curve, range))
+                    + motion * (1. + 8. * crate::geometry::FRAME_TOLERANCE)
+            }
             _ => composed(surface, self)?.gap(&curve_coefficients(curve, range)),
         };
         let bound = gap + correspondence_roundoff(surface, self, Some((curve, range)));
@@ -996,6 +1014,27 @@ pub(crate) mod tests {
     use crate::body::{BodyParts, EdgeId};
     use alloc::vec;
     use core::f64::consts::TAU;
+    #[test]
+    fn sloping_cone_chord_pays_for_both_radial_and_axial_motion() {
+        let frame = Placement3::translate(1., 2., 3.);
+        let surface = Surface::cone(frame, 2., 3.).unwrap();
+        let circle = Curve::circle(frame, 2.).unwrap();
+        let range = ParameterRange::UNIT;
+        let gap = |h| {
+            TrimCurve::Line {
+                start: [0., 0.],
+                end: [1., h],
+            }
+            .correspondence_bound(&surface, &circle, range)
+        };
+        for h in [0.1, -0.1] {
+            let bound = gap(h).unwrap();
+            let expected = libm::hypot(h, 3. * h);
+            assert!(bound >= expected && bound < expected + 1e-9);
+        }
+        assert!(gap(-1.).is_none());
+    }
+
     #[test]
     fn torus_circles_keep_phase_and_direction_in_both_parameters() {
         let frame = Placement3::from_axes([0., 1., 0.], [0., 0., 1.], [1., 0., 0.], [5., 7., -3.]);
