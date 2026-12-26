@@ -566,3 +566,51 @@ fn spline_realization_respects_shared_sampling_and_storage_budgets() {
         })
     ));
 }
+
+#[test]
+fn loose_spline_correspondence_can_be_tightened_for_display() {
+    use crate::realize::CurveRefinementOutcome;
+    let policy = RealizationPolicy {
+        tolerance: 0.01,
+        geometry_gap: 0.01,
+        ..Default::default()
+    };
+    let realize = |offset| {
+        let mut parts = split_spline_prism().into_parts();
+        let curve = NurbsCurve::new(
+            3,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![[0.; 3], [offset, 0., 0.025], [0., 0., 0.25]],
+            None,
+        )
+        .unwrap();
+        parts.edges[4] = edge(Curve::nurbs(curve).unwrap(), ParameterRange::UNIT, 0, 4);
+        let body = Body::try_from_parts(
+            parts,
+            &ValidationPolicy {
+                max_gap: policy.geometry_gap,
+            },
+        )
+        .unwrap();
+        body.realize(Placement3::IDENTITY, &policy).unwrap()
+    };
+    // The straight edge and the side have exactly the same image but
+    // traverse it at different speeds. A loose correspondence check
+    // stops before it establishes enough accuracy for the display mesh.
+    let out = realize(0.);
+    assert!(out.report.within_tolerance(), "{:?}", out.report);
+    assert_eq!(out.report.work.attempts, 2);
+    assert!(out.report.geometry_gap <= policy.tolerance / 8.);
+    assert!(out.mesh.boundary_loops().unwrap().is_empty());
+    let retry = out.report.curve_refinement.unwrap();
+    assert!(retry.initial_deviation > policy.tolerance);
+    assert_eq!(retry.outcome, CurveRefinementOutcome::Improved);
+
+    // A real deviation of 0.005 at the midpoint exceeds the new allowance.
+    // Preserve the first output with its original bound.
+    let out = realize(0.01);
+    assert!(!out.report.within_tolerance());
+    let retry = out.report.curve_refinement.unwrap();
+    assert_eq!(retry.initial_deviation, out.report.max_deviation);
+    assert!(matches!(retry.outcome, CurveRefinementOutcome::Refused(_)));
+}

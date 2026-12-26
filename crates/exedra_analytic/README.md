@@ -513,13 +513,20 @@ Existing calls keep their supplied frame. The error report covers the emitted
 mesh in its local coordinates. Large physical extents and later rounding of
 instance transforms can still limit accuracy.
 
-A completed display result that narrowly misses its target because of curve
-sampling can make one bounded retry. Other error must be below one quarter of
-the target. The retry normally halves the curve budget. When that would
+A completed display result that misses its target can make one bounded
+retry when curve error is at least as large as surface error. Other error
+must be below one quarter of the target. A body with spline faces can also
+retry when displacement alone fits this quarter but the native gap bound
+consumes too much of the target. The retry then caps the allowed gap at
+one eighth of the target, because the bound counts it twice. This can
+tighten a conservative whole-edge proof on an already accurate patch.
+A real gap above the new allowance prevents that retry from succeeding.
+
+The retry normally halves the curve budget. When that would
 exceed a circular edge's segment limit, it can use a chord tolerance between
 the error at the limit and the remaining budget. The reported error is
-measured again on the emitted mesh. The caller target, grid and geometry
-policies are unchanged. Native face region mappings run once.
+measured again on the emitted mesh. The requested target and grid policy
+are unchanged. Native face region mappings run once.
 Refusal or non-improvement preserves the original honest result. Reports expose
 the attempted budget, typed outcome, attempt count and completed-output work;
 partial planning work in a refused attempt is excluded from those counters.

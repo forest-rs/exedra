@@ -578,13 +578,16 @@ impl<F, E> Body<F, E> {
     ///
     /// Native correspondence remains per-face even when regions are shared.
     /// The region function is evaluated once per native face. If a completed
-    /// output misses the target because curve sampling consumed its headroom,
-    /// with other error below one quarter of the target, one retry reduces
-    /// the curve budget. It aims for half the target, allowing more when a
-    /// circular edge would otherwise exceed the segment limit.
-    /// Placement, geometry policy, grid policy and requested
-    /// target remain unchanged. The original output is kept on retry refusal
-    /// or non-improvement. Ordinary successful outputs take the original path.
+    /// output misses the target and curve error dominates surface error,
+    /// one retry can reduce the curve budget. It aims for half the target,
+    /// allowing more when a circular edge would exceed the segment limit.
+    /// Other error must fit within a quarter of the target. For spline faces,
+    /// if the native gap bound prevents this, the retry can instead reserve
+    /// a quarter for displacement and a quarter for both gap terms together.
+    /// This requires revalidating the body with at most one eighth of the
+    /// target as the allowed gap. The caller's limits are never relaxed.
+    /// Refusal or non-improvement keeps the original output and bound.
+    /// Ordinary successful outputs take the original path.
     ///
     /// Storage limits apply to each attempt. During a retry both bounded outputs
     /// can be live; peak storage can therefore approach twice one output's limits.
@@ -613,16 +616,30 @@ impl<F, E> Body<F, E> {
         policy: &RealizationPolicy,
     ) -> RealizedBody {
         let report = &first.report;
-        let other = report.max_vertex_displacement
-            + report.max_ruling_displacement
-            + 2.0 * report.geometry_gap;
+        let fixed = report.max_vertex_displacement + report.max_ruling_displacement;
         let curve_tolerance = 0.5 * policy.tolerance;
         if report.max_curve_deviation <= 0.0
             || report.max_surface_deviation > report.max_curve_deviation
-            || other >= 0.25 * policy.tolerance
+            || fixed >= 0.25 * policy.tolerance
             || curve_tolerance <= 0.0
         {
             return first;
+        }
+        let mut retry_policy = *policy;
+        let mut other = fixed + 2.0 * report.geometry_gap;
+        if other >= 0.25 * policy.tolerance {
+            // A spline correspondence proof stops as soon as the allowed
+            // gap is met. Give both occurrences of that bound together a
+            // quarter of the target, leaving half for the curve chords.
+            if !self
+                .faces()
+                .iter()
+                .any(|f| matches!(f.surface, Surface::Spline(_)))
+            {
+                return first;
+            }
+            retry_policy.geometry_gap = policy.geometry_gap.min(policy.tolerance / 8.);
+            other = fixed + 2.0 * retry_policy.geometry_gap;
         }
         // Halving the chord budget can ask for more segments than allowed,
         // even when there is ample room for a coarser, accurate mesh. Find
@@ -666,7 +683,7 @@ impl<F, E> Body<F, E> {
         let initial_deviation = first.report.max_deviation;
         let mut work = first.report.work;
         work.attempts = 2;
-        let retry = self.realize_once(placement, policy, curve_tolerance, |id, _| {
+        let retry = self.realize_once(placement, &retry_policy, curve_tolerance, |id, _| {
             face_regions[id.index()].expect("complete first-output region mapping")
         });
         let outcome = match retry {
