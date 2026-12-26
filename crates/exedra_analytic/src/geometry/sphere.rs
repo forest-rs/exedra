@@ -253,6 +253,49 @@ fn sin_cos_enclosure(x: Enclosure) -> Option<(Enclosure, Enclosure)> {
     (sine.finite() && cosine.finite()).then_some((sine, cosine))
 }
 
+// Cartesian ranges on the unit equator. Enclose the endpoints and
+// every possible interior extremum. Outside the bounded reduction range
+// the caller retains a full orbit.
+pub(crate) fn unit_arc_bounds([lo, hi]: [f64; 2]) -> Option<[[f64; 2]; 2]> {
+    use core::f64::consts::{FRAC_PI_2, TAU};
+    if lo < -32.0 || hi > 32.0 || hi - lo >= TAU {
+        return None;
+    }
+    fn endpoint(mut x: f64) -> Option<[Enclosure; 2]> {
+        // Halving a magnitude above two is exact. Reconstruct by
+        // outward-rounded double angles without a rounded period shift.
+        let mut steps = 0;
+        while x.abs() > 2.0 {
+            x *= 0.5;
+            steps += 1;
+        }
+        let (mut s, mut c) = sin_cos_enclosure(Enclosure::exact(x))?;
+        for _ in 0..steps {
+            (s, c) = (s.mul(c).mul(Enclosure::exact(2.0)), c.mul(c).sub(s.mul(s)));
+        }
+        Some([c, s])
+    }
+    let a = endpoint(lo)?;
+    let b = endpoint(hi)?;
+    let mut ranges: [[_; 2]; 2] =
+        core::array::from_fn(|k| [a[k].lo.min(b[k].lo), a[k].hi.max(b[k].hi)]);
+    let quadrant = Enclosure::checked(FRAC_PI_2.next_down(), FRAC_PI_2.next_up());
+    // 21 quarter turns exceed 32 radians. Include a critical point
+    // even when interval arithmetic cannot distinguish it from an end.
+    for i in -20_i32..=20 {
+        let angle = quadrant.mul(Enclosure::exact(f64::from(i)));
+        if angle.hi >= lo && angle.lo <= hi {
+            match i.rem_euclid(4) {
+                0 => ranges[0][1] = 1.0,
+                1 => ranges[1][1] = 1.0,
+                2 => ranges[0][0] = -1.0,
+                _ => ranges[1][0] = -1.0,
+            }
+        }
+    }
+    Some(ranges)
+}
+
 /// Upper unit-sphere radial sagitta for a positively oriented triangle.
 /// The caller proves a degree-one radial cover separately. Canonical U is a
 /// short angular sector; `angle_error` encloses constant/parameter arithmetic.
