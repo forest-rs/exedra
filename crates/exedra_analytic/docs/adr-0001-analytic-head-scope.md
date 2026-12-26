@@ -56,6 +56,12 @@ the inspection. Neither a closed shell nor local face proofs alone certify
 material orientation or global non-intersection. Format adapters own source
 identity and any stronger requirements on shell count.
 
+The native face index belongs with support bounds. Its leaves also enclose
+the incident curves and vertices so modelling gaps cannot hide a shared
+feature. A bounded search streams distinct candidate IDs, including adjacent
+faces. The index owns no topology or tessellation. Classification of trimmed
+intersections and interpretation of adjacency remain with the caller.
+
 ## Consequences
 
 Positive:

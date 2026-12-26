@@ -3,6 +3,9 @@
 
 //! Finite conservative bounds of native supporting patches, independent of meshing.
 
+mod index;
+pub use index::{FaceIndex, FacePairError, FacePairWork};
+
 use crate::{
     body::{Body, FaceId},
     geometry::{Curve, ParameterDomain, ParameterRange, Surface},

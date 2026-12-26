@@ -632,3 +632,60 @@ fn spline_trims_cross_alike_under_the_slightest_weights() {
         assert_eq!(crossing.map(|c| c.map(i32::abs)), Ok(Some(1)), "{w}");
     }
 }
+
+#[test]
+fn face_index_keeps_incident_faces_and_encloses_native_edges() {
+    use crate::bounds::FaceIndex;
+    for body in [stock(), valve()] {
+        let index = FaceIndex::build(&body).unwrap();
+        let mut pairs = Vec::new();
+        index.visit_pairs(0., 10000, |p| pairs.push(p)).unwrap();
+        if body.faces().len() == 6 {
+            assert_eq!(pairs.len(), 12);
+        }
+        let mut owner = vec![None; body.edges().len()];
+        for (i, face) in body.faces().iter().enumerate() {
+            let id = FaceId(crate::usize_to_u32(i));
+            let [lo, hi] = index.bounds(id).unwrap();
+            for &loop_id in &face.loops {
+                for co in &body.loops()[loop_id.index()].coedges {
+                    let first = *owner[co.edge.index()].get_or_insert(id);
+                    if first != id {
+                        assert!(pairs.contains(&[first, id]));
+                    }
+                    for j in 0..=32 {
+                        let p = body.edge_point(co.edge, f64::from(j) / 32.).unwrap();
+                        assert!((0..3).all(|k| lo[k] <= p[k] && p[k] <= hi[k]));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn authoritative_vertex_outside_support_survives_face_indexing() {
+    use crate::bounds::FaceIndex;
+    let mut parts = stock().into_parts();
+    let vertex = &mut parts.vertices[0];
+    vertex[2] += if vertex[2] == 0. { -1e-6 } else { 1e-6 };
+    let z = vertex[2];
+    let body = Body::try_from_parts(parts, &ValidationPolicy { max_gap: 2e-6 }).unwrap();
+    let support = body.conservative_bounds().unwrap();
+    assert!(z < support[0][2] || z > support[1][2]);
+    let index = FaceIndex::build(&body).unwrap();
+    let mut count = 0;
+    for (i, face) in body.faces().iter().enumerate() {
+        if face.loops.iter().any(|id| {
+            body.loops()[id.index()].coedges.iter().any(|co| {
+                let edge = &body.edges()[co.edge.index()];
+                edge.start.index() == 0 || edge.end.index() == 0
+            })
+        }) {
+            let [min, max] = index.bounds(FaceId(crate::usize_to_u32(i))).unwrap();
+            assert!(min[2] <= z && max[2] >= z);
+            count += 1;
+        }
+    }
+    assert_eq!(count, 3);
+}
