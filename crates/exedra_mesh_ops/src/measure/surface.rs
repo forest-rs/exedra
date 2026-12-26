@@ -8,9 +8,9 @@ mod index;
 mod metric;
 pub use index::{
     DirectedDeviation, PlacedSurface, PolygonIntersection, PolygonIntersections,
-    PolygonRemovalPreview, PolygonSurface, PolygonSurfaceError, ShellError, ShellOrientation,
-    SurfaceDeviation, SurfaceIndex, SurfaceIntersections, TriangleIntersection,
-    orient_indexed_shell,
+    PolygonRemovalPreview, PolygonSurface, PolygonSurfaceError, ShellContact, ShellError,
+    ShellInspection, ShellOrientation, SurfaceDeviation, SurfaceIndex, SurfaceIntersections,
+    TriangleIntersection, inspect_indexed_shell, orient_indexed_shell,
 };
 
 type Point = [f64; 3];

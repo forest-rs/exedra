@@ -10,10 +10,11 @@
 mod surface;
 pub use surface::{
     DirectedDeviation, PlacedSurface, PolygonIntersection, PolygonIntersections,
-    PolygonRemovalPreview, PolygonSurface, PolygonSurfaceError, ShellError, ShellOrientation,
-    SurfaceDeviation, SurfaceDistance, SurfaceDistanceError, SurfaceIndex, SurfaceIntersections,
-    SurfaceSide, SurfaceWitness, TriangleIntersection, TriangleRelation, TriangleSupport,
-    orient_indexed_shell, surface_distance,
+    PolygonRemovalPreview, PolygonSurface, PolygonSurfaceError, ShellContact, ShellError,
+    ShellInspection, ShellOrientation, SurfaceDeviation, SurfaceDistance, SurfaceDistanceError,
+    SurfaceIndex, SurfaceIntersections, SurfaceSide, SurfaceWitness, TriangleIntersection,
+    TriangleRelation, TriangleSupport, inspect_indexed_shell, orient_indexed_shell,
+    surface_distance,
 };
 
 /// Assess a retained mesh as one closed shell before render extraction.
@@ -34,6 +35,22 @@ pub fn orient_mesh_shell(
     mesh: &exedra_mesh::Mesh,
     max_pairs: usize,
 ) -> Result<ShellOrientation, ShellError> {
+    inspect_mesh_shell(mesh, max_pairs, 1)?.require_orientation()
+}
+
+/// Check a retained shell and collect bounded contact examples.
+///
+/// Follows [`orient_mesh_shell`]'s face and corner numbering. Contacts
+/// are measured on retained polygons before any render-vertex splitting.
+///
+/// # Errors
+///
+/// See [`inspect_indexed_shell`] for topology, geometry and work limits.
+pub fn inspect_mesh_shell(
+    mesh: &exedra_mesh::Mesh,
+    max_pairs: usize,
+    max_examples: usize,
+) -> Result<ShellInspection, ShellError> {
     let positions = mesh
         .attrs()
         .dense(exedra_mesh::attr::VERTEX_POSITION)
@@ -54,7 +71,7 @@ pub fn orient_mesh_shell(
         start = end;
         face
     });
-    orient_indexed_shell(positions, faces, max_pairs)
+    inspect_indexed_shell(positions, faces, max_pairs, max_examples)
 }
 
 mod volume;

@@ -168,3 +168,12 @@ helper in `exedra_math::predicates` accepts f32 coordinates and returns an f64
 magnitude with the exact sign for finite input. Callers can keep using the UV
 inspection API as before. Previously refused thin triangles can now contribute
 to its area and density totals.
+
+## Inspecting closed shells
+
+Global polygon contacts and the outward winding proposal share the same
+bounded spatial search. The inspection counts unexpected triangle contacts
+and retains bounded examples in original face and corner coordinates.
+Only a contact-free single shell proceeds to the volume test. Format adapters
+own the mapping from those coordinates back to authored geometry. Evidence
+on a realized mesh applies to that discretization alone.

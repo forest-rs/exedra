@@ -194,6 +194,14 @@ check on retained topology. This avoids treating hard normals and UV seams
 as open edges. Resolve face offsets in `mesh.faces()` order on that revision.
 Deleted slots can leave gaps between live face IDs.
 
+**Migration.** Existing orientation calls still return the first contact
+in preparation order. For diagnostics, use `measure::inspect_indexed_shell`
+or `measure::inspect_mesh_shell` with a pair budget and example limit.
+A completed search returns either an orientation proposal or counts of
+crossings, coplanar overlaps and unexpected touches. Examples retain each
+triangle's original face and three corner offsets. Zero examples still
+counts every pair. An incomplete search returns an error.
+
 ## Inspecting indexed polygons
 
 Use `measure::PolygonSurface::new(&points, loops, &params)` for borrowed
