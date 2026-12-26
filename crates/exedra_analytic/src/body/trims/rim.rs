@@ -196,6 +196,53 @@ impl ProjectedRim {
         [[a.min(b), a.max(b)], self.height]
     }
 
+    // Sign of height above the chord at equal angle, for the whole
+    // open interval. Only a single clamped quadratic is handled here.
+    pub(crate) fn chord_side(&self, margin: f64) -> Option<f64> {
+        let curve = self.source.curve();
+        let [a, b] = curve.domain();
+        if curve.order() != 3
+            || curve.points().len() != 3
+            || curve.knots()[0] != a
+            || curve.knots()[5] != b
+            || self.range.bounds() != [a, b]
+        {
+            return None;
+        }
+        let [start, end] = self.angles;
+        let span = (end - start).abs();
+        if !(margin < span && span < TAU - margin) {
+            return None;
+        }
+        let points = curve.points();
+        let z = |i: usize| super::super::coordinates(self.frame, points[i])[2];
+        let lift = z(1) - z(0);
+        let drift = (z(2) - z(0)).abs();
+        let scale = self
+            .frame
+            .rows
+            .iter()
+            .map(|r| r[3])
+            .chain(points.iter().flatten().copied())
+            .map(f64::abs)
+            .fold(1., f64::max);
+        let guard = 256. * f64::EPSILON * scale;
+        let weights = curve.weights().unwrap_or(&[1.; 3]);
+        let hi = weights.iter().copied().fold(0., f64::max);
+        let lo = weights.iter().copied().fold(hi, f64::min);
+        // For Bernstein fractions B_i and normalized angular progress f,
+        // height above the chord is B1*lift + (B2-f)*(z2-z0).
+        // Divide by m=min(t,1-t)>0. B1/m >= w1/max(w).
+        // Measured from the nearer end, B2 (or 1-B2) is bounded by
+        // 2*m*max(w)/min(w), and f (or 1-f) by m*speed/span.
+        // The projection already guards both angle endpoints against
+        // roundoff. Use half the reported sweep as a lower bound.
+        let speed = self.speed[0] / (0.5 * span);
+        let loss = (drift + guard) * (2. * hi / lo).max(speed);
+        let gain = (lift.abs() - guard) * (weights[1] / hi);
+        (gain.is_finite() && gain > loss + margin).then_some(lift.signum())
+    }
+
     pub(super) fn speed(&self) -> [f64; 2] {
         self.speed
     }

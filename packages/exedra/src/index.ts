@@ -1228,6 +1228,7 @@ export type NativeTrimValidation =
       readonly proof:
         | "polygon"
         | "planarEllipses"
+        | "rimSegment"
         | "cylindricalGraphs"
         | "planarBezier"
         | "splineRectangle";
