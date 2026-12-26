@@ -167,19 +167,22 @@ fn one_turn(curves: &[TrimCurve], uses: &[Coedge]) -> bool {
         let TrimCurve::Harmonic { range, .. } = *curve else {
             return false;
         };
-        if co.reversed != reversed
-            || *curve
-                != (TrimCurve::Harmonic {
-                    origin,
-                    linear,
-                    cosine,
-                    sine,
-                    range,
-                })
+        // Under t -> -t only the sine basis changes sign. Reversing
+        // the edge as well preserves traversal around the ellipse.
+        let reflected = co.reversed != reversed;
+        if *curve
+            != (TrimCurve::Harmonic {
+                origin,
+                linear,
+                cosine,
+                sine: if reflected { sine.map(|v| -v) } else { sine },
+                range,
+            })
         {
             return false;
         }
         let [lo, hi] = range.bounds();
+        let (lo, hi) = if reflected { (-hi, -lo) } else { (lo, hi) };
         let (start, end) = if reversed { (hi, lo) } else { (lo, hi) };
         if let Some(last) = previous
             && last != start
@@ -189,7 +192,15 @@ fn one_turn(curves: &[TrimCurve], uses: &[Coedge]) -> bool {
             } else {
                 (start, last)
             };
-            if wrapped || a + core::f64::consts::TAU != b {
+            // Reconstruct the outer endpoint to avoid cancellation
+            // when the reference basis uses the negative period.
+            let period = core::f64::consts::TAU;
+            let full_turn = if b <= 0. {
+                b - period == a
+            } else {
+                a + period == b
+            };
+            if wrapped || !full_turn {
                 return false;
             }
             wrapped = true;
@@ -1055,6 +1066,27 @@ fn one_turn_requires_an_exact_partition_in_traversal_order() {
     assert!(!one_turn(&arcs, &uses));
     let turns = [arc(0., TAU), arc(0., TAU)];
     assert!(!one_turn(&turns, &uses[..2]));
+
+    // Changing axis and traversal together preserves the directed arc.
+    // Rotate the loop so both bases serve as the reference.
+    let mut arcs = [arc(0., 1.), arc(-4., -1.), arc(4., TAU)];
+    let TrimCurve::Harmonic { sine, .. } = &mut arcs[1] else {
+        unreachable!()
+    };
+    sine[1] = -1.;
+    for (i, co) in uses.iter_mut().enumerate() {
+        co.reversed = i == 1;
+    }
+    for _ in 0..3 {
+        assert!(one_turn(&arcs, &uses));
+        arcs.rotate_left(1);
+        uses.rotate_left(1);
+    }
+    uses[1].reversed = false;
+    assert!(!one_turn(&arcs, &uses));
+    uses[1].reversed = true;
+    arcs[0] = arc(0., 1_f64.next_down());
+    assert!(!one_turn(&arcs, &uses));
 }
 
 #[test]

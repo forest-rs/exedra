@@ -81,6 +81,11 @@ impl Entity<'_> {
         } else {
             Curve::circle(frame, major).map_err(|_| invalid())?
         };
+        // Opposite axes negate the sine basis. Choose the period before
+        // negating the interval so adjacent arcs still share bit-exact
+        // parameters, even at a cut or with opposite edge directions.
+        let reflected =
+            !closed && !ellipse && z.into_iter().find(|v| *v != 0.).is_some_and(|v| v < 0.);
         let angle = |p| {
             let u = match &curve {
                 Curve::Circle(c) => c.parameter(p),
@@ -88,8 +93,10 @@ impl Entity<'_> {
                 _ => unreachable!(),
             }
             .ok_or_else(invalid)?;
+            let u = if reflected { -u } else { u };
             Ok::<_, DataError>(if u < 0. { u + TAU } else { u })
         };
+        let (a, b) = if reflected { (b, a) } else { (a, b) };
         let start = if closed && !ellipse { 0. } else { angle(a)? };
         let end = if closed {
             start + TAU
@@ -100,6 +107,11 @@ impl Entity<'_> {
                 return Err(invalid());
             }
             end
+        };
+        let (start, end) = if reflected {
+            (-end, -start)
+        } else {
+            (start, end)
         };
         Ok((
             curve,
@@ -168,6 +180,56 @@ pub(super) fn unwrap_loop(
         previous = Some(b);
     }
     Ok(())
+}
+
+// A circle split into several edges can have independently rounded radii.
+// Share the minimax radius only in the inferred chart. Keep every angle
+// interval so the native one-turn check still sees gaps and backtracking.
+fn split_circle(
+    surface: &Surface,
+    edges: &[Edge<u64>],
+    uses: &[Coedge],
+    curves: &[TrimCurve],
+) -> Option<Vec<TrimCurve>> {
+    if curves.len() < 2 {
+        return None;
+    }
+    let TrimCurve::Harmonic { origin, .. } = curves[0] else {
+        return None;
+    };
+    let (Curve::Circle(first), _) = edges[uses[0].edge.index()].regular()? else {
+        return None;
+    };
+    let frame = first.frame();
+    let (mut min, mut max) = (first.radius(), first.radius());
+    for (co, trim) in uses.iter().zip(curves).skip(1) {
+        let (Curve::Circle(circle), _) = edges[co.edge.index()].regular()? else {
+            return None;
+        };
+        let flip = co.reversed != uses[0].reversed;
+        if !matches!(*trim, TrimCurve::Harmonic { origin: p, .. } if p == origin)
+            || (0..3).any(|i| {
+                let sign = if flip && i != 0 { -1. } else { 1. };
+                scale(column(frame, i), sign) != column(circle.frame(), i)
+            })
+        {
+            return None;
+        }
+        min = min.min(circle.radius());
+        max = max.max(circle.radius());
+    }
+    if min == max {
+        return None;
+    }
+    uses.iter()
+        .map(|co| {
+            let (Curve::Circle(c), range) = edges[co.edge.index()].regular()? else {
+                return None;
+            };
+            let circle = Curve::circle(c.frame(), min.midpoint(max)).ok()?;
+            TrimCurve::from_conic(surface, &circle, range)
+        })
+        .collect()
 }
 
 // At a join between independently rounded conics, prefer translating
@@ -388,7 +450,8 @@ pub(super) fn join_projected(
         join_planar_arcs(uses, curves);
         // Replace the entire loop or none of it. Short chords can make
         // the basis solve ill-conditioned even with a tiny residual.
-        if let Some(mut candidate) = centered_outline(uses, curves)
+        if let Some(mut candidate) =
+            split_circle(surface, edges, uses, curves).or_else(|| centered_outline(uses, curves))
             && candidate.iter().zip(uses).all(|(trim, co)| {
                 let (edge, range) = edges[co.edge.index()].regular().unwrap();
                 trim.correspondence_bound(surface, edge, range)
@@ -648,6 +711,48 @@ mod tests {
             .correspondence_bound(&surface, &right, range)
             .unwrap();
         assert!(gap > 1e-11 && gap < 1e-9);
+    }
+
+    #[test]
+    fn split_circle_keeps_angles_and_checks_every_arc_before_replacing_any() {
+        let plane = Surface::plane(Placement3::IDENTITY).unwrap();
+        let ranges = [
+            ParameterRange::new(0., PI).unwrap(),
+            ParameterRange::new(PI, TAU).unwrap(),
+        ];
+        let circle = |r| Curve::circle(Placement3::IDENTITY, r).unwrap();
+        let mut edges = [
+            Edge::new(circle(1. - 1e-10), ranges[0], VertexId(0), VertexId(1), 0),
+            Edge::new(circle(1. + 1e-10), ranges[1], VertexId(1), VertexId(0), 1),
+        ];
+        let original = [0, 1].map(|i| {
+            TrimCurve::from_conic(&plane, edges[i].regular().unwrap().0, ranges[i]).unwrap()
+        });
+        let expected = ranges.map(|r| TrimCurve::from_conic(&plane, &circle(1.), r).unwrap());
+        for reversed in [false, true] {
+            let uses = [0, 1].map(|i| Coedge {
+                edge: EdgeId(i),
+                reversed,
+            });
+            let mut trims = original.clone();
+            join_projected(&plane, &edges, &uses, &mut trims, 1e-12);
+            assert_eq!(trims, original);
+            join_projected(&plane, &edges, &uses, &mut trims, 3e-10);
+            assert_eq!(trims, expected);
+        }
+
+        // Same centre, different parameter origin.
+        let shifted = Curve::circle(
+            Placement3::from_axes([0., 1., 0.], [-1., 0., 0.], [0., 0., 1.], [0.; 3]),
+            1.,
+        )
+        .unwrap();
+        edges[1] = Edge::new(shifted, ranges[1], VertexId(1), VertexId(0), 1);
+        let uses = [0, 1].map(|i| Coedge {
+            edge: EdgeId(i),
+            reversed: false,
+        });
+        assert!(split_circle(&plane, &edges, &uses, &original).is_none());
     }
 
     #[test]
