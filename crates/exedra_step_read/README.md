@@ -216,6 +216,16 @@ the STEP number in its role. A rounded outer outline can have full elliptic hole
 bounds prove separation. Mixed inner loops can still have unknown arrangements. Even a fully checked set of
 faces leaves global self-intersection and outward orientation unproved.
 
+**Migration.** Existing `boundary` callers still get the first error.
+For diagnostics, `representation.inspect_boundary(item_id, &policy)`
+retains locally admitted geometry even when the shell is open. Check
+`status()` for the STEP single-shell result. Iterate `violations()` for
+source entity numbers paired with native errors, and pair
+`body.faces()` with `report.face_trims` to locate unsupported arrangements.
+A reader or budget error stops inspection of that solid. It does not
+establish that the source geometry is invalid. See the
+[analytic validation scope](../exedra_analytic/docs/adr-0001-analytic-head-scope.md).
+
 Direct circles and ellipses use increasing angular intervals along the edge
 sense, including major arcs. Only a repeated vertex identity denotes a full
 turn. Split circular arcs now share a basis derived from the directed normal.
