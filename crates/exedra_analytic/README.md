@@ -689,10 +689,13 @@ existing proof kind. Callers matching it must allow non-harmonic rims.
 
 **Migration.** Exhaustive matches on `TrimProof` must also handle
 `RimSegment` (`rimSegment` in the authoring bridge). This proves the
-winding and separation of a two-edge chart loop on a cylinder or cone.
-A whole rational quadratic must travel monotonically through less than
-a turn and remain strictly on one side of the line through its ends.
-The chord is straight in the chart. Its 3D edge can be circular.
+winding and separation of a projected rim and its straight chart chord
+on a cylinder or cone. The rim must travel monotonically through less
+than a turn and stay strictly on one side of the chord between its ends.
+A sloping chord requires a single whole rational quadratic. A horizontal
+chord can close a chain of whole rational Bézier spans. Adjacent spans
+must meet exactly off the chord. Tangency is allowed at the two outer
+ends. The chord's 3D edge can be circular.
 
 A cylinder between separated angular graphs can use the same angular
 sampling margin as a rectangle. Independent edges can also use the

@@ -69,7 +69,8 @@ pub enum TrimProof {
     /// One cylinder chart bounded by two separated height graphs and two seams.
     /// The graphs may combine harmonic segments and monotone spline projections.
     CylindricalGraphs,
-    /// One projected spline and its straight chord in a cylinder or cone chart.
+    /// A projected spline rim and its straight chord in a cylinder or cone chart.
+    /// A constant-height chord can close several consecutive rim edges.
     RimSegment,
 }
 
