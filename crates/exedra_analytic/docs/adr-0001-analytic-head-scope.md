@@ -62,6 +62,13 @@ feature. A bounded search streams distinct candidate IDs, including adjacent
 faces. The index owns no topology or tessellation. Classification of trimmed
 intersections and interpretation of adjacency remain with the caller.
 
+The first pair classifier works on strictly convex native polygons. It
+distinguishes common topological identities from coincident positions.
+Exact signs determine whether two plane sections share interior length,
+without constructing a rounded intersection point. Model-gap admission
+cannot turn a warped face into a planar polygon. This query is additive
+and leaves local validation unchanged.
+
 ## Consequences
 
 Positive:

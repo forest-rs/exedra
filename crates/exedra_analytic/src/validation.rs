@@ -9,12 +9,14 @@
 //! this report nor closed incidence proves that distant faces do not intersect,
 //! or that nested shells bound correctly oriented material. No mesh is created.
 
+mod contact;
 mod convex;
 pub(crate) mod spline;
 #[cfg(test)]
 mod tests;
 mod topology;
 mod trims;
+pub use contact::{PolygonContact, PolygonContactError, PolygonContacts};
 pub use convex::{ConvexSolidError, ConvexSolidReport};
 pub use spline::{
     SplineBoundary, SplineBoundaryError, SplineSide, SplineSpan, validate_spline_boundary,
