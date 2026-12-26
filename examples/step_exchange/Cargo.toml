@@ -29,6 +29,11 @@ path = "src/bin/inventory.rs"
 required-features = ["read"]
 
 [[bin]]
+name = "check_step"
+path = "src/bin/check_step.rs"
+required-features = ["analytic"]
+
+[[bin]]
 name = "assembly"
 path = "src/bin/assembly.rs"
 required-features = ["assembly"]
