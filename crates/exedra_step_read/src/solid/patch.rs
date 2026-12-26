@@ -9,11 +9,12 @@ use exedra_analytic::{
     validation::{SplineBoundary, validate_spline_boundary},
 };
 
-/// One spline face in original file units, with a checked natural boundary.
+/// One spline face in original file units, with a checked rectangular boundary.
 /// Edge and vertex IDs are local to this face.
 #[derive(Debug)]
 pub struct SplineFace {
-    /// Original control net and knots.
+    /// Clamped patch in the original knot coordinates. For the uncut
+    /// control net, call [`Entity::spline_surface`] on the supporting surface.
     pub surface: NurbsSurface,
     /// Orientation relative to U cross V.
     pub sense: Sense,
@@ -32,7 +33,7 @@ pub struct SplineFace {
 pub enum SplineFaceError {
     /// Invalid or unsupported STEP records.
     Data(DataError),
-    /// Failure of the proposed natural boundary.
+    /// Failure of the proposed rectangular boundary.
     Boundary {
         /// File-local edge number if known, otherwise the face number.
         source: u64,
@@ -55,35 +56,7 @@ impl core::fmt::Display for SplineFaceError {
 }
 impl core::error::Error for SplineFaceError {}
 
-// A split loop must visit all four corners. Eliminate impossible loops
-// before decoding the complete net and edge geometry. A box hit never
-// establishes a match: the native check still verifies order and distance.
-fn visits_corners(
-    support: Entity<'_>,
-    chain: Entity<'_>,
-    list: crate::Value<'_>,
-    unit: f64,
-    tol: f64,
-) -> Result<bool> {
-    let corners = support.spline_corners()?;
-    let mut seen = [false; 4];
-    for v in list.children() {
-        let item = chain.resolve(v)?;
-        let edge = item.follow("ORIENTED_EDGE", 3)?;
-        let start = if item.flag("ORIENTED_EDGE", 4)? { 1 } else { 2 };
-        let point: [f64; 3] = edge
-            .follow("EDGE_CURVE", start)?
-            .follow("VERTEX_POINT", 1)?
-            .coordinates("CARTESIAN_POINT")?;
-        for (hit, corner) in seen.iter_mut().zip(corners) {
-            *hit |= (0..3).all(|k| (point[k] * unit - corner[k] * unit).abs() <= tol);
-        }
-        if seen == [true; 4] {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
+mod window;
 
 impl Reader {
     fn spline_patch(
@@ -99,6 +72,7 @@ impl Reader {
                 .into());
         }
         let mut outer = false;
+        let mut patch = None;
         for v in bounds.children() {
             let bound = source.resolve(v)?;
             if bound.find("FACE_OUTER_BOUND")?.is_some() {
@@ -116,19 +90,14 @@ impl Reader {
                     error: Error::Layout,
                 });
             }
-            if n > 4 {
+            if n >= 4 {
                 if n > self.spline_work / 4 {
                     return Err(SplineFaceError::Boundary {
                         source: chain.number(),
                         error: Error::Limit,
                     });
                 }
-                if !visits_corners(support, chain, list, self.unit, self.max_gap)? {
-                    return Err(SplineFaceError::Boundary {
-                        source: chain.number(),
-                        error: Error::Layout,
-                    });
-                }
+                patch = Some(window::propose(self, support, chain, list)?);
                 if self.parts.loops.is_empty() {
                     self.parts.edges.reserve_exact(n);
                     self.parts.vertices.reserve_exact(n);
@@ -152,7 +121,10 @@ impl Reader {
             self.loop_sources.push(source.number());
             self.parts.loops.push(BoundaryLoop { coedges });
         }
-        Ok(support.read_spline_surface(self.unit, Some(&mut self.spline_work))?)
+        match patch {
+            Some(net) => Ok(net),
+            None => Ok(support.read_spline_surface(self.unit, Some(&mut self.spline_work))?),
+        }
     }
 
     pub(super) fn spline_solid_face(
@@ -168,7 +140,7 @@ impl Reader {
                 source,
                 problem: Problem::Expected(match error {
                     SplineBoundaryError::Limit => "spline work within budget",
-                    _ => "natural spline boundary",
+                    _ => "rectangular spline boundary",
                 }),
             },
         })?;
@@ -201,7 +173,13 @@ impl Entity<'_> {
     /// context, scale conversion or shell is required.
     ///
     /// Checks one loop of at least three edges or one or two closed rims
-    /// against the entire clamped knot rectangle. A three-edge loop
+    /// against a clamped knot rectangle. With four or more edges the reader
+    /// can restrict an extended support to an interior rectangle. It projects
+    /// nearby loop vertices from the four corners, then checks each side
+    /// against the full edge geometry. Ambiguous or distant corners can
+    /// prevent recovery. General trimming curves are unsupported.
+    ///
+    /// A three-edge loop
     /// requires an exactly collapsed side. Only direct 3D edge geometry is
     /// accepted. Each spline edge uses its full domain. An edge's sense,
     /// oriented use, bound orientation and face orientation are independent.
@@ -384,6 +362,52 @@ mod tests {
     }
 
     #[test]
+    fn extended_bowed_patch_keeps_its_shared_edges_in_metres() {
+        // Continue the quadratic in U beyond both ends of the flat back.
+        let text = shell()
+            .replace(
+                "#7=B_SPLINE",
+                "
+#81=CARTESIAN_POINT('',(-1.,0.,0.)); #82=CARTESIAN_POINT('',(-1.,1.,0.));
+#83=CARTESIAN_POINT('',(3.,0.,0.)); #84=CARTESIAN_POINT('',(3.,1.,0.));
+#7=B_SPLINE",
+            )
+            .replace("#1,#61,#4", "#81,#61,#82")
+            .replace("#2,#63,#3", "#83,#63,#84")
+            .replace("(0.,0.5,0.)", "(-1.,0.5,-1.5)")
+            .replace("(1.,0.5,1.)", "(1.,0.5,2.5)")
+            .replace("(2.,0.5,0.)", "(3.,0.5,-1.5)");
+        let doc = Document::parse(&text, &Limits::default()).unwrap();
+        let b = doc
+            .entity(74)
+            .unwrap()
+            .boundary(71, &BoundaryValidationPolicy::default())
+            .unwrap();
+        assert!(b.report.all_trims_checked());
+        assert_eq!(b.body.edges().len(), 4);
+        let Surface::Spline(net) = &b.body.faces()[0].surface else {
+            panic!()
+        };
+        let [u, v] = net.domain();
+        assert!((u[0] - 0.25).abs() < 1e-14 && (u[1] - 2.75).abs() < 1e-14);
+        assert_eq!(v, [2., 6.]);
+        assert!((net.points()[4][2] - 0.001).abs() < 1e-17);
+        let realized = b
+            .body
+            .realize(
+                exedra_math::Placement3::IDENTITY,
+                &exedra_analytic::realize::RealizationPolicy {
+                    tolerance: 1e-5,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(realized.report.within_tolerance());
+        assert!(realized.mesh.boundary_loops().unwrap().is_empty());
+        assert_eq!(realized.edge_chains.len(), 4);
+    }
+
+    #[test]
     fn spline_body_refusals_keep_source_ids() {
         let text = shell().replace("#7,.T.", "#7,.F.");
         let doc = Document::parse(&text, &Limits::default()).unwrap();
@@ -423,6 +447,54 @@ mod tests {
 #45=ORIENTED_EDGE('',*,*,#35,.F.);"
     }
 
+    fn extended(data: &str) -> alloc::string::String {
+        data.replace(
+            "((#1,#4),(#5,#6),(#2,#3))",
+            "((#81,#82),(#83,#84),(#85,#86))",
+        ) + "
+#81=CARTESIAN_POINT('',(-1.,-0.5,0.)); #82=CARTESIAN_POINT('',(-1.,1.5,0.));
+#83=CARTESIAN_POINT('',(1.,-0.5,0.)); #84=CARTESIAN_POINT('',(1.,1.5,0.));
+#85=CARTESIAN_POINT('',(3.,-0.5,0.)); #86=CARTESIAN_POINT('',(3.,1.5,0.));"
+    }
+
+    #[test]
+    fn restriction_preserves_source_parameters_and_split_orientation() {
+        let text = file(&extended(DATA));
+        let doc = Document::parse(&text, &Limits::default()).unwrap();
+        let source = doc.entity(7).unwrap().spline_surface().unwrap();
+        assert_eq!(source.domain(), [[-1., 4.], [2., 6.]]);
+        let face = doc.entity(53).unwrap();
+        let domain = face
+            .spline_face(&BoundaryValidationPolicy::default())
+            .unwrap()
+            .surface
+            .domain();
+        assert!((domain[0][0] - 0.25).abs() < 1e-14);
+        assert!((domain[0][1] - 2.75).abs() < 1e-14);
+        assert_eq!(domain[1], [3., 5.]);
+        assert!(matches!(
+            face.spline_face(&BoundaryValidationPolicy {
+                max_pair_tests: 128,
+                ..Default::default()
+            }),
+            Err(SplineFaceError::Data(DataError { source: 7, .. }))
+        ));
+        let reversed = extended(&split_loop())
+            .replace("#51,.T.", "#51,.F.")
+            .replace("#7,.T.", "#7,.F.");
+        let cut = read(&reversed).unwrap();
+        assert_eq!(cut.surface.domain(), domain);
+        assert_eq!(cut.vertex_sources, [12, 15, 13, 14, 11]);
+        let SplineSide::Split(parts) = &cut.boundary.sides[0] else {
+            panic!()
+        };
+        assert_eq!(parts.len(), 2);
+        assert_eq!(cut.edges[parts[0].coedge.edge.index()].role, 35);
+        assert_eq!(parts[0].parameters[0], domain[0][1]);
+        assert!((parts[0].parameters[1] - 1.5).abs() < 1e-14);
+        assert_eq!(parts[1].parameters, [parts[0].parameters[1], domain[0][0]]);
+    }
+
     #[test]
     fn split_side_preserves_original_uses_and_directed_knot_ranges() {
         let data = split_loop();
@@ -449,13 +521,15 @@ mod tests {
             "(2,2),(0.,1.),.UNSPECIFIED.);\n#35",
             "(3,3),(0.,1.),.UNSPECIFIED.);\n#35",
         );
-        assert!(matches!(
-            read(&bowed),
-            Err(SplineFaceError::Boundary {
-                source: 35,
-                error: SplineBoundaryError::Correspondence(_)
-            })
-        ));
+        for data in [&bowed, &extended(&bowed)] {
+            assert!(matches!(
+                read(data),
+                Err(SplineFaceError::Boundary {
+                    source: 35,
+                    error: SplineBoundaryError::Correspondence(_)
+                })
+            ));
+        }
     }
 
     #[test]
