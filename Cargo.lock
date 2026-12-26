@@ -1638,6 +1638,7 @@ dependencies = [
  "exedra_curves",
  "exedra_io_gltf",
  "exedra_math",
+ "exedra_mesh_ops",
  "exedra_step",
  "exedra_step_read",
  "serde_json",

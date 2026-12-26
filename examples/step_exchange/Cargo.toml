@@ -14,6 +14,7 @@ exedra_compile = { features = ["std"], optional = true, workspace = true }
 exedra_curves.workspace = true
 exedra_io_gltf = { optional = true, workspace = true }
 exedra_math = { features = ["std"], workspace = true }
+exedra_mesh_ops = { features = ["std"], optional = true, workspace = true }
 exedra_step = { features = ["std"], workspace = true }
 exedra_step_read = { optional = true, workspace = true }
 serde_json.workspace = true
@@ -21,7 +22,7 @@ serde_json.workspace = true
 [features]
 assembly = ["analytic", "dep:exedra_assembly", "dep:exedra_compile", "dep:exedra_io_gltf"]
 read = ["dep:exedra_step_read"]
-analytic = ["read", "exedra_step_read/analytic"]
+analytic = ["read", "exedra_step_read/analytic", "dep:exedra_mesh_ops"]
 
 [[bin]]
 name = "inventory"

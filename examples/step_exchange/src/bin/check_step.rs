@@ -1,7 +1,16 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Replay direct STEP solids without assembly expansion, healing or tessellation.
+//! Replay direct STEP solids with optional checks on the realized shell.
+
+#[path = "check_step/mesh.rs"]
+mod mesh;
+
+#[derive(Clone, Copy)]
+struct MeshCheck {
+    tolerance: f64,
+    max_pairs: usize,
+}
 
 use exedra_analytic::validation::{
     BoundaryStatus, BoundaryValidationError as Issue, BoundaryValidationPolicy, TrimValidation,
@@ -77,9 +86,24 @@ fn evidence(b: &InspectedBoundary) -> Value {
     json!({"status":status, "faces":faces, "findings":findings, "euler":euler})
 }
 
-fn inspect(rep: Entity<'_>, solid: u64, policy: &BoundaryValidationPolicy) -> Value {
+fn inspect(
+    rep: Entity<'_>,
+    solid: u64,
+    policy: &BoundaryValidationPolicy,
+    mesh_check: Option<MeshCheck>,
+) -> Value {
     match rep.inspect_boundary(solid, policy) {
-        Ok(boundary) => evidence(&boundary),
+        Ok(boundary) => {
+            let mut result = evidence(&boundary);
+            if let Some(check) = mesh_check {
+                result["mesh"] = if boundary.status() == BoundaryStatus::Verified {
+                    mesh::check(&boundary, policy, check)
+                } else {
+                    json!({"status":"skipped"})
+                };
+            }
+            result
+        }
         Err(error) => {
             eprintln!("solid #{solid} {error}");
             let (source, code) = match error {
@@ -93,7 +117,12 @@ fn inspect(rep: Entity<'_>, solid: u64, policy: &BoundaryValidationPolicy) -> Va
     }
 }
 
-fn replay(text: &str, policy: &BoundaryValidationPolicy, mut emit: impl FnMut(Value)) {
+fn replay(
+    text: &str,
+    policy: &BoundaryValidationPolicy,
+    mesh_check: Option<MeshCheck>,
+    mut emit: impl FnMut(Value),
+) {
     let doc = match Document::parse(text, &Limits::default()) {
         Ok(doc) => doc,
         Err(e) => {
@@ -128,7 +157,7 @@ fn replay(text: &str, policy: &BoundaryValidationPolicy, mut emit: impl FnMut(Va
                 .any(|c| c.name() == Some("MANIFOLD_SOLID_BREP"))
             {
                 found = true;
-                let mut row = inspect(rep, item.number(), policy);
+                let mut row = inspect(rep, item.number(), policy, mesh_check);
                 row["representation"] = json!(id);
                 row["solid"] = json!(item.number());
                 emit(row);
@@ -144,11 +173,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut paths = std::env::args().skip(1).peekable();
     let mut policy = BoundaryValidationPolicy::default();
     let mut reference = None;
+    let mut mesh_tolerance = None;
+    let mut mesh_pairs = None;
     while let Some(flag) = paths.next_if(|s| s.starts_with("--")) {
         match flag.as_str() {
             "--expect" => {
                 let path = paths.next().ok_or("missing expectations path")?;
                 reference = Some(BufReader::new(File::open(path)?).lines());
+            }
+            "--mesh-tolerance" => {
+                let value: f64 = paths
+                    .next()
+                    .ok_or("missing mesh tolerance in metres")?
+                    .parse()?;
+                if !value.is_finite() || value <= 0. {
+                    return Err("invalid mesh tolerance".into());
+                }
+                mesh_tolerance = Some(value);
+            }
+            "--mesh-pairs" => {
+                mesh_pairs = Some(paths.next().ok_or("missing pair limit")?.parse()?);
             }
             "--gap" => {
                 policy.max_gap = paths.next().ok_or("missing gap in metres")?.parse()?;
@@ -163,15 +207,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     if paths.peek().is_none() {
         return Err("expected at least one STEP file".into());
     }
+    if mesh_pairs.is_some() && mesh_tolerance.is_none() {
+        return Err("--mesh-pairs requires --mesh-tolerance".into());
+    }
+    let mesh_check = mesh_tolerance.map(|tolerance| MeshCheck {
+        tolerance,
+        max_pairs: mesh_pairs.unwrap_or(10_000_000),
+    });
     let mut failed = false;
     for path in paths {
         let mut text = String::new();
         File::open(&path)?
             .take(Limits::default().bytes as u64 + 1)
             .read_to_string(&mut text)?;
-        replay(&text, &policy, |mut row| {
+        replay(&text, &policy, mesh_check, |mut row| {
             row["file"] = json!(path);
             row["gap_m"] = json!(policy.max_gap);
+            if let Some(check) = mesh_check {
+                row["mesh_tolerance_m"] = json!(check.tolerance);
+                row["mesh_pair_limit"] = json!(check.max_pairs);
+            }
             println!("{row}");
             if let Some(lines) = &mut reference {
                 let expected = lines
@@ -185,7 +240,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                         row["representation"], row["solid"]
                     );
                 }
-            } else if row["status"] != "verified" {
+            } else if row["status"] != "verified"
+                || (mesh_check.is_some() && row["mesh"]["status"] != "outward")
+            {
                 failed = true;
             }
         });
@@ -208,7 +265,7 @@ mod tests {
     use exedra_step::{StepOptions, export_body};
 
     #[test]
-    fn removing_a_cap_preserves_the_other_faces_and_reports_every_open_edge() {
+    fn mesh_inspection_distinguishes_an_inverted_block_from_an_open_one() {
         let outline = Loop::new(vec![
             Segment::line([0., 0.]),
             Segment::line([2., 0.]),
@@ -221,18 +278,50 @@ mod tests {
         let mut text = export_body(block.body(), Placement3::IDENTITY, &StepOptions::default())
             .unwrap()
             .text;
-        let run = |text: &str| {
+        let run = |text: &str, max_pairs| {
             let mut rows = Vec::new();
-            replay(text, &BoundaryValidationPolicy::default(), |row| {
-                rows.push(row);
-            });
+            replay(
+                text,
+                &BoundaryValidationPolicy::default(),
+                Some(MeshCheck {
+                    tolerance: 1e-5,
+                    max_pairs,
+                }),
+                |row| {
+                    rows.push(row);
+                },
+            );
             assert_eq!(rows.len(), 1);
             rows.pop().unwrap()
         };
-        let good = run(&text);
+        let good = run(&text, 100);
         assert_eq!(good["status"], "verified");
+        assert_eq!(good["mesh"]["status"], "outward");
         assert_eq!(good["euler"], json!([2]));
         assert_eq!(good["faces"].as_array().unwrap().len(), 6);
+        let limited = run(&text, 0);
+        assert_eq!(limited["status"], "verified");
+        assert_eq!(
+            limited["mesh"],
+            json!({"status":"refused","code":"pair_budget","examined":0})
+        );
+        // Reverse every face together. The loops still agree locally.
+        let mut inward = text.clone();
+        let doc = Document::parse(&text, &Limits::default()).unwrap();
+        for c in doc.entities().flat_map(Entity::components) {
+            if matches!(c.name(), Some("FACE_OUTER_BOUND" | "ADVANCED_FACE")) {
+                let flag = c.children().last().unwrap();
+                inward.replace_range(
+                    flag.span(),
+                    if flag.text() == ".T." { ".F." } else { ".T." },
+                );
+            }
+        }
+        let inverted = run(&inward, 100);
+        assert_eq!(inverted["status"], "verified");
+        assert_eq!(inverted["mesh"]["status"], "inward");
+        assert_eq!(inverted["mesh"]["reversed_triangles"], 12);
+
         let removed = {
             let doc = Document::parse(&text, &Limits::default()).unwrap();
             let shell = doc
@@ -246,8 +335,9 @@ mod tests {
             start..end
         };
         text.replace_range(removed, "");
-        let damaged = run(&text);
+        let damaged = run(&text, 100);
         assert_eq!(damaged["status"], "invalid");
+        assert_eq!(damaged["mesh"]["status"], "skipped");
         assert_eq!(
             damaged["faces"],
             json!(&good["faces"].as_array().unwrap()[1..])
