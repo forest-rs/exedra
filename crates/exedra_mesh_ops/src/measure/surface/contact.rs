@@ -106,6 +106,29 @@ pub(super) fn classify(a: &Triangle, b: &Triangle) -> Option<(Support, Support, 
 // For convex triangles a shared vertex already accounts for one hit.
 // A second point implies a shared segment, even for tangential contacts.
 pub(super) fn extent(a: &Triangle, b: &Triangle) -> Option<(TriangleRelation, bool)> {
+    // Long, thin triangles on caps often have overlapping boxes. A separating
+    // edge in projection also proves separation in 3D, even off the cap.
+    // Allow one exact 3D endpoint in common. With both remaining vertices
+    // strictly outside, the endpoint is the entire intersection. Equality
+    // of projections alone is insufficient for this exception.
+    for (t, other) in [(a, b), (b, a)] {
+        let axis = projection(t);
+        let winding = sign2(axis, t[0], t[1], t[2]);
+        for i in 0..3 {
+            let (p, q) = (t[i], t[(i + 1) % 3]);
+            let mut common = false;
+            if other.iter().all(|&v| {
+                if !common && (v == p || v == q) {
+                    common = true;
+                    true
+                } else {
+                    sign2(axis, p, q, v) * winding < 0
+                }
+            }) {
+                return common.then_some((TriangleRelation::Touching, false));
+            }
+        }
+    }
     classify_with_diagonals(a, b, [0; 2]).map(|(_, _, r, segment)| (r, segment))
 }
 
@@ -199,4 +222,34 @@ fn coplanar_crossing(a: &Triangle, b: &Triangle, axis: usize) -> Option<(usize, 
         }
     }
     None
+}
+
+#[test]
+fn projected_separation_preserves_contact_extent() {
+    let a = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+    let step = f64::from(f32::EPSILON);
+    for b in [
+        // The two boxes overlap, with a gap or a sliver of overlap.
+        [[1., step, 0.], [step, 1., 0.], [1., 1., 0.]],
+        [[1., -step, 0.], [-step, 1., 0.], [1., 1., 0.]],
+        // Identical projected endpoints, only one of them a 3D contact.
+        [a[0], [-1., 1., 0.], [-1., 0., 1.]],
+        [[0., 0., step], [-1., 1., 0.], [-1., 0., -1.]],
+        // A second collinear point requires full segment classification.
+        [a[0], [0., 0.5, 0.], [-1., 1., 0.]],
+        // An edge-on projection through the interior.
+        [[0.5, 0., -1.], [0.5, 0., 1.], [0.5, 1., 0.]],
+    ] {
+        for axis in 0..3 {
+            let rotate = |mut p: Point| {
+                p.rotate_left(axis);
+                p
+            };
+            let (x, y) = (a.map(rotate), b.map(rotate));
+            for (u, v) in [(&x, &y), (&y, &x)] {
+                let full = classify_with_diagonals(u, v, [0; 2]);
+                assert_eq!(extent(u, v), full.map(|(_, _, r, segment)| (r, segment)));
+            }
+        }
+    }
 }
