@@ -27,9 +27,16 @@ fn port(coedge: Coedge, end: bool) -> usize {
     2 * coedge.edge.index() + usize::from(coedge.reversed != end)
 }
 
-pub(super) fn check<F, E>(body: &Body<F, E>) -> Result<Vec<BoundaryShell>, Error> {
+// Returning Err from the sink preserves fail-fast validation. When
+// collecting, finish the current phase before skipping dependent checks.
+pub(super) fn check<F, E>(
+    body: &Body<F, E>,
+    mut reject: impl FnMut(Error) -> Result<(), Error>,
+) -> Result<Vec<BoundaryShell>, Error> {
+    let mut valid = true;
     if body.faces().is_empty() {
-        return Err(Error::Empty);
+        reject(Error::Empty)?;
+        return Ok(Vec::new());
     }
     let mut owners = vec![0_usize; body.loops().len()];
     let mut uses = vec![[0_usize; 2]; body.edges().len()];
@@ -40,10 +47,11 @@ pub(super) fn check<F, E>(body: &Body<F, E>) -> Result<Vec<BoundaryShell>, Error
         for &loop_id in &face.loops {
             owners[loop_id.index()] += 1;
             if owners[loop_id.index()] > 1 {
-                return Err(Error::LoopOwnership {
-                    loop_id,
-                    owners: owners[loop_id.index()],
-                });
+                if owners[loop_id.index()] == 2 {
+                    reject(Error::LoopOwnership { loop_id, owners: 2 })?;
+                }
+                valid = false;
+                continue;
             }
             let ring = &body.loops()[loop_id.index()];
             let mut regular = ring
@@ -52,10 +60,12 @@ pub(super) fn check<F, E>(body: &Body<F, E>) -> Result<Vec<BoundaryShell>, Error
                 .copied()
                 .filter(|co| !body.edges()[co.edge.index()].is_collapsed());
             let Some(first) = regular.next() else {
-                return Err(Error::CollapsedLoop {
+                reject(Error::CollapsedLoop {
                     face: FaceId(crate::usize_to_u32(f)),
                     loop_id,
-                });
+                })?;
+                valid = false;
+                continue;
             };
             let mut previous = first;
             for co in regular {
@@ -75,21 +85,26 @@ pub(super) fn check<F, E>(body: &Body<F, E>) -> Result<Vec<BoundaryShell>, Error
             }
         }
     }
+    if !valid {
+        return Ok(Vec::new());
+    }
     let mut first_port = vec![None; body.vertices().len()];
     for (i, (edge, uses)) in body.edges().iter().zip(&uses).enumerate() {
         if *uses == [0, 0] {
             continue;
         }
-        let valid = if edge.is_collapsed() {
+        let paired = if edge.is_collapsed() {
             uses[0] + uses[1] == 1
         } else {
             *uses == [1, 1]
         };
-        if !valid {
-            return Err(Error::EdgeIncidence {
+        if !paired {
+            reject(Error::EdgeIncidence {
                 edge: EdgeId(crate::usize_to_u32(i)),
                 uses: *uses,
-            });
+            })?;
+            valid = false;
+            continue;
         }
         if edge.is_collapsed() {
             continue;
@@ -98,12 +113,18 @@ pub(super) fn check<F, E>(body: &Body<F, E>) -> Result<Vec<BoundaryShell>, Error
             let p = 2 * i + end;
             if let Some(first) = first_port[vertex.index()] {
                 if links.root(first) != links.root(p) {
-                    return Err(Error::DisconnectedVertexLink { vertex });
+                    reject(Error::DisconnectedVertexLink { vertex })?;
+                    valid = false;
+                    // Do not report this extra link cycle once per edge.
+                    links.join(first, p);
                 }
             } else {
                 first_port[vertex.index()] = Some(p);
             }
         }
+    }
+    if !valid {
+        return Ok(Vec::new());
     }
     let mut shell_for_root = vec![None; body.faces().len()];
     let mut shells: Vec<BoundaryShell> = Vec::new();
