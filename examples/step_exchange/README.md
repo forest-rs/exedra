@@ -217,6 +217,24 @@ An incomplete search gives a refusal without partial examples and fails an
 ordinary run. Repeat the option when replaying a reviewed reference. Index
 storage and the completed comparison count are reported on stderr.
 
+### Classify straight-edged convex polygons
+
+```sh
+target/release/check_step --gap 1e-5 --polygon-tests 10000000 fixtures/*.step
+```
+
+This also enables the native face search. Its default limit of ten million
+box comparisons can be overridden with `--face-box-tests`. The independent
+polygon budget counts corner pairs across preparation and classification.
+Each pair uses the original vertex positions, with no gap-based snapping.
+
+`face_pairs.polygons` separates shared vertices and edges from unexpected
+touches, crossings and coplanar overlaps. Up to eight contact examples name
+STEP face pairs. A curved, holed, nonconvex or warped face leaves its pair
+unsupported. Only a complete search with every candidate classified and no
+unexpected contact yields `clear`. Ordinary runs fail on contacts, incomplete
+coverage or budget refusal. Local, polygon and mesh results are independent.
+
 ### Check the realized shell
 
 Pass `--mesh-tolerance` in metres to also realize each locally verified solid
