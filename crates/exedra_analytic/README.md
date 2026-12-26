@@ -141,6 +141,19 @@ ellipse can be a single turn, two exactly complementary half turns, or a
 cycle of contiguous intervals on a common basis with exactly one wrap.
 Nearby endpoints alone do not qualify.
 
+For diagnostics, `Body::inspect_boundary` runs the same checks and collects
+independent failures. For example, removing one face of a cube leaves four
+unpaired edges. The inspection identifies all four, with their forward and
+reverse use counts. It can still check the five remaining face arrangements.
+An invalid loop table or an exhausted work budget stops inspection before
+dependent checks can run.
+
+**Migration.** Existing validation calls retain their fail-fast behavior.
+When opting into inspection, check `BoundaryInspection::status()` even on
+`Ok`. A verified boundary can still have distant faces that intersect or
+an inward-facing shell. Use `validate_convex_solid` for the stronger convex
+planar certificate.
+
 **Migration.** Handle `TrimProof::PlanarBezier` (`planarBezier` in the
 authoring bridge) for planar profiles of lines and full clamped splines.
 Each interior knot must have multiplicity equal to the degree. This lets

@@ -49,6 +49,13 @@ general solid Booleans, 3D blends and fillets, shelling or offset solids, and
 STEP import. These remain long-horizon direction, to be admitted only as
 certified, bounded capabilities in the same style.
 
+Boundary inspection shares admission, topology and arrangement checks with
+fail-fast validation. It collects independent violations in traversal order.
+A proof outside the kernel's current scope is unverified. Work refusal stops
+the inspection. Neither a closed shell nor local face proofs alone certify
+material orientation or global non-intersection. Format adapters own source
+identity and any stronger requirements on shell count.
+
 ## Consequences
 
 Positive:
