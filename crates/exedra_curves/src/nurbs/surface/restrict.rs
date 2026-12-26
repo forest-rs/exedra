@@ -12,6 +12,9 @@ impl NurbsSurface {
     /// The net describes the same surface up to floating-point rounding.
     /// At a discontinuous knot each cut takes the limit from inside the
     /// retained rectangle. No boundary is snapped to a nearby knot.
+    /// A very short remaining knot span can amplify control rounding in
+    /// derivatives, even to the point of a zero tangent. Check regularity
+    /// before relying on normals at such a cut.
     ///
     /// Returns `None` for an empty, reversed or out-of-domain interval,
     /// or if the resulting controls cannot be represented.

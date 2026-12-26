@@ -129,11 +129,31 @@ fn fit(net: &NurbsSurface, points: [Point; 4]) -> Option<[[f64; 2]; 2]> {
             x.midpoint(y)
         }
     };
-    let domain = [
+    let mut domain = [
         [side(u[0], a[0], a[1]), side(u[1], a[2], a[3])],
         [side(v[0], b[0], b[2]), side(v[1], b[1], b[3])],
     ];
+    for (range, knots) in domain.iter_mut().zip(net.knots()) {
+        avoid_slivers(range, knots);
+    }
     (domain != net.domain()).then_some(domain)
+}
+
+// A cut just outside a knot can leave coincident rounded controls
+// and a zero tangent. If the retained fragment has no interior f64
+// or is below the resolution of its parent span, propose the knot
+// itself. Never remove the only span or change an explicit cut.
+fn avoid_slivers([lo, hi]: &mut [f64; 2], knots: &[f64]) {
+    for span in knots.windows(2) {
+        let (a, b) = (span[0], span[1]);
+        let resolution = (b - a) * f64::EPSILON;
+        if a < *lo && *lo < b && b < *hi && (lo.next_up() == b || b - *lo <= resolution) {
+            *lo = b;
+        }
+        if *lo < a && a < *hi && *hi < b && (hi.next_down() == a || *hi - a <= resolution) {
+            *hi = a;
+        }
+    }
 }
 
 // Bounded Gauss-Newton steps from the corresponding support corner.
@@ -172,4 +192,35 @@ fn project(net: &NurbsSurface, mut uv: [f64; 2], p: Point) -> Option<[f64; 2]> {
         }
     }
     Some(best)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn inferred_cuts_avoid_unresolvable_spans_in_both_directions() {
+        let net = NurbsSurface::new(
+            [2, 2],
+            core::array::from_fn(|_| vec![0., 0., 1., 2., 2.]),
+            (0..9)
+                .map(|i| [f64::from(i / 3), f64::from(i % 3), 0.])
+                .collect(),
+            None,
+        )
+        .unwrap();
+        let x = 1_f64.next_down();
+        let y = 1_f64.next_up();
+        let uv = fit(&net, [[x, 0., 0.], [x, y, 0.], [2., 0., 0.], [2., y, 0.]]).unwrap();
+        assert_eq!(uv, [[1., 2.], [0., 1.]]);
+        let cut = net.restrict(uv).unwrap();
+        assert_eq!(cut.dimensions(), [2, 2]);
+        let q = cut.evaluation([1., 1.]).unwrap();
+        assert_eq!(q.du, [1., 0., 0.]);
+        assert_eq!(q.dv, [0., 1., 0.]);
+        let mut range = [1. - 1e-12, 1.5];
+        avoid_slivers(&mut range, net.knots()[0]);
+        assert_eq!(range, [1. - 1e-12, 1.5]);
+    }
 }
