@@ -874,11 +874,9 @@ pub(crate) fn separated_cylinder_rims<F, E>(body: &Body<F, E>, face: FaceId) -> 
 // intersection bound a simple region. Traverse the upper graph toward
 // decreasing U for positive winding.
 fn rim_segment(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option<f64> {
-    let (i, rim) = match curves {
-        [TrimCurve::ProjectedRim { rim, .. }, TrimCurve::Line { .. }] => (0, rim),
-        [TrimCurve::Line { .. }, TrimCurve::ProjectedRim { rim, .. }] => (1, rim),
-        _ => return None,
-    };
+    let chord = curves
+        .iter()
+        .position(|c| matches!(c, TrimCurve::Line { .. }))?;
     let ends = |k: usize| {
         let mut pair = [curves[k].evaluate(0.)?, curves[k].evaluate(1.)?];
         if uses[k].reversed {
@@ -886,11 +884,41 @@ fn rim_segment(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option<f64> {
         }
         Some(pair)
     };
-    let [a, b] = ends(i)?;
-    if ends(1 - i)? != [b, a] || (b[0] - a[0]).abs() <= gap {
+    let [a, b] = ends(chord)?;
+    let span = b[0] - a[0];
+    if !(gap < span.abs() && span.abs() < core::f64::consts::TAU - gap) {
         return None;
     }
-    Some((a[0] - b[0]).signum() * rim.chord_side(gap)?)
+    let direction = span.signum();
+    let mut previous = b;
+    let mut side = None;
+    for step in 1..curves.len() {
+        let i = (chord + step) % curves.len();
+        let TrimCurve::ProjectedRim { rim, .. } = &curves[i] else {
+            return None;
+        };
+        let [start, end] = ends(i)?;
+        if start != previous || direction * (start[0] - end[0]) <= gap {
+            return None;
+        }
+        let sign = if a[1] == b[1] {
+            // A shared vertex inside the sweep must also clear the chord.
+            if step > 1 && (start[1] - a[1]).abs() <= gap {
+                return None;
+            }
+            rim.level_side(a[1], gap)?
+        } else if curves.len() == 2 {
+            rim.chord_side(gap)?
+        } else {
+            return None;
+        };
+        if side.is_some_and(|s| s != sign) {
+            return None;
+        }
+        side = Some(sign);
+        previous = end;
+    }
+    (previous == a).then_some(direction * side?)
 }
 
 fn cylinder_graphs<F, E>(
@@ -1003,6 +1031,57 @@ fn rim_segment_checks_the_open_interval_and_oriented_ends() {
     // A middle height halfway between the ends makes both graphs
     // meet at half the sweep. Endpoints alone cannot prove separation.
     assert_eq!(check(0.5, 1., false, false, 0.), None);
+}
+
+#[test]
+fn split_rim_allows_tangent_ends_but_no_interior_contact() {
+    use crate::{
+        body::EdgeId,
+        geometry::{NurbsCurve, ParameterRange},
+    };
+    use exedra_math::Placement3;
+    let surface = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+    let quarter = |points| {
+        let curve = Curve::nurbs(
+            NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 1., 1., 1.],
+                points,
+                Some(vec![1., core::f64::consts::FRAC_1_SQRT_2, 1.]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        TrimCurve::from_revolved_nurbs(&surface, &curve, ParameterRange::UNIT, 1e-9).unwrap()
+    };
+    let loop_at = |join: f64, control: f64| {
+        let p = [0., 1., join];
+        let first = quarter(vec![[1., 0., 0.], [1., 1., control], p]);
+        let last = quarter(vec![p, [-1., 1., control], [-1., 0., 0.]]);
+        let chord = TrimCurve::Line {
+            start: last.evaluate(1.).unwrap(),
+            end: first.evaluate(0.).unwrap(),
+        };
+        [first, last, chord]
+    };
+    let mut uses = [0, 1, 2].map(|i| Coedge {
+        edge: EdgeId(i),
+        reversed: false,
+    });
+    let mut curves = loop_at(1., 0.);
+    assert_eq!(rim_segment(&curves, &uses, 1e-8), Some(-1.));
+    assert_eq!(rim_segment(&loop_at(-1., 0.), &uses, 1e-8), Some(1.));
+    assert_eq!(rim_segment(&loop_at(0., 1.), &uses, 1e-8), None);
+    assert_eq!(rim_segment(&loop_at(1., -1.), &uses, 1e-8), None);
+    assert_eq!(rim_segment(&loop_at(1., -1e-15), &uses, 1e-8), None);
+    curves.reverse();
+    uses.reverse();
+    for co in &mut uses {
+        co.reversed = true;
+    }
+    assert_eq!(rim_segment(&curves, &uses, 1e-8), Some(1.));
+    uses[1].reversed = false;
+    assert_eq!(rim_segment(&curves, &uses, 1e-8), None);
 }
 
 #[test]

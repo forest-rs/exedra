@@ -196,28 +196,19 @@ impl ProjectedRim {
         [[a.min(b), a.max(b)], self.height]
     }
 
-    // Sign of height above the chord at equal angle, for the whole
-    // open interval. Only a single clamped quadratic is handled here.
-    pub(crate) fn chord_side(&self, margin: f64) -> Option<f64> {
+    // A full clamped span has positive rational Bernstein fractions
+    // throughout its open interval. Bound projection error at control scale.
+    fn bezier_heights(&self) -> Option<(&[[f64; 3]], f64)> {
         let curve = self.source.curve();
         let [a, b] = curve.domain();
-        if curve.order() != 3
-            || curve.points().len() != 3
+        let points = curve.points();
+        if points.len() != curve.order() as usize
             || curve.knots()[0] != a
-            || curve.knots()[5] != b
+            || curve.knots().last() != Some(&b)
             || self.range.bounds() != [a, b]
         {
             return None;
         }
-        let [start, end] = self.angles;
-        let span = (end - start).abs();
-        if !(margin < span && span < TAU - margin) {
-            return None;
-        }
-        let points = curve.points();
-        let z = |i: usize| super::super::coordinates(self.frame, points[i])[2];
-        let lift = z(1) - z(0);
-        let drift = (z(2) - z(0)).abs();
         let scale = self
             .frame
             .rows
@@ -227,7 +218,54 @@ impl ProjectedRim {
             .map(f64::abs)
             .fold(1., f64::max);
         let guard = 256. * f64::EPSILON * scale;
-        let weights = curve.weights().unwrap_or(&[1.; 3]);
+        Some((points, guard))
+    }
+
+    // All controls must be on the same side of a horizontal chord,
+    // with at least one strictly off it. Allow tangency only when a
+    // control shares every height-bearing coordinate with a chord end.
+    pub(crate) fn level_side(&self, level: f64, margin: f64) -> Option<f64> {
+        let (points, guard) = self.bezier_heights()?;
+        let height = |p| super::super::coordinates(self.frame, p)[2];
+        let ends = [points[0], *points.last()?];
+        let mut side = None;
+        for &p in points {
+            let delta = height(p) - level;
+            if delta == 0.
+                && ends.iter().any(|&q| {
+                    height(q) == level
+                        && (0..3).all(|i| self.frame.rows[i][2] == 0. || p[i] == q[i])
+                })
+            {
+                continue;
+            }
+            if !delta.is_finite()
+                || delta.abs() <= guard + margin
+                || side.is_some_and(|s| s != delta.signum())
+            {
+                return None;
+            }
+            side = Some(delta.signum());
+        }
+        side
+    }
+
+    // Sign of height above the chord at equal angle, for the whole
+    // open interval. Only a single clamped quadratic is handled here.
+    pub(crate) fn chord_side(&self, margin: f64) -> Option<f64> {
+        let (points, guard) = self.bezier_heights()?;
+        if points.len() != 3 {
+            return None;
+        }
+        let [start, end] = self.angles;
+        let span = (end - start).abs();
+        if !(margin < span && span < TAU - margin) {
+            return None;
+        }
+        let z = |i: usize| super::super::coordinates(self.frame, points[i])[2];
+        let lift = z(1) - z(0);
+        let drift = (z(2) - z(0)).abs();
+        let weights = self.source.curve().weights().unwrap_or(&[1.; 3]);
         let hi = weights.iter().copied().fold(0., f64::max);
         let lo = weights.iter().copied().fold(hi, f64::min);
         // For Bernstein fractions B_i and normalized angular progress f,
