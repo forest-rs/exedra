@@ -379,7 +379,8 @@ impl<'a, const N: usize> ValidNurbs<'a, N> {
     /// [`PreparedNurbs::evaluation_in`]. The point is de Boor's algorithm
     /// over homogeneous controls `(w x, w y, w z, w)`, divided by the
     /// weight (Piegl and Tiller, *The NURBS Book*, 2nd ed., algorithms A2.1
-    /// and A4.1, with de Boor's triangular scheme, section 3.3). No
+    /// and A4.1, with de Boor's triangular scheme, section 3.3).
+    /// Clamped rational ends return the stored endpoint exactly. No
     /// allocation up to order 8.
     #[must_use]
     pub fn evaluate(&self, t: f64) -> [f64; N] {
@@ -456,6 +457,17 @@ impl<'a, const N: usize> ValidNurbs<'a, N> {
     /// The point at `t` of the polynomial piece of knot span `k`, with `d`
     /// of length `order` as scratch.
     fn de_boor(&self, k: usize, t: f64, d: &mut [WeightedPoint<N>]) -> [f64; N] {
+        // Within the domain only a clamped end can equal an extreme
+        // knot. Multiplying by its weight and dividing back can move
+        // the endpoint by one ulp and disconnect a neighboring segment.
+        if self.curve.weights.is_some() {
+            if t == self.curve.knots[0] {
+                return self.curve.points[0];
+            }
+            if t == self.curve.knots[self.curve.knots.len() - 1] {
+                return self.curve.points[self.curve.points.len() - 1];
+            }
+        }
         self.load(k, d);
         self.de_boor_levels(k, d, |_| t).point()
     }
@@ -1092,6 +1104,23 @@ mod tests {
         for c in 0..3 {
             assert!((bezier[c] - nurbs[c]).abs() < 1e-15);
         }
+    }
+
+    #[test]
+    fn clamped_rational_ends_retain_the_stored_points() {
+        let points = [[1.5, 0.], [1.5, 1.]];
+        let input = Nurbs {
+            order: 2,
+            knots: &[-2., -2., 3., 3.],
+            points: &points,
+            weights: Some(&[1.9, 2.7]),
+        };
+        let c = input.validate().unwrap();
+        assert_eq!(c.evaluate(-2.), points[0]);
+        assert_eq!(c.evaluate(3.), points[1]);
+        let samples = c.sample(None, 2).unwrap();
+        assert_eq!(samples.points[0], points[0]);
+        assert_eq!(samples.points[2], points[1]);
     }
 
     #[test]
