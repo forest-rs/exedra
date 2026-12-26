@@ -501,6 +501,15 @@ shared edge. Test candidate geometry separately before drawing conclusions
 about contact. Discard incomplete results on a work limit. Existing support
 queries need no migration.
 
+`validation::PolygonContacts` classifies candidate pairs on the same body
+using exact orientation signs on native vertices. It admits one strictly
+convex straight loop per plane face. Vertices must be exactly coplanar.
+The geometric gap used to admit a body never moves these points. This
+checks the polygons defined by those vertices. Curve and trim agreement,
+orientation, curved boundaries and shell containment remain separate checks.
+An unsupported face or an exhausted corner budget leaves the pair unresolved.
+Existing validation calls keep their scope.
+
 `geometry::Curve::Ellipse` retains a rigid frame, ordered positive finite
 semiaxes and a radian parameter. `geometry::intersection::plane_cylinder`
 constructs a complete nonparallel section with explicit ellipse-angle/cylinder-

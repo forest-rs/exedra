@@ -1043,3 +1043,5 @@ fn inspection_distinguishes_unknown_arrangements_and_work_refusals() {
         BoundaryStatus::Invalid
     );
 }
+
+mod contacts;
