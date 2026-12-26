@@ -219,7 +219,12 @@ faces leaves global self-intersection and outward orientation unproved.
 Direct circles and ellipses use increasing angular intervals along the edge
 sense, including major arcs. Only a repeated vertex identity denotes a full
 turn. Split circular arcs now share a basis derived from the directed normal.
-Use the edge's stored interval when evaluating it. Its start can be nonzero.
+Use the edge's stored interval when evaluating it. Its start can be negative
+so arcs with opposite axes share angles by exact negation. On a plane,
+concentric arcs with the same directed basis can use the midpoint of the
+smallest and largest radii for their inferred trims. Every arc must meet
+the model gap over its entire interval. The original 3D radii, edge uses
+and angle intervals remain distinct.
 Ellipses retain the authored major axis. On an oblique cylindrical section
 the height varies sinusoidally with angle. Explicit spline pcurves for such
 sections are outside this subset. Cylinder charts use radians around the axis and metres along it.
