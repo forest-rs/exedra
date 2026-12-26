@@ -730,6 +730,23 @@ fn circular_rims_keep_orientation_and_require_a_common_generator() {
         .replace("#32,#32,#34,.T.", "#32,#32,#34,.F.")
         .replace("#37,.T.", "#37,.F.");
     assert!(read(&rotated).unwrap().report.all_trims_checked());
+    // An inner spherical zone of radius sqrt(13) meets the two
+    // radius-2 rims at heights ±3. Its authored axis is transverse.
+    let zone = text.replace(
+        "#17=CYLINDRICAL_SURFACE('',#12,2.);",
+        "#17=SPHERICAL_SURFACE('',#120,3.605551275463989);
+         #120=AXIS2_PLACEMENT_3D('',#121,#8,#7);
+         #121=CARTESIAN_POINT('',(0.,0.,3.));",
+    );
+    let band = read(&zone).unwrap();
+    assert!(band.report.all_trims_checked());
+    let mass = band
+        .body
+        .mass_properties(&BoundaryValidationPolicy::default())
+        .unwrap();
+    assert!((mass.volume * 1e9 - 90. * core::f64::consts::PI).abs() < 1e-10);
+    assert!(read(&zone.replace("(2.,0.,6.)", "(0.,2.,6.)")).is_err());
+    assert!(read(&zone.replace("3.605551275463989", "3.6")).is_err());
     for (from, to, source) in [
         (
             "#110=FACE_BOUND('',#112,.T.",
@@ -805,9 +822,13 @@ fn spherical_rim_winding_selects_complementary_caps() {
         .replace("#14,.T.", "#14,.F.")
         .replace("#17,.T.", "#17,.F.");
     let policy = BoundaryValidationPolicy::default();
+    // Rotating the polar axis through a right angle preserves both caps.
+    let transverse = |s: &str| s.replace("#31,#27,#28", "#31,#28,#27");
     for (s, volume, area, z) in [
         (&south, 448. / 3., 96., -3. - 3. / 7.),
         (&north, 52. / 3., 36., -3. + 48. / 13.),
+        (&transverse(&south), 448. / 3., 96., -3. - 3. / 7.),
+        (&transverse(&north), 52. / 3., 36., -3. + 48. / 13.),
     ] {
         let doc = Document::parse(s, &Limits::default()).unwrap();
         let b = doc.entity(1).unwrap().boundary(2, &policy).unwrap();

@@ -258,7 +258,9 @@ face sense select the pole, so either side of the same circle can be kept.
 An optional vertex loop must agree with that pole. Two parallels on the
 same sphere can bound a zone if their vertices share a meridian. The reader
 uses a great-circle arc as the seam and checks the full trim correspondence.
-Oblique sections and authored spherical pcurves remain unsupported.
+For inferred trims the first circle supplies the polar axis and longitude
+origin, even when the file uses a transverse axis. The sphere keeps its
+center and radius. Authored spherical pcurves remain unsupported.
 
 **Migration.** Explicit edges and vertices retain their STEP numbers.
 A generated seam, collapsed edge or implicit pole carries the number of

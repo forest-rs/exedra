@@ -140,7 +140,9 @@ impl Entity<'_> {
     /// their starting vertices share a meridian. A single circular rim can
     /// close at a cone apex or a spherical pole, optionally identified by
     /// a vertex loop. On a sphere the oriented rim and face sense determine
-    /// which cap to keep. A generated seam consumes two coedges and a pole
+    /// which cap to keep. With no authored pcurves, the first circular rim
+    /// sets the polar axis of the sphere chart.
+    /// A generated seam consumes two coedges and a pole
     /// consumes one. Generated geometry carries the face number.
     ///
     /// Direct splines on cylinders and cones can follow a generator or
@@ -576,6 +578,7 @@ impl Reader {
         let mut first = None;
         let mut second = None;
         let mut pole = None;
+        let mut inferred_chart = true;
         for value in bounds.children() {
             let bound = source.resolve(value)?;
             if bound.find("FACE_OUTER_BOUND")?.is_some() && core::mem::replace(&mut outer, true) {
@@ -594,6 +597,7 @@ impl Reader {
             let (co, _, chart, same) = self.edge_use(oriented, support, forward)?;
             // Rebuilding a wall must never hide a bad authored pcurve.
             if !matches!(chart, Chart::Projected) {
+                inferred_chart = false;
                 self.angular_chart = true;
                 let edge = &self.parts.edges[co.edge.index()];
                 let (curve, range) = edge.regular().unwrap();
@@ -616,6 +620,21 @@ impl Reader {
             }
         }
         let first = first.ok_or_else(|| source.problem(Problem::Expected("circular rim")))?;
+        // A sphere's polar axis is arbitrary unless a pcurve uses it.
+        // Make the first circle a parallel before choosing a pole or
+        // meridian. The band still checks both complete rim curves.
+        let mut surface = surface;
+        if inferred_chart
+            && let Surface::Sphere(sphere) = &surface
+            && let Some((Curve::Circle(circle), _)) = self.parts.edges[first.edge.index()].regular()
+        {
+            let mut frame = circle.frame();
+            for (row, original) in frame.rows.iter_mut().zip(sphere.frame().rows) {
+                row[3] = original[3];
+            }
+            surface = Surface::sphere(frame, sphere.radius())
+                .map_err(|_| support.problem(Problem::Axes))?;
+        }
         let second = match second {
             Some(co) => co,
             None => self.pole(source, &surface, sense, first, pole)?,
