@@ -200,6 +200,23 @@ The output is a comparison aid for a fixed corpus. It does not detect all
 coordinate changes. Keep separate physical assertions for dimensions,
 volume, mesh deviation and intersection behavior.
 
+### Inspect native face pairs
+
+```sh
+target/release/check_step --gap 1e-5 --face-box-tests 1000000 fixtures/*.step
+```
+
+For each body available to inspection, `face_pairs` counts distinct pairs
+whose conservative native enclosures could meet within the requested gap.
+Up to eight examples identify the source STEP faces. Adjacent faces also
+qualify. These are candidates for further geometric tests, never defects by
+themselves. The search runs independently of tessellation and local findings.
+
+The limit counts box comparisons per body, including rejected branches.
+An incomplete search gives a refusal without partial examples and fails an
+ordinary run. Repeat the option when replaying a reviewed reference. Index
+storage and the completed comparison count are reported on stderr.
+
 ### Check the realized shell
 
 Pass `--mesh-tolerance` in metres to also realize each locally verified solid
