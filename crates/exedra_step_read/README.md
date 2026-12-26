@@ -229,6 +229,12 @@ map to angle and axial height. Explicit cone pcurves remain unsupported because
 their second parameter can measure slant distance.
 A periodic wall can use one seam edge twice at distinct chart positions.
 
+Where a projected spline meets a circular arc on a cone or cylinder,
+the inferred chart segment can follow the projected endpoints. This
+can introduce a small height change in the chart. The full segment
+must still agree with the original circle within the model gap. The
+reader preserves both source edges and the unwrapped angular branch.
+
 A cylinder or truncated cone can also supply two independent bounds, each
 a single closed circle. When their vertices share a generator, the reader
 adds that generator once and traverses it in both directions. This costs
