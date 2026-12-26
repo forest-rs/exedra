@@ -429,6 +429,22 @@ pub(super) fn check<F, E>(
     {
         return Ok(TrimValidation::Unsupported(UnsupportedTrim::NumericLimit));
     }
+    if f.loops.len() == 1
+        && matches!(f.surface, Surface::Cylinder(_) | Surface::Cone(_))
+        && let Some(winding) = rim_segment(
+            &charts[0],
+            &body.loops()[f.loops[0].index()].coedges,
+            policy.chart_separation,
+        )
+    {
+        if winding != f.sense.sign() {
+            return Err(Error::Winding {
+                face,
+                loop_id: f.loops[0],
+            });
+        }
+        return Ok(TrimValidation::Certified(TrimProof::RimSegment));
+    }
     if matches!(f.surface, Surface::Cylinder(_))
         && f.loops.len() == 1
         && let Some(status) = cylinder_graphs(body, face, &charts[0], policy)?
@@ -842,6 +858,30 @@ pub(crate) fn separated_cylinder_rims<F, E>(body: &Body<F, E>, face: FaceId) -> 
         )))
     )
 }
+
+// Two graphs over the same angular interval with no interior
+// intersection bound a simple region. Traverse the upper graph toward
+// decreasing U for positive winding.
+fn rim_segment(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option<f64> {
+    let (i, rim) = match curves {
+        [TrimCurve::ProjectedRim { rim, .. }, TrimCurve::Line { .. }] => (0, rim),
+        [TrimCurve::Line { .. }, TrimCurve::ProjectedRim { rim, .. }] => (1, rim),
+        _ => return None,
+    };
+    let ends = |k: usize| {
+        let mut pair = [curves[k].evaluate(0.)?, curves[k].evaluate(1.)?];
+        if uses[k].reversed {
+            pair.reverse();
+        }
+        Some(pair)
+    };
+    let [a, b] = ends(i)?;
+    if ends(1 - i)? != [b, a] || (b[0] - a[0]).abs() <= gap {
+        return None;
+    }
+    Some((a[0] - b[0]).signum() * rim.chord_side(gap)?)
+}
+
 fn cylinder_graphs<F, E>(
     body: &Body<F, E>,
     face: FaceId,
@@ -902,6 +942,56 @@ fn cylinder_graphs<F, E>(
     Ok(Some(TrimValidation::Certified(
         TrimProof::CylindricalGraphs,
     )))
+}
+
+#[test]
+fn rim_segment_checks_the_open_interval_and_oriented_ends() {
+    use crate::{
+        body::EdgeId,
+        geometry::{NurbsCurve, ParameterRange},
+    };
+    use exedra_math::Placement3;
+    let surface = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+    let check = |z: f64, h: f64, clipped: bool, reversed: bool, offset: f64| {
+        let c = Curve::nurbs(
+            NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![[1., 0., 0.], [1., 1., z], [0., 1., h]],
+                Some(vec![1., core::f64::consts::FRAC_1_SQRT_2, 1.]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let range = ParameterRange::new(if clipped { 0.25 } else { 0. }, 1.).unwrap();
+        let trim = TrimCurve::from_revolved_nurbs(&surface, &c, range, 1e-9).unwrap();
+        let mut start = trim.evaluate(0.).unwrap();
+        start[1] += offset;
+        let chord = TrimCurve::Line {
+            start,
+            end: trim.evaluate(1.).unwrap(),
+        };
+        let uses = [
+            Coedge {
+                edge: EdgeId(0),
+                reversed,
+            },
+            Coedge {
+                edge: EdgeId(1),
+                reversed: !reversed,
+            },
+        ];
+        rim_segment(&[trim, chord], &uses, 1e-8)
+    };
+    assert_eq!(check(1., 1e-10, false, false, 0.), Some(-1.));
+    assert_eq!(check(1., 1e-10, false, true, 0.), Some(1.));
+    assert_eq!(check(-1., 0., false, false, 0.), Some(1.));
+    assert_eq!(check(1., 0., true, false, 0.), None);
+    assert_eq!(check(1., 0., false, false, 1e-15), None);
+    assert_eq!(check(0., 0., false, false, 0.), None);
+    // A middle height halfway between the ends makes both graphs
+    // meet at half the sweep. Endpoints alone cannot prove separation.
+    assert_eq!(check(0.5, 1., false, false, 0.), None);
 }
 
 #[test]
