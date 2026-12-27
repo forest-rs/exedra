@@ -527,6 +527,14 @@ intersection and an axial interval inside both bands at every angle.
 An overlapping pair of outer height ranges alone is insufficient. The
 new cases refine previously unresolved results without changing the API.
 
+A partial cylinder needs a certified rectangular chart with exactly closing
+sides and one edge per side. A shared rim may be an arc. Its planar face
+can have a mixed line and arc outline because the common edge already
+establishes membership. A plane crossing still requires the complete
+support ellipse to clear all planar rings. Two parallel walls can use
+full-turn bounds to prove separation, but a sector may omit a crossing of
+the supports. Such a crossing stays unresolved.
+
 `geometry::Curve::Ellipse` retains a rigid frame, ordered positive finite
 semiaxes and a radian parameter. `geometry::intersection::plane_cylinder`
 constructs a complete nonparallel section with explicit ellipse-angle/cylinder-

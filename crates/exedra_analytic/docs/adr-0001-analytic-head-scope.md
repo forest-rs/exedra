@@ -82,6 +82,12 @@ transverse distance and axial intervals. A near-parallel axis can drift
 across a long wall. Outer intervals can rule out contact, while only a
 common inner interval guarantees that both rulings survive oblique trims.
 
+Use the same bounds for rectangular cylinder sectors only where the
+conclusion survives restriction to an angular subinterval. Disjoint
+supports remain disjoint and a complete plane cut restricts to an arc.
+An intersection between parallel cylinders can disappear entirely.
+Shared arcs still require local arrangement proofs on both faces.
+
 ## Consequences
 
 Positive:

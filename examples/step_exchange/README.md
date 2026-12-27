@@ -247,7 +247,9 @@ unsupported pairs. It reports `face_pairs.contacts` with a separate
 can establish a crossing or miss, including a miss through a planar hole.
 Parallel cylinder walls can also establish separation or crossing. A washer
 can therefore pass with four shared rims and one separated pair of walls.
-Partial cuts and unresolved pairs count as unsupported. The supplied limit
+A shared rim may be a complete circle or ellipse, or one arc spanning a
+rectangular cylinder sector. Cuts clipped by other trims and unresolved
+pairs count as unsupported. The supplied limit
 applies independently to polygon corner pairs and section work. Each
 section attempt costs one unit plus one per planar edge for a supported
 plane and wall. Either limit refuses the contact summary. Choose one of
