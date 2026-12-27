@@ -739,7 +739,74 @@ fn two_rims_keep_the_source_vertices_and_supply_one_seam_per_wall() {
 
 #[cfg(feature = "analytic")]
 #[test]
-fn circular_rims_keep_orientation_and_require_a_common_generator() {
+fn staggered_rims_keep_both_starts_and_split_the_neighbor_in_either_face_order() {
+    use exedra_analytic::validation::BoundaryValidationPolicy;
+    let text = two_rim_washer().replace("(2.,0.,6.)", "(0.,2.,6.)");
+    for text in [
+        text.clone(),
+        text.replace("#40,#41,#42,#43", "#43,#42,#41,#40"),
+        text.replace("#33,#33,#35,.T.", "#33,#33,#35,.F.")
+            .replace(
+                "#70=ORIENTED_EDGE('',*,*,#38,.F.",
+                "#70=ORIENTED_EDGE('',*,*,#38,.T.",
+            )
+            .replace(
+                "#62=ORIENTED_EDGE('',*,*,#38,.T.",
+                "#62=ORIENTED_EDGE('',*,*,#38,.F.",
+            ),
+    ] {
+        let doc = Document::parse(&text, &Limits::default()).unwrap();
+        let rep = doc.entity(1).unwrap();
+        let policy = BoundaryValidationPolicy {
+            max_coedges: 14,
+            ..Default::default()
+        };
+        let b = rep.boundary(2, &policy).unwrap();
+        assert!(b.report.all_trims_checked(), "{:?}", b.report.face_trims);
+        assert_eq!(b.report.coedges, 14);
+        assert_eq!(b.report.shells[0].euler_characteristic, 0);
+        assert_eq!(b.inferred_seams().count(), 2);
+        let vertex =
+            |source| b.body.vertices()[b.vertex_sources.iter().position(|&s| s == source).unwrap()];
+        assert_eq!(vertex(33), [0., 0.002, 0.006]);
+        let split = vertex(38);
+        assert!((split[0] - 0.002).abs() < 1e-15 && split[1].abs() < 1e-15);
+        let mut ranges = b
+            .body
+            .edges()
+            .iter()
+            .filter(|e| e.role == 38)
+            .map(|e| e.regular().unwrap().1.bounds());
+        let [start, cut] = ranges.next().unwrap();
+        let [next, end] = ranges.next().unwrap();
+        assert_eq!([start, end], [0., core::f64::consts::TAU]);
+        assert_eq!(cut, next);
+        assert!(ranges.next().is_none());
+        let realized = b
+            .body
+            .realize(
+                exedra_math::Placement3::IDENTITY,
+                &exedra_analytic::realize::RealizationPolicy::default(),
+            )
+            .unwrap();
+        assert!(realized.mesh.boundary_loops().unwrap().is_empty());
+        let short = BoundaryValidationPolicy {
+            max_coedges: 13,
+            ..policy
+        };
+        assert!(matches!(
+            rep.boundary(2, &short),
+            Err(solid::SolidError::Data(DataError {
+                problem: DataProblem::Expected("coedge budget"),
+                ..
+            }))
+        ));
+    }
+}
+
+#[cfg(feature = "analytic")]
+#[test]
+fn circular_rims_keep_orientation_and_check_the_whole_support() {
     use exedra_analytic::validation::BoundaryValidationPolicy;
     let text = two_rim_washer();
     let read = |s: &str| {
@@ -771,7 +838,18 @@ fn circular_rims_keep_orientation_and_require_a_common_generator() {
         .mass_properties(&BoundaryValidationPolicy::default())
         .unwrap();
     assert!((mass.volume * 1e9 - 90. * core::f64::consts::PI).abs() < 1e-10);
-    assert!(read(&zone.replace("(2.,0.,6.)", "(0.,2.,6.)")).is_err());
+    let shifted = zone.replace("(2.,0.,6.)", "(0.,2.,6.)");
+    let b = read(&shifted).unwrap();
+    assert!(b.report.all_trims_checked());
+    let realized = b
+        .body
+        .realize(
+            exedra_math::Placement3::IDENTITY,
+            &exedra_analytic::realize::RealizationPolicy::default(),
+        )
+        .unwrap();
+    assert!(realized.mesh.boundary_loops().unwrap().is_empty());
+    assert!(read(&shifted.replace("3.605551275463989", "3.6")).is_err());
     assert!(read(&zone.replace("3.605551275463989", "3.6")).is_err());
     for (from, to, source) in [
         (
@@ -784,7 +862,6 @@ fn circular_rims_keep_orientation_and_require_a_common_generator() {
             "#96=CARTESIAN_POINT('',(0.,7.))",
             28,
         ),
-        ("(2.,0.,6.)", "(0.,2.,6.)", 38),
         (
             "#112=EDGE_LOOP('',(#66))",
             "#112=EDGE_LOOP('',(#66,#66))",

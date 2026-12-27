@@ -255,7 +255,11 @@ a single closed circle. When their vertices share a generator, the reader
 adds that generator once and traverses it in both directions. This costs
 two additional coedges. The bounds can occur in either order. The reader
 checks both windings, any explicit parameter curves and the full rim
-correspondence. It does not split circles to align different starting angles.
+correspondence. When both rim charts are inferred, the starts may lie on
+different generators. The reader splits the upper circle at the lower
+generator and partitions the trim on each incident face. Each affected
+loop costs one more coedge. The original vertices stay in place. A second
+independent cut on the same edge is unsupported.
 
 A pointed cone can instead supply one full circle and an optional
 `VERTEX_LOOP`. An explicit vertex must agree with the cone apex within
@@ -266,13 +270,16 @@ to the two seam uses. It has one physical vertex and no curve.
 On a sphere, one complete parallel bounds a cap. The rim traversal and
 face sense select the pole, so either side of the same circle can be kept.
 An optional vertex loop must agree with that pole. Two parallels on the
-same sphere can bound a zone if their vertices share a meridian. The reader
+same sphere can bound a zone with the same rim splitting rules. The reader
 uses a great-circle arc as the seam and checks the full trim correspondence.
 For inferred trims the first circle supplies the polar axis and longitude
 origin, even when the file uses a transverse axis. The sphere keeps its
 center and radius. Authored spherical pcurves remain unsupported.
 
 **Migration.** Explicit edges and vertices retain their STEP numbers.
+For a split rim, group both arc records by their shared `EDGE_CURVE`
+number. The generated seam endpoint also uses that number in
+`vertex_sources`. Previously these offset rims could fail import.
 A generated seam, collapsed edge or implicit pole carries the number of
 the owning `ADVANCED_FACE`. Use `Boundary::inferred_seams()` to identify
 generated seams and `Edge::is_collapsed()` to identify a pole.
