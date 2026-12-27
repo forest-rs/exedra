@@ -11,7 +11,8 @@ mod pairs;
 #[derive(Clone, Copy)]
 struct PairCheck {
     box_tests: usize,
-    polygon_tests: Option<usize>,
+    tests: Option<usize>,
+    sections: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -105,12 +106,7 @@ fn inspect(
         Ok(boundary) => {
             let mut result = evidence(&boundary);
             if let Some(check) = pair_check {
-                result["face_pairs"] = pairs::check(
-                    &boundary,
-                    policy.max_gap,
-                    check.box_tests,
-                    check.polygon_tests,
-                );
+                result["face_pairs"] = pairs::check(&boundary, policy, check);
             }
             if let Some(check) = mesh_check {
                 result["mesh"] = if boundary.status() == BoundaryStatus::Verified {
@@ -194,7 +190,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut mesh_tolerance = None;
     let mut mesh_pairs = None;
     let mut face_box_tests = None;
-    let mut polygon_tests = None;
+    let mut tests = None;
+    let mut sections = false;
     while let Some(flag) = paths.next_if(|s| s.starts_with("--")) {
         match flag.as_str() {
             "--expect" => {
@@ -217,8 +214,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             "--face-box-tests" => {
                 face_box_tests = Some(paths.next().ok_or("missing box test limit")?.parse()?);
             }
-            "--polygon-tests" => {
-                polygon_tests = Some(paths.next().ok_or("missing corner pair limit")?.parse()?);
+            "--polygon-tests" | "--contact-tests" => {
+                if tests.is_some() {
+                    return Err("choose one contact mode".into());
+                }
+                sections = flag == "--contact-tests";
+                tests = Some(paths.next().ok_or("missing contact test limit")?.parse()?);
             }
             "--gap" => {
                 policy.max_gap = paths.next().ok_or("missing gap in metres")?.parse()?;
@@ -241,10 +242,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         max_pairs: mesh_pairs.unwrap_or(10_000_000),
     });
     let pair_check = face_box_tests
-        .or(polygon_tests.map(|_| policy.max_pair_tests))
+        .or(tests.map(|_| policy.max_pair_tests))
         .map(|box_tests| PairCheck {
             box_tests,
-            polygon_tests,
+            tests,
+            sections,
         });
     let mut failed = false;
     for path in paths {
@@ -255,8 +257,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         replay(&text, &policy, mesh_check, pair_check, |mut row| {
             if let Some(check) = pair_check {
                 row["face_box_limit"] = json!(check.box_tests);
-                if let Some(limit) = check.polygon_tests {
-                    row["polygon_test_limit"] = json!(limit);
+                if let Some(limit) = check.tests {
+                    row[if sections {
+                        "contact_test_limit"
+                    } else {
+                        "polygon_test_limit"
+                    }] = json!(limit);
                 }
             }
             row["file"] = json!(path);
@@ -279,7 +285,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     );
                 }
             } else if row["status"] != "verified"
-                || (polygon_tests.is_some() && row["face_pairs"]["polygons"]["status"] != "clear")
+                || (tests.is_some()
+                    && row["face_pairs"][if sections { "contacts" } else { "polygons" }]["status"]
+                        != "clear")
                 || (pair_check.is_some() && row["face_pairs"]["status"] != "complete")
                 || (mesh_check.is_some() && row["mesh"]["status"] != "outward")
             {
@@ -329,7 +337,8 @@ mod tests {
                 }),
                 Some(PairCheck {
                     box_tests: max_pairs,
-                    polygon_tests: Some(288),
+                    tests: Some(288),
+                    sections: false,
                 }),
                 |row| {
                     rows.push(row);
