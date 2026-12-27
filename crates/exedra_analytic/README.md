@@ -510,6 +510,16 @@ orientation, curved boundaries and shell containment remain separate checks.
 An unsupported face or an exhausted corner budget leaves the pair unresolved.
 Existing validation calls keep their scope.
 
+Use `validation::SectionContacts::prepare` for curved candidates. Preparation
+checks the local boundary and retains the supported regions. For a transverse
+plane and a full-turn cylindrical wall, the query compares the section to
+both rims over all azimuths. A shared rim requires the same edge ID. A
+complete cut through the wall must also clear every planar trim before a
+point on the cut can distinguish an interior crossing from a miss through a
+hole. Partial cuts, grazing contacts and unsupported regions stay unresolved.
+The query uses the model gap and chart separation. It can supplement the
+exact polygon checks without changing existing callers.
+
 `geometry::Curve::Ellipse` retains a rigid frame, ordered positive finite
 semiaxes and a radian parameter. `geometry::intersection::plane_cylinder`
 constructs a complete nonparallel section with explicit ellipse-angle/cylinder-

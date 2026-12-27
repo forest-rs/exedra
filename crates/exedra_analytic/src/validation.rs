@@ -11,6 +11,7 @@
 
 mod contact;
 mod convex;
+mod section;
 pub(crate) mod spline;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ mod topology;
 mod trims;
 pub use contact::{PolygonContact, PolygonContactError, PolygonContacts};
 pub use convex::{ConvexSolidError, ConvexSolidReport};
+pub use section::{SectionContact, SectionContactError, SectionContacts};
 pub use spline::{
     SplineBoundary, SplineBoundaryError, SplineSide, SplineSpan, validate_spline_boundary,
 };
