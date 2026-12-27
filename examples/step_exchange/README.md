@@ -245,6 +245,8 @@ This mode runs the polygon checks first and tries whole-section checks on
 unsupported pairs. It reports `face_pairs.contacts` with a separate
 `shared_rims` count. A complete transverse plane cut through a cylinder wall
 can establish a crossing or miss, including a miss through a planar hole.
+Parallel cylinder walls can also establish separation or crossing. A washer
+can therefore pass with four shared rims and one separated pair of walls.
 Partial cuts and unresolved pairs count as unsupported. The supplied limit
 applies independently to polygon corner pairs and section work. Each
 section attempt costs one unit plus one per planar edge for a supported

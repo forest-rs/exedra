@@ -77,6 +77,11 @@ domain limits. Require edge identity for shared rims and full trim clearance
 before using point containment. An inconclusive test leaves the pair
 unresolved. Local validation and mesh realization remain independent.
 
+Require exact parallelism before reducing two full cylinder bands to a
+transverse distance and axial intervals. A near-parallel axis can drift
+across a long wall. Outer intervals can rule out contact, while only a
+common inner interval guarantees that both rulings survive oblique trims.
+
 ## Consequences
 
 Positive:
