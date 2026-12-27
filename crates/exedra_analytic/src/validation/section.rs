@@ -5,7 +5,7 @@ use super::{
     BoundaryValidationError, BoundaryValidationPolicy, TrimValidation, trims::PlanarRegion,
 };
 use crate::{
-    body::{Body, CylindricalBand, EdgeId, FaceId, ValidationPolicy},
+    body::{Body, EdgeId, FaceId, LoopTrims, TrimCurve, ValidationPolicy},
     geometry::{
         Cylinder, FRAME_TOLERANCE, Surface,
         intersection::{AxialHarmonic, SectionPolicy, plane_cylinder},
@@ -18,9 +18,9 @@ use alloc::{boxed::Box, vec::Vec};
 pub enum SectionContact {
     /// The bounded faces are disjoint.
     Separated,
-    /// The whole section agrees with this common topological rim within policy.
+    /// The section over the wall agrees with this shared rim edge within policy.
     SharedRim(EdgeId),
-    /// The faces cross along a complete ellipse or a common axial interval.
+    /// The faces cross along an ellipse, an elliptic arc or a common axial interval.
     Crossing,
     /// Unsupported geometry, a partially clipped section or insufficient clearance.
     /// This never establishes separation.
@@ -48,16 +48,104 @@ impl core::error::Error for SectionContactError {}
 #[derive(Debug)]
 enum Region {
     Plane(PlanarRegion),
-    Band(Box<CylindricalBand>),
+    Band(Box<Wall>),
     Other,
+}
+
+// Both views enclose the axial limits over a whole turn. For a sector
+// this deliberately includes azimuths outside the face. This is safe for
+// separation, but two supporting profiles can cross outside either sector.
+#[derive(Debug)]
+struct Wall {
+    boundaries: [AxialHarmonic; 2],
+    rim_edges: [EdgeId; 2],
+    max_gap: f64,
+    full_turn: bool,
+}
+
+impl Wall {
+    fn prepare<F, E>(
+        body: &Body<F, E>,
+        id: FaceId,
+        trims: &[Option<&LoopTrims>],
+        max_gap: f64,
+    ) -> Option<Self> {
+        let face = &body.faces()[id.index()];
+        if let Ok(band) = body.cylindrical_band(id, &ValidationPolicy { max_gap }) {
+            return Some(Self {
+                boundaries: band.boundaries(),
+                rim_edges: band.rim_edges(),
+                max_gap: band.max_gap(),
+                full_turn: true,
+            });
+        }
+        // The certified chart must be a single rectangle, with one edge
+        // for each side. Do not infer a rectangle from its bounding box.
+        let [ring] = face.loops.as_slice() else {
+            return None;
+        };
+        let uses = &body.loops()[ring.index()].coedges;
+        if uses.len() != 4 || face.domain.u.span() >= core::f64::consts::TAU {
+            return None;
+        }
+        let curves = &trims[ring.index()]?.curves;
+        let mut corners = [[[0.; 2]; 2]; 4];
+        let mut error = 0_f64;
+        for ((pair, co), trim) in corners.iter_mut().zip(uses).zip(curves) {
+            let TrimCurve::Line { start, end } = trim else {
+                return None;
+            };
+            *pair = if co.reversed {
+                [*end, *start]
+            } else {
+                [*start, *end]
+            };
+            let (curve, range) = body.edge(co.edge)?.regular()?;
+            error = error.max(trim.correspondence_bound(&face.surface, curve, range)?);
+        }
+        let horizontal = |i: usize| corners[i][0][1] == corners[i][1][1];
+        for (i, &[a, b]) in corners.iter().enumerate() {
+            let next = (i + 1) % 4;
+            if b != corners[next][0]
+                || horizontal(i) == horizontal(next)
+                || (!horizontal(i) && a[0] != b[0])
+            {
+                return None;
+            }
+        }
+        let first = usize::from(!horizontal(0));
+        let height = |i: usize| corners[i][0][1];
+        let mut rims = [first, first + 2];
+        if height(first) > height(first + 2) {
+            rims.reverse();
+        }
+        let [lo, hi] = rims.map(height);
+        Some(Self {
+            boundaries: [
+                AxialHarmonic::new(lo, 0., 0.).ok()?,
+                AxialHarmonic::new(hi, 0., 0.).ok()?,
+            ],
+            rim_edges: rims.map(|i| uses[i].edge),
+            max_gap: error,
+            full_turn: false,
+        })
+    }
+
+    fn extent(&self) -> [f64; 2] {
+        [
+            self.boundaries[0].bounds()[0],
+            self.boundaries[1].bounds()[1],
+        ]
+    }
 }
 
 /// Repeated whole-section checks on a locally validated body.
 ///
-/// Supports transverse cuts of full-turn cylinder bands by planes with
-/// polygonal or complete elliptic rings. The axial comparison covers the
-/// entire section. A shared rim also requires the same native edge ID.
-/// For two parallel cylinder bands, crossing requires strict radial
+/// Supports transverse cuts of full-turn cylinder bands and rectangular
+/// sectors. The axial comparison covers the entire section. A shared rim
+/// also requires the same native edge ID on a certified plane. Interior
+/// crossings require polygonal or complete elliptic planar rings.
+/// For parallel cylinders, crossing requires two full turns, strict radial
 /// intersection and a common interval inside both walls at every azimuth.
 /// Skew axes stay unresolved. Tangent or coincident supports require
 /// disjoint height ranges to establish separation.
@@ -96,18 +184,15 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                 }
                 let id = FaceId(crate::usize_to_u32(i));
                 match &f.surface {
-                    Surface::Plane(_) => {
-                        PlanarRegion::prepare(body, id, &boundary.trims).map(Region::Plane)
+                    Surface::Plane(_) => Some(Region::Plane(PlanarRegion::prepare(
+                        body,
+                        id,
+                        &boundary.trims,
+                    ))),
+                    Surface::Cylinder(_) => {
+                        Wall::prepare(body, id, &boundary.trims, policy.max_gap)
+                            .map(|b| Region::Band(Box::new(b)))
                     }
-                    Surface::Cylinder(_) => body
-                        .cylindrical_band(
-                            id,
-                            &ValidationPolicy {
-                                max_gap: policy.max_gap,
-                            },
-                        )
-                        .ok()
-                        .map(|b| Region::Band(Box::new(b))),
                     _ => None,
                 }
                 .unwrap_or(Region::Other)
@@ -182,7 +267,7 @@ fn cut(
     surface: &Surface,
     region: &PlanarRegion,
     cylinder: &Cylinder,
-    band: &CylindricalBand,
+    band: &Wall,
     policy: &BoundaryValidationPolicy,
 ) -> Option<SectionContact> {
     use SectionContact as Contact;
@@ -198,7 +283,7 @@ fn cut(
         },
     )
     .ok()?;
-    let [lower, upper] = band.boundaries();
+    let [lower, upper] = band.boundaries;
     let margins = [
         difference(section.axial(), lower),
         difference(upper, section.axial()),
@@ -215,7 +300,7 @@ fn cut(
         .chain(cylinder.frame().rows)
         .map(|r| r[3].abs())
         .fold(cylinder.radius(), f64::max);
-    let allowance = (band.max_gap() + section.max_gap() + 256. * f64::EPSILON * scale) / slope;
+    let allowance = (band.max_gap + section.max_gap() + 256. * f64::EPSILON * scale) / slope;
     if !margins.iter().flatten().all(|x| x.is_finite()) {
         return None;
     }
@@ -223,7 +308,7 @@ fn cut(
     if !clearance.is_finite() {
         return None;
     }
-    for (i, edge) in band.rim_edges().into_iter().enumerate() {
+    for (i, edge) in band.rim_edges.into_iter().enumerate() {
         if region.edges.contains(&edge) {
             let deviation = margins[i].into_iter().map(f64::abs).fold(0., f64::max);
             return (deviation + allowance <= policy.max_gap && margins[1 - i][0] > clearance)
@@ -248,9 +333,9 @@ fn cut(
 // Project both rim envelopes onto one physical axis. The outer interval
 // contains the whole band. The inner interval belongs to every ruling and
 // can be empty. Negative scale swaps the two rims for a reversed axis.
-fn heights(band: &CylindricalBand, origin: f64, scale: f64) -> Option<[[f64; 2]; 2]> {
+fn heights(band: &Wall, origin: f64, scale: f64) -> Option<[[f64; 2]; 2]> {
     let mut limits = band
-        .boundaries()
+        .boundaries
         .map(|rim| rim.bounds().map(|t| origin + scale * t));
     if !limits.iter().flatten().all(|t| t.is_finite()) {
         return None;
@@ -265,13 +350,7 @@ fn heights(band: &CylindricalBand, origin: f64, scale: f64) -> Option<[[f64; 2];
     Some([[min_lower, max_upper], [max_lower, min_upper]])
 }
 
-fn parallel(
-    a: &Cylinder,
-    x: &CylindricalBand,
-    b: &Cylinder,
-    y: &CylindricalBand,
-    gap: f64,
-) -> Option<SectionContact> {
+fn parallel(a: &Cylinder, x: &Wall, b: &Cylinder, y: &Wall, gap: f64) -> Option<SectionContact> {
     use exedra_math::{
         cross, dot, normalize,
         predicates::{Orientation, orient2d},
@@ -300,12 +379,12 @@ fn parallel(
     let magnitude = column(a, 3)
         .into_iter()
         .chain(column(b, 3))
-        .chain(x.domain().v.bounds())
-        .chain(y.domain().v.bounds())
+        .chain(x.extent())
+        .chain(y.extent())
         .map(f64::abs)
         .fold(sum.max(f64::MIN_POSITIVE), f64::max);
     let margin = gap
-        + 2. * x.max_gap().max(y.max_gap())
+        + 2. * x.max_gap.max(y.max_gap)
         + 8. * FRAME_TOLERANCE * sum
         + 256. * f64::EPSILON * magnitude;
     if !distance.is_finite() || !margin.is_finite() {
@@ -321,7 +400,9 @@ fn parallel(
     }
     // Strictly intersecting transverse profiles have common generators.
     // A common inner interval guarantees they survive both sets of trims.
-    (distance > difference + margin
+    (x.full_turn
+        && y.full_turn
+        && distance > difference + margin
         && distance + margin < sum
         && inner_a[0].max(inner_b[0]) + margin < inner_a[1].min(inner_b[1]))
     .then_some(SectionContact::Crossing)

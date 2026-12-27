@@ -143,3 +143,84 @@ fn oblique_and_reversed_axes_use_a_common_height_coordinate() {
     assert_eq!(walls(&a, reverse(2.)), Contact::Crossing);
     assert_eq!(walls(&a, reverse(21.)), Contact::Separated);
 }
+
+fn quarter_disk(end_x: f64) -> Body {
+    use crate::body::{LoopTrims, TrimCurve};
+    let outline = Loop::new(vec![
+        Segment::line([0., 0.]),
+        Segment::line([1., 0.]),
+        Segment::arc_centered([end_x, 1.], [0., 0.], false),
+    ])
+    .unwrap();
+    let profile = Profile::new(outline, vec![], &ProfilePolicy::new(1e-9)).unwrap();
+    let mut body = Extrusion::new(profile, Placement3::IDENTITY, 5.)
+        .unwrap()
+        .body()
+        .clone()
+        .map_roles(|_| (), |_| ());
+    let face = &body.parts.faces[4];
+    let [u, v] = face.domain.u.bounds();
+    let [a, b] = face.domain.v.bounds();
+    let line = |start, end| TrimCurve::Line { start, end };
+    body.parts.trims.push(LoopTrims {
+        loop_id: face.loops[0],
+        curves: vec![
+            line([u, a], [v, a]),
+            line([v, a], [v, b]),
+            line([u, b], [v, b]),
+            line([u, a], [u, b]),
+        ],
+    });
+    body
+}
+
+#[test]
+fn sectors_keep_shared_arcs_without_inheriting_full_turn_crossings() {
+    // Use the evaluated endpoint to close the planar chart exactly.
+    let disk = quarter_disk(libm::cos(core::f64::consts::FRAC_PI_2));
+    // The support circles intersect at x=-0.5, outside the first quadrant.
+    let cut = bore(0., -1., 0., 1.);
+    let other = FaceId(crate::usize_to_u32(
+        disk.faces().len() + cut.report.wall.index(),
+    ));
+    let body = join(disk, cut.body, None);
+    let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 100).unwrap();
+    let wall = FaceId(4);
+    let rim = &body.loops()[body.faces()[wall.index()].loops[0].index()].coedges;
+    for (cap, i) in [(FaceId(0), 0), (FaceId(1), 2)] {
+        assert_eq!(q.classify([wall, cap]), Ok(Contact::SharedRim(rim[i].edge)));
+    }
+    assert_eq!(q.classify([wall, other]), Ok(Contact::Unresolved));
+}
+
+#[test]
+fn a_shared_arc_cannot_override_an_unverified_cap() {
+    // The exact source vertex and the evaluated arc endpoint differ
+    // by cos(pi/2). The local outline proof requires an exact join.
+    let disk = quarter_disk(0.);
+    let report = disk
+        .validate_boundary(&BoundaryValidationPolicy::default())
+        .unwrap();
+    assert!(matches!(
+        report.face_trims[0],
+        TrimValidation::Unsupported(_)
+    ));
+    let mut q = SectionContacts::prepare(&disk, &BoundaryValidationPolicy::default(), 100).unwrap();
+    assert_eq!(q.classify([FaceId(4), FaceId(0)]), Ok(Contact::Unresolved));
+}
+
+#[test]
+fn sector_crossing_requires_clearance_over_the_entire_support_section() {
+    for (x, expected) in [
+        (-2., Contact::Crossing),
+        (0., Contact::Unresolved),
+        (2., Contact::Separated),
+    ] {
+        let disk = quarter_disk(libm::cos(core::f64::consts::FRAC_PI_2));
+        let cap = FaceId(crate::usize_to_u32(disk.faces().len()));
+        let body = join(disk, cube([x, -2., 2.], 4.), None);
+        let mut q =
+            SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 5).unwrap();
+        assert_eq!(q.classify([cap, FaceId(4)]), Ok(expected));
+    }
+}

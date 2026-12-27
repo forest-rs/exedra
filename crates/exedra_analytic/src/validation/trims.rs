@@ -16,7 +16,7 @@ use exedra_curves::profile::{Loop, Profile, ProfilePolicy, Segment};
 #[derive(Debug)]
 pub(super) struct PlanarRegion {
     pub(super) edges: Vec<crate::body::EdgeId>,
-    rings: Vec<Shape>,
+    rings: Option<Vec<Shape>>,
 }
 
 impl PlanarRegion {
@@ -24,19 +24,26 @@ impl PlanarRegion {
         body: &Body<F, E>,
         id: FaceId,
         trims: &[Option<&LoopTrims>],
-    ) -> Option<Self> {
-        let mut edges = Vec::new();
-        let mut rings = Vec::new();
-        for &loop_id in &body.faces()[id.index()].loops {
-            let ring = &body.loops()[loop_id.index()];
-            let curves = match trims[loop_id.index()] {
-                Some(record) => Cow::Borrowed(record.curves.as_slice()),
-                None => Cow::Owned(geometry_chart(body, id, loop_id)?),
-            };
-            rings.push(shape(&curves, &ring.coedges, true)?);
-            edges.extend(ring.coedges.iter().map(|co| co.edge));
-        }
-        Some(Self { edges, rings })
+    ) -> Self {
+        // A shared rim only needs edge identity on a certified plane.
+        // General mixed outlines may lack a whole-section containment test.
+        let loops = &body.faces()[id.index()].loops;
+        let edges = loops
+            .iter()
+            .flat_map(|l| body.loops()[l.index()].coedges.iter().map(|co| co.edge))
+            .collect();
+        let rings = loops
+            .iter()
+            .map(|&loop_id| {
+                let ring = &body.loops()[loop_id.index()];
+                let curves = match trims[loop_id.index()] {
+                    Some(record) => Cow::Borrowed(record.curves.as_slice()),
+                    None => Cow::Owned(geometry_chart(body, id, loop_id)?),
+                };
+                shape(&curves, &ring.coedges, true)
+            })
+            .collect();
+        Self { edges, rings }
     }
 
     pub(super) fn contains_section(
@@ -63,11 +70,12 @@ impl PlanarRegion {
         };
         // Membership is constant on a connected section only after
         // proving that it misses every trim, including hole boundaries.
-        if !self.rings.iter().all(|r| separated(r, &section, gap)) {
+        let rings = self.rings.as_ref()?;
+        if !rings.iter().all(|r| separated(r, &section, gap)) {
             return None;
         }
         let p = section.boundary_point();
-        for (i, ring) in self.rings.iter().enumerate() {
+        for (i, ring) in rings.iter().enumerate() {
             if ring.contains(p)? != (i == 0) {
                 return Some(false);
             }
