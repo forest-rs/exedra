@@ -7,7 +7,7 @@ use super::{
 use crate::{
     body::{Body, CylindricalBand, EdgeId, FaceId, ValidationPolicy},
     geometry::{
-        Surface,
+        Cylinder, FRAME_TOLERANCE, Surface,
         intersection::{AxialHarmonic, SectionPolicy, plane_cylinder},
     },
 };
@@ -16,11 +16,11 @@ use alloc::{boxed::Box, vec::Vec};
 /// Whole-section evidence on a pair of bounded native faces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SectionContact {
-    /// The section misses at least one trimmed region.
+    /// The bounded faces are disjoint.
     Separated,
     /// The whole section agrees with this common topological rim within policy.
     SharedRim(EdgeId),
-    /// A complete section runs through both face interiors.
+    /// The faces cross along a complete ellipse or a common axial interval.
     Crossing,
     /// Unsupported geometry, a partially clipped section or insufficient clearance.
     /// This never establishes separation.
@@ -57,6 +57,10 @@ enum Region {
 /// Supports transverse cuts of full-turn cylinder bands by planes with
 /// polygonal or complete elliptic rings. The axial comparison covers the
 /// entire section. A shared rim also requires the same native edge ID.
+/// For two parallel cylinder bands, crossing requires strict radial
+/// intersection and a common interval inside both walls at every azimuth.
+/// Skew axes stay unresolved. Tangent or coincident supports require
+/// disjoint height ranges to establish separation.
 /// The caller can use [`crate::bounds::FaceIndex`] for candidate generation.
 /// These checks give model-gap evidence, not exact polygon predicates or
 /// a solid validity certificate.
@@ -134,21 +138,31 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         if a == b || pair.iter().any(|i| i.index() >= self.regions.len()) {
             return Err(Error::InvalidPair(pair));
         }
-        let prepared = match (&self.regions[a.index()], &self.regions[b.index()]) {
-            (Region::Plane(p), Region::Band(c)) => Some((a, b, p, c)),
-            (Region::Band(c), Region::Plane(p)) => Some((b, a, p, c)),
+        // Use the same projection and arithmetic for either input order.
+        let [a, b] = if a.index() < b.index() { pair } else { [b, a] };
+        let first = &self.regions[a.index()];
+        let second = &self.regions[b.index()];
+        let cost = match (first, second) {
+            (Region::Plane(p), Region::Band(_)) | (Region::Band(_), Region::Plane(p)) => {
+                p.edges.len() + 1
+            }
+            _ => 1,
+        };
+        self.remaining = self.remaining.checked_sub(cost).ok_or(Error::WorkLimit)?;
+        let surface = |id: FaceId| &self.body.faces()[id.index()].surface;
+        let cylinder = |id| match surface(id) {
+            Surface::Cylinder(c) => c,
+            _ => unreachable!(),
+        };
+        let contact = match (first, second) {
+            (Region::Plane(p), Region::Band(y)) => cut(surface(a), p, cylinder(b), y, &self.policy),
+            (Region::Band(x), Region::Plane(p)) => cut(surface(b), p, cylinder(a), x, &self.policy),
+            (Region::Band(x), Region::Band(y)) => {
+                parallel(cylinder(a), x, cylinder(b), y, self.policy.max_gap)
+            }
             _ => None,
         };
-        let cost = prepared.map_or(1, |(_, _, p, _)| p.edges.len() + 1);
-        self.remaining = self.remaining.checked_sub(cost).ok_or(Error::WorkLimit)?;
-        let Some((a, b, region, band)) = prepared else {
-            return Ok(SectionContact::Unresolved);
-        };
-        let plane = &self.body.faces()[a.index()].surface;
-        let Surface::Cylinder(cylinder) = &self.body.faces()[b.index()].surface else {
-            unreachable!()
-        };
-        Ok(cut(plane, region, cylinder, band, &self.policy).unwrap_or(SectionContact::Unresolved))
+        Ok(contact.unwrap_or(SectionContact::Unresolved))
     }
 }
 
@@ -167,7 +181,7 @@ fn difference(a: AxialHarmonic, b: AxialHarmonic) -> [f64; 2] {
 fn cut(
     surface: &Surface,
     region: &PlanarRegion,
-    cylinder: &crate::geometry::Cylinder,
+    cylinder: &Cylinder,
     band: &CylindricalBand,
     policy: &BoundaryValidationPolicy,
 ) -> Option<SectionContact> {
@@ -229,4 +243,86 @@ fn cut(
     } else {
         Contact::Separated
     })
+}
+
+// Project both rim envelopes onto one physical axis. The outer interval
+// contains the whole band. The inner interval belongs to every ruling and
+// can be empty. Negative scale swaps the two rims for a reversed axis.
+fn heights(band: &CylindricalBand, origin: f64, scale: f64) -> Option<[[f64; 2]; 2]> {
+    let mut limits = band
+        .boundaries()
+        .map(|rim| rim.bounds().map(|t| origin + scale * t));
+    if !limits.iter().flatten().all(|t| t.is_finite()) {
+        return None;
+    }
+    if scale < 0. {
+        limits.reverse();
+        for rim in &mut limits {
+            rim.reverse();
+        }
+    }
+    let [[min_lower, max_lower], [min_upper, max_upper]] = limits;
+    Some([[min_lower, max_upper], [max_lower, min_upper]])
+}
+
+fn parallel(
+    a: &Cylinder,
+    x: &CylindricalBand,
+    b: &Cylinder,
+    y: &CylindricalBand,
+    gap: f64,
+) -> Option<SectionContact> {
+    use exedra_math::{
+        cross, dot, normalize,
+        predicates::{Orientation, orient2d},
+        sub,
+    };
+    let column = |c: &Cylinder, k: usize| c.frame().rows.map(|r| r[k]);
+    let za = column(a, 2);
+    let zb = column(b, 2);
+    // A small angle can produce a large offset over a long wall. Require
+    // all three cross-product components to vanish with exact signs.
+    for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+        if orient2d([0.; 2], [za[i], za[j]], [zb[i], zb[j]]) != Orientation::Collinear {
+            return None;
+        }
+    }
+    let axis = normalize(za)?;
+    let delta = sub(column(b, 3), column(a, 3));
+    let [dx, dy, dz] = cross(delta, axis);
+    let distance = libm::hypot(libm::hypot(dx, dy), dz);
+    let sum = a.radius() + b.radius();
+    let difference = (a.radius() - b.radius()).abs();
+    // A near-rigid basis bounds both radial distortion and the axial
+    // projection of its radial vectors. For any unit (cos,sin), the
+    // squared length error and axial leakage are each at most 2 frame
+    // tolerances before rounding. Include translation and projection error.
+    let magnitude = column(a, 3)
+        .into_iter()
+        .chain(column(b, 3))
+        .chain(x.domain().v.bounds())
+        .chain(y.domain().v.bounds())
+        .map(f64::abs)
+        .fold(sum.max(f64::MIN_POSITIVE), f64::max);
+    let margin = gap
+        + 2. * x.max_gap().max(y.max_gap())
+        + 8. * FRAME_TOLERANCE * sum
+        + 256. * f64::EPSILON * magnitude;
+    if !distance.is_finite() || !margin.is_finite() {
+        return None;
+    }
+    if distance > sum + margin || distance + margin < difference {
+        return Some(SectionContact::Separated);
+    }
+    let [outer_a, inner_a] = heights(x, 0., dot(axis, za))?;
+    let [outer_b, inner_b] = heights(y, dot(axis, delta), dot(axis, zb))?;
+    if outer_a[1] + margin < outer_b[0] || outer_b[1] + margin < outer_a[0] {
+        return Some(SectionContact::Separated);
+    }
+    // Strictly intersecting transverse profiles have common generators.
+    // A common inner interval guarantees they survive both sets of trims.
+    (distance > difference + margin
+        && distance + margin < sum
+        && inner_a[0].max(inner_b[0]) + margin < inner_a[1].min(inner_b[1]))
+    .then_some(SectionContact::Crossing)
 }

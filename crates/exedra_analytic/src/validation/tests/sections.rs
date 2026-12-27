@@ -88,3 +88,58 @@ fn section_inside_a_hole_misses_the_face_and_matching_geometry_is_not_identity()
         );
     }
 }
+
+fn walls(a: &crate::machining::MachiningResult, b: crate::machining::MachiningResult) -> Contact {
+    let first = a.report.wall;
+    let second = FaceId(crate::usize_to_u32(
+        a.body.faces().len() + b.report.wall.index(),
+    ));
+    let body = join(a.body.clone(), b.body, None);
+    let mut query =
+        SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 2).unwrap();
+    let contact = query.classify([first, second]).unwrap();
+    assert_eq!(query.classify([second, first]), Ok(contact));
+    assert_eq!(query.classify([first, second]), Err(Error::WorkLimit));
+    contact
+}
+
+#[test]
+fn parallel_walls_need_radial_and_axial_overlap() {
+    let a = bore(0., 0., 0., 2.);
+    for (z, x, expected) in [
+        (0., 0., Contact::Separated),
+        (0., 0.5, Contact::Separated),
+        (0., 1., Contact::Unresolved),
+        (0., 1.5, Contact::Crossing),
+        (0., 3., Contact::Unresolved),
+        (0., 3. + 1e-10, Contact::Unresolved),
+        (0., 3.5, Contact::Separated),
+        (19., 2., Contact::Crossing),
+        (20., 2., Contact::Unresolved),
+        (21., 2., Contact::Separated),
+        (-21., 2., Contact::Separated),
+    ] {
+        assert_eq!(walls(&a, bore(z, x, 0., 1.)), expected, "z={z}, x={x}");
+    }
+    assert_eq!(walls(&a, bore(0., 0., 0., 2.)), Contact::Unresolved);
+    assert_eq!(walls(&a, bore(0., 1.5, 1e-13, 1.)), Contact::Unresolved);
+}
+
+#[test]
+fn oblique_and_reversed_axes_use_a_common_height_coordinate() {
+    let a = bore(0., 0., 0.1, 1.);
+    assert_eq!(walls(&a, bore(0., 1., 0.1, 1.)), Contact::Crossing);
+    // At z=21 the second axis is offset one unit in X from the first.
+    assert_eq!(walls(&a, bore(21., 3.1, 0.1, 1.)), Contact::Separated);
+    assert_eq!(walls(&a, bore(19.99, 2.999, 0.1, 1.)), Contact::Unresolved);
+    let reverse = |z| {
+        subtract_through_cylinder(
+            &cube([-10., -10., z], 20.),
+            &CylinderTool::new([1. + 0.1 * z, 0., z], [-0.1, 0., -1.], 1.).unwrap(),
+            &MachiningPolicy::default(),
+        )
+        .unwrap()
+    };
+    assert_eq!(walls(&a, reverse(2.)), Contact::Crossing);
+    assert_eq!(walls(&a, reverse(21.)), Contact::Separated);
+}

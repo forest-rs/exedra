@@ -520,6 +520,13 @@ hole. Partial cuts, grazing contacts and unsupported regions stay unresolved.
 The query uses the model gap and chart separation. It can supplement the
 exact polygon checks without changing existing callers.
 
+For parallel cylinders the same query tests the transverse profiles and
+projects both walls onto a common axis. Different radii can separate nested
+walls even when their boxes overlap. A crossing needs both a strict radial
+intersection and an axial interval inside both bands at every angle.
+An overlapping pair of outer height ranges alone is insufficient. The
+new cases refine previously unresolved results without changing the API.
+
 `geometry::Curve::Ellipse` retains a rigid frame, ordered positive finite
 semiaxes and a radian parameter. `geometry::intersection::plane_cylinder`
 constructs a complete nonparallel section with explicit ellipse-angle/cylinder-
