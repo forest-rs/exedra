@@ -13,7 +13,70 @@ use crate::geometry::{Curve, Surface};
 use alloc::{borrow::Cow, vec, vec::Vec};
 use exedra_curves::profile::{Loop, Profile, ProfilePolicy, Segment};
 
-#[derive(Clone)]
+#[derive(Debug)]
+pub(super) struct PlanarRegion {
+    pub(super) edges: Vec<crate::body::EdgeId>,
+    rings: Vec<Shape>,
+}
+
+impl PlanarRegion {
+    pub(super) fn prepare<F, E>(
+        body: &Body<F, E>,
+        id: FaceId,
+        trims: &[Option<&LoopTrims>],
+    ) -> Option<Self> {
+        let mut edges = Vec::new();
+        let mut rings = Vec::new();
+        for &loop_id in &body.faces()[id.index()].loops {
+            let ring = &body.loops()[loop_id.index()];
+            let curves = match trims[loop_id.index()] {
+                Some(record) => Cow::Borrowed(record.curves.as_slice()),
+                None => Cow::Owned(geometry_chart(body, id, loop_id)?),
+            };
+            rings.push(shape(&curves, &ring.coedges, true)?);
+            edges.extend(ring.coedges.iter().map(|co| co.edge));
+        }
+        Some(Self { edges, rings })
+    }
+
+    pub(super) fn contains_section(
+        &self,
+        surface: &Surface,
+        curve: &Curve,
+        gap: f64,
+    ) -> Option<bool> {
+        let range = crate::geometry::ParameterRange::new(0., core::f64::consts::TAU).ok()?;
+        let TrimCurve::Harmonic {
+            origin,
+            cosine,
+            sine,
+            ..
+        } = TrimCurve::from_conic(surface, curve, range)?
+        else {
+            return None;
+        };
+        let section = Shape::Ellipse {
+            center: origin,
+            cosine,
+            sine,
+            reversed: false,
+        };
+        // Membership is constant on a connected section only after
+        // proving that it misses every trim, including hole boundaries.
+        if !self.rings.iter().all(|r| separated(r, &section, gap)) {
+            return None;
+        }
+        let p = section.boundary_point();
+        for (i, ring) in self.rings.iter().enumerate() {
+            if ring.contains(p)? != (i == 0) {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+}
+
+#[derive(Debug, Clone)]
 enum Shape {
     Polygon(Vec<[f64; 2]>),
     Ellipse {

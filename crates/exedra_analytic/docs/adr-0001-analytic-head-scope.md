@@ -69,6 +69,14 @@ without constructing a rounded intersection point. Model-gap admission
 cannot turn a warped face into a planar polygon. This query is additive
 and leaves local validation unchanged.
 
+Keep bounded curved contacts separate from exact vertex predicates.
+A support intersection alone says nothing about which portion survives
+trimming. Compare transverse plane sections to the two full-period cylinder
+rim functions in native coordinates, preserving exact constant heights at
+domain limits. Require edge identity for shared rims and full trim clearance
+before using point containment. An inconclusive test leaves the pair
+unresolved. Local validation and mesh realization remain independent.
+
 ## Consequences
 
 Positive:

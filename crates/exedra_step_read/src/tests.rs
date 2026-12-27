@@ -667,6 +667,28 @@ fn two_rim_washer() -> String {
 
 #[cfg(feature = "analytic")]
 #[test]
+fn exact_height_washers_keep_all_four_source_rims() {
+    use exedra_analytic::{
+        body::FaceId,
+        validation::{BoundaryValidationPolicy, SectionContact, SectionContacts},
+    };
+    let policy = BoundaryValidationPolicy::default();
+    for text in [washer_file(), two_rim_washer()] {
+        let doc = Document::parse(&text, &Limits::default()).unwrap();
+        let b = doc.entity(1).unwrap().boundary(2, &policy).unwrap();
+        let mut query = SectionContacts::prepare(&b.body, &policy, 12).unwrap();
+        for (cap, wall, source) in [(0, 2, 27), (1, 2, 28), (0, 3, 37), (1, 3, 38)] {
+            let pair = [FaceId(cap), FaceId(wall)];
+            let SectionContact::SharedRim(rim) = query.classify(pair).unwrap() else {
+                panic!("missing shared rim for {pair:?}");
+            };
+            assert_eq!(b.body.edge(rim).unwrap().role, source);
+        }
+    }
+}
+
+#[cfg(feature = "analytic")]
+#[test]
 fn two_rims_keep_the_source_vertices_and_supply_one_seam_per_wall() {
     use exedra_analytic::validation::BoundaryValidationPolicy;
     let text = two_rim_washer();

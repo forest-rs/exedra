@@ -129,6 +129,10 @@ fn join(mut a: Body, b: Body, merge: Option<(usize, usize)>) -> Body {
         }
         l
     }));
+    a.parts.trims.extend(b.trims.into_iter().map(|mut t| {
+        t.loop_id.0 += u32::try_from(lo).unwrap();
+        t
+    }));
     a.parts.faces.extend(b.faces.into_iter().map(|mut f| {
         for id in &mut f.loops {
             id.0 += u32::try_from(lo).unwrap();
@@ -1045,3 +1049,4 @@ fn inspection_distinguishes_unknown_arrangements_and_work_refusals() {
 }
 
 mod contacts;
+mod sections;
