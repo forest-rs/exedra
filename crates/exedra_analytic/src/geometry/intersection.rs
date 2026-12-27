@@ -61,6 +61,11 @@ impl AxialHarmonic {
     /// Conservative full-period axial bounds; independent of a parameter trim.
     #[must_use]
     pub fn bounds(self) -> [f64; 2] {
+        // A level rim is exactly constant. Expanding it by even one ULP
+        // would move it beyond a face whose domain ends at that rim.
+        if self.cosine == 0. && self.sine == 0. {
+            return [self.offset; 2];
+        }
         // L1 is a full-period enclosure without assuming a rounded hypot
         // overestimates the exact amplitude. Include multiply/add evaluation
         // roundoff and round both endpoints outward.
@@ -486,6 +491,14 @@ mod tests {
             "transpose-based pseudo-inverse must not hide real support gap"
         );
     }
+    #[test]
+    fn level_rims_fit_exact_face_extents() {
+        for z in [0., -1e6, 0.006] {
+            let rim = AxialHarmonic::new(z, 0., -0.).unwrap();
+            assert_eq!(rim.bounds(), [z; 2]);
+        }
+    }
+
     #[test]
     fn axial_bounds_round_outward_and_cover_off_origin_cancellation() {
         let harmonic = AxialHarmonic::new(1e6, 0.1, -0.2).unwrap();
