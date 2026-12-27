@@ -20,6 +20,7 @@ use exedra_math::{add, dot, normalize, scale, sub};
 
 mod patch;
 mod pcurve;
+mod rims;
 mod round;
 mod spline;
 pub use patch::{SplineFace, SplineFaceError};
@@ -30,12 +31,13 @@ use pcurve::Chart;
 /// alone does not establish outward orientation or absence of intersections.
 #[derive(Debug)]
 pub struct Boundary {
-    /// A face or explicit edge carries its own STEP number. An inferred
-    /// seam or collapsed pole carries the number of its face.
+    /// A face or explicit edge carries its own STEP number. Both arcs
+    /// of a split rim retain its edge number. An inferred seam or
+    /// collapsed pole carries the number of its face.
     /// See [`Self::inferred_seams`].
     pub body: Body<u64, u64>,
-    /// Source vertex numbers in native order. An implicit pole
-    /// carries the number of its owning face.
+    /// Source vertex numbers in native order. An implicit pole carries
+    /// its face number. A new seam endpoint carries the split edge number.
     pub vertex_sources: Vec<u64>,
     /// Topology, curve agreement and individual face arrangement results.
     pub report: BoundaryValidationReport,
@@ -69,7 +71,7 @@ pub struct InspectedBoundary {
     pub solid: u64,
     /// Locally admitted geometry. Face and edge roles follow [`Boundary::body`].
     pub body: Body<u64, u64>,
-    /// Source vertex numbers, including face numbers for inferred poles.
+    /// Vertex provenance as in [`Boundary::vertex_sources`].
     pub vertex_sources: Vec<u64>,
     /// Native results. A native boundary may have multiple shells.
     pub report: BoundaryInspection,
@@ -214,14 +216,16 @@ impl Entity<'_> {
     /// [`Self::spline_face`], local regularity and exact pole collapse. Coordinates
     /// are local metres. Cone semi-angles require a radian context.
     ///
-    /// Two full circular rims can bound a cylinder, cone or sphere when
-    /// their starting vertices share a meridian. A single circular rim can
+    /// Two full circular rims can bound a cylinder, cone or sphere. When
+    /// both charts are inferred and their starts need distinct meridians,
+    /// split the upper rim at the lower meridian on both incident faces.
+    /// Each affected loop costs one additional coedge. A single circular rim can
     /// close at a cone apex or a spherical pole, optionally identified by
     /// a vertex loop. On a sphere the oriented rim and face sense determine
     /// which cap to keep. With no authored pcurves, the first circular rim
     /// sets the polar axis of the sphere chart.
     /// A generated seam consumes two coedges and a pole
-    /// consumes one. Generated geometry carries the face number.
+    /// consumes one. Generated seams and poles carry the face number.
     ///
     /// Direct splines on cylinders and cones can follow a generator or
     /// project monotonically through less than a full revolution.
@@ -333,6 +337,7 @@ impl Entity<'_> {
         for v in faces.children() {
             reader.face(shell.resolve(v)?)?;
         }
+        reader.finish_rims()?;
         if reader.angular_chart {
             context.require_radians()?;
         }
@@ -350,6 +355,12 @@ impl Entity<'_> {
                 .edges
                 .iter()
                 .find_map(|(&number, &edge)| (id == edge).then_some(number))
+                .or_else(|| {
+                    reader
+                        .splits
+                        .iter()
+                        .find_map(|(&number, split)| (id == split.tail).then_some(number))
+                })
                 .unwrap_or(solid)
         };
         let body = Body::try_from_parts(
@@ -433,6 +444,7 @@ struct Reader {
     vertices: BTreeMap<u64, VertexId>,
     vertex_sources: Vec<u64>,
     edges: BTreeMap<u64, EdgeId>,
+    splits: BTreeMap<u64, rims::Split>,
     parts: BodyParts<u64, u64>,
 }
 
@@ -719,17 +731,7 @@ impl Reader {
         };
         let rims = [first, second];
         let role = source.number();
-        self.parts
-            .push_circular_band(
-                surface,
-                sense,
-                rims,
-                role,
-                role,
-                &ValidationPolicy {
-                    max_gap: self.max_gap,
-                },
-            )
+        self.band(surface, sense, rims, role, inferred_chart)
             .map_err(|err| {
                 let (source, what) = match err {
                     Error::InvalidRim(e) => (
