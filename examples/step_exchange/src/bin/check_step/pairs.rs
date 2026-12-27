@@ -1,11 +1,14 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Native broad phase and optional exact polygon checks.
+//! Native broad phase and optional polygon and section checks.
 
 use exedra_analytic::{
     bounds::{FaceIndex, FacePairError},
-    validation::{PolygonContact as Contact, PolygonContactError, PolygonContacts},
+    validation::{
+        BoundaryValidationPolicy, PolygonContact as Contact, PolygonContactError, PolygonContacts,
+        SectionContact, SectionContactError, SectionContacts,
+    },
 };
 use exedra_step_read::solid::InspectedBoundary;
 use serde_json::{Value, json};
@@ -25,6 +28,7 @@ fn retain<T: Ord>(examples: &mut BinaryHeap<T>, item: T) {
 struct Summary {
     separated: usize,
     edges: usize,
+    rims: usize,
     vertices: usize,
     unsupported: usize,
     crossings: usize,
@@ -61,7 +65,7 @@ impl Summary {
         Ok(())
     }
 
-    fn finish(self) -> Value {
+    fn finish(self, sections: bool) -> Value {
         let status = if !self.examples.is_empty() {
             "contacts"
         } else if self.unsupported > 0 {
@@ -75,17 +79,20 @@ impl Summary {
             .into_iter()
             .map(|(faces, kind)| json!({"faces":faces,"relation":kind}))
             .collect();
-        json!({"status":status, "separated":self.separated, "shared_edges":self.edges,
+        let mut row = json!({"status":status, "separated":self.separated, "shared_edges":self.edges,
             "shared_vertices":self.vertices, "unsupported":self.unsupported, "crossings":self.crossings,
-            "overlaps":self.overlaps, "touches":self.touches, "examples":examples})
+            "overlaps":self.overlaps, "touches":self.touches, "examples":examples});
+        if sections {
+            row["shared_rims"] = json!(self.rims);
+        }
+        row
     }
 }
 
 pub(super) fn check(
     b: &InspectedBoundary,
-    gap: f64,
-    limit: usize,
-    polygon_tests: Option<usize>,
+    policy: &BoundaryValidationPolicy,
+    check: super::PairCheck,
 ) -> Value {
     let index = match FaceIndex::build(&b.body) {
         Ok(index) => index,
@@ -95,16 +102,52 @@ pub(super) fn check(
         }
     };
     let mut examples = BinaryHeap::with_capacity(8);
-    let mut query = polygon_tests.map(|n| PolygonContacts::new(&b.body, n));
+    let mut query = check.tests.map(|n| PolygonContacts::new(&b.body, n));
     let mut summary = Summary::default();
     let mut error = None;
-    let result = index.visit_pairs(gap, limit, |pair| {
+    let mut sections = if let Some(n) = check.tests.filter(|_| check.sections) {
+        match SectionContacts::prepare(&b.body, policy, n) {
+            Ok(q) => Some(q),
+            Err(e) => {
+                eprintln!("solid #{} {e}", b.solid);
+                error = Some("boundary");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let result = index.visit_pairs(policy.max_gap, check.box_tests, |pair| {
         let ids = pair.map(|id| b.body.faces()[id.index()].role);
         retain(&mut examples, ids);
         if let Some(q) = &mut query
             && error.is_none()
         {
-            error = summary.record(ids, q.classify(pair)).err();
+            let mut outcome = q.classify(pair);
+            if matches!(outcome, Err(PolygonContactError::Unsupported(_)))
+                && let Some(s) = &mut sections
+            {
+                match s.classify(pair) {
+                    Ok(SectionContact::SharedRim(_)) => {
+                        summary.rims += 1;
+                        return;
+                    }
+                    Ok(SectionContact::Crossing) => outcome = Ok(Contact::Crossing),
+                    Ok(SectionContact::Separated) => outcome = Ok(Contact::Separated),
+                    Ok(SectionContact::Unresolved) => {}
+                    Err(e) => {
+                        error = Some(match e {
+                            SectionContactError::WorkLimit => "section_budget",
+                            SectionContactError::InvalidPair(_) => "section",
+                        });
+                        return;
+                    }
+                }
+            }
+            error = summary.record(ids, outcome).err().map(|e| match e {
+                PolygonContactError::WorkLimit => "corner_budget",
+                _ => "polygon",
+            });
         }
     });
     match result {
@@ -122,15 +165,13 @@ pub(super) fn check(
                     b.solid,
                     q.remaining()
                 );
-                row["polygons"] = match error {
-                    None => summary.finish(),
-                    Some(PolygonContactError::WorkLimit) => {
-                        json!({"status":"refused","code":"corner_budget"})
-                    }
-                    Some(e) => {
-                        eprintln!("solid #{} {e}", b.solid);
-                        json!({"status":"refused","code":"polygon"})
-                    }
+                row[if check.sections {
+                    "contacts"
+                } else {
+                    "polygons"
+                }] = match error {
+                    None => summary.finish(check.sections),
+                    Some(code) => json!({"status":"refused","code":code}),
                 };
             }
             row

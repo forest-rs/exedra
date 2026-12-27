@@ -235,6 +235,22 @@ unsupported. Only a complete search with every candidate classified and no
 unexpected contact yields `clear`. Ordinary runs fail on contacts, incomplete
 coverage or budget refusal. Local, polygon and mesh results are independent.
 
+### Include native curved contacts
+
+```sh
+target/release/check_step --gap 1e-5 --contact-tests 10000000 fixtures/*.step
+```
+
+This mode runs the polygon checks first and tries whole-section checks on
+unsupported pairs. It reports `face_pairs.contacts` with a separate
+`shared_rims` count. A complete transverse plane cut through a cylinder wall
+can establish a crossing or miss, including a miss through a planar hole.
+Partial cuts and unresolved pairs count as unsupported. The supplied limit
+applies independently to polygon corner pairs and section work. Each
+section attempt costs one unit plus one per planar edge for a supported
+plane and wall. Either limit refuses the contact summary. Choose one of
+`--contact-tests` and `--polygon-tests` per run.
+
 ### Check the realized shell
 
 Pass `--mesh-tolerance` in metres to also realize each locally verified solid
