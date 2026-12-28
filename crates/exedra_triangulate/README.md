@@ -12,6 +12,13 @@ output vertex is an input vertex, so callers carry per-vertex provenance
 through that operation unchanged. The separate `refine` entry point may add
 vertices and reports the origin of each one.
 
+After splitting triangles in an existing planar cover, use `legalize` to
+restore constrained Delaunay diagonals in place. All singly incident edges
+stay fixed, including hole boundaries. The operation checks coordinates,
+indices, orientation and local edge incidence before any flips. Supply an
+embedded cover without crossings and keep attributes indexed by vertex.
+Triangle order can change. Existing triangulation calls need no changes.
+
 Inputs are f64 coordinate slices; outputs are `u32` indices into their
 concatenation. The crate is `no_std` + `alloc`, depends only on `exedra_math`,
 and knows nothing about meshes, curves, or tolerances — adapters live with their

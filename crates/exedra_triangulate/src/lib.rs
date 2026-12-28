@@ -68,6 +68,7 @@ mod torture;
 use alloc::vec::Vec;
 
 use crate::bridge::{bridge_holes, prune_collinear_between};
+pub use crate::delaunay::legalize;
 use crate::delaunay::legalize_edges;
 use crate::earclip::{earclip_ring, len_u32};
 use crate::refine::refine_cover;
@@ -124,6 +125,10 @@ fn validate_loop(points: &[[f64; 2]], hole: Option<usize>) -> Result<(), TriErro
     if points.len() < 3 {
         return Err(TriError::DegenerateLoop { hole });
     }
+    validate_coordinates(points, hole)
+}
+
+fn validate_coordinates(points: &[[f64; 2]], hole: Option<usize>) -> Result<(), TriError> {
     if points
         .iter()
         .any(|p| !p[0].is_finite() || !p[1].is_finite())
@@ -683,6 +688,11 @@ pub enum TriError {
         /// Exact relationship of these sampled segments.
         kind: BoundaryContactKind,
     },
+    /// A triangle supplied to [`legalize`] has invalid indices, winding or edge incidence.
+    InvalidTriangle {
+        /// Zero-based input triangle offset.
+        triangle: usize,
+    },
     /// Total vertex count exceeds the `u32` index budget.
     TooManyVertices,
     /// The refinement quality bound is non-finite or not positive.
@@ -752,6 +762,10 @@ impl core::fmt::Display for TriError {
             Self::UnbridgeableHole { hole } => {
                 write!(f, "no admissible bridge found for hole {hole}")
             }
+            Self::InvalidTriangle { triangle } => write!(
+                f,
+                "invalid indices, winding or edge incidence at triangle {triangle}"
+            ),
             Self::TooManyVertices => write!(f, "total vertex count exceeds u32 indices"),
             Self::InvalidParams => {
                 write!(f, "refinement quality bound must be finite and positive")

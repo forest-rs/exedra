@@ -3,6 +3,7 @@
 
 //! Deterministic constrained-Delaunay edge legalization.
 
+use crate::TriError;
 use alloc::vec::Vec;
 
 use exedra_math::predicates::{InCircle, Orientation, incircle, orient2d};
@@ -73,6 +74,10 @@ struct Adjacency {
 
 impl Adjacency {
     fn new(triangles: &[[u32; 3]]) -> Self {
+        Self::build::<false>(triangles).expect("checked cover")
+    }
+
+    fn build<const CHECK: bool>(triangles: &[[u32; 3]]) -> Result<Self, TriError> {
         let mut entries = Vec::with_capacity(triangles.len() * 3);
         for (triangle, &vertices) in triangles.iter().enumerate() {
             for (slot, [a, b]) in triangle_edges(vertices).into_iter().enumerate() {
@@ -80,6 +85,14 @@ impl Adjacency {
             }
         }
         entries.sort_unstable();
+        if CHECK {
+            for pair in entries.windows(2) {
+                let [(a, i, k), (b, j, l)] = [pair[0], pair[1]];
+                if a == b && triangle_edges(triangles[i])[k] == triangle_edges(triangles[j])[l] {
+                    return Err(TriError::InvalidTriangle { triangle: j });
+                }
+            }
+        }
         let edge_count = usize::from(!entries.is_empty())
             + entries
                 .windows(2)
@@ -96,13 +109,16 @@ impl Adjacency {
                 });
             }
             let edge = edges.len() - 1;
+            if CHECK && edges[edge].incident.len() == 2 {
+                return Err(TriError::InvalidTriangle { triangle });
+            }
             edges[edge].incident.insert(triangle);
             triangle_edges[triangle][slot] = edge;
         }
-        Self {
+        Ok(Self {
             edges,
             triangle_edges,
-        }
+        })
     }
 }
 
@@ -219,7 +235,41 @@ impl Worklist {
 /// position, so the resulting triangle set does not depend on the ear-clipped
 /// cover it started from.
 pub(crate) fn legalize_edges(points: &[[f64; 2]], triangles: &mut [[u32; 3]]) -> usize {
-    let mut adjacency = Adjacency::new(triangles);
+    flip_edges(points, triangles, Adjacency::new(triangles))
+}
+
+/// Restore the constrained Delaunay property after refining a planar
+/// triangulation. Returns the number of diagonal flips.
+///
+/// Supply a nonoverlapping counter-clockwise cover. Every edge with one
+/// incident triangle stays fixed. Every interior diagonal is eligible for
+/// flipping. Vertices stay in place and keep their indices. Triangle order
+/// and corner order can change even with zero flips.
+///
+/// # Errors
+/// Rejects nonfinite or out-of-range coordinates, invalid indices,
+/// nonpositive triangle orientations and inconsistent edge incidence
+/// before modifying any triangle. The caller remains responsible for
+/// global embedding, including crossings between unrelated triangles.
+pub fn legalize(points: &[[f64; 2]], triangles: &mut [[u32; 3]]) -> Result<usize, TriError> {
+    if points.len() > u32::MAX as usize {
+        return Err(TriError::TooManyVertices);
+    }
+    crate::validate_coordinates(points, None)?;
+    for (triangle, &ids) in triangles.iter().enumerate() {
+        if ids.iter().any(|&i| i as usize >= points.len()) {
+            return Err(TriError::InvalidTriangle { triangle });
+        }
+        let [a, b, c] = ids.map(|i| points[i as usize]);
+        if orient2d(a, b, c) != Orientation::Ccw {
+            return Err(TriError::InvalidTriangle { triangle });
+        }
+    }
+    let adjacency = Adjacency::build::<true>(triangles)?;
+    Ok(flip_edges(points, triangles, adjacency))
+}
+
+fn flip_edges(points: &[[f64; 2]], triangles: &mut [[u32; 3]], mut adjacency: Adjacency) -> usize {
     let mut worklist = Worklist::new(&mut adjacency);
 
     let mut flips = 0;
@@ -484,6 +534,7 @@ mod tests {
         }
         assert_eq!(queue.pop(&mut edges), None);
     }
+    use crate::TriError;
     use alloc::vec::Vec;
 
     /// Rational-rotation near-circle: convex, no exactly cocircular quadruple
@@ -552,6 +603,24 @@ mod tests {
             assert_eq!(triangles, expected, "apex {apex}");
             assert_eq!(illegal_edge_count(&points, &triangles), 0);
         }
+    }
+
+    #[test]
+    fn checked_legalization_rejects_invalid_covers_before_flipping() {
+        let points = [[4.9, 4.9], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [8., 8.]];
+        for bad in [[0, 1, 5], [0, 0, 1], [1, 0, 3], [3, 0, 4], [3, 1, 4]] {
+            let source = [[3, 0, 1], [3, 1, 2], bad];
+            let mut cover = source;
+            assert_eq!(
+                legalize(&points, &mut cover),
+                Err(TriError::InvalidTriangle { triangle: 2 })
+            );
+            assert_eq!(source, cover);
+        }
+        let mut cover = [[3, 0, 1], [3, 1, 2]];
+        assert_eq!(legalize(&points, &mut cover), Ok(1));
+        assert_eq!(cover, [[0, 1, 2], [0, 2, 3]]);
+        assert_eq!(legalize(&points, &mut cover), Ok(0));
     }
 
     #[test]
