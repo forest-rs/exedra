@@ -45,6 +45,18 @@ pub struct CylindricalSection<'a> {
     pub spans: &'a [SectionSpan],
 }
 
+/// Intervals of a plane section on a truncated cone. Parameters are
+/// increasing cone azimuths in radians. An arc across the seam continues
+/// past one turn. Use the unwrapped parameter directly on the support.
+#[derive(Debug)]
+pub struct ConicalSection<'a> {
+    /// Plane and cone correspondence, independent of input order.
+    pub support: crate::geometry::intersection::PlaneConeSection,
+    /// Disjoint common arcs in increasing order. Endpoint sites follow
+    /// input face order. A complete turn has no endpoint sites.
+    pub spans: &'a [SectionSpan],
+}
+
 pub(crate) fn clip<'a, F, E>(
     body: &Body<F, E>,
     trims: &[Option<&LoopTrims>],

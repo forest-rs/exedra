@@ -21,7 +21,7 @@ pub struct PlaneConeSection {
     pub(crate) chart: [[f64; 3]; 2],
     pub(crate) height: [f64; 3],
     pub(crate) weight: [f64; 3],
-    radial: f64,
+    pub(crate) radial: f64,
     radius: f64,
     slope: f64,
 }

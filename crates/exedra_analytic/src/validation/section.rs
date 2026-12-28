@@ -1,6 +1,7 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+mod cone;
 mod cylinder;
 mod planar;
 mod trace;
@@ -57,7 +58,7 @@ impl core::error::Error for SectionContactError {}
 #[derive(Debug)]
 enum Region {
     Plane(PlanarRegion),
-    Cone,
+    Cone(Option<Box<Wall>>),
     // Every certified cylinder has a bounding chart. Only some have
     // the two ordered rims required to establish a crossing.
     Cylinder(Option<Box<Wall>>),
@@ -83,7 +84,9 @@ impl Wall {
         max_gap: f64,
     ) -> Option<Self> {
         let face = &body.faces()[id.index()];
-        if let Ok(band) = body.cylindrical_band(id, &ValidationPolicy { max_gap }) {
+        if matches!(face.surface, Surface::Cylinder(_))
+            && let Ok(band) = body.cylindrical_band(id, &ValidationPolicy { max_gap })
+        {
             return Some(Self {
                 boundaries: band.boundaries(),
                 rim_edges: band.rim_edges(),
@@ -97,7 +100,7 @@ impl Wall {
             return None;
         };
         let uses = &body.loops()[ring.index()].coedges;
-        if uses.len() != 4 || face.domain.u.span() >= core::f64::consts::TAU {
+        if uses.len() != 4 {
             return None;
         }
         let curves = &trims[ring.index()]?.curves;
@@ -137,6 +140,16 @@ impl Wall {
         if sides[0].0 > sides[1].0 {
             sides.reverse();
         }
+        // A full chart has two uses of the same native seam. A
+        // nearly full sector with distinct sides still needs both.
+        let span = sides[1].0 - sides[0].0;
+        let sides = if span == core::f64::consts::TAU && sides[0].1 == sides[1].1 {
+            None
+        } else if span < core::f64::consts::TAU && sides[0].1 != sides[1].1 {
+            Some(sides)
+        } else {
+            return None;
+        };
         Some(Self {
             boundaries: [
                 AxialHarmonic::new(lo, 0., 0.).ok()?,
@@ -144,7 +157,7 @@ impl Wall {
             ],
             rim_edges: rims.map(|i| uses[i].edge),
             max_gap: error,
-            sides: Some(sides),
+            sides,
         })
     }
 }
@@ -156,8 +169,9 @@ impl Wall {
 /// intersection is bounded by the gap to that edge, repeated queries
 /// reuse that evidence. A shared edge alone proves no such bound.
 ///
-/// Supports transverse cuts of full-turn cylinder bands and rectangular
-/// sectors. The axial comparison covers the entire section. A shared rim
+/// Polygonal planes can cut rectangular cone and cylinder bands, including
+/// sectors and full turns. The cone query excludes apex cuts. For cylinders,
+/// the axial comparison covers the entire section. A shared rim
 /// also requires the same native edge ID on a certified plane. Interior
 /// crossings require polygonal or complete elliptic planar rings.
 /// A disk enclosing the planar outline can also exclude a cylinder
@@ -216,7 +230,9 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                     Surface::Cylinder(_) => Region::Cylinder(
                         Wall::prepare(body, id, &boundary.trims, policy.max_gap).map(Box::new),
                     ),
-                    Surface::Cone(_) => Region::Cone,
+                    Surface::Cone(_) => Region::Cone(
+                        Wall::prepare(body, id, &boundary.trims, policy.max_gap).map(Box::new),
+                    ),
                     _ => Region::Other,
                 }
             })
@@ -262,7 +278,9 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                 .section_work
                 .saturating_add(q.section_work)
                 .saturating_add(1),
-            (Region::Plane(p), Region::Cylinder(Some(_)))
+            (Region::Plane(p), Region::Cone(Some(_)))
+            | (Region::Cone(Some(_)), Region::Plane(p))
+            | (Region::Plane(p), Region::Cylinder(Some(_)))
             | (Region::Cylinder(Some(_)), Region::Plane(p)) => p.edge_count + 1,
             _ => 1,
         };
@@ -323,6 +341,28 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             )
             .map(|section| planar::contact(&section))
             .filter(|c| *c != SectionContact::Unresolved),
+            (Region::Plane(p), Region::Cone(Some(band)))
+            | (Region::Cone(Some(band)), Region::Plane(p)) => {
+                let slot = usize::from(matches!(first, Region::Cone(_)));
+                cone::clip(
+                    self.body,
+                    [a, b],
+                    turn::Input {
+                        slot,
+                        plane: p,
+                        band,
+                    },
+                    &self.policy,
+                    &mut self.sweep,
+                )
+                .map(|section| {
+                    if section.spans.is_empty() {
+                        SectionContact::Separated
+                    } else {
+                        SectionContact::Crossing
+                    }
+                })
+            }
             (Region::Plane(p), Region::Cylinder(y)) => plane_wall(a, p, b, y.as_deref()),
             (Region::Cylinder(x), Region::Plane(p)) => plane_wall(b, p, a, x.as_deref()),
             (Region::Cylinder(x), Region::Cylinder(y)) => parallel(
