@@ -156,27 +156,7 @@ pub(crate) fn unit_sphere_triangle_gap(uv: [[f64; 2]; 3], angle_error: f64) -> O
     if numerator.lo <= 0.0 || !numerator.finite() {
         return None;
     }
-    let square = normal.into_iter().fold(Enclosure::exact(0.0), |sum, n| {
-        let bound = Enclosure::exact(n.magnitude());
-        sum.add(bound.mul(bound))
-    });
-    if !square.finite() || square.hi <= 0.0 {
-        return None;
-    }
-    // sqrt is only a starting estimate. Outward multiplication independently
-    // certifies its upper endpoint; an unexpected approximation falls back.
-    let mut length = libm::sqrt(square.hi);
-    let mut certified = false;
-    for _ in 0..4 {
-        length = length.next_up();
-        if Enclosure::exact(length).mul(Enclosure::exact(length)).lo >= square.hi {
-            certified = true;
-            break;
-        }
-    }
-    if !certified || !length.is_finite() {
-        return None;
-    }
+    let length = super::enclosure::norm_upper(normal)?;
     let distance = (numerator.lo / length).next_down();
     (distance.is_finite() && distance > 0.0 && distance <= 1.0).then(|| (1.0 - distance).next_up())
 }

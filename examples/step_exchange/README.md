@@ -277,7 +277,9 @@ angular limits of either face can rule out contact even on a cylinder
 with a split seam. Crossings still require two complete bands. A washer
 can therefore pass with four shared rims and one separated pair of walls.
 A shared rim may be a complete circle or ellipse, or one arc spanning a
-rectangular cylinder sector. Cuts clipped by other trims and unresolved
+rectangular cylinder sector. Disjoint projections of complete charts can
+also rule out contact between planes, cones and cylinders. This check
+requires certified trims on both faces. Cuts clipped by other trims and unresolved
 pairs count as unsupported. The supplied limit
 applies independently to polygon corner pairs and section work. Each
 section attempt costs one unit plus one per planar edge for a supported

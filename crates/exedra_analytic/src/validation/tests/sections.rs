@@ -58,9 +58,17 @@ fn full_section_must_clear_the_outline_and_both_rims() {
             SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 20).unwrap();
         assert_eq!(query.classify([wall, cap]), Ok(expected), "x={x}, z={z}");
         assert_eq!(query.classify([cap, wall]), Ok(expected));
+        // The side at constant X is parallel to the bore. Values
+        // inside or tangent to the radius still require a section.
+        let side = if x.abs() > 1. {
+            Contact::Separated
+        } else {
+            Contact::Unresolved
+        };
         assert_eq!(
             query.classify([wall, FaceId(cap.0 + 2)]),
-            Ok(Contact::Unresolved)
+            Ok(side),
+            "x={x}, z={z}"
         );
     }
 }
@@ -145,7 +153,6 @@ fn oblique_and_reversed_axes_use_a_common_height_coordinate() {
 }
 
 fn disk_sector(end: [f64; 2]) -> Body {
-    use crate::body::{LoopTrims, TrimCurve};
     let outline = Loop::new(vec![
         Segment::line([0., 0.]),
         Segment::line([1., 0.]),
@@ -158,7 +165,13 @@ fn disk_sector(end: [f64; 2]) -> Body {
         .body()
         .clone()
         .map_roles(|_| (), |_| ());
-    let face = &body.parts.faces[4];
+    trim_rectangle(&mut body, FaceId(4));
+    body
+}
+
+fn trim_rectangle(body: &mut Body, id: FaceId) {
+    use crate::body::{LoopTrims, TrimCurve};
+    let face = &body.parts.faces[id.index()];
     let [u, v] = face.domain.u.bounds();
     let [a, b] = face.domain.v.bounds();
     let line = |start, end| TrimCurve::Line { start, end };
@@ -171,7 +184,6 @@ fn disk_sector(end: [f64; 2]) -> Body {
             line([u, a], [u, b]),
         ],
     });
-    body
 }
 
 fn quarter_disk(end_x: f64) -> Body {
@@ -327,5 +339,49 @@ fn sector_crossing_requires_clearance_over_the_entire_support_section() {
         let mut q =
             SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 5).unwrap();
         assert_eq!(q.classify([cap, FaceId(4)]), Ok(expected));
+    }
+}
+
+#[test]
+fn tapered_sector_clearance_uses_the_whole_rim_and_the_model_gap() {
+    use crate::revolve::Revolution;
+    let ring = Loop::new(vec![
+        Segment::line([2., 0.]),
+        Segment::line([3., 1.]),
+        Segment::line([1., 1.]),
+        Segment::line([1., 0.]),
+    ])
+    .unwrap();
+    let profile = Profile::new(ring, vec![], &ProfilePolicy::new(1e-9)).unwrap();
+    let solid = Revolution::new(profile, Placement3::IDENTITY, core::f64::consts::PI).unwrap();
+    let mut sector = solid.body().clone().map_roles(|_| (), |_| ());
+    let wall = FaceId(crate::usize_to_u32(
+        sector
+            .faces()
+            .iter()
+            .position(|f| matches!(f.surface, Surface::Cone(_)))
+            .unwrap(),
+    ));
+    let cap = FaceId(crate::usize_to_u32(sector.faces().len()));
+    let probe = |r: f64| cube([-0.2, 0.1, -r], 0.4);
+    let policy = BoundaryValidationPolicy::default();
+    // The same distant face must stay unresolved without the cone trim.
+    let body = join(sector.clone(), probe(4.), None);
+    let mut q = SectionContacts::prepare(&body, &policy, 1).unwrap();
+    assert_eq!(q.classify([wall, cap]), Ok(Contact::Unresolved));
+
+    trim_rectangle(&mut sector, wall);
+    // The semicircle reaches z = -2.5 at y = 0.5 even though both
+    // endpoints have z near zero. The outer rim reaches z = -3 at y = 1.
+    for (r, expected) in [
+        (2.4, Contact::Unresolved),
+        (2.5 + 1e-10, Contact::Unresolved),
+        (2.6, Contact::Separated),
+    ] {
+        let body = join(sector.clone(), probe(r), None);
+        let mut q = SectionContacts::prepare(&body, &policy, 2).unwrap();
+        assert_eq!(q.classify([wall, cap]), Ok(expected), "r={r}");
+        assert_eq!(q.classify([cap, wall]), Ok(expected));
+        assert_eq!(q.classify([cap, wall]), Err(Error::WorkLimit));
     }
 }

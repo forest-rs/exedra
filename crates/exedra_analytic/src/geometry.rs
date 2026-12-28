@@ -22,6 +22,8 @@ use exedra_math::{FrameError, Placement3};
 mod enclosure;
 pub(crate) use enclosure::unit_arc_bounds;
 pub mod intersection;
+mod projection;
+pub(crate) use projection::separated as separated_charts;
 mod ruled;
 mod sphere;
 pub use ruled::{CurveSpan, Ruled};
