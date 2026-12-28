@@ -55,6 +55,41 @@ pub(crate) fn unwrap_angle(t: f64, range: ParameterRange) -> f64 {
 
 // Tangencies within the allowance have no reliable crossing multiplicity.
 // Return None for the whole operation, including any preceding hits.
+pub(crate) fn harmonic(
+    [offset, cosine, sine]: [f64; 3],
+    allowance: f64,
+    mut emit: impl FnMut(f64, f64) -> Option<()>,
+) -> Option<()> {
+    let radius = libm::hypot(cosine, sine);
+    let height = -offset;
+    if !radius.is_finite() || !height.is_finite() {
+        return None;
+    }
+    if height.abs() > radius + allowance {
+        return Some(());
+    }
+    if (height.abs() - radius).abs() <= allowance {
+        return None;
+    }
+    let phase = libm::atan2(sine, cosine);
+    let angle = libm::acos(height / radius);
+    // Bound angular sensitivity over the full height uncertainty.
+    // Using allowance/radius misses near-end roots on grazing cuts.
+    let speed =
+        libm::sqrt((radius - height.abs() - allowance) * (radius + height.abs() + allowance));
+    if !speed.is_finite() || speed <= 0. {
+        return None;
+    }
+    let angular = 2. * allowance / speed;
+    if !angular.is_finite() {
+        return None;
+    }
+    for root in [phase + angle, phase - angle] {
+        emit(root, angular)?;
+    }
+    Some(())
+}
+
 pub(crate) fn conic(
     center: [f64; 2],
     a: [f64; 2],
@@ -64,36 +99,16 @@ pub(crate) fn conic(
     allowance: f64,
     mut emit: impl FnMut(Hit) -> Option<()>,
 ) -> Option<()> {
-    let radius = libm::hypot(a[1], b[1]);
-    let height = level - center[1];
-    if radius == 0. || !radius.is_finite() || !height.is_finite() {
-        return None;
-    }
-    if height.abs() > radius + allowance {
-        return Some(());
-    }
-    if (height.abs() - radius).abs() <= allowance {
-        return None;
-    }
-    let phase = libm::atan2(b[1], a[1]);
-    let angle = libm::acos(height / radius);
-    // Bound angular sensitivity over the full height uncertainty.
-    // Using allowance/radius misses near-end roots on grazing cuts.
-    let speed =
-        libm::sqrt((radius - height.abs() - allowance) * (radius + height.abs() + allowance));
-    if !speed.is_finite() || speed <= 0. {
-        return None;
-    }
-    let [lo, hi] = range.bounds();
-    let angular = 512. * f64::EPSILON * lo.abs().max(hi.abs()).max(1.) + 2. * allowance / speed;
-    let uncertainty = allowance + libm::hypot(a[0], b[0]) * angular;
-    if !uncertainty.is_finite()
-        || range.span() > TAU + 512. * f64::EPSILON
-        || angular >= 0.5 * range.span()
-    {
-        return None;
-    }
-    for root in [phase + angle, phase - angle] {
+    harmonic([center[1] - level, a[1], b[1]], allowance, |root, error| {
+        let [lo, hi] = range.bounds();
+        let angular = 512. * f64::EPSILON * lo.abs().max(hi.abs()).max(1.) + error;
+        let uncertainty = allowance + libm::hypot(a[0], b[0]) * angular;
+        if !uncertainty.is_finite()
+            || range.span() > TAU + 512. * f64::EPSILON
+            || angular >= 0.5 * range.span()
+        {
+            return None;
+        }
         let base = unwrap_angle(root, range);
         // Both endpoints of a closed turn are independent uses of the
         // seam vertex. A root just before lo must also be considered.
@@ -115,8 +130,8 @@ pub(crate) fn conic(
                 end,
             })?;
         }
-    }
-    Some(())
+        Some(())
+    })
 }
 
 // A positive-weight clamped spline lies in the convex hull of its controls.
@@ -308,6 +323,27 @@ mod tests {
         )?;
         Some(hits)
     }
+    #[test]
+    fn periodic_roots_distinguish_constants_and_grazing() {
+        let mut roots = Vec::new();
+        for (offset, amplitude, complete) in [
+            (1., 0., true),
+            (0., 0., false),
+            (1., 1., false),
+            (0., 1., true),
+        ] {
+            let result = harmonic([offset, 0., amplitude], 1e-9, |root, error| {
+                roots.push((root, error));
+                Some(())
+            });
+            assert_eq!(result.is_some(), complete);
+        }
+        assert_eq!(roots.len(), 2);
+        for (angle, error) in roots {
+            assert!(libm::sin(angle).abs() <= error && error < 1e-8);
+        }
+    }
+
     #[test]
     fn full_turn_preserves_both_uses_of_a_seam() {
         let hits = hits(0., TAU, 0.).unwrap();
