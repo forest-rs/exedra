@@ -87,7 +87,8 @@ fn trace<F, E>(
     gap: f64,
 ) -> Option<SectionContact> {
     let face = &body.faces()[w.index()];
-    let plane = &body.faces()[p.index()].surface;
+    let planar = &body.faces()[p.index()];
+    let plane = &planar.surface;
     let Surface::Plane(support) = plane else {
         return None;
     };
@@ -116,7 +117,28 @@ fn trace<F, E>(
             du * radius,
         )
     } else {
-        let dv = slack(a[1], b[1], face.domain.v)?;
+        // A trace can stop short of a wall end when the other face
+        // stops first. Account for any uncovered height on either end
+        // before comparing chords at the same height.
+        let dv = if let Some(dv) = slack(a[1], b[1], face.domain.v) {
+            dv
+        } else {
+            if a[1] == b[1] {
+                return None;
+            }
+            let [lo, hi] = crate::geometry::common_heights(
+                (plane, planar.domain),
+                (&face.surface, face.domain),
+            )?;
+            let missing = (a[1].min(b[1]) - lo)
+                .max(hi - a[1].max(b[1]))
+                .max(0.)
+                .next_up();
+            if missing > gap {
+                return None;
+            }
+            missing
+        };
         let angles = trim.bounds()?[0];
         (
             section_stretch(

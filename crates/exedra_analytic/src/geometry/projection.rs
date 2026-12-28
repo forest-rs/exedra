@@ -143,6 +143,25 @@ impl Chart {
     }
 }
 
+/// Heights in the wall frame that both bounded supports can reach.
+/// Project onto the dual height direction. The stored Z column alone
+/// need not be perpendicular to every radial displacement.
+pub(crate) fn common_heights(
+    plane: (&Surface, ParameterDomain),
+    wall: (&Surface, ParameterDomain),
+) -> Option<[f64; 2]> {
+    let column = |i: usize| wall.0.frame().rows.map(|r| Range::exact(r[i]));
+    let n = super::enclosure::enclosure_cross(column(0), column(1));
+    let projection = Chart::new(plane.0, plane.1)?.project(n);
+    let heights = projection
+        .sub(enclosure_dot(n, column(3)))
+        .div(enclosure_dot(n, column(2)))?;
+    let range = padded(wall.1.v);
+    let lo = heights.lo.max(range.lo);
+    let hi = heights.hi.min(range.hi);
+    (lo <= hi).then_some([lo, hi])
+}
+
 /// Which wall coordinate a known section trace spans.
 pub(crate) enum Coverage {
     Azimuth,
@@ -229,6 +248,28 @@ pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> boo
 mod tests {
     use super::*;
     use exedra_math::{Placement3, dot};
+
+    #[test]
+    fn a_plane_can_restrict_either_end_of_a_wall_trace() {
+        use core::f64::consts::FRAC_PI_2;
+        let wall = Surface::cone(Placement3::IDENTITY, 1., 0.5).unwrap();
+        let domain = ParameterDomain {
+            u: ParameterRange::UNIT,
+            v: ParameterRange::UNIT,
+        };
+        for z in [-0.25, 0.5, 2.] {
+            let plane =
+                Surface::plane(Placement3::rotate_x_then_translate(FRAC_PI_2, 0., 0., z)).unwrap();
+            let h = common_heights((&plane, domain), (&wall, domain));
+            if z > 1. {
+                assert!(h.is_none());
+                continue;
+            }
+            let [a, b] = h.unwrap();
+            assert!(a <= z.max(0.) && a > z.max(0.) - 1e-11);
+            assert!(b >= (z + 1.).min(1.) && b < (z + 1.).min(1.) + 1e-11);
+        }
+    }
 
     #[test]
     fn axial_projection_stays_bounded_with_subnormal_radial_components() {
