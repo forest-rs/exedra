@@ -141,3 +141,10 @@ follow circle chords. A positive lower bound on the normal projection of
 those directions converts edge disagreement to a distance bound over the
 entire chart. This also excludes a second distant intersection branch.
 Preparation retains only successful matches by native face pair.
+
+Closed transverse sections use the same span and site representation as
+line sections. Order transverse events cyclically, check uncertainty
+across the seam, establish membership in one clear interval and require
+each face to return to its initial state. An interval wrapping through
+zero stays intact. Coincident boundary evidence is checked separately
+from transverse roots.

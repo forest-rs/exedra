@@ -42,7 +42,7 @@ fn both_oblique_rims_are_shared_in_either_order() {
 }
 
 #[test]
-fn full_section_must_clear_the_outline_and_both_rims() {
+fn transverse_sections_can_cross_the_outline_but_refuse_grazing() {
     let cut = bore(0., 0., 0., 1.);
     let wall = cut.report.wall;
     let cap = FaceId(crate::usize_to_u32(cut.body.faces().len()));
@@ -50,7 +50,7 @@ fn full_section_must_clear_the_outline_and_both_rims() {
         (-4., 5., Contact::Crossing),
         (2., 5., Contact::Separated),
         (-4., 25., Contact::Separated),
-        (0., 5., Contact::Unresolved),
+        (0., 5., Contact::Crossing),
         (1., 5., Contact::Unresolved),
         (-4., 1e-10, Contact::Unresolved),
     ] {
@@ -328,7 +328,7 @@ fn a_shared_arc_cannot_override_an_unverified_cap() {
 }
 
 #[test]
-fn sector_crossing_requires_clearance_over_the_entire_support_section() {
+fn a_section_through_a_sector_corner_stays_unresolved() {
     for (x, expected) in [
         (-2., Contact::Crossing),
         (0., Contact::Unresolved),
@@ -569,6 +569,144 @@ fn a_shared_ruling_requires_a_single_branch_over_the_wall() {
             };
             for pair in [[face, wall], [wall, face]] {
                 assert_eq!(q.classify(pair), Ok(expected));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_slot_splits_a_closed_section_into_two_arcs_in_both_face_orders() {
+    let cut = bore(-5., 0., 0., 1.);
+    let plane = FaceId(crate::usize_to_u32(cut.body.faces().len()));
+    let plate = double_face(
+        vec![[-3., -3.], [3., -3.], [3., 3.], [-3., 3.]],
+        vec![vec![[-0.5, -2.], [-0.5, 2.], [0.5, 2.], [0.5, -2.]]],
+    );
+    let body = join(cut.body, plate, None);
+    let wall = cut.report.wall;
+    let policy = BoundaryValidationPolicy::default();
+    let mut q = SectionContacts::prepare(&body, &policy, 36).unwrap();
+    for pair in [[plane, wall], [wall, plane]] {
+        let slot = usize::from(pair[0] != plane);
+        let section = q.cylindrical_section(pair).unwrap().unwrap();
+        assert_eq!(section.spans.len(), 2);
+        let mut signs = 0.;
+        for span in section.spans {
+            let [lo, hi] = span.ends.map(|e| e.parameter);
+            assert!((hi - lo - core::f64::consts::TAU / 3.).abs() < 1e-10);
+            let point = |t| section.support.curve().evaluate(t).unwrap().point;
+            let mid = point(lo.midpoint(hi));
+            assert!(mid[0].abs() > 0.99);
+            signs += mid[0].signum();
+            for e in span.ends {
+                let p = point(e.parameter);
+                assert!((p[0].abs() - 0.5).abs() < 1e-10);
+                let Some(SectionSite::Edge(id)) = e.sites[slot] else {
+                    panic!()
+                };
+                assert_eq!(e.sites[1 - slot], None);
+                let source = body.edge(id).unwrap();
+                assert_eq!(
+                    body.vertices()[source.start.index()][0],
+                    p[0].signum() * 0.5
+                );
+            }
+        }
+        assert_eq!(signs, 0.);
+        assert_eq!(q.classify(pair), Ok(Contact::Crossing));
+    }
+    assert_eq!(
+        q.cylindrical_section([wall, plane]).unwrap_err(),
+        Error::WorkLimit
+    );
+}
+
+#[test]
+fn an_oblique_ellipse_stops_at_the_native_rim() {
+    let cut = bore(0., 0., 0.1, 1.);
+    let plane = FaceId(crate::usize_to_u32(cut.body.faces().len() + 2));
+    let body = join(cut.body, cube([0.5, -10., -5.], 30.), None);
+    let wall = cut.report.wall;
+    let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 10).unwrap();
+    let section = q.cylindrical_section([wall, plane]).unwrap().unwrap();
+    let [span] = section.spans else { panic!() };
+    for end in span.ends {
+        let Some(SectionSite::Edge(id)) = end.sites[0] else {
+            panic!()
+        };
+        assert!(cut.report.rims.contains(&id));
+        let t = end.parameter % core::f64::consts::TAU;
+        let p = section.support.curve().evaluate(t).unwrap().point;
+        assert!(p[2].abs() < 1e-10);
+        let u = section.support.cylinder_angle(t).unwrap();
+        let v = section.support.axial().at(u).unwrap();
+        let w = body.faces()[wall.index()]
+            .surface
+            .evaluate([u, v])
+            .unwrap()
+            .point;
+        assert!(exedra_math::norm(exedra_math::sub(p, w)) < 1e-10);
+    }
+    assert_eq!(q.classify([plane, wall]), Ok(Contact::Crossing));
+}
+
+#[test]
+fn sector_side_and_planar_edge_clip_the_same_arc() {
+    let disk = quarter_disk(libm::cos(core::f64::consts::FRAC_PI_2));
+    let plane = FaceId(crate::usize_to_u32(disk.faces().len()));
+    let body = join(disk, cube([0.5, -2., 2.], 4.), None);
+    let pair = [plane, FaceId(4)];
+    let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 10).unwrap();
+    let section = q.cylindrical_section(pair).unwrap().unwrap();
+    let [span] = section.spans else { panic!() };
+    assert!(
+        (span.ends[1].parameter - span.ends[0].parameter - core::f64::consts::PI / 3.).abs()
+            < 1e-10
+    );
+    for slot in [0, 1] {
+        assert!(
+            span.ends
+                .iter()
+                .any(|e| e.sites[slot].is_some() && e.sites[1 - slot].is_none())
+        );
+    }
+    assert_eq!(q.classify(pair), Ok(Contact::Crossing));
+}
+
+#[test]
+fn periodic_coverage_matches_independent_rectangle_membership() {
+    use core::f64::consts::TAU;
+    let cut = bore(-5., 0., 0., 1.);
+    let plane = FaceId(crate::usize_to_u32(cut.body.faces().len()));
+    let wall = cut.report.wall;
+    let policy = BoundaryValidationPolicy::default();
+    for (x, y, width) in [
+        (-2., -2., 4.),
+        (-0.25, -0.25, 0.5),
+        (-0.8, -0.8, 1.6),
+        (-0.7, -0.2, 1.5),
+        (0.2, 0.3, 1.5),
+    ] {
+        let body = join(cut.body.clone(), cube([x, y, 0.], width), None);
+        let mut q = SectionContacts::prepare(&body, &policy, 10).unwrap();
+        for pair in [[wall, plane], [plane, wall]] {
+            let cut = q.cylindrical_section(pair).unwrap().unwrap();
+            if width == 4. {
+                let [span] = cut.spans else { panic!() };
+                assert_eq!(span.ends.map(|e| e.parameter), [0., TAU]);
+                assert!(span.ends.iter().all(|e| e.sites == [None; 2]));
+            }
+            for i in 0..257 {
+                let t = TAU * (f64::from(i) + 0.25) / 257.;
+                let [a, b, _] = cut.support.curve().evaluate(t).unwrap().point;
+                let covered = cut.spans.iter().any(|span| {
+                    let [lo, hi] = span.ends.map(|e| e.parameter);
+                    (lo..=hi).contains(&t) || (lo..=hi).contains(&(t + TAU))
+                });
+                assert_eq!(
+                    covered,
+                    (x..=x + width).contains(&a) && (y..=y + width).contains(&b)
+                );
             }
         }
     }

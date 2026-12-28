@@ -534,12 +534,16 @@ An unsupported face or an exhausted corner budget leaves the pair unresolved.
 Existing validation calls keep their scope.
 
 Use `validation::SectionContacts::prepare` for curved candidates. Preparation
-checks the local boundary and retains the supported regions. For a transverse
-plane and a full-turn cylindrical wall, the query compares the section to
-both rims over all azimuths. A shared rim requires the same edge ID. A
-complete cut through the wall must also clear every planar trim before a
-point on the cut can distinguish an interior crossing from a miss through a
-hole. Partial cuts and grazing contacts can remain unresolved.
+checks the local boundary and retains the supported regions. For transverse
+plane cuts, `SectionContacts::cylindrical_section` returns the ellipse
+and the arcs inside both faces. Full cylinder bands and rectangular
+sectors support cuts through polygon outlines, holes, rims and sector
+sides. Complete elliptic trim rings must clear the section. A connected
+arc crossing the angular seam continues beyond one turn. Use its
+parameter modulo a turn with the ellipse-to-cylinder angle map. Endpoint
+sites use the original face order. A complete turn has no endpoint sites.
+Grazing cuts, vertex hits, coincident rims and ambiguous order can return
+`Ok(None)`. The contact classifier separately checks native rim identity.
 The query uses the model gap and chart separation. It can supplement the
 exact polygon checks without changing existing callers.
 
@@ -575,7 +579,9 @@ allowance can prevent a result.
 
 **Migration.** Exhaustive matches on `SectionContact` must handle
 `SharedEdge(EdgeId)` for a single common straight edge, including a wall
-generator. `SharedRim` also covers curved sections of conical walls. Planar pair queries now charge
+generator. `SharedRim` also covers curved sections of conical walls.
+Partial transverse cuts can now give `Crossing` or `Separated` where
+the previous whole-ellipse test gave `Unresolved`. Planar pair queries now charge
 one unit per boundary use and spline control in addition to the pair cost.
 
 ### Further separation tests

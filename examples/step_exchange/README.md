@@ -270,17 +270,20 @@ target/release/check_step --gap 1e-5 --contact-tests 10000000 fixtures/*.step
 
 This mode runs the polygon checks first and tries whole-section checks on
 unsupported pairs. It reports `face_pairs.contacts` with a separate
-`shared_rims` count. A complete transverse plane cut through a cylinder wall
-can establish a crossing or miss, including a miss through a planar hole.
+`shared_rims` count. A transverse plane cut through a cylinder wall can
+establish a crossing or miss, including a miss through a planar hole.
+The checker clips the section against polygon outlines, wall rims and
+sector sides before deciding whether any common arc remains.
 Parallel cylinder walls can also establish separation or crossing. The
 angular limits of either face can rule out contact even on a cylinder
 with a split seam. Crossings still require two complete bands. A washer
 can therefore pass with four shared rims and one separated pair of walls.
-A shared rim may be a complete circle or ellipse, or one arc spanning a
-rectangular cylinder sector. Disjoint projections of complete charts can
-also rule out contact between planes, cones and cylinders. This check
-requires certified trims on both faces. Cuts clipped by other trims and unresolved
-pairs count as unsupported. The supplied limit
+A shared rim can be a circle, ellipse, arc or projected spline on a
+cylinder or cone. The checker requires evidence covering the whole
+section. Disjoint projections of complete charts can also rule out
+contact between planes, cones and cylinders. These tests require
+certified trims on both faces. Unresolved pairs count as unsupported.
+The supplied limit
 applies independently to polygon corner pairs and section work. Each
 section attempt costs one unit plus one per planar edge for a supported
 plane and wall. Two certified planes pay for both boundaries, including spline controls. A single
