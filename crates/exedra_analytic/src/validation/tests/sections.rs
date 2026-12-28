@@ -945,3 +945,31 @@ fn neither_half_of_a_split_rim_proves_the_whole_contact() {
         ))
     );
 }
+
+#[test]
+fn a_diagonal_trim_can_clear_a_wall_inside_its_chart_box() {
+    let cylinder = crate::body::trims::tests::split_seam_cylinder();
+    let plane = FaceId(crate::usize_to_u32(cylinder.faces().len()));
+    let wall = FaceId(0);
+    let policy = BoundaryValidationPolicy::default();
+    // The triangle is beyond x + y = d. Both ends of the diagonal
+    // clear the cylinder of radius two even when its middle cuts it.
+    let tangent = 2. * core::f64::consts::SQRT_2;
+    for (d, expected) in [
+        (3., Contact::Separated),
+        (tangent + policy.max_gap, Contact::Unresolved),
+        (2.5, Contact::Unresolved),
+    ] {
+        let mut plate = double_face(vec![[d, 0.], [d, d], [0., d]], vec![]);
+        for f in &mut plate.parts.faces {
+            let range = ParameterRange::new(0., d).unwrap();
+            f.domain = ParameterDomain { u: range, v: range };
+        }
+        let body = join(cylinder.clone(), plate, None);
+        let mut q = SectionContacts::prepare(&body, &policy, 11).unwrap();
+        assert_eq!(q.classify([plane, wall]), Ok(expected));
+        assert_eq!(q.classify([wall, plane]), Ok(expected));
+        assert_eq!(q.classify([plane, wall]), Err(Error::WorkLimit));
+        assert_eq!(q.remaining(), 3);
+    }
+}

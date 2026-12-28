@@ -4,7 +4,7 @@
 //! Linear functionals on a planar chart. Minima on a closed face
 //! occur on the outer loop, including extrema inside curved trims.
 
-use super::{Arc, Range, enclosure_dot, padded};
+use super::{Arc, Chart, Range, clearance, enclosure_dot, padded};
 use crate::geometry::{
     ParameterDomain, ParameterRange, Plane, Surface,
     enclosure::{enclosure_cross, unit_angle},
@@ -37,6 +37,47 @@ impl PlaneProjection {
             .add(self.vector(center))
             .add(Arc::new(Range::checked(a, b)).project(self.vector(cosine), self.vector(sine)))
             .lo
+    }
+
+    /// Signed clearance beyond a supporting plane of a bounded wall.
+    /// Aim the normal at the planar chart center. Only the outward
+    /// projection of the entire wall certifies the supporting offset.
+    pub(crate) fn beyond_wall(
+        plane: &Plane,
+        domain: ParameterDomain,
+        wall: &Surface,
+        bounds: ParameterDomain,
+        gap: f64,
+    ) -> Option<Self> {
+        let mid = |r: ParameterRange| r.at(0.5);
+        let center = plane
+            .frame()
+            .transform_point([mid(domain.u)?, mid(domain.v)?, 0.]);
+        let slope = match wall {
+            Surface::Cylinder(_) => 0.,
+            Surface::Cone(c) => c.slope(),
+            _ => return None,
+        };
+        let [x, y, _] = crate::geometry::frame_coordinates(wall.frame(), center)?;
+        let length = libm::hypot(x, y);
+        if length == 0. {
+            return None;
+        }
+        let axis = wall
+            .frame()
+            .rows
+            .map(|r| (x / length) * r[0] + (y / length) * r[1] - slope * r[2]);
+        let direction = axis.map(Range::exact);
+        let limit = Chart::new(wall, bounds)?
+            .project(direction)
+            .add(clearance(axis, gap)?);
+        let dot =
+            |i: usize| enclosure_dot(direction, plane.frame().rows.map(|r| Range::exact(r[i])));
+        Some(Self {
+            origin: dot(3).sub(limit),
+            u: dot(0),
+            v: dot(1),
+        })
     }
 
     // Signed distance in wall coordinates from the radial plane at

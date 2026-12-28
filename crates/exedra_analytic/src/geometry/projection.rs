@@ -254,22 +254,29 @@ pub(crate) fn section_stretch(
     Some(stretch.hi)
 }
 
+fn clearance(axis: Axis, gap: f64) -> Option<Range> {
+    // Allow one gap per trim-to-edge and edge-to-vertex comparison
+    // on each face, plus the requested clearance. The L1 norm bounds
+    // the projection without assuming a unit frame.
+    if axis == [0.; 3] || !axis.into_iter().all(f64::is_finite) {
+        return None;
+    }
+    let margin = axis
+        .into_iter()
+        .fold(Range::exact(0.), |sum, x| sum.add(Range::exact(x.abs())))
+        .mul(Range::exact(5.))
+        .mul(Range::exact(gap));
+    Some(margin)
+}
+
 pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> bool {
     let [Some(a), Some(b)] = pair.map(|(s, d)| Chart::new(s, d)) else {
         return false;
     };
     a.axes.into_iter().chain(b.axes).any(|axis| {
-        // Allow one gap per trim-to-edge and edge-to-vertex comparison
-        // on each face, plus the requested clearance. The L1 norm bounds
-        // the projection without assuming a unit frame.
-        if axis == [0.; 3] || !axis.into_iter().all(f64::is_finite) {
+        let Some(margin) = clearance(axis, gap) else {
             return false;
-        }
-        let margin = axis
-            .into_iter()
-            .fold(Range::exact(0.), |sum, x| sum.add(Range::exact(x.abs())))
-            .mul(Range::exact(5.))
-            .mul(Range::exact(gap));
+        };
         let direction = axis.map(Range::exact);
         let x = a.project(direction);
         let y = b.project(direction);

@@ -553,8 +553,8 @@ test can restrict the wall to the range reachable by the planar face.
 For a partial circular rim, radial planes through the arc ends can bound
 the angles reachable by the planar outline. The test includes extrema
 inside curved trims and charges any uncovered chord to the model gap.
-Any remaining uncovered height counts against the model gap. The test
-bounds the displacement from every possible intersection to that edge using
+The same budget covers any remaining height difference. The test bounds
+the displacement from every possible intersection to that edge using
 generator directions or horizontal chords. The bound must include edge
 and trim disagreement. A tangent or a possible second branch can prevent
 a result. A projected spline rim can qualify even when its height varies.
@@ -573,10 +573,12 @@ across a shared seam. Its endpoint sites follow the input face order.
 An empty slice means a completed miss. Grazing roots, uncertain event
 order or unsupported trims return `Ok(None)`.
 
-**Migration.** Budget one unit plus one per planar edge for supported
-plane/cone pairs, including calls to `SectionContacts::classify`. These
-pairs could previously cost just one unit. Some formerly unresolved pairs
-can now report a crossing or separation.
+**Migration.** Budget one unit plus one per planar edge when classifying
+a certified plane against a certified cone or cylinder. This includes
+irregular wall trims that could previously cost just one unit. A supporting
+plane of the wall can separate it from a trimmed outline even when the
+rectangular parameter bounds overlap. Some formerly unresolved pairs can
+now report a crossing, shared rim or separation.
 
 ### Intersecting two planar faces
 

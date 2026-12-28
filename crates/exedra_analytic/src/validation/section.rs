@@ -257,10 +257,11 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
     }
 
     /// Check two distinct faces in either order. Charge one unit per pair
-    /// and one per planar edge for two certified planes or a supported plane and band.
+    /// and one per planar edge for two certified planes or a certified
+    /// plane paired with a certified cone or cylinder.
     /// Two planes also pay one per spline control on their boundaries. The
     /// enclosing disk test uses cached bounds and needs no edge scan.
-    /// Chart projection uses at most eight directions within the pair charge.
+    /// Chart projection uses at most nine directions within the pair charge.
     ///
     /// # Errors
     /// Invalid IDs and insufficient work are refused before testing the pair.
@@ -279,10 +280,8 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                 .section_work
                 .saturating_add(q.section_work)
                 .saturating_add(1),
-            (Region::Plane(p), Region::Cone(Some(_)))
-            | (Region::Cone(Some(_)), Region::Plane(p))
-            | (Region::Plane(p), Region::Cylinder(Some(_)))
-            | (Region::Cylinder(Some(_)), Region::Plane(p)) => p.edge_count + 1,
+            (Region::Plane(p), Region::Cone(_) | Region::Cylinder(_))
+            | (Region::Cone(_) | Region::Cylinder(_), Region::Plane(p)) => p.edge_count + 1,
             _ => 1,
         };
         self.remaining = self.remaining.checked_sub(cost).ok_or(Error::WorkLimit)?;
@@ -381,6 +380,25 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                 self.policy.max_gap,
             )
             .then_some(SectionContact::Separated)
+        });
+        let contact = contact.or_else(|| {
+            let (p, w) = match (first, second) {
+                (Region::Plane(_), Region::Cone(_) | Region::Cylinder(_)) => (a, b),
+                (Region::Cone(_) | Region::Cylinder(_), Region::Plane(_)) => (b, a),
+                _ => return None,
+            };
+            let Surface::Plane(plane) = surface(p) else {
+                return None;
+            };
+            let projection = crate::geometry::PlaneProjection::beyond_wall(
+                plane,
+                face(p).domain,
+                surface(w),
+                face(w).domain,
+                self.policy.max_gap,
+            )?;
+            (outline::minimum(self.body, p, &self.trims, &projection)? > 0.)
+                .then_some(SectionContact::Separated)
         });
         Ok(contact.unwrap_or(SectionContact::Unresolved))
     }
