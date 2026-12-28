@@ -168,6 +168,11 @@ fn trace<F, E>(
         .fold(radius.max(1.), f64::max);
     let roundoff = 1024. * f64::EPSILON * scale;
     let offset = wall_gap + 2. * slack + roundoff;
-    let error = offset + (plane_gap + offset) * stretch;
+    // Project the wall point and its native edge point onto the plane
+    // along the same chord or generator. The first lands on the section.
+    // This oblique projection has operator norm 1 / |normal · direction|
+    // for unit vectors. Moving the edge point to its projection costs at
+    // most plane_gap * stretch. Its offset from the wall is paid once.
+    let error = (plane_gap + offset) * stretch;
     (error <= gap).then_some(contact)
 }

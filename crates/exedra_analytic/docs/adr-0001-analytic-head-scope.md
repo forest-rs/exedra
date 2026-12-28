@@ -135,11 +135,16 @@ isolate an interior root on the original polynomial pair after an inconclusive
 hull comparison. Only positive crossing evidence changes the diagnostic.
 
 For planes against circular walls a common edge is a candidate for the
-whole section only when it covers a wall coordinate. At fixed azimuth
+whole section only when it covers a wall coordinate over the possible
+intersection. Bound the reachable heights by the plane's axial extent
+and, for cones, the radial reach of each slice. At fixed azimuth
 all displacements follow generators. At fixed height all displacements
 follow circle chords. A positive lower bound on the normal projection of
 those directions converts edge disagreement to a distance bound over the
-entire chart. This also excludes a second distant intersection branch.
+entire chart. The reciprocal normal component for unit directions bounds
+both the oblique projection of the wall error onto the plane and the
+travel needed to bring the native edge to that plane. This also excludes
+a second distant intersection branch.
 Preparation retains only successful matches by native face pair.
 
 Closed transverse sections use the same span and site representation as
