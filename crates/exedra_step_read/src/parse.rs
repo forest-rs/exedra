@@ -3,13 +3,12 @@
 
 use super::{Document, Kind, Limit, Limits, Node, ReadError, Record};
 use alloc::vec::Vec;
-use arbeto::{CollectInto, Grammar, SyntaxEvent};
+use arbeto::{CollectInto, Grammar, ParseLimits, ReduceError, SyntaxEvent};
 use core::ops::Range;
 
 #[expect(
     unreachable_pub,
     clippy::allow_attributes,
-    clippy::allow_attributes_without_reason,
     reason = "Arbeto emits a public module with allowances for unused entry points"
 )]
 mod record {
@@ -76,7 +75,7 @@ pub(super) fn document<'s>(source: &'s str, limits: &Limits) -> Result<Document<
     let mut records = record::Parser::default();
     loop {
         if doc.records.len() < limits.entities
-            && let Some(span) = input.record_prefix(&mut records, &mut builder.items)
+            && let Some(span) = input.record_prefix(&mut records, &mut builder.items)?
         {
             builder.append(&mut doc, limits.values, span)?;
             continue;
@@ -95,19 +94,12 @@ pub(super) fn document<'s>(source: &'s str, limits: &Limits) -> Result<Document<
                 offset: span.start,
             });
         }
-        builder.items.clear();
-        let mut out = CollectInto::new(&mut builder.items, item);
-        // A generated mismatch may point into a discarded alternative.
-        // Recover the original grammar diagnostic on this cold path only.
-        records.reduce(text, span.start, &mut out).map_err(|e| {
-            if matches!(e, arbeto::ReduceError::NoMatch { .. })
-                && let Err(err) = parser.parse("record", text, span.start)
-            {
-                return syntax(err);
-            }
-            ReadError::Syntax { span: span.clone() }
-        })?;
-        builder.append(&mut doc, limits.values, span)?;
+        // A generated mismatch can point into a discarded alternative.
+        // Recover the grammar diagnostic on this cold path only.
+        return Err(match parser.parse("record", text, span.start) {
+            Err(err) => syntax(err),
+            Ok(_) => ReadError::Syntax { span },
+        });
     }
     let span = input.required()?;
     parser
@@ -251,30 +243,38 @@ struct Statements<'a> {
     limits: &'a Limits,
 }
 impl Statements<'_> {
-    // Each byte can open at most one parenthesis. Within this window the
-    // grammar can consume a record without a separate nesting check, even
-    // on malformed input. Leave long records and errors to the full scan.
+    // Bound the slice including leading trivia. The generated parser counts
+    // groups as it consumes them, so even a long record needs only one pass.
     fn record_prefix(
         &mut self,
         parser: &mut record::Parser,
         items: &mut Vec<Item>,
-    ) -> Option<Range<usize>> {
-        let window = self.limits.statement_bytes.min(self.limits.depth);
+    ) -> Result<Option<Range<usize>>, ReadError> {
         let end = self
             .source
-            .floor_char_boundary(self.at.saturating_add(window));
+            .floor_char_boundary(self.at.saturating_add(self.limits.statement_bytes));
         let mut rest = &self.source[self.at..end];
-        // Avoid parsing long records twice. Only the grammar knows which
-        // semicolon terminates the record.
-        if !rest.as_bytes().contains(&b';') {
-            return None;
-        }
+        let limits = ParseLimits::default().with_nesting(self.limits.depth);
         items.clear();
         let mut out = CollectInto::new(items, item);
-        parser.reduce_prefix(&mut rest, self.at, &mut out).ok()?;
-        self.at = end - rest.len();
-        // The first reduction is the definition ID, after leading trivia.
-        Some(items[0].span.start as usize..self.at)
+        match parser.reduce_prefix_with_limits(&mut rest, self.at, &mut out, limits) {
+            Ok(_) => {
+                self.at = end - rest.len();
+                // The first reduction is the definition ID, after leading trivia.
+                Ok(Some(items[0].span.start as usize..self.at))
+            }
+            Err(ReduceError::NestingLimit { offset }) => Err(ReadError::Limit {
+                limit: Limit::Depth,
+                offset,
+            }),
+            // Scan the section end, a truncated statement or an invalid
+            // record with the same bounds as the exchange envelope.
+            Err(ReduceError::NoMatch { .. }) => Ok(None),
+            // Do not retry a work limit in the interpreter.
+            Err(_) => Err(ReadError::Syntax {
+                span: self.required()?,
+            }),
+        }
     }
 
     fn required(&mut self) -> Result<Range<usize>, ReadError> {
@@ -352,6 +352,69 @@ impl Statements<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_prefix_stops_at_the_excess_opener_and_can_retry() {
+        let source = " /* β */ #1=A(B((1))); #2=C();";
+        let mut limits = Limits {
+            depth: 2,
+            ..Limits::default()
+        };
+        let mut parser = record::Parser::default();
+        let mut items = Vec::new();
+        let mut input = Statements {
+            source,
+            at: source.find('#').unwrap(),
+            limits: &limits,
+        };
+        let start = input.at;
+        assert_eq!(
+            input.record_prefix(&mut parser, &mut items),
+            Err(ReadError::Limit {
+                limit: Limit::Depth,
+                offset: source.find("(1)").unwrap(),
+            })
+        );
+        assert_eq!(input.at, start);
+        assert!(items.is_empty());
+        limits.depth = 3;
+        let mut input = Statements {
+            source,
+            at: start,
+            limits: &limits,
+        };
+        let span = input
+            .record_prefix(&mut parser, &mut items)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&source[span], "#1=A(B((1)));");
+        assert_eq!(&source[input.at..], " #2=C();");
+    }
+
+    #[test]
+    fn generated_prefix_counts_open_groups_instead_of_bytes_or_siblings() {
+        let mut parser = record::Parser::default();
+        let mut items = Vec::new();
+        for source in [
+            " /* ( */ #1=A('β;((''x',(),(),(),B());",
+            " #2=(A() B() /* ( */ C());",
+        ] {
+            let limits = Limits {
+                depth: 2,
+                statement_bytes: source.len(),
+                ..Limits::default()
+            };
+            let mut input = Statements {
+                source,
+                at: 0,
+                limits: &limits,
+            };
+            assert_eq!(
+                input.record_prefix(&mut parser, &mut items),
+                Ok(Some(source.find('#').unwrap()..source.len()))
+            );
+        }
+    }
 
     #[test]
     fn statement_limits_include_trivia_and_can_split_utf8_or_a_delimiter() {

@@ -11,9 +11,9 @@ rule schemas = `FILE_SCHEMA` `(` `(` string (`,` string)* `)` `)` `;`
 rule section-end = `ENDSEC` `;`
 rule data = `DATA` `;`
 rule exchange-end = `END-ISO-10303-21` `;`
-rule record = id `=` (typed | `(` typed+ `)`) `;`
-rule typed = keyword `(` arguments? `)`
-rule list = `(` arguments? `)`
+rule record = id `=` (typed | nest(`(`, typed+, `)`)) `;`
+rule typed = keyword nest(`(`, arguments?, `)`)
+rule list = nest(`(`, arguments?, `)`)
 rule arguments = value (`,` value)*
 rule value = reference | number | string | enumeration | omitted | derived | list | typed
 rule keyword token = [A-Z] [A-Z0-9_]*
