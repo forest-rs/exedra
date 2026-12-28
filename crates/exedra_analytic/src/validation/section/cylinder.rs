@@ -9,13 +9,11 @@ use crate::{
     body::{Body, EdgeId, FaceId, TrimCurve},
     geometry::{
         Cylinder, ParameterRange, Surface,
-        intersection::{PlaneCylinderSection, SectionPolicy, axis, plane_cylinder},
+        intersection::{PlaneCylinderSection, SectionPolicy, plane_cylinder},
     },
     query::section::{CylindricalSection, Sweep},
-    validation::trims::{Shape, separated},
 };
 use core::f64::consts::TAU;
-use exedra_math::predicates::{MAX_COORDINATE, Orientation, orient2d};
 
 pub(super) struct Cut<'a> {
     section: PlaneCylinderSection,
@@ -118,12 +116,6 @@ impl<'a> Cut<'a> {
         slot: usize,
         sweep: &'s mut Sweep,
     ) -> Option<CylindricalSection<'s>> {
-        let gap = self.policy.chart_separation.max(2. * self.clearance);
-        if !gap.is_finite() {
-            return None;
-        }
-        sweep.begin_turn();
-        self.wall_events(1 - slot, sweep)?;
         let face = &body.faces()[plane.index()];
         let TrimCurve::Harmonic {
             origin,
@@ -138,174 +130,27 @@ impl<'a> Cut<'a> {
         else {
             return None;
         };
-        let ellipse = Shape::Ellipse {
-            center: origin,
-            cosine,
-            sine,
-            reversed: false,
-        };
-        // The harmonic comparison uses model lengths in the plane's
-        // near-rigid chart. Include roundoff at the scale of the operands,
-        // even if the resulting intersection is close to the origin.
-        let scale = origin
-            .into_iter()
-            .chain(cosine)
-            .chain(sine)
-            .chain(face.domain.u.bounds())
-            .chain(face.domain.v.bounds())
-            .map(f64::abs)
-            .fold(1., f64::max);
-        let gap = gap + 1024. * f64::EPSILON * scale;
-        let rings = region.rings.as_ref()?;
-        for (ring, l) in rings.iter().zip(&face.loops) {
-            if separated(ring, &ellipse, gap) {
-                continue;
-            }
-            let Shape::Polygon(points) = ring else {
-                return None;
-            };
-            let uses = &body.loops()[l.index()].coedges;
-            for (i, co) in uses.iter().enumerate() {
-                let a = points[i];
-                let b = points[(i + 1) % points.len()];
-                let d = [b[0] - a[0], b[1] - a[1]];
-                let len = libm::hypot(d[0], d[1]);
-                if len <= gap || !len.is_finite() {
-                    return None;
-                }
-                let [x, y] = d.map(|v| v / len);
-                let project = |[u, v]: [f64; 2]| [x * u + y * v, x * v - y * u];
-                let [p, h] = project([origin[0] - a[0], origin[1] - a[1]]);
-                let [q, k] = project(cosine);
-                let [r, m] = project(sine);
-                axis::harmonic([h, k, m], gap, |t, error| {
-                    let (s, c) = libm::sincos(t);
-                    let along = p + q * c + r * s;
-                    let margin = gap + libm::hypot(q, r) * (error + 1024. * f64::EPSILON);
-                    if !along.is_finite() || !margin.is_finite() {
-                        return None;
-                    }
-                    if along < -margin || along > len + margin {
-                        return Some(());
-                    }
-                    if along <= margin || along >= len - margin {
-                        return None;
-                    }
-                    sweep.crossing(slot, co.edge, t, error)
-                })?;
-            }
+        let path = self.section.axial().coefficients();
+        let spans = super::turn::Turn {
+            band: self.band,
+            chart: core::array::from_fn(|i| [origin[i], cosine[i], sine[i]]),
+            weight: [1., 0., 0.],
+            rims: self.band.boundaries.map(|rim| {
+                let b = rim.coefficients();
+                core::array::from_fn(|j| path[j] - b[j])
+            }),
+            phase: self.section.phase(),
+            sense: if self.section.reversed() { -1. } else { 1. },
+            clearance: self.clearance,
+            angular: self.clearance / self.radius + 1024. * f64::EPSILON,
+            gap: self.policy.chart_separation.max(2. * self.clearance),
         }
-        let spans = sweep.periodic(|t| {
-            let (s, c) = libm::sincos(t);
-            let point = core::array::from_fn(|i| origin[i] + cosine[i] * c + sine[i] * s);
-            let mut planar = true;
-            for (i, ring) in rings.iter().enumerate() {
-                let inside = match ring {
-                    Shape::Polygon(points) => inside_polygon(points, point)?,
-                    _ => ring.contains(point)?,
-                };
-                if inside != (i == 0) {
-                    planar = false;
-                    break;
-                }
-            }
-            let mut inside = [false; 2];
-            inside[slot] = planar;
-            inside[1 - slot] = self.on_wall(t)?;
-            Some(inside)
-        })?;
+        .clip(body, plane, region, slot, sweep)?;
         Some(CylindricalSection {
             support: self.section,
             spans,
         })
     }
-
-    fn on_wall(&self, t: f64) -> Option<bool> {
-        let u = self.section.cylinder_angle(t)?;
-        if let Some([(lo, _), (hi, _)]) = self.band.sides
-            && unwrap(u, lo) >= hi
-        {
-            return Some(false);
-        }
-        let [a, b] = self.band.boundaries;
-        let v = self.section.axial().at(u)?;
-        Some(a.at(u)? < v && v < b.at(u)?)
-    }
-
-    fn wall_events(&self, slot: usize, sweep: &mut Sweep) -> Option<()> {
-        let angle = |u: f64| {
-            let t = u - self.section.phase();
-            if self.section.reversed() { -t } else { t }
-        };
-        let du = self.clearance / self.radius + 1024. * f64::EPSILON;
-        let path = self.section.axial();
-        if let Some(sides) = self.band.sides {
-            let [(lo, _), (hi, _)] = sides;
-            if lo.abs().max(hi.abs()) > 32. || (hi - lo).min(TAU - (hi - lo)) <= 2. * du {
-                return None;
-            }
-            for (u, id) in sides {
-                let [a, b] = self.band.boundaries;
-                let h = path.at(u)?;
-                let d = [h - a.at(u)?, b.at(u)? - h];
-                if d.iter().any(|v| v.abs() <= self.clearance) {
-                    return None;
-                }
-                if d.iter().all(|v| *v > self.clearance) {
-                    sweep.crossing(slot, id, angle(u), du)?;
-                }
-            }
-        }
-        for (i, rim) in self.band.boundaries.iter().enumerate() {
-            let a = path.coefficients();
-            let b = rim.coefficients();
-            axis::harmonic(
-                core::array::from_fn(|j| a[j] - b[j]),
-                self.clearance,
-                |u, error| {
-                    if let Some([(lo, _), (hi, _)]) = self.band.sides {
-                        let t = unwrap(u, lo);
-                        if (t - lo).min((t - hi).abs()).min(lo + TAU - t) <= du + error {
-                            return None;
-                        }
-                        if t > hi {
-                            return Some(());
-                        }
-                    }
-                    sweep.crossing(slot, self.band.rim_edges[i], angle(u), error)
-                },
-            )?;
-        }
-        Some(())
-    }
-}
-
-fn unwrap(u: f64, lo: f64) -> f64 {
-    u + TAU * libm::ceil((lo - u) / TAU)
-}
-
-// The seed is separated from all boundary events. A half-open ray
-// counts each vertex once without constructing a second polygon.
-fn inside_polygon(points: &[[f64; 2]], p: [f64; 2]) -> Option<bool> {
-    if !points
-        .iter()
-        .flatten()
-        .chain(&p)
-        .all(|x| x.abs() <= MAX_COORDINATE)
-    {
-        return None;
-    }
-    let mut inside = false;
-    for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
-        if (a[1] > p[1]) != (b[1] > p[1]) {
-            let side = orient2d(a, b, p);
-            if side == Orientation::Collinear {
-                return None;
-            }
-            inside ^= (side == Orientation::Ccw) == (a[1] < b[1]);
-        }
-    }
-    Some(inside)
 }
 
 impl<F, E> super::SectionContacts<'_, F, E> {
