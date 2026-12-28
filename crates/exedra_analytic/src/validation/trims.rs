@@ -18,7 +18,7 @@ use exedra_curves::profile::{Loop, Profile, ProfilePolicy, Segment};
 pub(super) struct PlanarRegion {
     pub(super) edge_count: usize,
     pub(super) section_work: usize,
-    rings: Option<Vec<Shape>>,
+    pub(super) rings: Option<Vec<Shape>>,
     radius: Option<f64>,
 }
 
@@ -139,47 +139,10 @@ impl PlanarRegion {
             radius * (1. + 4. * crate::geometry::FRAME_TOLERANCE) + 256. * f64::EPSILON * scale;
         (padded.is_finite() && point.iter().all(|x| x.is_finite())).then_some((point, padded))
     }
-
-    pub(super) fn contains_section(
-        &self,
-        surface: &Surface,
-        curve: &Curve,
-        gap: f64,
-    ) -> Option<bool> {
-        let range = crate::geometry::ParameterRange::new(0., core::f64::consts::TAU).ok()?;
-        let TrimCurve::Harmonic {
-            origin,
-            cosine,
-            sine,
-            ..
-        } = TrimCurve::from_conic(surface, curve, range)?
-        else {
-            return None;
-        };
-        let section = Shape::Ellipse {
-            center: origin,
-            cosine,
-            sine,
-            reversed: false,
-        };
-        // Membership is constant on a connected section only after
-        // proving that it misses every trim, including hole boundaries.
-        let rings = self.rings.as_ref()?;
-        if !rings.iter().all(|r| separated(r, &section, gap)) {
-            return None;
-        }
-        let p = section.boundary_point();
-        for (i, ring) in rings.iter().enumerate() {
-            if ring.contains(p)? != (i == 0) {
-                return Some(false);
-            }
-        }
-        Some(true)
-    }
 }
 
 #[derive(Debug, Clone)]
-enum Shape {
+pub(super) enum Shape {
     Polygon(Vec<[f64; 2]>),
     Ellipse {
         center: [f64; 2],
@@ -214,7 +177,7 @@ impl Shape {
             } => core::f64::consts::PI * cross(*cosine, *sine) * if *reversed { -1.0 } else { 1.0 },
         }
     }
-    fn contains(&self, p: [f64; 2]) -> Option<bool> {
+    pub(super) fn contains(&self, p: [f64; 2]) -> Option<bool> {
         match self {
             Self::Ellipse {
                 center,
@@ -776,7 +739,7 @@ pub(super) fn check<F, E>(
     Ok(TrimValidation::Certified(TrimProof::PlanarEllipses))
 }
 
-fn separated(a: &Shape, b: &Shape, separation: f64) -> bool {
+pub(super) fn separated(a: &Shape, b: &Shape, separation: f64) -> bool {
     match (a, b) {
         (Shape::Polygon(p), Shape::Polygon(q)) => {
             // Both orientations are normalized for this independent two-loop test.

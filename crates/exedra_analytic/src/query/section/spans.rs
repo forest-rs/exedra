@@ -6,6 +6,7 @@
 
 use crate::body::{EdgeId, VertexId};
 use alloc::vec::Vec;
+use core::f64::consts::TAU;
 
 /// Native feature that delimits a section on one face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +106,90 @@ pub(crate) struct Sweep {
 }
 
 impl Sweep {
+    pub(crate) fn begin_turn(&mut self) {
+        self.events.clear();
+    }
+
+    pub(crate) fn crossing(
+        &mut self,
+        face: usize,
+        edge: EdgeId,
+        angle: f64,
+        uncertainty: f64,
+    ) -> Option<()> {
+        if !angle.is_finite() || !uncertainty.is_finite() || angle.abs() > 64. {
+            return None;
+        }
+        self.events.push(Event {
+            face,
+            site: SectionSite::Edge(edge),
+            parameter: angle - TAU * libm::floor(angle / TAU),
+            uncertainty: uncertainty + 1024. * f64::EPSILON,
+            delta: 0,
+            along: None,
+        });
+        Some(())
+    }
+
+    // Transverse roots toggle one face each. Classify a single point
+    // between the last and first root, then traverse a complete cycle.
+    // The artificial seam never splits a connected span.
+    pub(crate) fn periodic(
+        &mut self,
+        seed: impl FnOnce(f64) -> Option<[bool; 2]>,
+    ) -> Option<&[SectionSpan]> {
+        self.spans.clear();
+        self.events
+            .sort_unstable_by(|a, b| a.parameter.total_cmp(&b.parameter));
+        let events = &self.events;
+        if events.is_empty() {
+            if seed(0.)? == [true; 2] {
+                self.spans.push(SectionSpan {
+                    ends: [0., TAU].map(|parameter| SectionEnd {
+                        parameter,
+                        uncertainty: 0.,
+                        sites: [None; 2],
+                    }),
+                    edges: [None; 2],
+                });
+            }
+            return Some(&self.spans);
+        }
+        let first = events.first()?;
+        let last = events.last()?;
+        let lo = last.parameter + last.uncertainty;
+        let hi = first.parameter + TAU - first.uncertainty;
+        if lo >= hi {
+            return None;
+        }
+        let initial = seed(lo.midpoint(hi) % TAU)?;
+        let mut inside = initial;
+        for (i, event) in events.iter().enumerate() {
+            let next = &events[(i + 1) % events.len()];
+            let shift = if i + 1 == events.len() { TAU } else { 0. };
+            if event.parameter + event.uncertainty >= next.parameter + shift - next.uncertainty {
+                return None;
+            }
+            inside[event.face] = !inside[event.face];
+            if inside == [true; 2] {
+                let end = |e: &Event, shift: f64| {
+                    let mut sites = [None; 2];
+                    sites[e.face] = Some(e.site);
+                    SectionEnd {
+                        parameter: e.parameter + shift,
+                        uncertainty: e.uncertainty,
+                        sites,
+                    }
+                };
+                self.spans.push(SectionSpan {
+                    ends: [end(event, 0.), end(next, shift)],
+                    edges: [None; 2],
+                });
+            }
+        }
+        (inside == initial).then_some(&self.spans)
+    }
+
     /// No partial spans escape an unresolved event order. Only identical
     /// native vertices may combine, never two merely close parameters.
     pub(super) fn common(&mut self) -> Option<&[SectionSpan]> {
@@ -183,6 +268,24 @@ mod tests {
             delta,
             along,
         });
+    }
+
+    #[test]
+    fn periodic_order_checks_the_seam_and_requires_even_parity() {
+        let mut s = Sweep::default();
+        let push = |s: &mut Sweep, t| s.crossing(0, EdgeId(1), t, 1e-6).unwrap();
+        let seed = |_| Some([true, true]);
+        push(&mut s, 0.2);
+        assert!(s.periodic(seed).is_none());
+        push(&mut s, -0.2);
+        let [arc] = s.periodic(seed).unwrap() else {
+            panic!()
+        };
+        assert_eq!(arc.ends.map(|e| e.parameter), [TAU - 0.2, TAU + 0.2]);
+        s.begin_turn();
+        push(&mut s, -1e-7);
+        push(&mut s, 1e-7);
+        assert!(s.periodic(seed).is_none());
     }
 
     #[test]

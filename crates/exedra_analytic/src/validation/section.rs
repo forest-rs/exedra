@@ -1,6 +1,7 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+mod cylinder;
 mod planar;
 mod trace;
 use crate::query::section::{Sweep, clip};
@@ -12,7 +13,7 @@ use crate::{
     body::{Body, EdgeId, FaceId, LoopTrims, TrimCurve, ValidationPolicy},
     geometry::{
         Cylinder, FRAME_TOLERANCE, ParameterDomain, ParameterRange, Surface,
-        intersection::{AxialHarmonic, SectionPolicy, plane_cylinder},
+        intersection::AxialHarmonic,
     },
 };
 use alloc::{boxed::Box, vec::Vec};
@@ -70,7 +71,7 @@ struct Wall {
     boundaries: [AxialHarmonic; 2],
     rim_edges: [EdgeId; 2],
     max_gap: f64,
-    full_turn: bool,
+    sides: Option<[(f64, EdgeId); 2]>,
 }
 
 impl Wall {
@@ -86,7 +87,7 @@ impl Wall {
                 boundaries: band.boundaries(),
                 rim_edges: band.rim_edges(),
                 max_gap: band.max_gap(),
-                full_turn: true,
+                sides: None,
             });
         }
         // The certified chart must be a single rectangle, with one edge
@@ -130,6 +131,11 @@ impl Wall {
             rims.reverse();
         }
         let [lo, hi] = rims.map(height);
+        let side = 1 - first;
+        let mut sides = [side, side + 2].map(|i| (corners[i][0][0], uses[i].edge));
+        if sides[0].0 > sides[1].0 {
+            sides.reverse();
+        }
         Some(Self {
             boundaries: [
                 AxialHarmonic::new(lo, 0., 0.).ok()?,
@@ -137,7 +143,7 @@ impl Wall {
             ],
             rim_edges: rims.map(|i| uses[i].edge),
             max_gap: error,
-            full_turn: false,
+            sides: Some(sides),
         })
     }
 }
@@ -279,7 +285,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             Surface::Cylinder(c) => c,
             _ => unreachable!(),
         };
-        let plane_wall = |p, region: &PlanarRegion, c, wall: Option<&Wall>| {
+        let mut plane_wall = |p, region: &PlanarRegion, c, wall: Option<&Wall>| {
             let cylinder = cylinder(c);
             let has_edge = |edge| {
                 face(p).loops.iter().any(|l| {
@@ -289,11 +295,22 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                         .any(|co| co.edge == edge)
                 })
             };
-            wall.and_then(|band| cut(surface(p), region, has_edge, cylinder, band, &self.policy))
-                .or_else(|| {
-                    let (point, radius) = region.disk(face(p))?;
-                    misses_disk(cylinder, face(c).domain, point, radius, self.policy.max_gap)
+            wall.and_then(|band| {
+                let cut = cylinder::Cut::new(surface(p), cylinder, band, &self.policy)?;
+                if let Some(outcome) = cut.whole(has_edge) {
+                    return Some(outcome);
+                }
+                let section = cut.clip(self.body, p, region, 0, &mut self.sweep)?;
+                Some(if section.spans.is_empty() {
+                    SectionContact::Separated
+                } else {
+                    SectionContact::Crossing
                 })
+            })
+            .or_else(|| {
+                let (point, radius) = region.disk(face(p))?;
+                misses_disk(cylinder, face(c).domain, point, radius, self.policy.max_gap)
+            })
         };
         let contact = match (first, second) {
             (Region::Plane(_), Region::Plane(_)) => clip(
@@ -337,74 +354,6 @@ fn difference(a: AxialHarmonic, b: AxialHarmonic) -> [f64; 2] {
         ((z - z0).next_down() - r).next_down(),
         ((z - z0).next_up() + r).next_up(),
     ]
-}
-
-fn cut(
-    surface: &Surface,
-    region: &PlanarRegion,
-    has_edge: impl Fn(EdgeId) -> bool,
-    cylinder: &Cylinder,
-    band: &Wall,
-    policy: &BoundaryValidationPolicy,
-) -> Option<SectionContact> {
-    use SectionContact as Contact;
-    let Surface::Plane(plane) = surface else {
-        return None;
-    };
-    let section = plane_cylinder(
-        plane,
-        cylinder,
-        &SectionPolicy {
-            min_axis_dot: 1e-6,
-            max_gap: policy.max_gap,
-        },
-    )
-    .ok()?;
-    let [lower, upper] = band.boundaries;
-    let margins = [
-        difference(section.axial(), lower),
-        difference(upper, section.axial()),
-    ];
-    let axis = cylinder.frame().rows.map(|r| r[2]);
-    let pf = plane.frame();
-    let normal = exedra_math::cross(pf.rows.map(|r| r[0]), pf.rows.map(|r| r[1]));
-    let slope = exedra_math::dot(normal, axis).abs() / exedra_math::norm(normal);
-    // Convert support error to axial uncertainty before comparing to
-    // the band. Near-parallel cuts amplify the same world-space gap.
-    let scale = pf
-        .rows
-        .into_iter()
-        .chain(cylinder.frame().rows)
-        .map(|r| r[3].abs())
-        .fold(cylinder.radius(), f64::max);
-    let allowance = (band.max_gap + section.max_gap() + 256. * f64::EPSILON * scale) / slope;
-    if !margins.iter().flatten().all(|x| x.is_finite()) {
-        return None;
-    }
-    let clearance = policy.max_gap / slope + allowance;
-    if !clearance.is_finite() {
-        return None;
-    }
-    for (i, edge) in band.rim_edges.into_iter().enumerate() {
-        if has_edge(edge) {
-            let deviation = margins[i].into_iter().map(f64::abs).fold(0., f64::max);
-            return (deviation + allowance <= policy.max_gap && margins[1 - i][0] > clearance)
-                .then_some(Contact::SharedRim(edge));
-        }
-    }
-    if margins.iter().any(|m| m[1] < -clearance) {
-        return Some(Contact::Separated);
-    }
-    if !margins.iter().all(|m| m[0] > clearance) {
-        return None;
-    }
-    let gap = policy.chart_separation.max(2. * clearance);
-    let inside = region.contains_section(surface, section.curve(), gap)?;
-    Some(if inside {
-        Contact::Crossing
-    } else {
-        Contact::Separated
-    })
 }
 
 // Project both rim envelopes onto one physical axis. The outer interval
@@ -577,8 +526,8 @@ fn parallel(
     }
     // Strictly intersecting transverse profiles have common generators.
     // A common inner interval guarantees they survive both sets of trims.
-    (x.full_turn
-        && y.full_turn
+    (x.sides.is_none()
+        && y.sides.is_none()
         && distance > difference + margin
         && distance + margin < sum
         && inner_a[0].max(inner_b[0]) + margin < inner_a[1].min(inner_b[1]))

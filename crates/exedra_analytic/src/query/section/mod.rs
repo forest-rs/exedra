@@ -32,6 +32,19 @@ pub struct PlanarSection<'a> {
     /// The slice borrows reusable query scratch.
     pub spans: &'a [SectionSpan],
 }
+
+/// A transverse plane/cylinder section. Parameters are increasing ellipse
+/// angles in radians. A span crossing zero continues past one turn.
+/// Reduce modulo one turn before calling the support's angle mapping.
+#[derive(Debug)]
+pub struct CylindricalSection<'a> {
+    /// Ellipse and its correspondence to the cylinder.
+    pub support: crate::geometry::intersection::PlaneCylinderSection,
+    /// Intervals inside both faces. Sites follow input face order. A
+    /// complete turn has no endpoint sites and runs from zero to TAU.
+    pub spans: &'a [SectionSpan],
+}
+
 pub(crate) fn clip<'a, F, E>(
     body: &Body<F, E>,
     trims: &[Option<&LoopTrims>],
