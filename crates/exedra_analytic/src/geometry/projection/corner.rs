@@ -3,7 +3,7 @@
 
 //! Bound contact at one vertex or along a segment using convex enclosures of the two outlines.
 
-use super::{Axis, Range, enclosure_dot, norm_upper};
+use super::{Axis, Range, norm_upper, project};
 use crate::geometry::{Curve, Line, ParameterRange, enclosure::unit_angle};
 use alloc::vec::Vec;
 use exedra_math::{add, cross, dot, normalize, scale, sub};
@@ -51,7 +51,7 @@ impl ContactBound {
             Range::exact(self.anchor[i])
                 .sub(Range::exact(line.origin()[i]))
                 .add(Range::exact(offset[i]))
-                .sub(Range::exact(t).mul(Range::exact(d[i])))
+                .sub(Range::rounded_product(t * d[i]))
         });
         norm_upper(residual).or_else(|| {
             let l1 = residual
@@ -93,7 +93,7 @@ impl ContactBound {
                 for t in range.bounds() {
                     control(core::array::from_fn(|i| {
                         Range::exact(l.origin()[i])
-                            .add(Range::exact(t).mul(Range::exact(l.direction()[i])))
+                            .add(Range::rounded_product(t * l.direction()[i]))
                     }))?;
                 }
                 return Some(());
@@ -122,8 +122,8 @@ impl ContactBound {
             for [x, y] in [p, middle, q] {
                 control(frame.rows.map(|r| {
                     Range::exact(r[3])
-                        .add(Range::exact(r[0]).mul(Range::exact(a)).mul(x))
-                        .add(Range::exact(r[1]).mul(Range::exact(b)).mul(y))
+                        .add(Range::rounded_product(r[0] * a).mul(x))
+                        .add(Range::rounded_product(r[1] * b).mul(y))
                 }))?;
             }
             Some(())
@@ -207,9 +207,7 @@ impl ContactBound {
         let (mut lo, mut hi) = (0_f64, f64::INFINITY);
         for p in &self.controls {
             let error = Range::exact(p.error);
-            let advance = enclosure_dot(p.offset.map(Range::exact), n)
-                .sub(length.mul(error))
-                .lo;
+            let advance = project(n, p.offset).sub(length.mul(error)).lo;
             let reach = Range::exact(p.length).add(error).sub(Range::exact(gap)).hi;
             if !reach.is_finite() || !advance.is_finite() {
                 return None;

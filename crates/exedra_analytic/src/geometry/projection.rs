@@ -5,7 +5,7 @@
 
 use super::{
     ParameterDomain, ParameterRange, Surface,
-    enclosure::{Enclosure as Range, enclosure_dot, norm_upper, unit_arc_ends},
+    enclosure::{Enclosure as Range, enclosure_dot, norm_upper, project, unit_arc_ends},
 };
 
 mod corner;
@@ -122,9 +122,7 @@ impl Chart {
     }
 
     fn project(&self, direction: [Range; 3]) -> Range {
-        let [x, y, z, origin] = self
-            .columns
-            .map(|col| enclosure_dot(col.map(Range::exact), direction));
+        let [x, y, z, origin] = self.columns.map(|col| project(direction, col));
         match &self.patch {
             Patch::Plane([u, v]) => origin.add(x.mul(*u)).add(y.mul(*v)),
             Patch::Circular {
@@ -227,8 +225,7 @@ pub(crate) fn section_stretch(
     };
     let column = |i: usize| plane.frame().rows.map(|r| Range::exact(r[i]));
     let normal = super::enclosure::enclosure_cross(column(0), column(1));
-    let [x, y, z] =
-        [0, 1, 2].map(|i| enclosure_dot(normal, wall.frame().rows.map(|r| Range::exact(r[i]))));
+    let [x, y, z] = [0, 1, 2].map(|i| project(normal, wall.frame().rows.map(|r| r[i])));
     let u = padded(domain.u);
     let distance_from_zero = |r: Range| r.lo.max(-r.hi);
     let (component, length) = match coverage {

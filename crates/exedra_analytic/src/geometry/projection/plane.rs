@@ -18,7 +18,7 @@ pub(crate) struct PlaneProjection {
 
 impl PlaneProjection {
     fn vector(&self, [x, y]: [f64; 2]) -> Range {
-        self.u.mul(Range::exact(x)).add(self.v.mul(Range::exact(y)))
+        self.u.scale(x).add(self.v.scale(y))
     }
 
     pub(crate) fn point(&self, uv: [f64; 2]) -> f64 {
@@ -71,8 +71,7 @@ impl PlaneProjection {
         let limit = Chart::new(wall, bounds)?
             .project(direction)
             .add(clearance(axis, gap)?);
-        let dot =
-            |i: usize| enclosure_dot(direction, plane.frame().rows.map(|r| Range::exact(r[i])));
+        let dot = |i: usize| super::project(direction, plane.frame().rows.map(|r| r[i]));
         Some(Self {
             origin: dot(3).sub(limit),
             u: dot(0),
@@ -197,8 +196,7 @@ pub(crate) fn covers_section(
     }
     let points = range.bounds().map(|t| {
         core::array::from_fn(|i| {
-            Range::exact(line.origin()[i])
-                .add(Range::exact(line.direction()[i]).mul(Range::exact(t)))
+            Range::exact(line.origin()[i]).add(Range::rounded_product(t * line.direction()[i]))
         })
     });
     let residual = |normal, origin: [Range; 3]| {
@@ -225,7 +223,7 @@ pub(crate) fn covers_section(
     }
     let ends = [first.hi.min(last.hi), first.lo.max(last.lo)];
     for (end, sign) in ends.into_iter().zip([1., -1.]) {
-        let value = |p| enclosure_dot(d, p).mul(Range::exact(sign));
+        let value = |p| enclosure_dot(d, p).scale(sign);
         let mut covered = false;
         for (i, (plane, domain)) in planes.iter().enumerate() {
             let dot = |j: usize| value(plane.frame().rows.map(|r| Range::exact(r[j])));
