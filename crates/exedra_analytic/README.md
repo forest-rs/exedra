@@ -636,7 +636,9 @@ in both charts. For a monotone crossing the signed heights of the
 positive-weight spline controls establish uniqueness. Bounding the
 control hull across the line gives an interval containing the crossing.
 Its midpoint is a representative. Check the reported uncertainty before
-using it as a construction point. Only
+using it as a construction point. A clamped spline can meet the line
+at both ends when all interior controls lie strictly on one side.
+Each end keeps its own vertex identity and uncertainty. Only
 the same native vertex can group two uses at one parameter. An ambiguous
 order or a grazing ellipse returns `Ok(None)`. A completed section with
 no spans means a miss. Scratch is reused between calls. The geometry is

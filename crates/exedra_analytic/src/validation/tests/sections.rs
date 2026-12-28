@@ -512,8 +512,7 @@ fn plane_slice_distinguishes_a_miss_from_tangency_and_coincidence() {
     }
 }
 
-#[test]
-fn monotone_spline_cut_preserves_the_source_edge_and_charges_its_controls() {
+fn bowed_plate() -> Body {
     use crate::geometry::NurbsCurve;
     let mut plate = double_face(vec![[-2., 0.], [2., 0.], [2., 3.], [-2., 3.]], vec![]);
     let (edge, _) = plate.parts.edges[0].regular_mut().unwrap();
@@ -527,7 +526,43 @@ fn monotone_spline_cut_preserves_the_source_edge_and_charges_its_controls() {
         .unwrap(),
     )
     .unwrap();
-    let body = join(plate, cube([0., -1., -2.], 6.), None);
+    plate
+}
+
+#[test]
+fn a_bowed_spline_on_the_cut_at_both_ends_leaves_two_isolated_points() {
+    let body = join(bowed_plate(), cube([-3., 0., -2.], 6.), None);
+    let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 48).unwrap();
+    let wall = body
+        .faces()
+        .iter()
+        .position(|f| {
+            let rows = f.surface.frame().rows;
+            rows[1][2].abs() == 1. && rows[1][3] == 0.
+        })
+        .unwrap();
+    let side = FaceId(crate::usize_to_u32(wall));
+    for pair in [[FaceId(0), side], [side, FaceId(0)]] {
+        let cut = q.planar_section(pair).unwrap().unwrap();
+        let [a, b] = cut.spans else { panic!() };
+        let slot = usize::from(pair[0] == side);
+        for span in [a, b] {
+            assert_eq!(span.ends[0], span.ends[1]);
+            assert!(matches!(
+                span.ends[0].sites[slot],
+                Some(SectionSite::Vertex(_))
+            ));
+            assert_eq!(span.ends[0].sites[1 - slot], None);
+        }
+        assert_ne!(a.ends[0].sites, b.ends[0].sites);
+        // A vertex against the other face's interior is not a shared site.
+        assert_eq!(q.classify(pair), Ok(Contact::Unresolved));
+    }
+}
+
+#[test]
+fn monotone_spline_cut_preserves_the_source_edge_and_charges_its_controls() {
+    let body = join(bowed_plate(), cube([0., -1., -2.], 6.), None);
     let pair = [FaceId(0), FaceId(4)];
     let policy = BoundaryValidationPolicy::default();
     let mut q = SectionContacts::prepare(&body, &policy, 11).unwrap();

@@ -114,7 +114,7 @@ pub(crate) fn clip<'a, F, E>(
                             guard,
                             roundoff,
                         )?;
-                        cut.spline(sweep, *co, [edge.start, edge.end], hit)?;
+                        cut.spline(sweep, *co, [edge.start, edge.end], hit);
                         continue;
                     }
                     inferred = inferred_planar_trim(&f.surface, edge)?;
@@ -158,19 +158,16 @@ impl Cut {
         });
     }
 
-    fn spline(
-        &self,
-        sweep: &mut Sweep,
-        co: Coedge,
-        vertices: [VertexId; 2],
-        hit: Segment,
-    ) -> Option<()> {
+    fn spline(&self, sweep: &mut Sweep, co: Coedge, vertices: [VertexId; 2], hit: axis::Spline) {
         match hit {
-            Segment::Miss => (),
-            Segment::Point(h) => self.hit(sweep, co, vertices, h),
-            Segment::Along => return None,
+            axis::Spline::Miss => (),
+            axis::Spline::Point(h) => self.hit(sweep, co, vertices, h),
+            axis::Spline::Ends(ends) => {
+                for h in ends {
+                    self.hit(sweep, co, vertices, h);
+                }
+            }
         }
-        Some(())
     }
 
     fn events(
@@ -227,7 +224,8 @@ impl Cut {
                     self.guard,
                     self.roundoff,
                 )?;
-                self.spline(sweep, co, vertices, hit)
+                self.spline(sweep, co, vertices, hit);
+                Some(())
             }
             TrimCurve::Harmonic {
                 origin,
