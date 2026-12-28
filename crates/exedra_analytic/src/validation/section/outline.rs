@@ -3,8 +3,8 @@
 
 use super::SectionContact;
 use crate::{
-    body::{Body, Edge, FaceId, LoopId, LoopTrims, TrimCurve, VertexId},
-    geometry::{Curve, PlaneProjection, VertexBound},
+    body::{Body, Edge, EdgeId, FaceId, LoopId, LoopTrims, TrimCurve, VertexId},
+    geometry::{ContactBound, Curve, PlaneProjection},
     validation::inferred_planar_trim,
 };
 use alloc::vec::Vec;
@@ -67,12 +67,12 @@ fn visit<F, E>(
 }
 
 #[derive(Default, Debug)]
-pub(super) struct VertexQuery {
-    ids: Vec<VertexId>,
-    bound: VertexBound,
+pub(super) struct OutlineQuery {
+    ids: Vec<(VertexId, EdgeId)>,
+    bound: ContactBound,
 }
 
-impl VertexQuery {
+impl OutlineQuery {
     // A plane, cylinder or cone is ruled. Every interior point lies
     // between two boundary points along a ruling, so a convex bound
     // on the lifted outlines covers the entire trimmed face.
@@ -83,9 +83,21 @@ impl VertexQuery {
         trims: &[Option<&LoopTrims>],
         gap: f64,
     ) -> Option<SectionContact> {
-        let id = only_common_vertex(body, faces, &mut self.ids)?;
-        let vertex = body.vertices()[id.index()];
-        self.bound.clear();
+        let (id, edge) = shared_feature(body, faces, &mut self.ids)?;
+        let point = body.vertices()[id.index()];
+        let contact = if let Some(e) = edge {
+            if let Some(contact) = super::planar::shared_line(body, faces, trims, e, gap) {
+                return Some(contact);
+            }
+            let (Curve::Line(line), range) = body.edge(e)?.regular()? else {
+                return None;
+            };
+            self.bound.begin(point, Some((line, range)));
+            SectionContact::SharedEdge(e)
+        } else {
+            self.bound.begin(point, None);
+            SectionContact::SharedVertex(id)
+        };
         for (slot, face_id) in faces.into_iter().enumerate() {
             let face = &body.faces()[face_id.index()];
             for &ring in &face.loops {
@@ -95,36 +107,63 @@ impl VertexQuery {
                     }
                     let (curve, range) = edge.regular()?;
                     let error = trim.correspondence_bound(&face.surface, curve, range)?;
-                    self.bound.push(curve, range, vertex, slot == 1, error)
+                    self.bound.push(curve, range, slot == 1, error)
                 })?;
             }
         }
         self.bound.isolated(gap)?;
-        Some(SectionContact::SharedVertex(id))
+        Some(contact)
     }
 }
 
-// Each closed loop visits a vertex once as the start of a coedge.
-// Reject multiple common sites and repeated occurrences on either face.
-fn only_common_vertex<F, E>(
+// Look at starts on one face and ends on the other. A shared edge
+// is used in opposite directions, so the same lookup detects both
+// shared vertices and paired edges. Refuse repeated or extra sites.
+fn shared_feature<F, E>(
     body: &Body<F, E>,
     faces: [FaceId; 2],
-    scratch: &mut Vec<VertexId>,
-) -> Option<VertexId> {
-    let vertices = |id: FaceId| {
+    scratch: &mut Vec<(VertexId, EdgeId)>,
+) -> Option<(VertexId, Option<EdgeId>)> {
+    let uses = |id: FaceId, end: bool| {
         body.faces()[id.index()]
             .loops
             .iter()
             .flat_map(|l| body.loops()[l.index()].coedges.iter())
-            .map(|co| {
-                let edge = &body.edges()[co.edge.index()];
-                if co.reversed { edge.end } else { edge.start }
+            .map(move |co| {
+                let e = &body.edges()[co.edge.index()];
+                (if co.reversed == end { e.start } else { e.end }, co.edge)
             })
     };
     scratch.clear();
-    scratch.extend(vertices(faces[0]));
+    scratch.extend(uses(faces[0], false));
     scratch.sort_unstable();
-    let mut common = vertices(faces[1]).filter(|v| scratch.binary_search(v).is_ok());
-    let id = common.next()?;
-    (common.next().is_none() && scratch.iter().filter(|&&v| v == id).count() == 1).then_some(id)
+    let mut sites = [None; 2];
+    let mut count = 0;
+    let mut shared = None;
+    for (v, edge) in uses(faces[1], true) {
+        let i = scratch.partition_point(|&(u, _)| u < v);
+        let Some(&(a, b)) = scratch.get(i) else {
+            continue;
+        };
+        if a != v {
+            continue;
+        }
+        if scratch.get(i + 1).is_some_and(|&(u, _)| u == v) || sites[0] == Some(v) {
+            return None;
+        }
+        *sites.get_mut(count)? = Some(v);
+        count += 1;
+        if b == edge && shared.replace(edge).is_some() {
+            return None;
+        }
+    }
+    match (sites, shared) {
+        ([Some(a), None], None) => Some((a, None)),
+        ([Some(a), Some(b)], Some(id)) => {
+            let edge = body.edge(id)?;
+            ((a == edge.start && b == edge.end) || (a == edge.end && b == edge.start))
+                .then_some((edge.start, Some(id)))
+        }
+        _ => None,
+    }
 }

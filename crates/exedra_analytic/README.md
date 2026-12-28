@@ -589,7 +589,7 @@ plane of the wall can separate it from a trimmed outline even when the
 rectangular parameter bounds overlap. Some formerly unresolved pairs can
 now report a crossing, shared rim or separation.
 
-### Isolated vertex contacts
+### Contacts confined to a shared vertex or segment
 
 A plane, cylinder or cone consists of straight rulings. A point in a
 bounded face lies on a segment of a ruling between boundary points.
@@ -603,6 +603,12 @@ the trim-to-edge errors. Only a bound confining all common points to the
 model gap around the vertex gives `SharedVertex`. A second intersection
 outside that ball prevents the result. The search is bounded and may be
 inconclusive. It supplies no construction geometry.
+
+For one straight edge and just its two common endpoints, the same test
+can use distance to the finite segment. A search perpendicular to the
+edge suggests a direction. The final check includes endpoint overrun
+and any residual along that direction. Two shared vertices without a
+paired edge cannot establish `SharedEdge`.
 
 **Migration.** For `classify` on two certified planes or circular walls,
 including mixed pairs, budget one unit for the pair, one per planar

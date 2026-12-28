@@ -222,9 +222,8 @@ impl Wall {
 /// For any two certified planes, cylinders or cones, disjoint projections
 /// of the complete parameter domains can establish separation, including
 /// for skew axes. Overlapping projections alone leave the pair unresolved.
-/// When a single common native vertex is the only candidate, the
-/// classifier can also bound the entire contact within the model gap
-/// around that vertex using the lifted boundary curves of both faces.
+/// The lifted outlines of both faces can also confine the entire contact
+/// within the model gap of one shared vertex or straight segment.
 /// The caller can use [`crate::bounds::FaceIndex`] for candidate generation.
 /// These checks give model-gap evidence, not exact polygon predicates or
 /// a solid validity certificate.
@@ -234,8 +233,7 @@ pub struct SectionContacts<'a, F = (), E = ()> {
     regions: Vec<Region>,
     trims: Vec<Option<&'a LoopTrims>>,
     sweep: Sweep,
-    edge_scratch: Vec<EdgeId>,
-    vertex: outline::VertexQuery,
+    outline: outline::OutlineQuery,
     traces: Vec<trace::Trace>,
     policy: BoundaryValidationPolicy,
     remaining: usize,
@@ -300,8 +298,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             regions,
             trims: boundary.trims,
             sweep: Sweep::default(),
-            edge_scratch: Vec::new(),
-            vertex: outline::VertexQuery::default(),
+            outline: outline::OutlineQuery::default(),
             policy: *policy,
             remaining: max_tests,
         })
@@ -409,13 +406,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                 ) {
                     return Ok(planar::contact(&section));
                 }
-                planar::shared_line(
-                    self.body,
-                    smaller_first,
-                    &self.trims,
-                    &mut self.edge_scratch,
-                    self.policy.max_gap,
-                )
+                None
             }
             (Region::Plane(p), Region::Cone(wall)) | (Region::Cone(wall), Region::Plane(p)) => {
                 let slot = usize::from(matches!(first, Region::Cone(_)));
@@ -480,7 +471,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                 .then_some(SectionContact::Separated)
         });
         let contact = contact.or_else(|| {
-            self.vertex
+            self.outline
                 .classify(self.body, smaller_first, &self.trims, self.policy.max_gap)
         });
         Ok(contact.unwrap_or(SectionContact::Unresolved))

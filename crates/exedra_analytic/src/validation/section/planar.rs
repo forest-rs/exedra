@@ -8,31 +8,15 @@ use crate::{
     query::section::{PlanarSection, SectionSite, clip},
 };
 
-use alloc::vec::Vec;
-
 // A failed event sweep can still have a complete native contact.
 // Do not turn this weaker metric evidence into construction spans.
 pub(super) fn shared_line<F, E>(
     body: &Body<F, E>,
     faces: [FaceId; 2],
     trims: &[Option<&LoopTrims>],
-    scratch: &mut Vec<EdgeId>,
+    id: EdgeId,
     gap: f64,
 ) -> Option<SectionContact> {
-    let edges = |id: FaceId| {
-        body.faces()[id.index()]
-            .loops
-            .iter()
-            .flat_map(|l| body.loops()[l.index()].coedges.iter().map(|co| co.edge))
-    };
-    scratch.clear();
-    scratch.extend(edges(faces[0]));
-    scratch.sort_unstable();
-    let mut common = edges(faces[1]).filter(|edge| scratch.binary_search(edge).is_ok());
-    let id = common.next()?;
-    if common.next().is_some() {
-        return None;
-    }
     let (Curve::Line(line), range) = body.edge(id)?.regular()? else {
         return None;
     };
