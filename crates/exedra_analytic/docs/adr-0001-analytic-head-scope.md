@@ -134,6 +134,11 @@ and inconclusive separation. The underlying curve profile validator can
 isolate an interior root on the original polynomial pair after an inconclusive
 hull comparison. Only positive crossing evidence changes the diagnostic.
 
+A completed planar sweep establishes isolated vertex contact only when
+its entire result is one point with the same native vertex on both faces.
+A point against the other face's interior, coincident coordinates with
+distinct identities or a second isolated point cannot establish this.
+
 When two planes share a native segment, validation can sometimes bound
 the complete contact without ordering the section events. Project both
 faces along the intersection direction. Either face may limit either end.

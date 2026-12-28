@@ -5,7 +5,7 @@ use super::{Region, SectionContact, SectionContactError, SectionContacts};
 use crate::{
     body::{Body, EdgeId, FaceId, LoopTrims},
     geometry::{Curve, Surface},
-    query::section::{PlanarSection, clip},
+    query::section::{PlanarSection, SectionSite, clip},
 };
 
 use alloc::vec::Vec;
@@ -62,11 +62,19 @@ pub(super) fn contact(section: &PlanarSection<'_>) -> SectionContact {
     {
         return SectionContact::Crossing;
     }
-    if let [span] = section.spans
-        && let [Some(a), Some(b)] = span.edges
-        && a == b
-    {
-        return SectionContact::SharedEdge(a);
+    if let [span] = section.spans {
+        if let [Some(a), Some(b)] = span.edges
+            && a == b
+        {
+            return SectionContact::SharedEdge(a);
+        }
+        let [start, end] = span.ends;
+        if start == end
+            && let [Some(SectionSite::Vertex(a)), Some(SectionSite::Vertex(b))] = start.sites
+            && a == b
+        {
+            return SectionContact::SharedVertex(a);
+        }
     }
     SectionContact::Unresolved
 }

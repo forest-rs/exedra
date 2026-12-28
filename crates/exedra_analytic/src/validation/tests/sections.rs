@@ -1073,3 +1073,58 @@ fn a_bounded_shared_line_can_qualify_without_a_construction_span() {
         assert_eq!(q.remaining(), 0);
     }
 }
+
+#[test]
+fn a_diagonal_on_the_cap_leaves_two_sides_touching_at_one_vertex_each() {
+    // Split a square cap into two triangles without changing the solid.
+    let mut body = cube([0.; 3], 2.);
+    let cap = FaceId(1);
+    let mut triangle = body.faces()[cap.index()].clone();
+    let ring = triangle.loops[0];
+    let second = body.parts.loops[ring.index()].coedges.split_off(2);
+    let [a, b] = [second[0], body.loops()[ring.index()].coedges[0]]
+        .map(|co| body.coedge_vertices(co).unwrap()[0]);
+    let [p, q] = [a, b].map(|v| body.vertices()[v.index()]);
+    let edge = EdgeId(crate::usize_to_u32(body.edges().len()));
+    body.parts.edges.push(Edge::new(
+        Curve::line(p, exedra_math::sub(q, p)).unwrap(),
+        ParameterRange::UNIT,
+        a,
+        b,
+        (),
+    ));
+    body.parts.loops[ring.index()].coedges.push(Coedge {
+        edge,
+        reversed: false,
+    });
+    triangle.loops[0] = LoopId(crate::usize_to_u32(body.loops().len()));
+    let mut other = BoundaryLoop { coedges: second };
+    other.coedges.push(Coedge {
+        edge,
+        reversed: true,
+    });
+    body.parts.loops.push(other);
+    body.parts.faces.push(triangle);
+
+    for body in [explicit(body.clone()), body] {
+        let mut q =
+            SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 64).unwrap();
+        let mut polygon = PolygonContacts::new(&body, 1000);
+        let mut vertices = vec![];
+        for side in (2..6).map(FaceId) {
+            let expected = match polygon.classify([cap, side]).unwrap() {
+                PolygonContact::SharedVertex(v) => {
+                    vertices.push(v);
+                    Contact::SharedVertex(v)
+                }
+                PolygonContact::SharedEdge(e) => Contact::SharedEdge(e),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(q.classify([cap, side]), Ok(expected));
+            assert_eq!(q.classify([side, cap]), Ok(expected));
+        }
+        assert_eq!(q.remaining(), 0);
+        assert_eq!(vertices.len(), 2);
+        assert!(vertices.contains(&a) && vertices.contains(&b));
+    }
+}

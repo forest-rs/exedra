@@ -620,6 +620,9 @@ bound must fit within the model gap. This does not supply endpoints for
 construction or change the result of `planar_section`.
 
 **Migration.** Exhaustive matches on `SectionContact` must handle
+`SharedVertex(VertexId)` for isolated contact at a common native vertex.
+For a planar sweep, both faces must identify the same vertex on the
+only span, and that span must be a single point. Also handle
 `SharedEdge(EdgeId)` for a single common straight edge, including a wall
 generator. `SharedRim` also covers curved sections of conical walls.
 Partial transverse cuts can now give `Crossing` or `Separated` where
