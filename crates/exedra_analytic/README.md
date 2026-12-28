@@ -682,13 +682,19 @@ clearance at every control separates the complete trimmed faces. Each
 trial needs one scan of each outline. The query never builds all pairs
 of controls. A failed search leaves the contact unresolved.
 
-For a pair of planes, cylinders or cones with certified trims, the query
-can prove clearance by projecting both parameter rectangles onto directions
+For certified planes, cylinders, cones, spheres and tori, the query can
+prove clearance by projecting both parameter rectangles onto directions
 from their frames and surface normals. A cone generator is straight, so the
 two limiting arcs bound every intermediate height. Each arc includes its
 endpoints and any interior projection extrema. Outward rounding and a gap
 allowance cover arithmetic, edge and vertex uncertainty. Overlapping ranges
 leave the pair unresolved unless a separate section test succeeds.
+
+**Migration.** A sphere or torus can now give `Separated` where earlier
+checks returned `Unresolved`. The cost stays at one unit per pair.
+The query projects the complete surface patch, including interior extrema
+in both azimuth and the meridian. An outline alone cannot enclose a
+spherical cap or toroidal bend. A possible intersection stays unresolved.
 
 For parallel cylinders the same query tests the transverse profiles and
 projects both walls onto a common axis. Different radii can separate nested
