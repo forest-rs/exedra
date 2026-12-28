@@ -29,6 +29,9 @@ pub enum SectionContact {
     /// The entire contact is confined to this shared native vertex
     /// within the model gap. Coordinate coincidence alone is insufficient.
     SharedVertex(VertexId),
+    /// All contact is confined to the model-gap neighborhoods of
+    /// multiple shared native vertices. No connecting edge is implied.
+    MultipleSharedVertices,
     /// The section over the wall agrees with this shared curved edge within
     /// policy. A rim can be a projected spline on a cone or cylinder.
     SharedRim(EdgeId),

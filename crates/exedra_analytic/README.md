@@ -654,10 +654,14 @@ construction or change the result of `planar_section`.
 
 **Migration.** Exhaustive matches on `SectionContact` must handle
 `SharedVertex(VertexId)` for isolated contact at a common native vertex.
-For a planar sweep, both faces must identify the same vertex on the
-only span, and that span must be a single point. Also handle
-`SharedEdge(EdgeId)` for a single common straight edge, including a wall
-generator. `SharedRim` also covers curved sections of conical walls.
+Also handle `MultipleSharedVertices` when contact is confined to several
+shared vertex neighborhoods. A completed planar sweep must have only
+isolated points with matching vertex IDs on both faces. Inspect
+`planar_section` for the individual sites when the sweep succeeds.
+If the sweep is inconclusive, a separate bound on one planar outline
+can still certify the contact without producing construction points.
+Handle `SharedEdge(EdgeId)` for a single common straight edge, including
+a wall generator. `SharedRim` also covers curved sections of conical walls.
 Partial transverse cuts can now give `Crossing` or `Separated` where
 the previous whole-ellipse test gave `Unresolved`. Planar pair queries now charge
 one unit per boundary use and spline control in addition to the pair cost.

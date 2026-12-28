@@ -289,9 +289,9 @@ faces, add one per planar edge, one per wall boundary use beyond the
 first four on each wall, and one per spline control on either boundary,
 including projected rim sources.
 
-A section counts in `shared_vertices` when all contact lies within the
-model gap of a single shared vertex. A straight section counts in
-`shared_edges` when one shared edge covers it within the model gap.
+A face pair counts once in `shared_vertices` when every contact lies
+within the model gap of a shared vertex, even if there are several.
+A straight section counts in `shared_edges` when one shared edge covers it within the model gap.
 Either limit refuses the contact summary. Choose one of
 `--contact-tests` and `--polygon-tests` per run.
 

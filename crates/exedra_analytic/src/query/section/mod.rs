@@ -57,13 +57,10 @@ pub struct ConicalSection<'a> {
     pub spans: &'a [SectionSpan],
 }
 
-pub(crate) fn clip<'a, F, E>(
+pub(crate) fn planar_support<F, E>(
     body: &Body<F, E>,
-    trims: &[Option<&LoopTrims>],
-    sweep: &'a mut Sweep,
     pair: [FaceId; 2],
-    gap: f64,
-) -> Option<PlanarSection<'a>> {
+) -> Option<(PlanePlaneSection, f64)> {
     let faces = pair.map(|id| &body.faces()[id.index()]);
     let [Surface::Plane(a), Surface::Plane(b)] = faces.map(|f| &f.surface) else {
         return None;
@@ -86,6 +83,18 @@ pub(crate) fn clip<'a, F, E>(
     // Only snap endpoints at arithmetic scale. A nearby unrelated vertex
     // cannot supply the identity of an event on the line.
     let roundoff = 1024. * f64::EPSILON * scale / support.sine();
+    Some((support, roundoff))
+}
+
+pub(crate) fn clip<'a, F, E>(
+    body: &Body<F, E>,
+    trims: &[Option<&LoopTrims>],
+    sweep: &'a mut Sweep,
+    pair: [FaceId; 2],
+    gap: f64,
+) -> Option<PlanarSection<'a>> {
+    let faces = pair.map(|id| &body.faces()[id.index()]);
+    let (support, roundoff) = planar_support(body, pair)?;
     let guard = roundoff + 5. * gap / support.sine();
     if !guard.is_finite() || roundoff > gap {
         return None;

@@ -1225,3 +1225,81 @@ fn coplanar_triangles_can_clear_each_other_inside_the_same_chart() {
         assert_eq!(query.remaining(), 0);
     }
 }
+
+#[test]
+fn splitting_a_cap_along_a_bowed_curve_leaves_two_shared_vertices() {
+    use crate::geometry::NurbsCurve;
+    let mut body = cube([0.; 3], 4.);
+    let mut strip = body.faces()[0].clone();
+    let ring = strip.loops[0];
+    let wall = body.faces()[2].loops[0];
+    let rim = body.loops()[wall.index()].coedges[0].edge;
+    let edge = body.edge(rim).unwrap();
+    let [a, b] = [edge.start, edge.end];
+    let [p, q] = [a, b].map(|v| body.vertices()[v.index()]);
+    let curve = NurbsCurve::new(
+        3,
+        vec![0., 0., 0., 1., 1., 1.],
+        vec![p, [1., 2., 0.], q],
+        None,
+    )
+    .unwrap();
+    let bow = EdgeId(crate::usize_to_u32(body.edges().len()));
+    body.parts.edges.push(Edge::new(
+        Curve::nurbs(curve).unwrap(),
+        ParameterRange::UNIT,
+        a,
+        b,
+        (),
+    ));
+    let co = body.parts.loops[ring.index()]
+        .coedges
+        .iter_mut()
+        .find(|co| co.edge == rim)
+        .unwrap();
+    let straight = *co;
+    co.edge = bow;
+    strip.loops[0] = LoopId(crate::usize_to_u32(body.loops().len()));
+    body.parts.loops.push(BoundaryLoop {
+        coedges: vec![
+            straight,
+            Coedge {
+                edge: bow,
+                reversed: !straight.reversed,
+            },
+        ],
+    });
+    body.parts.faces.push(strip);
+    let base = explicit(body);
+    let policy = BoundaryValidationPolicy {
+        max_gap: 1e-6,
+        ..Default::default()
+    };
+    for fraction in [0., 0.01, 0.9] {
+        let mut body = base.clone();
+        let plane = &mut body.parts.faces[2].surface;
+        let mut frame = plane.frame();
+        frame.rows[0][3] += fraction * policy.max_gap;
+        *plane = Surface::plane(frame).unwrap();
+        let mut q = SectionContacts::prepare(&body, &policy, 128).unwrap();
+        for pair in [[FaceId(0), FaceId(2)], [FaceId(2), FaceId(0)]] {
+            let cut = q.planar_section(pair).unwrap();
+            if fraction == 0. {
+                let cut = cut.unwrap();
+                assert_eq!(cut.spans.len(), 2);
+                for id in [a, b] {
+                    assert!(cut.spans.iter().any(|s| s.ends[0] == s.ends[1]
+                        && s.ends[0].sites == [Some(SectionSite::Vertex(id)); 2]));
+                }
+            } else {
+                assert!(cut.is_none());
+            }
+            let expected = if fraction < 0.9 {
+                Contact::MultipleSharedVertices
+            } else {
+                Contact::Unresolved
+            };
+            assert_eq!(q.classify(pair), Ok(expected), "{fraction}");
+        }
+    }
+}
