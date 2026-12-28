@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 mod bezier;
+mod hulls;
 mod outlines;
 
 use super::{
@@ -605,6 +606,27 @@ pub(super) fn check<F, E>(
         && let Some(status) = cylinder_graphs(body, face, &charts[0], policy)?
     {
         return Ok(status);
+    }
+    if charts.len() == 1
+        && hulls::applicable(
+            &f.surface,
+            f.domain.u.span(),
+            &charts[0],
+            policy.chart_separation,
+        )
+        && let Some(winding) = hulls::winding(
+            &charts[0],
+            &body.loops()[f.loops[0].index()].coedges,
+            policy.chart_separation,
+        )
+    {
+        if winding != f.sense.sign() {
+            return Err(Error::Winding {
+                face,
+                loop_id: f.loops[0],
+            });
+        }
+        return Ok(TrimValidation::Certified(TrimProof::SeparatedHulls));
     }
     let outer = if planar {
         match outlines::check(

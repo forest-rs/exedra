@@ -76,6 +76,8 @@ pub enum TrimProof {
     /// A projected spline rim and its straight chord in a cylinder or cone chart.
     /// A constant-height chord can close several consecutive rim edges.
     RimSegment,
+    /// A single chart loop of monotone pieces with disjoint convex hulls except at joins.
+    SeparatedHulls,
 }
 
 /// Why a valid local boundary did not receive an arrangement certificate.

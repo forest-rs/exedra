@@ -79,6 +79,7 @@ pub(super) fn inspect(source: &NativeSource, gap: f64, options: Options) -> Resu
                     TrimProof::Polygon => "polygon",
                     TrimProof::PlanarEllipses => "planarEllipses",
                     TrimProof::RimSegment => "rimSegment",
+                    TrimProof::SeparatedHulls => "separatedHulls",
                     TrimProof::CylindricalGraphs => "cylindricalGraphs",
                 };
                 serde_json::json!({"face":face,"status":"certified","proof":proof})
