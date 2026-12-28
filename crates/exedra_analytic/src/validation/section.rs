@@ -4,6 +4,7 @@
 mod cylinder;
 mod planar;
 mod trace;
+mod turn;
 use crate::query::section::{Sweep, clip};
 
 use super::{
