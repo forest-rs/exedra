@@ -488,3 +488,38 @@ fn plane_slice_distinguishes_a_miss_from_tangency_and_coincidence() {
         }
     }
 }
+
+#[test]
+fn monotone_spline_cut_preserves_the_source_edge_and_charges_its_controls() {
+    use crate::geometry::NurbsCurve;
+    let mut plate = double_face(vec![[-2., 0.], [2., 0.], [2., 3.], [-2., 3.]], vec![]);
+    let (edge, _) = plate.parts.edges[0].regular_mut().unwrap();
+    *edge = Curve::nurbs(
+        NurbsCurve::new(
+            3,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![[-2., 0., 0.], [0., 0.25, 0.], [2., 0., 0.]],
+            Some(vec![1., 2., 1.]),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let body = join(plate, cube([0., -1., -2.], 6.), None);
+    let pair = [FaceId(0), FaceId(4)];
+    let policy = BoundaryValidationPolicy::default();
+    let mut q = SectionContacts::prepare(&body, &policy, 11).unwrap();
+    assert_eq!(q.planar_section(pair).unwrap_err(), Error::WorkLimit);
+    assert_eq!(q.remaining(), 11);
+    let mut q = SectionContacts::prepare(&body, &policy, 12).unwrap();
+    let cut = q.planar_section(pair).unwrap().unwrap();
+    let [span] = cut.spans else { panic!() };
+    let end = span
+        .ends
+        .iter()
+        .find(|end| end.sites[0] == Some(SectionSite::Edge(EdgeId(0))))
+        .unwrap();
+    // At x=0 this symmetric rational quadratic is at y=1/6.
+    let [uv, _] = cut.support.parameters(end.parameter).unwrap();
+    assert!((uv[1] - 1. / 6.).abs() <= end.uncertainty);
+    assert_eq!(q.remaining(), 0);
+}

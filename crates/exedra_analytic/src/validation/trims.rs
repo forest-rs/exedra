@@ -17,6 +17,7 @@ use exedra_curves::profile::{Loop, Profile, ProfilePolicy, Segment};
 #[derive(Debug)]
 pub(super) struct PlanarRegion {
     pub(super) edge_count: usize,
+    pub(super) section_work: usize,
     rings: Option<Vec<Shape>>,
     radius: Option<f64>,
 }
@@ -75,11 +76,29 @@ impl PlanarRegion {
         // General mixed outlines may lack a whole-section containment test.
         let face = &body.faces()[id.index()];
         let loops = &face.loops;
-        let edge_count = loops
+        let edge_count: usize = loops
             .iter()
             .map(|l| body.loops()[l.index()].coedges.len())
             .sum();
+        let mut section_work = edge_count;
         let mut radius = None;
+        // Charge every spline control even when the earlier shape
+        // preparation stops on a mixed outline.
+        for &l in loops {
+            for (i, co) in body.loops()[l.index()].coedges.iter().enumerate() {
+                let n = match trims[l.index()] {
+                    Some(record) => match &record.curves[i] {
+                        TrimCurve::Nurbs { curve, .. } => curve.points().len(),
+                        _ => 0,
+                    },
+                    None => match body.edges()[co.edge.index()].regular() {
+                        Some((Curve::Nurbs(n), _)) => n.curve().points().len(),
+                        _ => 0,
+                    },
+                };
+                section_work = section_work.saturating_add(n);
+            }
+        }
         let rings = loops
             .iter()
             .map(|&loop_id| {
@@ -96,6 +115,7 @@ impl PlanarRegion {
             .collect();
         Self {
             edge_count,
+            section_work,
             rings,
             radius,
         }

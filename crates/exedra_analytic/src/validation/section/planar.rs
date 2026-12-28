@@ -30,14 +30,16 @@ pub(super) fn contact(section: &PlanarSection<'_>) -> SectionContact {
 impl<F, E> SectionContacts<'_, F, E> {
     /// Intersect two certified planar faces along their common line.
     /// Supports straight and elliptic boundaries, including holes and
-    /// collinear edges. A result can include several disjoint intervals.
+    /// collinear edges. A full clamped spline can be excluded by its hull,
+    /// meet the line at one end, or cross once with strictly ordered
+    /// control heights. A result can include several disjoint intervals.
     /// No topology is changed. Scratch grows to the largest query so far.
     ///
     /// Returns `Ok(None)` for unsupported geometry, nearly parallel planes,
     /// grazing conics or ambiguous event order. This is distinct from
     /// `Some` with an empty slice. Positions are floating-point model-gap
     /// evidence, not exact predicates. The budget pays one unit per pair
-    /// plus one per boundary use on the two eligible faces.
+    /// plus one per boundary use and spline control on both eligible faces.
     ///
     /// # Errors
     /// Rejects repeated or unknown faces and insufficient work before clipping.
@@ -50,12 +52,14 @@ impl<F, E> SectionContacts<'_, F, E> {
             return Err(SectionContactError::InvalidPair(pair));
         }
         let planar = match (&self.regions[a.index()], &self.regions[b.index()]) {
-            (Region::Plane(x), Region::Plane(y)) => Some(x.edge_count + y.edge_count),
+            (Region::Plane(x), Region::Plane(y)) => {
+                Some(x.section_work.saturating_add(y.section_work))
+            }
             _ => None,
         };
         self.remaining = self
             .remaining
-            .checked_sub(1 + planar.unwrap_or(0))
+            .checked_sub(planar.unwrap_or(0).saturating_add(1))
             .ok_or(SectionContactError::WorkLimit)?;
         if planar.is_none() {
             return Ok(None);

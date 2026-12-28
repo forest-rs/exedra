@@ -119,6 +119,109 @@ pub(crate) fn conic(
     Some(())
 }
 
+// A positive-weight clamped spline lies in the convex hull of its controls.
+// When all controls except one end strictly clear the line on the same
+// side, only that end can meet it. The widest ray from the endpoint to
+// another control bounds the whole hull in the uncertainty strip.
+pub(crate) fn spline<const N: usize>(
+    curve: &super::super::NurbsCurve<N>,
+    range: ParameterRange,
+    project: impl Fn([f64; N]) -> Option<[f64; 2]>,
+    guard: f64,
+    roundoff: f64,
+) -> Option<Segment> {
+    let points = curve.points();
+    let [lo, hi] = curve.domain();
+    if range.bounds() != [lo, hi] || curve.knots()[0] != lo || curve.knots().last() != Some(&hi) {
+        return None;
+    }
+    let first = project(points[0])?;
+    let last = project(*points.last()?)?;
+    let end = match (first[1].abs() <= roundoff, last[1].abs() <= roundoff) {
+        (true, true) => return None,
+        (true, false) => Some(0),
+        (false, true) => Some(1),
+        (false, false) => None,
+    };
+    if end.is_none() && first[1].is_sign_positive() != last[1].is_sign_positive() {
+        super::super::continuous(curve).ok()?;
+        return monotone_crossing(points, project, first, last, guard).map(Segment::Point);
+    }
+    let sign = if end == Some(0) {
+        last[1].signum()
+    } else {
+        first[1].signum()
+    };
+    let x = if end == Some(1) { last[0] } else { first[0] };
+    let mut slope = 0_f64;
+    for (i, &p) in points.iter().enumerate() {
+        if (i == 0 && end == Some(0)) || (i + 1 == points.len() && end == Some(1)) {
+            continue;
+        }
+        let [t, y] = project(p)?;
+        if !t.is_finite() || !y.is_finite() || sign * y <= guard {
+            return None;
+        }
+        slope = slope.max((t - x).abs() / (y.abs() - roundoff));
+    }
+    if end.is_none() {
+        return Some(Segment::Miss);
+    }
+    let uncertainty = guard + (guard + roundoff) * slope;
+    (x.is_finite() && uncertainty.is_finite()).then_some(Segment::Point(Hit {
+        x,
+        uncertainty,
+        rising: last[1] > first[1],
+        end,
+    }))
+}
+
+// Strict height order survives positive-weight knot insertion and
+// subdivision. On each resulting rational Bezier span the derivative
+// numerator is a sum of weighted pairwise height differences of the
+// same sign. Continuity therefore gives exactly one crossing.
+//
+// Bound its parameter without assuming a chord is the curve. Every
+// point obeys the control bounds on x - slope*y, including where y=0.
+// A loose strip costs resolution in the sweep, never a missing root.
+fn monotone_crossing<const N: usize>(
+    controls: &[[f64; N]],
+    project: impl Fn([f64; N]) -> Option<[f64; 2]>,
+    [x, y]: [f64; 2],
+    [u, v]: [f64; 2],
+    guard: f64,
+) -> Option<Hit> {
+    use super::super::enclosure::Enclosure as I;
+    let rising = v > y;
+    let slope = (u - x) / (v - y);
+    if !slope.is_finite() || y.abs() <= guard || v.abs() <= guard {
+        return None;
+    }
+    let mut lower = f64::INFINITY;
+    let mut upper = f64::NEG_INFINITY;
+    let mut previous = None;
+    for &p in controls {
+        let [a, b] = project(p)?;
+        if let Some(last) = previous
+            && (if rising { b - last } else { last - b }) <= 2. * guard
+        {
+            return None;
+        }
+        previous = Some(b);
+        let residual = I::exact(a).sub(I::exact(slope).mul(I::exact(b)));
+        lower = lower.min(residual.lo);
+        upper = upper.max(residual.hi);
+    }
+    let mid = lower.midpoint(upper);
+    let uncertainty = ((mid - lower).max(upper - mid) + guard * (1. + slope.abs())).next_up();
+    (mid.is_finite() && uncertainty.is_finite()).then_some(Hit {
+        x: mid,
+        uncertainty,
+        rising,
+        end: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +244,52 @@ mod tests {
             segment([[1., 2.], [3., 0.]], -1., 1e-9),
             Some(Segment::Miss)
         ));
+    }
+
+    #[test]
+    fn rational_control_hulls_distinguish_end_hits_crossings_and_returns() {
+        use crate::geometry::NurbsCurve;
+        use alloc::vec;
+        let cut = |heights: [f64; 4]| {
+            let points = heights
+                .into_iter()
+                .enumerate()
+                .map(|(i, h)| [i as f64, h])
+                .collect();
+            let curve = NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 0.4, 1., 1., 1.],
+                points,
+                Some(vec![1., 4., 2., 1.]),
+            )
+            .unwrap();
+            spline(&curve, ParameterRange::UNIT, Some, 1e-8, 1e-13)
+        };
+        assert!(matches!(cut([1., 3., 2., 1.]), Some(Segment::Miss)));
+        assert!(matches!(
+            cut([0., 2., 1., 2.]),
+            Some(Segment::Point(Hit {
+                end: Some(0),
+                rising: true,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            cut([2., 2., 1., 0.]),
+            Some(Segment::Point(Hit {
+                end: Some(1),
+                rising: false,
+                ..
+            }))
+        ));
+        let Some(Segment::Point(hit)) = cut([-1., 0., 1., 2.]) else {
+            panic!()
+        };
+        assert_eq!(hit.end, None);
+        assert!((hit.x - 1.).abs() <= hit.uncertainty && hit.uncertainty < 1e-7);
+        assert!(cut([1., -1., -1., 1.]).is_none());
+        assert!(cut([0., 1e-10, 1., 2.]).is_none());
+        assert!(cut([-1., 2., 1., 3.]).is_none());
     }
 
     fn hits(lo: f64, hi: f64, y: f64) -> Option<Vec<Hit>> {
