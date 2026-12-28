@@ -170,19 +170,20 @@ impl<F, E> super::SectionContacts<'_, F, E> {
         &mut self,
         pair: [FaceId; 2],
     ) -> Result<Option<CylindricalSection<'_>>, super::SectionContactError> {
-        use super::{Region, SectionContactError as Error};
-        let [a, b] = pair;
-        if a == b || pair.iter().any(|id| id.index() >= self.regions.len()) {
-            return Err(Error::InvalidPair(pair));
-        }
-        let input = match (&self.regions[a.index()], &self.regions[b.index()]) {
-            (Region::Plane(p), Region::Cylinder(Some(band))) => Some((0, p, band)),
-            (Region::Cylinder(Some(band)), Region::Plane(p)) => Some((1, p, band)),
-            _ => None,
-        };
-        let cost = input.map_or(1, |(_, p, _)| 1 + p.edge_count);
-        self.remaining = self.remaining.checked_sub(cost).ok_or(Error::WorkLimit)?;
-        let Some((slot, p, band)) = input else {
+        let Some(super::turn::Input {
+            slot,
+            plane: p,
+            band,
+        }) = super::turn::input(
+            pair,
+            &self.regions,
+            &mut self.remaining,
+            |region| match region {
+                super::Region::Cylinder(wall) => wall.as_deref(),
+                _ => None,
+            },
+        )?
+        else {
             return Ok(None);
         };
         let plane = pair[slot];

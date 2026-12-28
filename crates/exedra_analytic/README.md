@@ -550,8 +550,8 @@ exact polygon checks without changing existing callers.
 A plane can share an entire section with a cone or cylinder. Preparation
 looks for a common edge spanning the wall in angle or height. The height
 test can restrict the wall to the range reachable by the planar face.
-Any remaining uncovered height counts against the model gap. It bounds
-the displacement from every possible intersection to that edge using
+Any remaining uncovered height counts against the model gap. The test
+bounds the displacement from every possible intersection to that edge using
 generator directions or horizontal chords. The bound must include edge
 and trim disagreement. A tangent or a possible second branch can prevent
 a result. A projected spline rim can qualify even when its height varies.
@@ -561,8 +561,19 @@ a result. A projected spline rim can qualify even when its height varies.
 `geometry::intersection::plane_cone` gives the supporting conic in cone
 azimuth. Its point and parameter queries work on the regular nappe.
 They return `None` across the asymptote or on the opposite nappe. A plane
-through the apex can contain whole generators and is refused. This is an
-additive query. Existing plane and cylinder APIs remain unchanged.
+through the apex can contain whole generators and is refused.
+
+Use `SectionContacts::conical_section` to clip the support to a polygonal
+plane with optional holes and a rectangular cone band or sector. The query
+reports disjoint arcs in cone azimuth. An arc can continue past one turn
+across a shared seam. Its endpoint sites follow the input face order.
+An empty slice means a completed miss. Grazing roots, uncertain event
+order or unsupported trims return `Ok(None)`.
+
+**Migration.** Budget one unit plus one per planar edge for supported
+plane/cone pairs, including calls to `SectionContacts::classify`. These
+pairs could previously cost just one unit. Some formerly unresolved pairs
+can now report a crossing or separation.
 
 ### Intersecting two planar faces
 

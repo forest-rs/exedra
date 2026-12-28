@@ -15,6 +15,34 @@ use crate::{
 use core::f64::consts::TAU;
 use exedra_math::predicates::{MAX_COORDINATE, Orientation, orient2d};
 
+pub(super) struct Input<'a> {
+    pub slot: usize,
+    pub plane: &'a PlanarRegion,
+    pub band: &'a Wall,
+}
+
+pub(super) fn input<'a>(
+    pair: [FaceId; 2],
+    regions: &'a [super::Region],
+    remaining: &mut usize,
+    select: fn(&super::Region) -> Option<&Wall>,
+) -> Result<Option<Input<'a>>, super::SectionContactError> {
+    use super::{Region, SectionContactError as Error};
+    if pair[0] == pair[1] || pair.iter().any(|id| id.index() >= regions.len()) {
+        return Err(Error::InvalidPair(pair));
+    }
+    let input = (0..2).find_map(|slot| {
+        let Region::Plane(plane) = &regions[pair[slot].index()] else {
+            return None;
+        };
+        let band = select(&regions[pair[1 - slot].index()])?;
+        Some(Input { slot, plane, band })
+    });
+    let cost = input.as_ref().map_or(1, |i| 1 + i.plane.edge_count);
+    *remaining = remaining.checked_sub(cost).ok_or(Error::WorkLimit)?;
+    Ok(input)
+}
+
 // Constant, cosine and sine coefficients.
 type Harmonic = [f64; 3];
 

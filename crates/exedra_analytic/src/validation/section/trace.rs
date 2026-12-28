@@ -26,7 +26,7 @@ pub(super) fn prepare<F, E>(
     let mut traces = Vec::new();
     if !regions
         .iter()
-        .any(|r| matches!(r, Region::Cone | Region::Cylinder(_)))
+        .any(|r| matches!(r, Region::Cone(_) | Region::Cylinder(_)))
         || !regions.iter().any(|r| matches!(r, Region::Plane(_)))
     {
         return traces;
@@ -44,7 +44,7 @@ pub(super) fn prepare<F, E>(
         }
     }
     for (i, region) in regions.iter().enumerate() {
-        if !matches!(region, Region::Cone | Region::Cylinder(_)) {
+        if !matches!(region, Region::Cone(_) | Region::Cylinder(_)) {
             continue;
         }
         let wall = FaceId(crate::usize_to_u32(i));

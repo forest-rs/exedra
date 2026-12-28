@@ -398,12 +398,12 @@ fn tapered_sector_clearance_uses_the_whole_rim_and_the_model_gap() {
     // The semicircle reaches z = -2.5 at y = 0.5 even though both
     // endpoints have z near zero. The outer rim reaches z = -3 at y = 1.
     for (r, expected) in [
-        (2.4, Contact::Unresolved),
+        (2.4, Contact::Crossing),
         (2.5 + 1e-10, Contact::Unresolved),
         (2.6, Contact::Separated),
     ] {
         let body = join(sector.clone(), probe(r), None);
-        let mut q = SectionContacts::prepare(&body, &policy, 2).unwrap();
+        let mut q = SectionContacts::prepare(&body, &policy, 10).unwrap();
         assert_eq!(q.classify([wall, cap]), Ok(expected), "r={r}");
         assert_eq!(q.classify([cap, wall]), Ok(expected));
         assert_eq!(q.classify([cap, wall]), Err(Error::WorkLimit));
@@ -709,5 +709,135 @@ fn periodic_coverage_matches_independent_rectangle_membership() {
                 );
             }
         }
+    }
+}
+
+// The cone has radius 2+y, axis +Y and radial direction
+// (cos(u), 0, -sin(u)). A plane z=h+k*y gives an independent
+// expression y=-(h+2*sin(u))/(k+sin(u)) for testing the intervals.
+fn sloping_plate(h: f64, k: f64, x: [f64; 2]) -> Body {
+    let mut plate = double_face(
+        vec![[x[0], -4.], [x[1], -4.], [x[1], 4.], [x[0], 4.]],
+        vec![],
+    );
+    let frame = Placement3::rotate_x_then_translate(libm::atan(k), 0., 0., h);
+    for p in &mut plate.parts.vertices {
+        *p = frame.transform_point(*p);
+    }
+    for edge in &mut plate.parts.edges {
+        let a = plate.parts.vertices[edge.start.index()];
+        let b = plate.parts.vertices[edge.end.index()];
+        let (curve, _) = edge.regular_mut().unwrap();
+        *curve = Curve::line(a, exedra_math::sub(b, a)).unwrap();
+    }
+    for face in &mut plate.parts.faces {
+        face.surface = Surface::plane(frame).unwrap();
+    }
+    plate
+}
+
+#[test]
+fn cone_arcs_stop_at_real_boundaries_and_never_join_across_infinity() {
+    use core::f64::consts::TAU;
+    let (mut cone, wall) = tapered_sector(TAU);
+    trim_rectangle(&mut cone, wall);
+    let plane = FaceId(crate::usize_to_u32(cone.faces().len()));
+    let uses = &cone.loops()[cone.faces()[wall.index()].loops[0].index()].coedges;
+    let rims = [uses[0].edge, uses[2].edge];
+    let policy = BoundaryValidationPolicy::default();
+    for (h, k, x, count) in [
+        (-1.5, 0., [-4., 4.], 2),  // hyperbola
+        (-1., -1., [-4., 4.], 2),  // parabola
+        (-0.5, -2., [-4., 4.], 2), // ellipse
+        (-1.5, 0., [1.8, 4.], 1),  // the plane removes one arc and clips the other
+        (-3.5, 0., [-4., 4.], 0),  // finite section beyond the band
+    ] {
+        let body = join(cone.clone(), sloping_plate(h, k, x), None);
+        let mut q = SectionContacts::prepare(&body, &policy, 20).unwrap();
+        for pair in [[plane, wall], [wall, plane]] {
+            let slot = usize::from(pair[0] != wall);
+            let result = q.conical_section(pair).unwrap().unwrap();
+            assert_eq!(result.spans.len(), count, "h={h} k={k} x={x:?}");
+            for span in result.spans {
+                for e in span.ends {
+                    let u = e.parameter;
+                    let point = result.support.point(u).unwrap();
+                    let [flat, st] = result.support.parameters(u).unwrap();
+                    let lift = |id: FaceId, uv| {
+                        body.faces()[id.index()].surface.evaluate(uv).unwrap().point
+                    };
+                    assert!(exedra_math::norm(exedra_math::sub(point, lift(wall, st))) < 1e-10);
+                    assert!(exedra_math::norm(exedra_math::sub(point, lift(plane, flat))) < 1e-10);
+                    if let Some(SectionSite::Edge(id)) = e.sites[slot] {
+                        assert!(rims.contains(&id));
+                        assert!((point[1] - f64::from(id == rims[1])).abs() < 1e-10);
+                    } else {
+                        assert!(e.sites[1 - slot].is_some());
+                        assert!((point[0] - x[0]).abs() < 1e-10);
+                    }
+                }
+            }
+            for i in 0..257 {
+                let u = TAU * (f64::from(i) + 0.25) / 257.;
+                let (s, c) = libm::sincos(u);
+                let y = -(h + 2. * s) / (k + s);
+                let xx = (2. + y) * c;
+                let expected = (0.0..=1.).contains(&y) && (x[0]..=x[1]).contains(&xx);
+                let inside = result.spans.iter().any(|span| {
+                    let [a, b] = span.ends.map(|e| e.parameter);
+                    (a..=b).contains(&u) || (a..=b).contains(&(u + TAU))
+                });
+                assert_eq!(inside, expected, "h={h} k={k} x={x:?} u={u}");
+            }
+            assert_eq!(
+                q.classify(pair),
+                Ok(if count == 0 {
+                    Contact::Separated
+                } else {
+                    Contact::Crossing
+                })
+            );
+        }
+        assert_eq!(
+            q.conical_section([wall, plane]).unwrap_err(),
+            Error::WorkLimit
+        );
+    }
+}
+
+#[test]
+fn a_circle_on_a_cone_stops_at_sector_sides_but_passes_through_a_seam() {
+    use core::f64::consts::TAU;
+    for sweep in [1.1, TAU] {
+        let (mut cone, wall) = tapered_sector(sweep);
+        trim_rectangle(&mut cone, wall);
+        let plane = FaceId(crate::usize_to_u32(cone.faces().len() + 3));
+        let body = join(cone, cube([-4., 0.5, -4.], 8.), None);
+        let uses = &body.loops()[body.faces()[wall.index()].loops[0].index()].coedges;
+        let mut q =
+            SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 5).unwrap();
+        let section = q.conical_section([wall, plane]).unwrap().unwrap();
+        let [arc] = section.spans else {
+            panic!("expected one arc")
+        };
+        for (end, angle, side) in [(arc.ends[0], 0., 3), (arc.ends[1], sweep, 1)] {
+            assert!((end.parameter - angle).abs() < 1e-12);
+            let site = (sweep < TAU).then_some(SectionSite::Edge(uses[side].edge));
+            assert_eq!(end.sites, [site, None]);
+        }
+    }
+}
+
+#[test]
+fn cone_sections_refuse_apex_and_grazing_cuts() {
+    let (mut cone, wall) = tapered_sector(core::f64::consts::TAU);
+    trim_rectangle(&mut cone, wall);
+    let plane = FaceId(crate::usize_to_u32(cone.faces().len()));
+    for h in [0., 1e-12, -2., -3.] {
+        let body = join(cone.clone(), sloping_plate(h, 0., [-4., 4.]), None);
+        let mut q =
+            SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 10).unwrap();
+        assert!(q.conical_section([wall, plane]).unwrap().is_none());
+        assert_eq!(q.classify([wall, plane]), Ok(Contact::Unresolved));
     }
 }
