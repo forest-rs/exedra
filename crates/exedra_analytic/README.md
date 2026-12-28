@@ -666,6 +666,12 @@ compares its radius with the shortest transverse distance to the cylinder
 over the retained angular interval. This works even when the plane cuts
 the cylinder at rim height. Disk overlap alone never establishes contact.
 
+If the two faces share no vertex, the outline search can also bound
+clearance between their convex enclosures. A direction with enough
+clearance at every control separates the complete trimmed faces. Each
+trial needs one scan of each outline. The query never builds all pairs
+of controls. A failed search leaves the contact unresolved.
+
 For a pair of planes, cylinders or cones with certified trims, the query
 can prove clearance by projecting both parameter rectangles onto directions
 from their frames and surface normals. A cone generator is straight, so the
