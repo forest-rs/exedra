@@ -24,21 +24,24 @@ pub(super) fn prepare<F, E>(
     gap: f64,
 ) -> Vec<Trace> {
     let mut traces = Vec::new();
-    if !regions
-        .iter()
-        .any(|r| matches!(r, Region::Cone(_) | Region::Cylinder(_)))
-        || !regions.iter().any(|r| matches!(r, Region::Plane(_)))
-    {
+    let planes = regions.iter().any(|r| matches!(r, Region::Plane(_)));
+    let cones = regions.iter().any(|r| matches!(r, Region::Cone(_)));
+    let cylinders = regions.iter().any(|r| matches!(r, Region::Cylinder(_)));
+    if !(planes && (cones || cylinders) || cones && cylinders) {
         return traces;
     }
-    // Local validation already proved two opposite uses per regular
-    // edge. Only a plane opposite a wall can contribute here.
-    let mut planes = vec![None; body.edges().len()];
+    // Two opposite uses per regular edge. A cone can be either the
+    // wall opposite a plane or the support opposite a cylinder. Give
+    // planes priority regardless of the order of the face table.
+    let mut supports = vec![None; body.edges().len()];
     for (i, region) in regions.iter().enumerate() {
-        if matches!(region, Region::Plane(_)) {
+        if matches!(region, Region::Plane(_) | Region::Cone(_)) {
             for l in &body.faces()[i].loops {
                 for co in &body.loops()[l.index()].coedges {
-                    planes[co.edge.index()] = Some(FaceId(crate::usize_to_u32(i)));
+                    let owner = &mut supports[co.edge.index()];
+                    if owner.is_none() || matches!(region, Region::Plane(_)) {
+                        *owner = Some(FaceId(crate::usize_to_u32(i)));
+                    }
                 }
             }
         }
@@ -53,12 +56,18 @@ pub(super) fn prepare<F, E>(
                 continue;
             };
             for (co, trim) in body.loops()[l.index()].coedges.iter().zip(&record.curves) {
-                let Some(plane) = planes[co.edge.index()] else {
+                let Some(other) = supports[co.edge.index()] else {
                     continue;
                 };
-                if let Some(contact) = trace(body, plane, wall, co.edge, trim, trims, gap) {
+                if matches!(
+                    (region, &regions[other.index()]),
+                    (Region::Cone(_), Region::Cone(_))
+                ) {
+                    continue;
+                }
+                if let Some(contact) = trace(body, other, wall, co.edge, trim, trims, gap) {
                     traces.push(Trace {
-                        pair: [plane.min(wall), plane.max(wall)],
+                        pair: [other.min(wall), other.max(wall)],
                         contact,
                     });
                 }
@@ -80,7 +89,7 @@ fn slack(x: f64, y: f64, range: ParameterRange) -> Option<f64> {
 
 fn trace<F, E>(
     body: &Body<F, E>,
-    p: FaceId,
+    other: FaceId,
     w: FaceId,
     edge: EdgeId,
     trim: &TrimCurve,
@@ -88,11 +97,7 @@ fn trace<F, E>(
     gap: f64,
 ) -> Option<SectionContact> {
     let face = &body.faces()[w.index()];
-    let planar = &body.faces()[p.index()];
-    let plane = &planar.surface;
-    let Surface::Plane(support) = plane else {
-        return None;
-    };
+    let neighbor = &body.faces()[other.index()];
     if !matches!(
         trim,
         TrimCurve::Line { .. } | TrimCurve::ProjectedRim { .. }
@@ -112,57 +117,70 @@ fn trace<F, E>(
     // A common edge covering every azimuth can be compared along
     // generators. For a height-spanning edge compare horizontal chords.
     // Endpoint heights suffice even for a nonmonotone continuous trace.
-    let (stretch, slack) = if let Some(du) = slack(a[0], b[0], face.domain.u) {
-        (
-            section_stretch(support, &face.surface, face.domain, Coverage::Azimuth)?,
-            du * radius,
-        )
-    } else if matches!(curve, Curve::Circle(_)) && a[0] != b[0] {
-        // For each incident arc scan at most the outer planar loop.
-        // Together these scans fit the per-face n² arrangement bound.
-        let stretch = section_stretch(support, &face.surface, face.domain, Coverage::Azimuth)?;
-        let distance = crate::geometry::angular_slack(
-            support,
-            &face.surface,
-            face.domain,
-            [a[0], b[0]],
-            |projection| super::outline::minimum(body, p, trims, projection),
-        )?;
-        (stretch, distance)
-    } else {
-        // A trace can stop short of a wall end when the other face
-        // stops first. Account for any uncovered height on either end
-        // before comparing chords at the same height.
-        let dv = if let Some(dv) = slack(a[1], b[1], face.domain.v) {
-            dv
-        } else {
-            if a[1] == b[1] {
+    let (stretch, slack) = match &neighbor.surface {
+        Surface::Cone(cone) => {
+            let Surface::Cylinder(cylinder) = &face.surface else {
                 return None;
+            };
+            let du = slack(a[0], b[0], face.domain.u)?;
+            (crate::geometry::cone_stretch(cone, cylinder)?, du * radius)
+        }
+        Surface::Plane(support) => {
+            if let Some(du) = slack(a[0], b[0], face.domain.u) {
+                (
+                    section_stretch(support, &face.surface, face.domain, Coverage::Azimuth)?,
+                    du * radius,
+                )
+            } else if matches!(curve, Curve::Circle(_)) && a[0] != b[0] {
+                // For each incident arc scan at most the outer planar loop.
+                // Together these scans fit the per-face n² arrangement bound.
+                let stretch =
+                    section_stretch(support, &face.surface, face.domain, Coverage::Azimuth)?;
+                let distance = crate::geometry::angular_slack(
+                    support,
+                    &face.surface,
+                    face.domain,
+                    [a[0], b[0]],
+                    |projection| super::outline::minimum(body, other, trims, projection),
+                )?;
+                (stretch, distance)
+            } else {
+                // A trace can stop short of a wall end when the other face
+                // stops first. Account for any uncovered height on either end
+                // before comparing chords at the same height.
+                let dv = if let Some(dv) = slack(a[1], b[1], face.domain.v) {
+                    dv
+                } else {
+                    if a[1] == b[1] {
+                        return None;
+                    }
+                    let [lo, hi] = crate::geometry::common_heights(
+                        (&neighbor.surface, neighbor.domain),
+                        (&face.surface, face.domain),
+                        [a, b],
+                    )?;
+                    let missing = (a[1].min(b[1]) - lo)
+                        .max(hi - a[1].max(b[1]))
+                        .max(0.)
+                        .next_up();
+                    if missing > gap {
+                        return None;
+                    }
+                    missing
+                };
+                let angles = trim.bounds()?[0];
+                (
+                    section_stretch(
+                        support,
+                        &face.surface,
+                        face.domain,
+                        Coverage::Height { angles },
+                    )?,
+                    dv * (1. + slope),
+                )
             }
-            let [lo, hi] = crate::geometry::common_heights(
-                (plane, planar.domain),
-                (&face.surface, face.domain),
-                [a, b],
-            )?;
-            let missing = (a[1].min(b[1]) - lo)
-                .max(hi - a[1].max(b[1]))
-                .max(0.)
-                .next_up();
-            if missing > gap {
-                return None;
-            }
-            missing
-        };
-        let angles = trim.bounds()?[0];
-        (
-            section_stretch(
-                support,
-                &face.surface,
-                face.domain,
-                Coverage::Height { angles },
-            )?,
-            dv * (1. + slope),
-        )
+        }
+        _ => return None,
     };
     let contact = if matches!(curve, Curve::Line(_)) {
         SectionContact::SharedEdge(edge)
@@ -170,8 +188,22 @@ fn trace<F, E>(
         SectionContact::SharedRim(edge)
     };
     let wall_gap = trim.correspondence_bound(&face.surface, curve, range)?;
-    let plane_gap = crate::body::support_gap(curve, range, plane);
-    let scale = plane
+    let support_gap = if matches!(neighbor.surface, Surface::Cone(_)) {
+        // Both trims refer to the same parameter on the native edge.
+        // Consult the actual cone use, including its correspondence error.
+        let trim = neighbor.loops.iter().find_map(|l| {
+            let i = body.loops()[l.index()]
+                .coedges
+                .iter()
+                .position(|co| co.edge == edge)?;
+            trims[l.index()]?.curves.get(i)
+        })?;
+        trim.correspondence_bound(&neighbor.surface, curve, range)?
+    } else {
+        crate::body::support_gap(curve, range, &neighbor.surface)
+    };
+    let scale = neighbor
+        .surface
         .frame()
         .rows
         .into_iter()
@@ -181,11 +213,11 @@ fn trace<F, E>(
         .fold(radius.max(1.), f64::max);
     let roundoff = 1024. * f64::EPSILON * scale;
     let offset = wall_gap + 2. * slack + roundoff;
-    // Project the wall point and its native edge point onto the plane
-    // along the same chord or generator. The first lands on the section.
+    // Project the wall point and its native edge point onto a common
+    // section plane along the same chord or generator. The first lands on the section.
     // This oblique projection has operator norm 1 / |normal · direction|
     // for unit vectors. Moving the edge point to its projection costs at
-    // most plane_gap * stretch. Its offset from the wall is paid once.
-    let error = (plane_gap + offset) * stretch;
+    // most support_gap * stretch. Its offset from the wall is paid once.
+    let error = (support_gap + offset) * stretch;
     (error <= gap).then_some(contact)
 }

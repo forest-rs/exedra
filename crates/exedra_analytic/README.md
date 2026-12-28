@@ -559,6 +559,13 @@ generator directions or horizontal chords. The bound must include edge
 and trim disagreement. A tangent or a possible second branch can prevent
 a result. A projected spline rim can qualify even when its height varies.
 
+For a cylinder and cone, a shared rim must cover the cylinder's entire
+angular range. The change in cone radius along a cylinder generator must
+strictly exceed its sideways travel in the cone frame. This excludes a
+second intersection even for slightly tilted axes. Both native trims
+contribute to the error bound. A generator parallel to a side of the
+cone can leave the pair unresolved.
+
 ### Plane sections of cones
 
 `geometry::intersection::plane_cone` gives the supporting conic in cone

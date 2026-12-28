@@ -25,7 +25,7 @@ pub(crate) use enclosure::unit_arc_bounds;
 pub mod intersection;
 mod projection;
 pub(crate) use projection::{
-    Coverage, PlaneProjection, angular_slack, common_heights, section_stretch,
+    Coverage, PlaneProjection, angular_slack, common_heights, cone_stretch, section_stretch,
     separated as separated_charts,
 };
 mod ruled;
