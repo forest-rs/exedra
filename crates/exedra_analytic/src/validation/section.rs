@@ -13,7 +13,7 @@ use super::{
     BoundaryValidationError, BoundaryValidationPolicy, TrimValidation, trims::PlanarRegion,
 };
 use crate::{
-    body::{Body, EdgeId, FaceId, LoopTrims, TrimCurve, ValidationPolicy},
+    body::{Body, EdgeId, FaceId, LoopTrims, TrimCurve, ValidationPolicy, VertexId},
     geometry::{
         Cylinder, FRAME_TOLERANCE, ParameterDomain, ParameterRange, Surface,
         intersection::AxialHarmonic,
@@ -26,6 +26,9 @@ use alloc::{boxed::Box, vec::Vec};
 pub enum SectionContact {
     /// The bounded faces are disjoint.
     Separated,
+    /// The entire contact is confined to this shared native vertex
+    /// within the model gap. Coordinate coincidence alone is insufficient.
+    SharedVertex(VertexId),
     /// The section over the wall agrees with this shared curved edge within
     /// policy. A rim can be a projected spline on a cone or cylinder.
     SharedRim(EdgeId),

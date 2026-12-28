@@ -187,6 +187,7 @@ pub(super) fn check(
                         summary.rims += 1;
                         return;
                     }
+                    Ok(SectionContact::SharedVertex(id)) => outcome = Ok(Contact::SharedVertex(id)),
                     Ok(SectionContact::SharedEdge(edge)) => outcome = Ok(Contact::SharedEdge(edge)),
                     Ok(SectionContact::Crossing) => outcome = Ok(Contact::Crossing),
                     Ok(SectionContact::Separated) => outcome = Ok(Contact::Separated),
