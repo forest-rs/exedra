@@ -95,6 +95,13 @@ each radial extremum unless its direction is strictly outside the arc.
 This test can only establish separation. Keep the stronger band requirements
 for crossings and shared rims.
 
+A convex disk enclosing a certified outer loop contains its planar face,
+regardless of the holes. Reuse the angular distance bound to exclude a
+cylinder whose transverse projection misses that disk. This one-sided
+test also applies to spline outlines without requiring a general curve
+intersection routine. Leave positive contact decisions to the section
+and trim checks.
+
 ## Consequences
 
 Positive:

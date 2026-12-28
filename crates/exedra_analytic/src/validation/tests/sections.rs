@@ -263,6 +263,42 @@ fn split_seams_can_exclude_contact_but_do_not_imply_full_coverage() {
 }
 
 #[test]
+fn a_cut_at_rim_height_can_miss_the_entire_plane_face() {
+    let sector = quarter_disk(libm::cos(core::f64::consts::FRAC_PI_2));
+    let cap = FaceId(crate::usize_to_u32(sector.faces().len()));
+    // Both squares intersect the full circle. Only the one at positive
+    // X meets the retained quarter arc.
+    for (x, expected) in [(-1., Contact::Separated), (1., Contact::Unresolved)] {
+        let body = join(sector.clone(), cube([x - 0.2, -0.2, 0.], 0.4), None);
+        let mut q =
+            SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 10).unwrap();
+        let wall = FaceId(4);
+        assert_eq!(q.classify([cap, wall]), Ok(expected));
+        assert_eq!(q.classify([wall, cap]), Ok(expected));
+        assert_eq!(q.remaining(), 0);
+    }
+}
+
+#[test]
+fn concentric_disk_clearance_needs_a_strict_gap() {
+    let disk = crate::body::trims::tests::split_seam_cylinder();
+    for (radius, expected) in [
+        (2.1, Contact::Separated),
+        (2. + 1e-10, Contact::Unresolved),
+        (1.9, Contact::Unresolved),
+    ] {
+        let cut = bore(0., 0., 0., radius);
+        let wall = FaceId(crate::usize_to_u32(
+            disk.faces().len() + cut.report.wall.index(),
+        ));
+        let body = join(disk.clone(), cut.body, None);
+        let mut q =
+            SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 2).unwrap();
+        assert_eq!(q.classify([FaceId(1), wall]), Ok(expected));
+    }
+}
+
+#[test]
 fn a_shared_arc_cannot_override_an_unverified_cap() {
     // The exact source vertex and the evaluated arc endpoint differ
     // by cos(pi/2). The local outline proof requires an exact join.

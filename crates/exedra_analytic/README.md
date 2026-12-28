@@ -520,9 +520,16 @@ plane and a full-turn cylindrical wall, the query compares the section to
 both rims over all azimuths. A shared rim requires the same edge ID. A
 complete cut through the wall must also clear every planar trim before a
 point on the cut can distinguish an interior crossing from a miss through a
-hole. Partial cuts, grazing contacts and unsupported regions stay unresolved.
+hole. Partial cuts and grazing contacts can remain unresolved.
 The query uses the model gap and chart separation. It can supplement the
 exact polygon checks without changing existing callers.
+
+An enclosing disk can also prove that a bounded planar face misses a
+cylinder. The disk covers the outer trim, including every positive-weight
+spline control and the entire ellipse supporting each arc. The query
+compares its radius with the shortest transverse distance to the cylinder
+over the retained angular interval. This works even when the plane cuts
+the cylinder at rim height. Disk overlap alone never establishes contact.
 
 For parallel cylinders the same query tests the transverse profiles and
 projects both walls onto a common axis. Different radii can separate nested
@@ -538,8 +545,9 @@ or along the line of centers. Excluding one of those directions can prove
 clearance even when the untrimmed cylinders intersect. Overlapping ranges
 give no evidence of a crossing.
 
-For plane cuts a partial cylinder needs a certified rectangular chart with
-exactly closing sides and one edge per side. A shared rim may be an arc. Its planar face
+To establish a plane crossing or shared rim, a partial cylinder needs a
+certified rectangular chart with exactly closing sides and one edge per
+side. A shared rim may be an arc. Its planar face
 can have a mixed line and arc outline because the common edge already
 establishes membership. A plane crossing still requires the complete
 support ellipse to clear all planar rings.
