@@ -9,8 +9,9 @@ use super::{Coedge, TrimCurve, outlines};
 use alloc::vec::Vec;
 use exedra_curves::enclosure::{BezierEnclosure, HullSeparation};
 
-// Prefer the existing exact piecewise Bezier path, including its hole
-// checks. A periodic chart needs a cut outside the whole outline.
+// Try whole control hulls before subdividing Bezier spans. The caller
+// still sends faces with holes to the full profile checker. A periodic
+// chart needs a cut outside the whole outline.
 pub(super) fn applicable(
     surface: &super::Surface,
     width: f64,
@@ -18,10 +19,7 @@ pub(super) fn applicable(
     gap: f64,
 ) -> bool {
     match surface {
-        super::Surface::Plane(_) => curves.iter().any(|c| match c {
-            TrimCurve::Nurbs { curve, range } => super::bezier::pieces(curve, *range).is_none(),
-            _ => false,
-        }),
+        super::Surface::Plane(_) => curves.iter().any(|c| matches!(c, TrimCurve::Nurbs { .. })),
         super::Surface::Cylinder(_) | super::Surface::Cone(_) => {
             width < core::f64::consts::TAU - gap
                 && curves
