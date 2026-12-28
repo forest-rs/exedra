@@ -542,6 +542,31 @@ hole. Partial cuts and grazing contacts can remain unresolved.
 The query uses the model gap and chart separation. It can supplement the
 exact polygon checks without changing existing callers.
 
+### Intersecting two planar faces
+
+Use `geometry::intersection::plane_plane` for the supporting line alone.
+One signed distance locates a point on that line and in both native charts.
+For bounded geometry, `SectionContacts::planar_section` returns borrowed,
+ordered spans with both endpoint sites. It can retain several disjoint
+intervals, a boundary run or an isolated vertex contact. For example, a
+line through a plate with a round through-hole has two spans. The inner
+ends identify the hole boundary. Reversing the input changes the line
+direction and face order.
+
+The sweep orders straight and elliptic boundary hits in both charts. Only
+the same native vertex can group two uses at one parameter. An ambiguous
+order or a grazing ellipse returns `Ok(None)`. A completed section with
+no spans means a miss. Scratch is reused between calls. The geometry is
+floating-point evidence at the requested gap. A gap below the arithmetic
+allowance can prevent a result.
+
+**Migration.** Exhaustive matches on `SectionContact` must handle
+`SharedEdge(EdgeId)` for a single common straight edge. Existing
+`SharedRim` results retain their meaning. Planar pair queries now charge
+one unit per boundary use in addition to the pair cost.
+
+### Further separation tests
+
 An enclosing disk can also prove that a bounded planar face misses a
 cylinder. The disk covers the outer trim, including every positive-weight
 spline control and the entire ellipse supporting each arc. The query

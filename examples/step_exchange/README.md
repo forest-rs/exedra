@@ -283,7 +283,9 @@ requires certified trims on both faces. Cuts clipped by other trims and unresolv
 pairs count as unsupported. The supplied limit
 applies independently to polygon corner pairs and section work. Each
 section attempt costs one unit plus one per planar edge for a supported
-plane and wall. Either limit refuses the contact summary. Choose one of
+plane and wall. Two certified planes pay for both boundaries. A single
+shared straight section counts in `shared_edges` only when the entire
+common section matches the same edge on both faces. Either limit refuses the contact summary. Choose one of
 `--contact-tests` and `--polygon-tests` per run.
 
 ### Investigate an incomplete pair check

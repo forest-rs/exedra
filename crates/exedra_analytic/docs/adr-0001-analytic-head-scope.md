@@ -117,3 +117,14 @@ Tradeoffs:
 - conservative certificates may refuse valid inputs;
 - realized faces map one-to-many onto mesh faces, so analytic-face provenance
   is carried as correspondence rather than identity.
+
+## Bounded sections
+
+A supporting intersection supplies a common spatial and chart parameter.
+The query layer orders boundary events from both trimmed faces before
+constructing spans. Native feature IDs distinguish a shared boundary from
+coincident geometry. Validation consumes the complete span set, so finding
+one shared edge cannot conceal another intersection. Ambiguous order,
+missing local evidence and unsupported curves remain inconclusive. The
+planar query borrows its result from reusable scratch and never splits or
+heals the body.

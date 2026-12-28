@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use super::*;
+use crate::query::section::SectionSite;
 use SectionContact as Contact;
 use SectionContactError as Error;
 
@@ -383,5 +384,107 @@ fn tapered_sector_clearance_uses_the_whole_rim_and_the_model_gap() {
         assert_eq!(q.classify([wall, cap]), Ok(expected), "r={r}");
         assert_eq!(q.classify([cap, wall]), Ok(expected));
         assert_eq!(q.classify([cap, wall]), Err(Error::WorkLimit));
+    }
+}
+
+#[test]
+fn planar_sections_keep_the_shared_edge_and_both_vertex_identities() {
+    for b in [cube([0.; 3], 4.), explicit(cube([0.; 3], 4.))] {
+        let pair = [FaceId(0), FaceId(2)];
+        let policy = BoundaryValidationPolicy::default();
+        let mut query = SectionContacts::prepare(&b, &policy, 27).unwrap();
+        assert_eq!(
+            query.planar_section([FaceId(0); 2]).unwrap_err(),
+            Error::InvalidPair([FaceId(0); 2])
+        );
+        let section = query.planar_section(pair).unwrap().unwrap();
+        let [span] = section.spans else { panic!() };
+        let edge = span.edges[0].unwrap();
+        assert_eq!(span.edges[1], Some(edge));
+        let source = b.edge(edge).unwrap();
+        for v in [source.start, source.end] {
+            assert!(
+                span.ends
+                    .iter()
+                    .any(|e| e.sites == [Some(SectionSite::Vertex(v)); 2])
+            );
+        }
+        assert_eq!(query.classify(pair), Ok(Contact::SharedEdge(edge)));
+        assert_eq!(
+            query.classify([pair[1], pair[0]]),
+            Ok(Contact::SharedEdge(edge))
+        );
+        assert_eq!(query.remaining(), 0);
+        assert_eq!(query.planar_section(pair).unwrap_err(), Error::WorkLimit);
+    }
+}
+
+#[test]
+fn split_a_section_at_the_hole_and_clip_both_ends_to_the_other_face() {
+    let cut = bore(0., 0., 0., 1.);
+    let cap = cut
+        .report
+        .trimmed_faces
+        .into_iter()
+        .find(|id| cut.body.faces()[id.index()].surface.frame().rows[2][3] == 0.)
+        .unwrap();
+    let side = FaceId(crate::usize_to_u32(cut.body.faces().len() + 2));
+    let body = join(cut.body, cube([0., -5., -2.], 10.), None);
+    let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 100).unwrap();
+    for pair in [[cap, side], [side, cap]] {
+        let cut = q.planar_section(pair).unwrap().unwrap();
+        assert_eq!(cut.spans.len(), 2);
+        for span in cut.spans {
+            assert_eq!(span.edges, [None; 2]);
+            let [a, b] = span.ends;
+            assert!((b.parameter - a.parameter - 4.).abs() < 1e-12);
+            for end in span.ends {
+                let uv = cut.support.parameters(end.parameter).unwrap();
+                let [a, b] = [0, 1].map(|i| {
+                    body.faces()[pair[i].index()]
+                        .surface
+                        .evaluate(uv[i])
+                        .unwrap()
+                        .point
+                });
+                assert!(exedra_math::norm(exedra_math::sub(a, b)) < 1e-12);
+                assert!(a[0].abs() < 1e-12 && a[2].abs() < 1e-12);
+                let id = if (a[1].abs() - 1.).abs() < 1e-12 {
+                    cap
+                } else {
+                    side
+                };
+                let index = usize::from(pair[0] != id);
+                assert!(matches!(end.sites[index], Some(SectionSite::Edge(_))));
+                assert_eq!(end.sites[1 - index], None);
+            }
+        }
+        assert_eq!(q.classify(pair), Ok(Contact::Crossing));
+    }
+}
+
+#[test]
+fn plane_slice_distinguishes_a_miss_from_tangency_and_coincidence() {
+    let cut = bore(0., 0., 0., 1.);
+    let cap = cut.report.trimmed_faces[0];
+    let side = FaceId(crate::usize_to_u32(cut.body.faces().len() + 2));
+    let z = cut.body.faces()[cap.index()].surface.frame().rows[2][3];
+    for x in [0., 1., 1. + 1e-10] {
+        let body = join(cut.body.clone(), cube([x, -0.25, z - 0.25], 0.5), None);
+        let mut q =
+            SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 100).unwrap();
+        assert!(
+            q.planar_section(cut.report.trimmed_faces)
+                .unwrap()
+                .is_none()
+        );
+        let answer = q.planar_section([cap, side]).unwrap();
+        if x == 0. {
+            assert!(answer.unwrap().spans.is_empty());
+            assert_eq!(q.classify([cap, side]), Ok(Contact::Separated));
+        } else {
+            assert!(answer.is_none());
+            assert_eq!(q.classify([cap, side]), Ok(Contact::Unresolved));
+        }
     }
 }
