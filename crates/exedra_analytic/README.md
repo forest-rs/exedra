@@ -163,6 +163,20 @@ the pair budget. The validator can still return an unresolved arrangement
 if subdivision cannot prove the requested separation. No circle fitting
 or sampling enters this proof.
 
+**Migration.** Exhaustive matches on `TrimProof` should also handle
+`SeparatedHulls` (`separatedHulls` in the authoring bridge). This checks
+a single loop of lines and monotone pieces. On a plane it supports full
+clamped NURBS with smooth interior knots and strictly ordered controls
+along one chart axis. On a cylinder or cone it supports projected spline
+rims inside a partial turn. The angular traversal must be monotone and
+the spatial controls must bound the graph strictly between the endpoint
+heights. No trim is refitted.
+
+Each piece stays inside its convex enclosure while straightening to its
+chord. Nonadjacent enclosures must clear one another and adjacent ones
+may share only the exact common endpoint. The chord polygon then gives
+the winding. Overlapping bounds leave the arrangement unverified.
+
 `TrimProof::PlanarEllipses` also covers a single planar outline of three or
 more segments made of elliptic arcs with or without lines. The outline may
 contain polygonal or full elliptic holes. A cycle of concentric arcs still

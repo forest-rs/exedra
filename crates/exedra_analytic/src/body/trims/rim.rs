@@ -196,14 +196,13 @@ impl ProjectedRim {
         [[a.min(b), a.max(b)], self.height]
     }
 
-    // A full clamped span has positive rational Bernstein fractions
-    // throughout its open interval. Bound projection error at control scale.
-    fn bezier_heights(&self) -> Option<(&[[f64; 3]], f64)> {
+    // Full clamped curves interpolate their end controls. Bound projection
+    // error at control scale, including cancellation in the local frame.
+    fn clamped_controls(&self) -> Option<(&[[f64; 3]], f64)> {
         let curve = self.source.curve();
         let [a, b] = curve.domain();
         let points = curve.points();
-        if points.len() != curve.order() as usize
-            || curve.knots()[0] != a
+        if curve.knots()[0] != a
             || curve.knots().last() != Some(&b)
             || self.range.bounds() != [a, b]
         {
@@ -219,6 +218,52 @@ impl ProjectedRim {
             .fold(1., f64::max);
         let guard = 256. * f64::EPSILON * scale;
         Some((points, guard))
+    }
+
+    // A full clamped span has positive rational Bernstein fractions
+    // throughout its open interval.
+    fn bezier_heights(&self) -> Option<(&[[f64; 3]], f64)> {
+        let data = self.clamped_controls()?;
+        (data.0.len() == self.source.curve().order() as usize).then_some(data)
+    }
+
+    // Enclose the graph between two parallel lines through its endpoints.
+    // Measured from either end, with W the total rational basis weight
+    // away from that control, height changes by at least W * min_rise.
+    // Radial displacement is at most W * max_travel. For a sub-half-turn
+    // the absolute angle is at most pi * displacement / starting radius
+    // (use sin(theta) through pi/2, then displacement >= radius).
+    pub(crate) fn height_inset(&self, gap: f64) -> Option<f64> {
+        let (points, guard) = self.clamped_controls()?;
+        let width = (self.angles[1] - self.angles[0]).abs();
+        if !(gap < width && width < core::f64::consts::PI - gap) {
+            return None;
+        }
+        let local = |p| super::super::coordinates(self.frame, p);
+        let last = points.len() - 1;
+        let mut inset = f64::INFINITY;
+        for i in [0, last] {
+            let [x, y, z] = local(points[i]);
+            let radius = libm::hypot(x, y) - 2. * guard;
+            let sign = (local(points[last - i])[2] - z).signum();
+            let mut rise = f64::INFINITY;
+            let mut travel = 0_f64;
+            for (j, &p) in points.iter().enumerate() {
+                if j == i {
+                    continue;
+                }
+                let [u, v, h] = local(p);
+                rise = rise.min(sign * (h - z) - 2. * guard);
+                travel = travel.max(libm::hypot(u - x, v - y) + 4. * guard);
+            }
+            // Leave slack in both projections and when forming the
+            // two other corners of the enclosing parallelogram.
+            if !(radius > guard && rise > gap && travel.is_finite()) {
+                return None;
+            }
+            inset = inset.min(rise * (0.125 * width * radius / travel).min(0.25));
+        }
+        (inset > gap && inset.is_finite()).then_some(inset)
     }
 
     // All controls must be on the same side of a horizontal chord,

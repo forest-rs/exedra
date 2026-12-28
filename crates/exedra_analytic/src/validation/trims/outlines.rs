@@ -377,22 +377,27 @@ fn prove(curves: &[TrimCurve], uses: &[Coedge], gap: f64, count: usize) -> Optio
             }
         }
     }
+    let winding = chord_winding(n, |i| hulls[i].start)?;
+    Some(Outline { winding, hulls })
+}
+
+pub(super) fn chord_winding(n: usize, point: impl Fn(usize) -> Point) -> Option<f64> {
     // A simple chord polygon has its winding at its leftmost, lowest corner.
     let i = (0..n).min_by(|&i, &j| {
-        let a = hulls[i].start;
-        let b = hulls[j].start;
+        let a = point(i);
+        let b = point(j);
         if a[0] == b[0] {
             a[1].total_cmp(&b[1])
         } else {
             a[0].total_cmp(&b[0])
         }
     })?;
-    let winding = match orient2d(hulls[(i + n - 1) % n].start, hulls[i].start, hulls[i].end) {
+    let winding = match orient2d(point((i + n - 1) % n), point(i), point((i + 1) % n)) {
         Orientation::Ccw => 1.,
         Orientation::Cw => -1.,
         _ => return None,
     };
-    Some(Outline { winding, hulls })
+    Some(winding)
 }
 
 #[cfg(test)]
