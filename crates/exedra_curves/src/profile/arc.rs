@@ -565,8 +565,12 @@ impl<T: Copy> Few<T> {
         self.len == 0
     }
 
+    pub(super) fn as_slice(&self) -> &[T] {
+        &self.items[..self.len]
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = T> + '_ {
-        self.items[..self.len].iter().copied()
+        self.as_slice().iter().copied()
     }
 }
 
