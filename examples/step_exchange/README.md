@@ -370,6 +370,11 @@ measure the emitted mesh and include its floating-point rounding.
 cargo run --release -p step_exchange --features assembly --bin assembly -- --boundary --partial input.step preview.glb > preview.json
 ```
 
+Use `--gap METRES` to set the same maximum geometric disagreement for STEP
+admission and native realization. The default is 1 nm. The report records
+`gap_m` separately from mesh tolerance. A larger gap can admit approximate
+edges. The face arrangement checks still apply.
+
 `--partial` is an export-only preview. Each solid must pass the chosen
 geometry checks to contribute triangles. A refused solid leaves a frame at
 its original path with the string extras `stepOmitted="true"` and `stepSolid`.
