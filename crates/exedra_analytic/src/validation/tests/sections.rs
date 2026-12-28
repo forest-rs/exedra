@@ -144,12 +144,12 @@ fn oblique_and_reversed_axes_use_a_common_height_coordinate() {
     assert_eq!(walls(&a, reverse(21.)), Contact::Separated);
 }
 
-fn quarter_disk(end_x: f64) -> Body {
+fn disk_sector(end: [f64; 2]) -> Body {
     use crate::body::{LoopTrims, TrimCurve};
     let outline = Loop::new(vec![
         Segment::line([0., 0.]),
         Segment::line([1., 0.]),
-        Segment::arc_centered([end_x, 1.], [0., 0.], false),
+        Segment::arc_centered(end, [0., 0.], false),
     ])
     .unwrap();
     let profile = Profile::new(outline, vec![], &ProfilePolicy::new(1e-9)).unwrap();
@@ -174,6 +174,10 @@ fn quarter_disk(end_x: f64) -> Body {
     body
 }
 
+fn quarter_disk(end_x: f64) -> Body {
+    disk_sector([end_x, 1.])
+}
+
 #[test]
 fn sectors_keep_shared_arcs_without_inheriting_full_turn_crossings() {
     // Use the evaluated endpoint to close the planar chart exactly.
@@ -190,7 +194,72 @@ fn sectors_keep_shared_arcs_without_inheriting_full_turn_crossings() {
     for (cap, i) in [(FaceId(0), 0), (FaceId(1), 2)] {
         assert_eq!(q.classify([wall, cap]), Ok(Contact::SharedRim(rim[i].edge)));
     }
-    assert_eq!(q.classify([wall, other]), Ok(Contact::Unresolved));
+    assert_eq!(q.classify([wall, other]), Ok(Contact::Separated));
+    assert_eq!(q.classify([other, wall]), Ok(Contact::Separated));
+}
+
+#[test]
+fn sector_clearance_checks_both_endpoints_and_the_interior() {
+    let disk = quarter_disk(libm::cos(core::f64::consts::FRAC_PI_2));
+    let major = disk_sector([0., -1.]);
+    assert!(major.faces()[4].domain.u.span() > core::f64::consts::PI);
+    for (sector, x, y, radius, expected) in [
+        // Distance from the axis at (1,1) ranges from sqrt(2)-1 to 1.
+        (&disk, 1., 1., 0.4, Contact::Separated),
+        (&disk, 1., 1., 0.5, Contact::Unresolved),
+        (&disk, 1., 1., 1.1, Contact::Separated),
+        // The farthest point from (-1,-1) is also in the sector interior.
+        (&disk, -1., -1., 2.3, Contact::Unresolved),
+        (&disk, -1., -1., 2.5, Contact::Separated),
+        (&disk, -1., 0., libm::sqrt(2.) - 1e-10, Contact::Unresolved),
+        (&disk, 0., -1., libm::sqrt(2.), Contact::Unresolved),
+        // The major arc omits only the fourth quadrant.
+        (&major, 1., -1., 0.5, Contact::Separated),
+        (&major, -1., 1., 0.5, Contact::Unresolved),
+        (&major, 1., -1., 2.3, Contact::Unresolved),
+    ] {
+        let cut = subtract_through_cylinder(
+            &cube([-10., -10., 0.], 20.),
+            &CylinderTool::new([x, y, 0.], [0., 0., -1.], radius).unwrap(),
+            &MachiningPolicy::default(),
+        )
+        .unwrap();
+        let other = FaceId(crate::usize_to_u32(
+            sector.faces().len() + cut.report.wall.index(),
+        ));
+        let body = join(sector.clone(), cut.body, None);
+        let mut q =
+            SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 2).unwrap();
+        assert_eq!(
+            q.classify([FaceId(4), other]),
+            Ok(expected),
+            "axis ({x}, {y}), radius {radius}"
+        );
+        assert_eq!(q.classify([other, FaceId(4)]), Ok(expected));
+        assert_eq!(q.remaining(), 0);
+    }
+}
+
+#[test]
+fn split_seams_can_exclude_contact_but_do_not_imply_full_coverage() {
+    let split = crate::body::trims::tests::split_seam_cylinder();
+    let wall = FaceId(0);
+    assert!(
+        split
+            .cylindrical_band(wall, &ValidationPolicy { max_gap: 1e-9 })
+            .is_err()
+    );
+    for (x, expected) in [(0., Contact::Separated), (1.5, Contact::Unresolved)] {
+        let cut = bore(0., x, 0., 1.);
+        let other = FaceId(crate::usize_to_u32(
+            split.faces().len() + cut.report.wall.index(),
+        ));
+        let body = join(split.clone(), cut.body, None);
+        let mut q =
+            SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 2).unwrap();
+        assert_eq!(q.classify([wall, other]), Ok(expected));
+        assert_eq!(q.classify([other, wall]), Ok(expected));
+    }
 }
 
 #[test]

@@ -88,6 +88,13 @@ supports remain disjoint and a complete plane cut restricts to an arc.
 An intersection between parallel cylinders can disappear entirely.
 Shared arcs still require local arrangement proofs on both faces.
 
+For parallel cylinders, a certified chart bounds every trimmed subset,
+even when a split seam prevents extracting a two-rim band. Project either
+angular interval against the other axis. Include the endpoints and retain
+each radial extremum unless its direction is strictly outside the arc.
+This test can only establish separation. Keep the stronger band requirements
+for crossings and shared rims.
+
 ## Consequences
 
 Positive:
