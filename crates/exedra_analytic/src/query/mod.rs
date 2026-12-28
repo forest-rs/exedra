@@ -17,6 +17,7 @@
 //! Arithmetic allowances are f64 evidence, not interval-arithmetic certificates.
 
 mod projection;
+pub mod section;
 #[cfg(test)]
 mod tests;
 mod trim;

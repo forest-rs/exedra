@@ -1,6 +1,9 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+mod planar;
+use crate::query::section::{Sweep, clip};
+
 use super::{
     BoundaryValidationError, BoundaryValidationPolicy, TrimValidation, trims::PlanarRegion,
 };
@@ -20,7 +23,9 @@ pub enum SectionContact {
     Separated,
     /// The section over the wall agrees with this shared rim edge within policy.
     SharedRim(EdgeId),
-    /// The faces cross along an ellipse, an elliptic arc or a common axial interval.
+    /// The complete common section is this shared straight boundary edge.
+    SharedEdge(EdgeId),
+    /// The faces cross along a section of positive length in both interiors.
     Crossing,
     /// Unsupported geometry, a partially clipped section or insufficient clearance.
     /// This never establishes separation.
@@ -160,6 +165,8 @@ impl Wall {
 pub struct SectionContacts<'a, F = (), E = ()> {
     body: &'a Body<F, E>,
     regions: Vec<Region>,
+    trims: Vec<Option<&'a LoopTrims>>,
+    sweep: Sweep,
     policy: BoundaryValidationPolicy,
     remaining: usize,
 }
@@ -202,6 +209,8 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         Ok(Self {
             body,
             regions,
+            trims: boundary.trims,
+            sweep: Sweep::default(),
             policy: *policy,
             remaining: max_tests,
         })
@@ -214,7 +223,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
     }
 
     /// Check two distinct faces in either order. Charge one unit per pair
-    /// and one per planar edge for a supported plane and band. The
+    /// and one per planar edge for two certified planes or a supported plane and band. The
     /// enclosing disk test uses cached bounds and needs no edge scan.
     /// Chart projection uses at most eight directions within the pair charge.
     ///
@@ -231,6 +240,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         let first = &self.regions[a.index()];
         let second = &self.regions[b.index()];
         let cost = match (first, second) {
+            (Region::Plane(p), Region::Plane(q)) => p.edge_count + q.edge_count + 1,
             (Region::Plane(p), Region::Cylinder(Some(_)))
             | (Region::Cylinder(Some(_)), Region::Plane(p)) => p.edge_count + 1,
             _ => 1,
@@ -259,6 +269,15 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                 })
         };
         let contact = match (first, second) {
+            (Region::Plane(_), Region::Plane(_)) => clip(
+                self.body,
+                &self.trims,
+                &mut self.sweep,
+                [a, b],
+                self.policy.max_gap,
+            )
+            .map(|section| planar::contact(&section))
+            .filter(|c| *c != SectionContact::Unresolved),
             (Region::Plane(p), Region::Cylinder(y)) => plane_wall(a, p, b, y.as_deref()),
             (Region::Cylinder(x), Region::Plane(p)) => plane_wall(b, p, a, x.as_deref()),
             (Region::Cylinder(x), Region::Cylinder(y)) => parallel(
