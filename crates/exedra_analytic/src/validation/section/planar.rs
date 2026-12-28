@@ -46,21 +46,28 @@ pub(super) fn contact(section: &PlanarSection<'_>) -> SectionContact {
     {
         return SectionContact::Crossing;
     }
-    if let [span] = section.spans {
-        if let [Some(a), Some(b)] = span.edges
-            && a == b
-        {
-            return SectionContact::SharedEdge(a);
-        }
-        let [start, end] = span.ends;
-        if start == end
-            && let [Some(SectionSite::Vertex(a)), Some(SectionSite::Vertex(b))] = start.sites
-            && a == b
-        {
-            return SectionContact::SharedVertex(a);
-        }
+    if let [span] = section.spans
+        && let [Some(a), Some(b)] = span.edges
+        && a == b
+    {
+        return SectionContact::SharedEdge(a);
     }
-    SectionContact::Unresolved
+    let mut result = SectionContact::Unresolved;
+    for span in section.spans {
+        let [start, end] = span.ends;
+        let [Some(SectionSite::Vertex(a)), Some(SectionSite::Vertex(b))] = start.sites else {
+            return SectionContact::Unresolved;
+        };
+        if start != end || a != b {
+            return SectionContact::Unresolved;
+        }
+        result = if section.spans.len() == 1 {
+            SectionContact::SharedVertex(a)
+        } else {
+            SectionContact::MultipleSharedVertices
+        };
+    }
+    result
 }
 
 impl<F, E> SectionContacts<'_, F, E> {

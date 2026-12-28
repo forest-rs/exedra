@@ -142,9 +142,18 @@ isolate an interior root on the original polynomial pair after an inconclusive
 hull comparison. Only positive crossing evidence changes the diagnostic.
 
 A completed planar sweep establishes isolated vertex contact only when
-its entire result is one point with the same native vertex on both faces.
-A point against the other face's interior, coincident coordinates with
-distinct identities or a second isolated point cannot establish this.
+every common span is a point with the same native vertex on both faces.
+Keep a single site distinct from several. A point against the other
+face's interior or coincident coordinates with distinct identities
+cannot establish either result.
+
+When several vertices are shared and the sweep is inconclusive, one
+planar face can confine the entire section. From any common point, a ray
+in the face transverse to the section reaches the outer boundary at the
+same along-line coordinate. Bound that coordinate on all portions of
+the outline in the chosen half-plane. Every such interval must project
+within the model gap of a common vertex, including the displacement
+between that vertex and the section line. This produces no spans.
 
 For bounded ruled faces, a convex bound on every lifted boundary curve
 extends to every interior point via segments of the rulings. For a

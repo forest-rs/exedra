@@ -68,7 +68,7 @@ fn visit<F, E>(
 
 #[derive(Default, Debug)]
 pub(super) struct OutlineQuery {
-    ids: Vec<(VertexId, EdgeId)>,
+    ids: Vec<(VertexId, Option<EdgeId>)>,
     bound: ContactBound,
 }
 
@@ -85,6 +85,30 @@ impl OutlineQuery {
     ) -> Option<SectionContact> {
         let feature = shared_feature(body, faces, &mut self.ids)?;
         let contact = match feature {
+            Feature::Vertices => {
+                let (support, roundoff) = crate::query::section::planar_support(body, faces)?;
+                for (id, chart) in faces.into_iter().zip(support.charts()) {
+                    for sign in [-1., 1.] {
+                        let cut = VertexCut {
+                            chart,
+                            sign,
+                            line: support.line(),
+                            roundoff,
+                            gap,
+                            shared: &self.ids,
+                        };
+                        let outer = *body.faces()[id.index()].loops.first()?;
+                        if visit(body, id, outer, trims, |edge, trim| {
+                            cut.check(body, edge, trim)
+                        })
+                        .is_some()
+                        {
+                            return Some(SectionContact::MultipleSharedVertices);
+                        }
+                    }
+                }
+                return None;
+            }
             Feature::NoVertex => {
                 let anchor = body.vertices()[self.ids.first()?.0.index()];
                 self.bound.begin(anchor, None);
@@ -135,6 +159,7 @@ impl OutlineQuery {
 enum Feature {
     NoVertex,
     Vertex(VertexId),
+    Vertices,
     Edge(EdgeId),
 }
 
@@ -144,7 +169,7 @@ enum Feature {
 fn shared_feature<F, E>(
     body: &Body<F, E>,
     faces: [FaceId; 2],
-    scratch: &mut Vec<(VertexId, EdgeId)>,
+    scratch: &mut Vec<(VertexId, Option<EdgeId>)>,
 ) -> Option<Feature> {
     let uses = |id: FaceId, end: bool| {
         body.faces()[id.index()]
@@ -157,10 +182,9 @@ fn shared_feature<F, E>(
             })
     };
     scratch.clear();
-    scratch.extend(uses(faces[0], false));
+    scratch.extend(uses(faces[0], false).map(|(v, e)| (v, Some(e))));
     scratch.sort_unstable();
-    let mut sites = [None; 2];
-    let mut count = 0;
+    let mut matched = false;
     let mut shared = None;
     for (v, edge) in uses(faces[1], true) {
         let i = scratch.partition_point(|&(u, _)| u < v);
@@ -170,23 +194,98 @@ fn shared_feature<F, E>(
         if a != v {
             continue;
         }
-        if scratch.get(i + 1).is_some_and(|&(u, _)| u == v) || sites[0] == Some(v) {
+        if scratch.get(i + 1).is_some_and(|&(u, _)| u == v) {
             return None;
         }
-        *sites.get_mut(count)? = Some(v);
-        count += 1;
+        // Mark the intersection in place. A second use of this
+        // vertex on either face makes the correspondence ambiguous.
+        let b = b?;
+        scratch[i].1 = None;
+        matched = true;
         if b == edge && shared.replace(edge).is_some() {
             return None;
         }
     }
-    match (sites, shared) {
-        ([None, None], None) => Some(Feature::NoVertex),
-        ([Some(a), None], None) => Some(Feature::Vertex(a)),
-        ([Some(a), Some(b)], Some(id)) => {
+    if !matched {
+        return Some(Feature::NoVertex);
+    }
+    scratch.retain(|(_, edge)| edge.is_none());
+    match (scratch.as_slice(), shared) {
+        ([(id, _)], None) => Some(Feature::Vertex(*id)),
+        (_, None) => Some(Feature::Vertices),
+        ([(a, _), (b, _)], Some(id)) => {
+            let (a, b) = (*a, *b);
             let edge = body.edge(id)?;
             ((a == edge.start && b == edge.end) || (a == edge.end && b == edge.start))
                 .then_some(Feature::Edge(id))
         }
         _ => None,
+    }
+}
+
+// For a point on the section line inside a bounded planar face, follow
+// the negative transverse ray to its outer boundary. The along-line
+// coordinate is unchanged. Enclosing the projections of *all* boundary
+// points at or below zero therefore encloses the whole common section.
+struct VertexCut<'a> {
+    chart: crate::geometry::intersection::ChartLine,
+    line: &'a crate::geometry::Line,
+    sign: f64,
+    roundoff: f64,
+    gap: f64,
+    shared: &'a [(VertexId, Option<EdgeId>)],
+}
+
+impl VertexCut<'_> {
+    fn check<F, E>(&self, body: &Body<F, E>, edge: &Edge<E>, trim: &TrimCurve) -> Option<()> {
+        use crate::geometry::intersection::axis::{self, Segment, Spline};
+        use exedra_math::{add, norm, scale, sub};
+        let project = |p| {
+            let [x, y] = self.chart.point(p);
+            [x, y * self.sign]
+        };
+        // The spline test below requires a full clamped range, so
+        // both endpoints are available without evaluating its basis.
+        let [a, b] = match trim {
+            TrimCurve::Line { start, end } => [*start, *end],
+            TrimCurve::Nurbs { curve, .. } => [*curve.points().first()?, *curve.points().last()?],
+            _ => return None,
+        }
+        .map(project);
+        // Pay for measured endpoint drift. Every other control must
+        // stay strictly on the positive side outside this strip.
+        let strip = self.roundoff + (-a[1]).max(-b[1]).max(0.);
+        if !strip.is_finite() || strip > self.gap {
+            return None;
+        }
+        let accepts = |h: axis::Hit| {
+            let id = [edge.start, edge.end][h.end?];
+            self.shared.binary_search_by_key(&id, |v| v.0).ok()?;
+            let point = add(self.line.origin(), scale(self.line.direction(), h.x));
+            let error = norm(sub(point, body.vertices()[id.index()]));
+            (error + self.roundoff + h.uncertainty <= self.gap).then_some(())
+        };
+        match trim {
+            TrimCurve::Line { .. } => match axis::segment([a, b], 0., strip)? {
+                Segment::Miss => Some(()),
+                Segment::Point(h) => accepts(h),
+                Segment::Along => None,
+            },
+            TrimCurve::Nurbs { curve, range } => {
+                let positive = |p| {
+                    let q = project(p);
+                    (q[1] >= -strip).then_some(q)
+                };
+                match axis::spline(curve, *range, positive, strip, strip)? {
+                    Spline::Miss => Some(()),
+                    Spline::Point(h) => accepts(h),
+                    Spline::Ends([first, last]) => {
+                        accepts(first)?;
+                        accepts(last)
+                    }
+                }
+            }
+            _ => None,
+        }
     }
 }
