@@ -24,7 +24,9 @@ mod enclosure;
 pub(crate) use enclosure::unit_arc_bounds;
 pub mod intersection;
 mod projection;
-pub(crate) use projection::{Coverage, section_stretch, separated as separated_charts};
+pub(crate) use projection::{
+    Coverage, common_heights, section_stretch, separated as separated_charts,
+};
 mod ruled;
 mod sphere;
 pub use ruled::{CurveSpan, Ruled};
