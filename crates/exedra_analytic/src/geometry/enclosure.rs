@@ -1,0 +1,179 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+/// Outward arithmetic for analytic support comparisons. All defining
+/// frame entries are authoritative f64 values; interval width covers operations,
+/// not an arbitrary allowance proportional to the world datum.
+#[derive(Copy, Clone)]
+pub(super) struct Enclosure {
+    pub(super) lo: f64,
+    pub(super) hi: f64,
+}
+impl Enclosure {
+    pub(super) fn finite(self) -> bool {
+        self.lo.is_finite() && self.hi.is_finite()
+    }
+    pub(super) fn checked(lo: f64, hi: f64) -> Self {
+        if lo.is_finite() && hi.is_finite() {
+            Self { lo, hi }
+        } else {
+            Self {
+                lo: f64::NEG_INFINITY,
+                hi: f64::INFINITY,
+            }
+        }
+    }
+    pub(super) fn exact(x: f64) -> Self {
+        Self { lo: x, hi: x }
+    }
+    pub(super) fn rounded_product(x: f64) -> Self {
+        Self {
+            lo: x.next_down(),
+            hi: x.next_up(),
+        }
+    }
+    pub(super) fn add(self, b: Self) -> Self {
+        if !self.finite() || !b.finite() {
+            return Self::checked(f64::NEG_INFINITY, f64::INFINITY);
+        }
+        Self::checked((self.lo + b.lo).next_down(), (self.hi + b.hi).next_up())
+    }
+    pub(super) fn sub(self, b: Self) -> Self {
+        if !self.finite() || !b.finite() {
+            return Self::checked(f64::NEG_INFINITY, f64::INFINITY);
+        }
+        Self::checked((self.lo - b.hi).next_down(), (self.hi - b.lo).next_up())
+    }
+    pub(super) fn mul(self, b: Self) -> Self {
+        if !self.finite() || !b.finite() {
+            return Self::checked(f64::NEG_INFINITY, f64::INFINITY);
+        }
+        let v = [
+            self.lo * b.lo,
+            self.lo * b.hi,
+            self.hi * b.lo,
+            self.hi * b.hi,
+        ];
+        if !v.into_iter().all(f64::is_finite) {
+            return Self::checked(f64::NEG_INFINITY, f64::INFINITY);
+        }
+        Self::checked(
+            v.into_iter().fold(f64::INFINITY, f64::min).next_down(),
+            v.into_iter().fold(f64::NEG_INFINITY, f64::max).next_up(),
+        )
+    }
+    pub(super) fn div(self, b: Self) -> Option<Self> {
+        if !self.finite() || !b.finite() || (b.lo <= 0.0 && b.hi >= 0.0) {
+            return None;
+        }
+        let v = [
+            self.lo / b.lo,
+            self.lo / b.hi,
+            self.hi / b.lo,
+            self.hi / b.hi,
+        ];
+        let result = Self {
+            lo: v.into_iter().fold(f64::INFINITY, f64::min).next_down(),
+            hi: v.into_iter().fold(f64::NEG_INFINITY, f64::max).next_up(),
+        };
+        (result.lo.is_finite() && result.hi.is_finite()).then_some(result)
+    }
+    pub(super) fn magnitude(self) -> f64 {
+        if self.finite() {
+            self.lo.abs().max(self.hi.abs())
+        } else {
+            f64::INFINITY
+        }
+    }
+}
+pub(super) fn enclosure_dot(a: [Enclosure; 3], b: [Enclosure; 3]) -> Enclosure {
+    (0..3).fold(Enclosure::exact(0.0), |s, i| s.add(a[i].mul(b[i])))
+}
+pub(super) fn enclosure_cross(a: [Enclosure; 3], b: [Enclosure; 3]) -> [Enclosure; 3] {
+    core::array::from_fn(|i| {
+        a[(i + 1) % 3]
+            .mul(b[(i + 2) % 3])
+            .sub(a[(i + 2) % 3].mul(b[(i + 1) % 3]))
+    })
+}
+
+// Small-angle Taylor enclosures avoid assuming a libm rounding direction when
+// certifying a plane distance. All callers stay inside [-2,2]; the next term
+// bounds the alternating tail after twelve terms, including interval arithmetic.
+pub(super) fn sin_cos_enclosure(x: Enclosure) -> Option<(Enclosure, Enclosure)> {
+    if !x.finite() || x.magnitude() > 2.0 {
+        return None;
+    }
+    let square = x.mul(x);
+    let mut sine_term = x;
+    let mut cosine_term = Enclosure::exact(1.0);
+    let mut sine = sine_term;
+    let mut cosine = cosine_term;
+    for k in 1..=12_u32 {
+        let n = f64::from(2 * k);
+        sine_term = sine_term.mul(square).div(Enclosure::exact(n * (n + 1.0)))?;
+        cosine_term = cosine_term
+            .mul(square)
+            .div(Enclosure::exact((n - 1.0) * n))?;
+        if k == 12 {
+            sine = sine.add(Enclosure::checked(
+                -sine_term.magnitude(),
+                sine_term.magnitude(),
+            ));
+            cosine = cosine.add(Enclosure::checked(
+                -cosine_term.magnitude(),
+                cosine_term.magnitude(),
+            ));
+        } else if k.is_multiple_of(2) {
+            sine = sine.add(sine_term);
+            cosine = cosine.add(cosine_term);
+        } else {
+            sine = sine.sub(sine_term);
+            cosine = cosine.sub(cosine_term);
+        }
+    }
+    (sine.finite() && cosine.finite()).then_some((sine, cosine))
+}
+
+// Cartesian ranges on the unit equator. Enclose the endpoints and
+// every possible interior extremum. Outside the bounded reduction range
+// the caller retains a full orbit.
+pub(crate) fn unit_arc_bounds([lo, hi]: [f64; 2]) -> Option<[[f64; 2]; 2]> {
+    use core::f64::consts::{FRAC_PI_2, TAU};
+    if lo < -32.0 || hi > 32.0 || hi - lo >= TAU {
+        return None;
+    }
+    fn endpoint(mut x: f64) -> Option<[Enclosure; 2]> {
+        // Halving a magnitude above two is exact. Reconstruct by
+        // outward-rounded double angles without a rounded period shift.
+        let mut steps = 0;
+        while x.abs() > 2.0 {
+            x *= 0.5;
+            steps += 1;
+        }
+        let (mut s, mut c) = sin_cos_enclosure(Enclosure::exact(x))?;
+        for _ in 0..steps {
+            (s, c) = (s.mul(c).mul(Enclosure::exact(2.0)), c.mul(c).sub(s.mul(s)));
+        }
+        Some([c, s])
+    }
+    let a = endpoint(lo)?;
+    let b = endpoint(hi)?;
+    let mut ranges: [[_; 2]; 2] =
+        core::array::from_fn(|k| [a[k].lo.min(b[k].lo), a[k].hi.max(b[k].hi)]);
+    let quadrant = Enclosure::checked(FRAC_PI_2.next_down(), FRAC_PI_2.next_up());
+    // 21 quarter turns exceed 32 radians. Include a critical point
+    // even when interval arithmetic cannot distinguish it from an end.
+    for i in -20_i32..=20 {
+        let angle = quadrant.mul(Enclosure::exact(f64::from(i)));
+        if angle.hi >= lo && angle.lo <= hi {
+            match i.rem_euclid(4) {
+                0 => ranges[0][1] = 1.0,
+                1 => ranges[1][1] = 1.0,
+                2 => ranges[0][0] = -1.0,
+                _ => ranges[1][0] = -1.0,
+            }
+        }
+    }
+    Some(ranges)
+}
