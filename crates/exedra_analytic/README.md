@@ -553,7 +553,12 @@ line through a plate with a round through-hole has two spans. The inner
 ends identify the hole boundary. Reversing the input changes the line
 direction and face order.
 
-The sweep orders straight and elliptic boundary hits in both charts. Only
+The sweep orders straight, elliptic and supported spline boundary hits
+in both charts. For a monotone crossing the signed heights of the
+positive-weight spline controls establish uniqueness. Bounding the
+control hull across the line gives an interval containing the crossing.
+Its midpoint is a representative. Check the reported uncertainty before
+using it as a construction point. Only
 the same native vertex can group two uses at one parameter. An ambiguous
 order or a grazing ellipse returns `Ok(None)`. A completed section with
 no spans means a miss. Scratch is reused between calls. The geometry is
@@ -563,7 +568,7 @@ allowance can prevent a result.
 **Migration.** Exhaustive matches on `SectionContact` must handle
 `SharedEdge(EdgeId)` for a single common straight edge. Existing
 `SharedRim` results retain their meaning. Planar pair queries now charge
-one unit per boundary use in addition to the pair cost.
+one unit per boundary use and spline control in addition to the pair cost.
 
 ### Further separation tests
 

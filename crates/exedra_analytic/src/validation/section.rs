@@ -223,7 +223,8 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
     }
 
     /// Check two distinct faces in either order. Charge one unit per pair
-    /// and one per planar edge for two certified planes or a supported plane and band. The
+    /// and one per planar edge for two certified planes or a supported plane and band.
+    /// Two planes also pay one per spline control on their boundaries. The
     /// enclosing disk test uses cached bounds and needs no edge scan.
     /// Chart projection uses at most eight directions within the pair charge.
     ///
@@ -240,7 +241,10 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         let first = &self.regions[a.index()];
         let second = &self.regions[b.index()];
         let cost = match (first, second) {
-            (Region::Plane(p), Region::Plane(q)) => p.edge_count + q.edge_count + 1,
+            (Region::Plane(p), Region::Plane(q)) => p
+                .section_work
+                .saturating_add(q.section_work)
+                .saturating_add(1),
             (Region::Plane(p), Region::Cylinder(Some(_)))
             | (Region::Cylinder(Some(_)), Region::Plane(p)) => p.edge_count + 1,
             _ => 1,

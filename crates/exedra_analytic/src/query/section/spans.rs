@@ -22,6 +22,8 @@ pub struct SectionEnd {
     /// Parameter on the section curve.
     pub parameter: f64,
     /// Numerical allowance used for ordering, in parameter units.
+    /// A spline crossing can be enclosed more loosely than the model gap.
+    /// Check this value before using a representative for a precision edit.
     pub uncertainty: f64,
     /// Incident boundary features in face order. An absent site means
     /// this face did not introduce the event.

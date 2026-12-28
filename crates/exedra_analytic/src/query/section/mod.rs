@@ -81,8 +81,16 @@ pub(crate) fn clip<'a, F, E>(
                 let trim = if let Some(record) = record {
                     &record.curves[k]
                 } else {
-                    if matches!(edge.regular()?.0, Curve::Nurbs(_)) {
-                        return None;
+                    if let (Curve::Nurbs(n), range) = edge.regular()? {
+                        let hit = axis::spline(
+                            n.curve(),
+                            range,
+                            |p| Some(chart.point(f.surface.parameters(p)?)),
+                            guard,
+                            roundoff,
+                        )?;
+                        cut.spline(sweep, *co, [edge.start, edge.end], hit)?;
+                        continue;
                     }
                     inferred = inferred_planar_trim(&f.surface, edge)?;
                     &inferred
@@ -105,6 +113,41 @@ struct Cut {
 }
 
 impl Cut {
+    fn hit(&self, sweep: &mut Sweep, co: Coedge, vertices: [VertexId; 2], h: axis::Hit) {
+        let (site, weight) = match h.end {
+            Some(i) => (SectionSite::Vertex(vertices[i]), 1),
+            None => (SectionSite::Edge(co.edge), 2),
+        };
+        let delta = if h.rising != co.reversed {
+            weight
+        } else {
+            -weight
+        };
+        sweep.events.push(Event {
+            face: self.face,
+            site,
+            delta,
+            parameter: h.x,
+            uncertainty: h.uncertainty,
+            along: None,
+        });
+    }
+
+    fn spline(
+        &self,
+        sweep: &mut Sweep,
+        co: Coedge,
+        vertices: [VertexId; 2],
+        hit: Segment,
+    ) -> Option<()> {
+        match hit {
+            Segment::Miss => (),
+            Segment::Point(h) => self.hit(sweep, co, vertices, h),
+            Segment::Along => return None,
+        }
+        Some(())
+    }
+
     fn events(
         &self,
         sweep: &mut Sweep,
@@ -114,29 +157,17 @@ impl Cut {
     ) -> Option<()> {
         let face = self.face;
         let mut emit = |h: axis::Hit| {
-            let (site, weight) = match h.end {
-                Some(i) => {
-                    let [x, y] = self.chart.point(trim.evaluate(i as f64)?);
-                    if y.abs() > self.roundoff || (x - h.x).abs() > h.uncertainty {
-                        return None;
-                    }
-                    (SectionSite::Vertex(vertices[i]), 1)
+            if let Some(i) = h.end {
+                let [x, y] = self.chart.point(trim.evaluate(i as f64)?);
+                if !x.is_finite()
+                    || !y.is_finite()
+                    || y.abs() > self.roundoff
+                    || (x - h.x).abs() > h.uncertainty
+                {
+                    return None;
                 }
-                None => (SectionSite::Edge(co.edge), 2),
-            };
-            let delta = if h.rising != co.reversed {
-                weight
-            } else {
-                -weight
-            };
-            sweep.events.push(Event {
-                face,
-                site,
-                delta,
-                parameter: h.x,
-                uncertainty: h.uncertainty,
-                along: None,
-            });
+            }
+            self.hit(sweep, co, vertices, h);
             Some(())
         };
         match *trim {
@@ -162,6 +193,16 @@ impl Cut {
                         Some(())
                     }
                 }
+            }
+            TrimCurve::Nurbs { ref curve, range } => {
+                let hit = axis::spline(
+                    curve,
+                    range,
+                    |p| Some(self.chart.point(p)),
+                    self.guard,
+                    self.roundoff,
+                )?;
+                self.spline(sweep, co, vertices, hit)
             }
             TrimCurve::Harmonic {
                 origin,
