@@ -5,7 +5,9 @@
 //! These operations construct geometry; they do not edit a body or certify a solid.
 
 pub(crate) mod axis;
+mod cone;
 mod planes;
+pub use cone::{PlaneConeSection, plane_cone};
 pub(crate) use planes::ChartLine;
 pub use planes::{PlanePlaneSection, plane_plane};
 

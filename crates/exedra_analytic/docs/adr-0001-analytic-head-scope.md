@@ -148,3 +148,10 @@ across the seam, establish membership in one clear interval and require
 each face to return to its initial state. An interval wrapping through
 zero stays intact. Coincident boundary evidence is checked separately
 from transverse roots.
+
+Use cone azimuth for plane sections of a regular cone. Clearing the
+generator equation gives a common harmonic divisor for both plane
+coordinates and cone height. The radius numerator is constant. Its sign
+relative to the divisor selects the regular nappe. Keep the divisor
+through clipping so finite arcs cannot join through a point at infinity.
+A plane through the apex requires separate generator analysis.
