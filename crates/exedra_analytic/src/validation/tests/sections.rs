@@ -1309,3 +1309,23 @@ fn splitting_a_cap_along_a_bowed_curve_leaves_two_shared_vertices() {
         }
     }
 }
+
+#[test]
+fn a_spherical_chart_includes_its_interior_and_both_poles() {
+    let policy = BoundaryValidationPolicy::default();
+    for (z, expected) in [
+        (0., Contact::Unresolved),
+        (-2., Contact::Unresolved),
+        (2., Contact::Unresolved),
+        (2. + policy.max_gap, Contact::Unresolved),
+        (2.1, Contact::Separated),
+        (-2.1, Contact::Separated),
+    ] {
+        let body = join(sphere_with_poles(), cube([-3., -3., z], 6.), None);
+        let mut q = SectionContacts::prepare(&body, &policy, 2).unwrap();
+        let [a, b] = [FaceId(0), FaceId(1)];
+        assert_eq!(q.classify([a, b]), Ok(expected), "{z}");
+        assert_eq!(q.classify([b, a]), Ok(expected));
+        assert_eq!(q.remaining(), 0);
+    }
+}

@@ -69,7 +69,13 @@ impl Arc {
 
 enum Patch {
     Plane([Range; 2]),
-    Circular {
+    Round {
+        azimuth: Arc,
+        meridian: Arc,
+        major: f64,
+        minor: f64,
+    },
+    Linear {
         arc: Arc,
         height: Range,
         radius: Range,
@@ -89,34 +95,55 @@ impl Chart {
         let [x, y, z, _] = columns;
         let u = padded(domain.u);
         let v = padded(domain.v);
-        let (radius, slope) = match surface {
-            Surface::Plane(_) => {
-                return Some(Self {
-                    columns,
-                    patch: Patch::Plane([u, v]),
-                    axes: [z, x, y, [0.; 3]],
-                });
-            }
-            Surface::Cylinder(c) => (c.radius(), 0.),
-            Surface::Cone(c) => (c.radius(), c.slope()),
-            _ => return None,
-        };
-        let arc = Arc::new(u);
+        if matches!(surface, Surface::Plane(_)) {
+            return Some(Self {
+                columns,
+                patch: Patch::Plane([u, v]),
+                axes: [z, x, y, [0.; 3]],
+            });
+        }
         // These are candidate directions only. Rounding in the choice
         // of an axis can lose a separation, never manufacture one.
         let [lo, hi] = domain.u.bounds();
         let (s, c) = libm::sincos(lo.midpoint(hi));
         let radial: Axis = core::array::from_fn(|i| c * x[i] + s * y[i]);
         let tangent = core::array::from_fn(|i| c * y[i] - s * x[i]);
-        let normal = core::array::from_fn(|i| radial[i] - slope * z[i]);
+        let straight = |radius, slope: f64| {
+            let normal = core::array::from_fn(|i| radial[i] - slope * z[i]);
+            (
+                Patch::Linear {
+                    arc: Arc::new(u),
+                    height: v,
+                    radius: Range::exact(radius),
+                    slope: Range::exact(slope),
+                },
+                normal,
+            )
+        };
+        let round = |major, minor| {
+            let [lo, hi] = domain.v.bounds();
+            let (s, c) = libm::sincos(lo.midpoint(hi));
+            let normal = core::array::from_fn(|i| c * radial[i] + s * z[i]);
+            (
+                Patch::Round {
+                    azimuth: Arc::new(u),
+                    meridian: Arc::new(v),
+                    major,
+                    minor,
+                },
+                normal,
+            )
+        };
+        let (patch, normal) = match surface {
+            Surface::Cylinder(c) => straight(c.radius(), 0.),
+            Surface::Cone(c) => straight(c.radius(), c.slope()),
+            Surface::Sphere(s) => round(0., s.radius()),
+            Surface::Torus(t) => round(t.major_radius(), t.minor_radius()),
+            _ => return None,
+        };
         Some(Self {
             columns,
-            patch: Patch::Circular {
-                arc,
-                height: v,
-                radius: Range::exact(radius),
-                slope: Range::exact(slope),
-            },
+            patch,
             axes: [normal, tangent, z, radial],
         })
     }
@@ -125,7 +152,25 @@ impl Chart {
         let [x, y, z, origin] = self.columns.map(|col| project(direction, col));
         match &self.patch {
             Patch::Plane([u, v]) => origin.add(x.mul(*u)).add(y.mul(*v)),
-            Patch::Circular {
+            Patch::Round {
+                azimuth,
+                meridian,
+                major,
+                minor,
+            } => {
+                // Fixing the meridian makes the projection affine in
+                // the projected radial direction. Test its two extrema
+                // over azimuth, keeping the two radius terms correlated.
+                let radial = azimuth.project(x, y);
+                let [a, b] = [radial.lo, radial.hi].map(|r| {
+                    let r = Range::exact(r);
+                    origin
+                        .add(r.scale(*major))
+                        .add(meridian.project(r, z).scale(*minor))
+                });
+                Range::checked(a.lo.min(b.lo), a.hi.max(b.hi))
+            }
+            Patch::Linear {
                 arc,
                 height,
                 radius,
@@ -398,6 +443,24 @@ pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> boo
 mod tests {
     use super::*;
     use exedra_math::{Placement3, dot};
+
+    #[test]
+    fn torus_extrema_can_lie_inside_both_parameter_intervals() {
+        use core::f64::consts::{PI, SQRT_2};
+        let torus = Surface::torus(Placement3::IDENTITY, 3., 1.).unwrap();
+        let domain = ParameterDomain {
+            u: ParameterRange::new(-0.5, 0.5).unwrap(),
+            v: ParameterRange::new(0., PI).unwrap(),
+        };
+        // x+z peaks at (0, pi/4). Its minimum is at an azimuth
+        // endpoint on the inner equator, where the radii subtract.
+        let chart = Chart::new(&torus, domain).unwrap();
+        let bounds = chart.project([1., 0., 1.].map(Range::exact));
+        let low = 2. * libm::cos(0.5);
+        let high = 3. + SQRT_2;
+        assert!(bounds.hi >= high && bounds.hi < high + 1e-11);
+        assert!(bounds.lo <= low && bounds.lo > low - 1e-11);
+    }
 
     #[test]
     fn a_generator_must_cross_the_cone_faster_than_the_radius_can_change() {

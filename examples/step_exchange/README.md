@@ -281,17 +281,20 @@ can therefore pass with four shared rims and one separated pair of walls.
 A shared rim can be a circle, ellipse, arc or projected spline on a
 cylinder or cone. The checker requires evidence covering the whole
 section. Disjoint projections of complete charts can also rule out
-contact between planes, cones and cylinders. These tests require
-certified trims on both faces. Unresolved pairs count as unsupported.
+contact between planes, cones, cylinders, spheres and tori.
+These tests require certified trims on both faces. Unresolved pairs
+count as unsupported.
 The supplied limit applies independently to polygon corner pairs and
-section work. Each section attempt costs one unit. For two certified
-faces, add one per planar edge, one per wall boundary use beyond the
+section work. Each section attempt costs one unit. Pairs involving a
+sphere or torus use only the chart test. For two other supported faces
+with certified trims, add one per planar edge, one per wall use beyond the
 first four on each wall, and one per spline control on either boundary,
 including projected rim sources.
 
 A face pair counts once in `shared_vertices` when every contact lies
 within the model gap of a shared vertex, even if there are several.
-A straight section counts in `shared_edges` when one shared edge covers it within the model gap.
+A straight section counts in `shared_edges` when one shared edge covers
+it within the model gap.
 Either limit refuses the contact summary. Choose one of
 `--contact-tests` and `--polygon-tests` per run.
 

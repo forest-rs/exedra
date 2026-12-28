@@ -66,6 +66,8 @@ impl core::error::Error for SectionContactError {}
 #[derive(Debug)]
 enum Region {
     Plane(PlanarRegion),
+    // A sphere or torus may bulge beyond its entire outline.
+    ChartOnly,
     Cone(CircularRegion),
     // Every certified cylinder has a bounding chart. Only some have
     // the two ordered rims required to establish a crossing.
@@ -85,7 +87,7 @@ impl Region {
         match self {
             Self::Plane(p) => p.edge_count,
             Self::Cone(w) | Self::Cylinder(w) => w.edge_count,
-            Self::Other => 0,
+            Self::ChartOnly | Self::Other => 0,
         }
     }
 
@@ -97,7 +99,7 @@ impl Region {
                 .edge_count
                 .saturating_sub(4)
                 .saturating_add(w.spline_controls),
-            Self::Other => 0,
+            Self::ChartOnly | Self::Other => 0,
         }
     }
 }
@@ -224,14 +226,16 @@ impl Wall {
 /// Crossing requires two full turns, strict radial
 /// intersection and a common interval inside both walls at every azimuth.
 ///
-/// For any two certified planes, cylinders or cones, disjoint projections
-/// of the complete parameter domains can establish separation, including
-/// for skew axes. Overlapping projections alone leave the pair unresolved.
+/// For certified planes, cylinders, cones, spheres and tori, disjoint
+/// projections of the complete parameter domains can establish separation.
+/// A pair involving a sphere or torus costs one unit and uses only this
+/// test. Overlapping projections leave such pairs unresolved.
 /// The lifted outlines can also separate unrelated faces or confine all
 /// contact within the model gap of one shared vertex or straight edge.
-/// Repeated calls in either order reuse outline results, including
-/// inconclusive checks. Only the first pairs up to the body's edge count
-/// are stored. Hits consume the same budget as fresh checks.
+/// Repeated calls in either order reuse results for outline searches
+/// and sphere or torus chart checks, including inconclusive results.
+/// The first such pairs up to the body's edge count are stored.
+/// Hits consume the same budget as fresh checks.
 /// The caller can use [`crate::bounds::FaceIndex`] for candidate generation.
 /// These checks give model-gap evidence, not exact polygon predicates or
 /// a solid validity certificate.
@@ -243,7 +247,7 @@ pub struct SectionContacts<'a, F = (), E = ()> {
     sweep: Sweep,
     outline: outline::OutlineQuery,
     traces: Vec<trace::Trace>,
-    outline_results: BTreeMap<[FaceId; 2], SectionContact>,
+    retained: BTreeMap<[FaceId; 2], SectionContact>,
     policy: BoundaryValidationPolicy,
     remaining: usize,
 }
@@ -296,6 +300,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                     }
                     Surface::Cylinder(_) => Region::Cylinder(circular()),
                     Surface::Cone(_) => Region::Cone(circular()),
+                    Surface::Sphere(_) | Surface::Torus(_) => Region::ChartOnly,
                     _ => Region::Other,
                 }
             })
@@ -303,7 +308,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         let traces = trace::prepare(body, &regions, &boundary.trims, policy.max_gap);
         Ok(Self {
             traces,
-            outline_results: BTreeMap::new(),
+            retained: BTreeMap::new(),
             body,
             regions,
             trims: boundary.trims,
@@ -323,9 +328,10 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
     /// Check two distinct faces in either order. Charge one unit per pair
     /// and one per planar edge for two certified planes or a certified
     /// plane paired with a certified cone or cylinder.
-    /// For two certified faces, each cone or cylinder pays one more unit
+    /// Pairs involving a sphere or torus pay just the pair cost.
+    /// Otherwise, for two certified faces each cone or cylinder pays one unit
     /// per boundary use beyond the four sides included in the pair cost.
-    /// Each certified pair also pays one per spline control on both
+    /// These pairs also pay one per spline control on both
     /// boundaries, including the sources of projected rims.
     /// The outline test can search up to 32 directions within the
     /// pair charge. An inconclusive search cannot establish contact.
@@ -347,7 +353,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         let first = &self.regions[a.index()];
         let second = &self.regions[b.index()];
         let cost = match (first, second) {
-            (Region::Other, _) | (_, Region::Other) => 1,
+            (Region::Other | Region::ChartOnly, _) | (_, Region::Other | Region::ChartOnly) => 1,
             _ => first
                 .boundary_work()
                 .saturating_add(second.boundary_work())
@@ -367,7 +373,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             }
             return Ok(t.contact);
         }
-        if let Some(&contact) = self.outline_results.get(&[a, b]) {
+        if let Some(&contact) = self.retained.get(&[a, b]) {
             return Ok(contact);
         }
         let face = |id: FaceId| &self.body.faces()[id.index()];
@@ -464,6 +470,11 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             )
             .then_some(SectionContact::Separated)
         });
+        // A surface with a curved meridian need not lie in the
+        // convex hull of its outline. Only use complete chart bounds.
+        if matches!(first, Region::ChartOnly) || matches!(second, Region::ChartOnly) {
+            return Ok(self.remember([a, b], contact));
+        }
         let contact = contact.or_else(|| {
             let (p, w) = match (first, second) {
                 (Region::Plane(_), Region::Cone(_) | Region::Cylinder(_)) => (a, b),
@@ -486,17 +497,19 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         if let Some(c) = contact {
             return Ok(c);
         }
-        let c = self
-            .outline
-            .classify(self.body, smaller_first, &self.trims, self.policy.max_gap)
-            .unwrap_or(SectionContact::Unresolved);
-        // Repeating an inconclusive search over the same immutable
-        // outlines cannot improve it. Bound storage even at vertices
-        // with quadratically many pairs.
-        if self.outline_results.len() < self.body.edges().len() {
-            self.outline_results.insert([a, b], c);
+        let contact =
+            self.outline
+                .classify(self.body, smaller_first, &self.trims, self.policy.max_gap);
+        Ok(self.remember([a, b], contact))
+    }
+
+    fn remember(&mut self, pair: [FaceId; 2], contact: Option<SectionContact>) -> SectionContact {
+        let result = contact.unwrap_or(SectionContact::Unresolved);
+        // Bound storage even at vertices with quadratically many pairs.
+        if self.retained.len() < self.body.edges().len() {
+            self.retained.insert(pair, result);
         }
-        Ok(c)
+        result
     }
 }
 

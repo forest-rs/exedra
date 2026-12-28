@@ -155,6 +155,13 @@ the outline in the chosen half-plane. Every such interval must project
 within the model gap of a common vertex, including the displacement
 between that vertex and the section line. This produces no spans.
 
+Spherical and toroidal patches can extend beyond the convex hull of
+their outlines. Restrict their clearance test to the complete parameter
+rectangle. At a fixed meridian angle the projection is affine in the
+projected radial direction. Bound that direction over azimuth and
+evaluate both endpoints over the full meridian interval, including
+interior extrema. This keeps the major and minor radius terms correlated.
+
 For bounded ruled faces, a convex bound on every lifted boundary curve
 extends to every interior point via segments of the rulings. For a
 single shared vertex, take displacements from it with opposite signs

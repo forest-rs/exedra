@@ -570,8 +570,7 @@ fn stepped_bore_shoulders_and_floors_receive_independent_arrangement_proofs() {
     }
 }
 
-#[test]
-fn collapsed_spherical_poles_do_not_create_extra_link_cycles_or_edges() {
+fn sphere_with_poles() -> Body {
     use crate::body::{LoopTrims, TrimCurve};
     use core::f64::consts::{FRAC_PI_2, PI, TAU};
     let line = |start, end| TrimCurve::Line { start, end };
@@ -637,7 +636,12 @@ fn collapsed_spherical_poles_do_not_create_extra_link_cycles_or_edges() {
             ],
         }],
     };
-    let body = Body::try_from_parts(parts, &ValidationPolicy { max_gap: 1e-9 }).unwrap();
+    Body::try_from_parts(parts, &ValidationPolicy { max_gap: 1e-9 }).unwrap()
+}
+
+#[test]
+fn collapsed_spherical_poles_do_not_create_extra_link_cycles_or_edges() {
+    let body = sphere_with_poles();
     let report = body
         .validate_boundary(&BoundaryValidationPolicy::default())
         .unwrap();
