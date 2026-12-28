@@ -111,7 +111,7 @@ pub(super) fn enclosure_cross(a: [Enclosure; 3], b: [Enclosure; 3]) -> [Enclosur
 }
 
 // Evaluate the alternating Taylor series for cos(x) and sin(x)/x
-// from the inside out. At order 24 the omitted factor lies in [0,1]
+// from the inside out. The omitted factor lies in [0,1]
 // since successive term magnitudes decrease. Until the final step
 // each divisor is at least 12, so for |x| <= 2 both input factors
 // are nonnegative and the extremal products use matching endpoints.
@@ -130,7 +130,10 @@ pub(super) fn sin_cos_enclosure(x: Enclosure) -> Option<(Enclosure, Enclosure)> 
     };
     let mut sinc = Enclosure::checked(0., 1.);
     let mut cosine = sinc;
-    for k in (1..=12_u32).rev() {
+    // Below 0.8 radians the order-18 term in cosine is already
+    // below 3e-18. Retain the enclosure of the entire omitted tail.
+    let terms = if x.magnitude() <= 0.8 { 9_u32 } else { 12 };
+    for k in (1..=terms).rev() {
         let n = f64::from(2 * k);
         sinc = step(sinc, n * (n + 1.));
         cosine = step(cosine, n * (n - 1.));
@@ -145,22 +148,29 @@ pub(super) fn unit_arc_ends([lo, hi]: [f64; 2]) -> Option<[[Enclosure; 2]; 2]> {
     Some([unit_angle(lo)?, unit_angle(hi)?])
 }
 
-pub(super) fn unit_angle(mut x: f64) -> Option<[Enclosure; 2]> {
+pub(super) fn unit_angle(x: f64) -> Option<[Enclosure; 2]> {
+    use core::f64::consts::FRAC_PI_2;
     if !x.is_finite() || x.abs() > 32. {
         return None;
     }
-    // Halving a magnitude above two is exact. Reconstruct by
-    // outward-rounded double angles without a rounded period shift.
-    let mut steps = 0;
-    while x.abs() > 2.0 {
-        x *= 0.5;
-        steps += 1;
-    }
-    let (mut s, mut c) = sin_cos_enclosure(Enclosure::exact(x))?;
-    for _ in 0..steps {
-        (s, c) = (s.mul(c).mul(Enclosure::exact(2.0)), c.mul(c).sub(s.mul(s)));
-    }
-    Some([c, s])
+    // The quadrant is only a choice of reduction. Include the error
+    // in pi/2 before subtracting, even at an exact stored multiple.
+    let turns = libm::round(x / FRAC_PI_2);
+    let quadrant = Enclosure::checked(FRAC_PI_2.next_down(), FRAC_PI_2.next_up());
+    let reduced = Enclosure::exact(x).sub(quadrant.scale(turns));
+    let (s, c) = sin_cos_enclosure(reduced)?;
+    let neg = |x: Enclosure| Enclosure {
+        lo: -x.hi,
+        hi: -x.lo,
+    };
+    #[expect(clippy::cast_possible_truncation, reason = "at most 21 quarter turns")]
+    let index = turns as i32;
+    Some(match index.rem_euclid(4) {
+        0 => [c, s],
+        1 => [neg(s), c],
+        2 => [neg(c), neg(s)],
+        _ => [s, neg(c)],
+    })
 }
 
 // Cartesian ranges on the unit equator. Enclose the endpoints and
@@ -229,6 +239,21 @@ mod tests {
                 assert_eq!([scaled.lo, scaled.hi], [product.lo, product.hi]);
             }
         }
+    }
+
+    #[test]
+    fn quarter_turn_reduction_encloses_both_sides_of_each_cut() {
+        for k in -40..=40 {
+            // Odd multiples are reduction boundaries. Even multiples
+            // put one component close to zero.
+            let center = f64::from(k) * core::f64::consts::FRAC_PI_4;
+            for t in [center.next_down(), center, center.next_up()] {
+                let [cos, sin] = unit_angle(t).unwrap();
+                assert!((cos.lo..=cos.hi).contains(&libm::cos(t)));
+                assert!((sin.lo..=sin.hi).contains(&libm::sin(t)));
+            }
+        }
+        assert!(unit_angle(32_f64.next_up()).is_none());
     }
 
     #[test]
