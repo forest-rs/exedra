@@ -6,6 +6,13 @@ use exedra_analytic::extrusion::Extrusion;
 use exedra_curves::profile::{Loop, Profile, ProfilePolicy, Segment};
 use exedra_step::{LengthUnit, StepOptions, export_body};
 
+fn inspection(check: Check) -> Inspection {
+    Inspection {
+        check,
+        policy: BoundaryValidationPolicy::default(),
+    }
+}
+
 // Wrap the writer's solid with a parent and two equally named uses.
 fn pair(holes: Vec<Loop>) -> Result<String> {
     pair_at(holes, Placement3::IDENTITY)
@@ -68,7 +75,7 @@ fn pair_at(holes: Vec<Loop>, placement: Placement3) -> Result<String> {
 fn repeated_part_keeps_both_paths_and_clearance_faces() -> Result<()> {
     let text = pair(vec![])?;
     let doc = Document::parse(&text, &Limits::default())?;
-    let (bytes, report) = convert(&doc, Check::Convex, Output::Measure)?;
+    let (bytes, report) = convert(&doc, inspection(Check::Convex), Output::Measure)?;
     assert_eq!(report["parts"], 1);
     assert_eq!(report["native_realizations"], 2);
     let gaps = report["within_12mm"].as_array().unwrap();
@@ -104,7 +111,7 @@ fn distant_geometry_keeps_local_mesh_precision_and_world_clearance() -> Result<(
     // 100 m from its native origin before either use is placed.
     let text = pair_at(vec![], Placement3::translate(100_000., 0., 0.))?;
     let doc = Document::parse(&text, &Limits::default())?;
-    let (bytes, report) = convert(&doc, Check::Boundary, Output::Measure)?;
+    let (bytes, report) = convert(&doc, inspection(Check::Boundary), Output::Measure)?;
     assert_eq!(report["parts"], 1);
     assert_eq!(report["placed_solids"], 2);
     assert_eq!(report["within_local_tolerance"], true);
@@ -163,7 +170,7 @@ fn empty_leaf_cannot_disappear_into_a_successful_export() -> Result<()> {
     let doc = Document::parse(&text, &Limits::default())?;
     assert_eq!(doc.product_graph()?.placements(4)?.len(), 4);
     assert!(
-        convert(&doc, Check::Convex, Output::Measure)
+        convert(&doc, inspection(Check::Convex), Output::Measure)
             .unwrap_err()
             .to_string()
             .contains("leaf definition #960")
@@ -180,8 +187,8 @@ fn drilled_parts_require_explicit_boundary_checks() -> Result<()> {
     .reversed();
     let text = pair(vec![hole])?;
     let doc = Document::parse(&text, &Limits::default())?;
-    assert!(convert(&doc, Check::Convex, Output::Measure).is_err());
-    let (_, report) = convert(&doc, Check::Boundary, Output::Measure)?;
+    assert!(convert(&doc, inspection(Check::Convex), Output::Measure).is_err());
+    let (_, report) = convert(&doc, inspection(Check::Boundary), Output::Measure)?;
     assert_eq!(report["validation"], "boundary_and_face_trims");
     assert_eq!(report["clearance_tolerance_mm"], 0.1);
     assert_eq!(report["export_tolerance_mm"], 0.01);
@@ -196,7 +203,7 @@ fn unverified_hole_cannot_reach_the_display_mesh() -> Result<()> {
     let hole = Loop::new(vec![Segment::arc([-2., 0.], 1.), Segment::line([2., 0.])])?.reversed();
     let text = pair(vec![hole])?;
     let doc = Document::parse(&text, &Limits::default())?;
-    let err = convert(&doc, Check::Boundary, Output::Measure).unwrap_err();
+    let err = convert(&doc, inspection(Check::Boundary), Output::Measure).unwrap_err();
     assert!(
         err.to_string().contains("unchecked trims on STEP face #"),
         "{err}"
@@ -208,7 +215,7 @@ fn unverified_hole_cannot_reach_the_display_mesh() -> Result<()> {
 fn export_only_keeps_geometry_checks_and_skips_measurement() -> Result<()> {
     let text = pair(vec![])?;
     let doc = Document::parse(&text, &Limits::default())?;
-    let (bytes, report) = convert(&doc, Check::Convex, Output::Export)?;
+    let (bytes, report) = convert(&doc, inspection(Check::Convex), Output::Export)?;
     assert_eq!(report["native_realizations"], 1);
     assert_eq!(report["within_12mm"], Value::Null);
     assert_eq!(report["clearance_tolerance_mm"], Value::Null);
@@ -251,7 +258,7 @@ fn siblings() -> Result<(String, u64)> {
 fn repeated_occurrences_keep_each_solid_under_the_product_frame() -> Result<()> {
     let (text, original) = siblings()?;
     let doc = Document::parse(&text, &Limits::default())?;
-    let (bytes, report) = convert(&doc, Check::Convex, Output::Export)?;
+    let (bytes, report) = convert(&doc, inspection(Check::Convex), Output::Export)?;
     assert_eq!(report["parts"], 2);
     assert_eq!(report["placed_solids"], 4);
     assert_eq!(report["nodes"], 7);
@@ -277,8 +284,11 @@ fn partial_export_preserves_failed_siblings_and_repeated_uses() -> Result<()> {
     let end = start + broken[start..].find(')').unwrap();
     broken.replace_range(start..end, "#904");
     let doc = Document::parse(&broken, &Limits::default())?;
-    assert!(convert(&doc, Check::Boundary, Output::Export).is_err());
-    let (bytes, report) = convert(&doc, Check::Boundary, Output::Partial)?;
+    assert!(convert(&doc, inspection(Check::Boundary), Output::Export).is_err());
+    let mut request = inspection(Check::Boundary);
+    request.policy.max_gap = 1e-8;
+    let (bytes, report) = convert(&doc, request, Output::Partial)?;
+    assert_eq!(report["gap_m"], 1e-8);
     assert_eq!(report["complete"], false);
     assert_eq!(report["placed_solids"], 2);
     assert_eq!(report["omitted_placements"], 2);
@@ -301,6 +311,6 @@ fn partial_export_preserves_failed_siblings_and_repeated_uses() -> Result<()> {
     }
     let unresolved = broken.replace(&format!("{marker}#904"), &format!("{marker}#999"));
     let doc = Document::parse(&unresolved, &Limits::default())?;
-    assert!(convert(&doc, Check::Boundary, Output::Partial).is_err());
+    assert!(convert(&doc, inspection(Check::Boundary), Output::Partial).is_err());
     Ok(())
 }

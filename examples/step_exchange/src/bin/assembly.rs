@@ -27,6 +27,12 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[derive(Clone, Copy)]
+struct Inspection {
+    check: Check,
+    policy: BoundaryValidationPolicy,
+}
+
+#[derive(Clone, Copy)]
 enum Check {
     Convex,
     Boundary,
@@ -116,7 +122,7 @@ fn install(
     scene: &mut Scene,
     definition: u64,
     rep: Entity<'_>,
-    check: Check,
+    inspection: Inspection,
     partial: bool,
 ) -> Result<Vec<Item>> {
     let mut solids = Vec::new();
@@ -138,7 +144,7 @@ fn install(
         } else {
             format!("part-{definition}-{solid}")
         };
-        let body = match read_solid(rep, solid, check) {
+        let body = match read_solid(rep, solid, inspection) {
             Ok(body) => body,
             Err(issue) if partial => {
                 let components: Vec<_> = doc
@@ -175,9 +181,9 @@ fn install(
 fn read_solid(
     rep: Entity<'_>,
     solid: u64,
-    check: Check,
+    inspection: Inspection,
 ) -> std::result::Result<exedra_analytic::body::Body<u64, u64>, Refusal> {
-    let policy = BoundaryValidationPolicy::default();
+    let Inspection { check, policy } = inspection;
     let body = match check {
         Check::Convex => rep.convex_solid(solid, &policy)?.body,
         Check::Boundary => {
@@ -202,7 +208,7 @@ fn read_solid(
     Ok(body)
 }
 
-fn scene(doc: &Document<'_>, check: Check, partial: bool) -> Result<Scene> {
+fn scene(doc: &Document<'_>, inspection: Inspection, partial: bool) -> Result<Scene> {
     if let Some((entity, target)) = doc.unresolved().next() {
         return Err(format!(
             "unresolved reference {} in #{}",
@@ -248,7 +254,7 @@ fn scene(doc: &Document<'_>, check: Check, partial: bool) -> Result<Scene> {
                     &mut scene,
                     definition,
                     links.geometry(p.representation)?,
-                    check,
+                    inspection,
                     partial,
                 )
                 .map_err(|e| format!("definition #{definition}: {e}"))?;
@@ -343,10 +349,19 @@ fn scene(doc: &Document<'_>, check: Check, partial: bool) -> Result<Scene> {
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
     let mut check = Check::Convex;
+    let mut policy = BoundaryValidationPolicy::default();
     let mut output_mode = Output::Measure;
     while let Some(arg) = args.peek() {
         if arg == "--boundary" {
             check = Check::Boundary;
+        } else if arg == "--gap" {
+            args.next();
+            policy.max_gap = args
+                .next()
+                .and_then(|v| v.to_str()?.parse().ok())
+                .filter(|gap: &f64| gap.is_finite() && *gap >= 0.)
+                .ok_or("expected a finite non-negative gap in metres")?;
+            continue;
         } else if arg == "--export-only" {
             if output_mode != Output::Partial {
                 output_mode = Output::Export;
@@ -360,7 +375,7 @@ fn main() -> Result<()> {
     }
     let (Some(input), Some(output), None) = (args.next(), args.next(), args.next()) else {
         return Err(
-            "expected [--boundary] [--export-only | --partial] INPUT.step OUTPUT.glb".into(),
+            "expected [--boundary] [--gap METRES] [--export-only | --partial] INPUT.step OUTPUT.glb".into(),
         );
     };
     let limits = Limits::default();
@@ -369,17 +384,18 @@ fn main() -> Result<()> {
         .take(limits.bytes as u64 + 1)
         .read_to_string(&mut text)?;
     let doc = Document::parse(&text, &limits)?;
-    let (bytes, report) = convert(&doc, check, output_mode)?;
+    let (bytes, report) = convert(&doc, Inspection { check, policy }, output_mode)?;
     File::create_new(output)?.write_all(&bytes)?;
     println!("{report}");
     Ok(())
 }
 
-fn convert(doc: &Document<'_>, check: Check, output: Output) -> Result<(Vec<u8>, Value)> {
+fn convert(doc: &Document<'_>, inspection: Inspection, output: Output) -> Result<(Vec<u8>, Value)> {
     let measure = output == Output::Measure;
-    let scene = scene(doc, check, output == Output::Partial)?;
+    let scene = scene(doc, inspection, output == Output::Partial)?;
     let mut compiler = PartCompiler::new();
     let mut policy = CompilePolicy::default();
+    policy.native.geometry_gap = inspection.policy.max_gap;
     policy.native.tolerance = 0.0001;
     let clearance_tolerance = policy.native.tolerance;
     let coarse = measure
@@ -406,12 +422,13 @@ fn convert(doc: &Document<'_>, check: Check, output: Output) -> Result<(Vec<u8>,
         GltfExportOptions::z_up_to_y_up(),
     )?;
     let glb = GlbDocument::parse(&asset.bytes)?;
-    let validation = match check {
+    let validation = match inspection.check {
         Check::Convex => "convex_solid",
         Check::Boundary => "boundary_and_face_trims",
     };
     let result = json!({
         "validation":validation,
+        "gap_m":inspection.policy.max_gap,
         "complete":scene.omissions.is_empty() && scene.omitted_styles.is_empty(),
         "omitted_styles":scene.omitted_styles,
         "omissions":scene.omissions,
