@@ -176,12 +176,13 @@ pub(super) fn prepare_counts<F, E>(
             return Err(RealizationError::UnsupportedSurfaceTrim { face: id });
         }
         let h = hessian(face);
-        // In an angular strip, r_max * du² <= tolerance spends at
-        // most tolerance/8. For torus and sphere rectangles match the
-        // interior grid spacing in both directions (rectangle::fill). Arbitrary
-        // polygons keep the larger margin for conforming refinement.
+        // A boundary interval with metric <= tolerance consumes at
+        // most tolerance/8 in deviation(), half the refinement target.
+        // Cones restore interior diagonals after each split. Oversampling
+        // the fixed boundary forces slivers that propagate into the cover.
         let factor = match face.surface {
-            Surface::Cone(_) | Surface::Cylinder(_) | Surface::Torus(_) | Surface::Sphere(_)
+            Surface::Cone(_) => 1.,
+            Surface::Cylinder(_) | Surface::Torus(_) | Surface::Sphere(_)
                 if rectangular_chart(body, face) =>
             {
                 1.
@@ -869,6 +870,19 @@ mod tests {
         end[0] -= 1e-14;
         let near = Body::try_from_parts(near, &ValidationPolicy { max_gap: 1e-9 }).unwrap();
         assert!(!rectangular_chart(&near, &near.faces()[0]));
+
+        // The general cover can refine its interior without spending the
+        // entire edge budget on a much denser, fixed boundary. At radius
+        // two, 29 segments already give r * (TAU / n)^2 < 0.1.
+        let policy = RealizationPolicy {
+            tolerance: 0.1,
+            max_edge_segments: 40,
+            ..Default::default()
+        };
+        let general = near.realize(Placement3::IDENTITY, &policy).unwrap();
+        assert!(general.report.within_tolerance());
+        assert!(general.report.work.trim_generated_vertices > 0);
+        assert!(general.mesh.boundary_loops().unwrap().is_empty());
 
         let result = body
             .realize(Placement3::IDENTITY, &RealizationPolicy::default())
