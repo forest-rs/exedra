@@ -1013,3 +1013,32 @@ fn a_cylinder_and_cone_can_share_an_orbit_in_either_order() {
         }
     }
 }
+
+#[test]
+fn an_annular_sector_can_exclude_the_opposite_generator() {
+    // The same major sweep as the disk control above, but each radial
+    // end face now stops before the axis. The other line is unreachable.
+    let ring = Loop::new(vec![
+        Segment::arc_centered([1., 0.], [0., 0.], true),
+        Segment::line([2., 0.]),
+        Segment::arc_centered([0., -2.], [0., 0.], false),
+        Segment::line([0., -1.]),
+    ])
+    .unwrap();
+    let profile = Profile::new(ring, vec![], &ProfilePolicy::new(1e-9)).unwrap();
+    let mut body = Extrusion::new(profile, Placement3::IDENTITY, 5.)
+        .unwrap()
+        .body()
+        .clone()
+        .map_roles(|_| (), |_| ());
+    let wall = FaceId(4);
+    trim_rectangle(&mut body, wall);
+    let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 20).unwrap();
+    let uses = &body.loops()[body.faces()[wall.index()].loops[0].index()].coedges;
+    for (id, index) in [(FaceId(3), 3), (FaceId(5), 1)] {
+        assert_eq!(
+            q.classify([id, wall]),
+            Ok(Contact::SharedEdge(uses[index].edge))
+        );
+    }
+}
