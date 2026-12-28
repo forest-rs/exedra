@@ -852,60 +852,7 @@ mod tests {
 
     #[test]
     fn split_cylinder_seams_keep_optimized_sampling_and_authoritative_vertices() {
-        let mut parts = crate::body::trims::tests::cylinder_parts();
-        parts.vertices.push([2.0, 0.0, 1.5]);
-        let seam = parts.edges[2].regular().unwrap().0.clone();
-        parts.edges[2] = Edge::new(
-            seam.clone(),
-            ParameterRange::new(0.0, 0.5).unwrap(),
-            VertexId(0),
-            VertexId(2),
-            (),
-        );
-        parts.edges.push(Edge::new(
-            seam,
-            ParameterRange::new(0.5, 1.0).unwrap(),
-            VertexId(2),
-            VertexId(1),
-            (),
-        ));
-        parts.loops[0].coedges = vec![
-            Coedge {
-                edge: EdgeId(0),
-                reversed: false,
-            },
-            Coedge {
-                edge: EdgeId(2),
-                reversed: false,
-            },
-            Coedge {
-                edge: EdgeId(3),
-                reversed: false,
-            },
-            Coedge {
-                edge: EdgeId(1),
-                reversed: true,
-            },
-            Coedge {
-                edge: EdgeId(3),
-                reversed: true,
-            },
-            Coedge {
-                edge: EdgeId(2),
-                reversed: true,
-            },
-        ];
-        let tau = core::f64::consts::TAU;
-        let line = |start, end| TrimCurve::Line { start, end };
-        parts.trims[0].curves = vec![
-            line([0.0, 0.0], [tau, 0.0]),
-            line([tau, 0.0], [tau, 1.5]),
-            line([tau, 1.5], [tau, 3.0]),
-            line([0.0, 3.0], [tau, 3.0]),
-            line([0.0, 1.5], [0.0, 3.0]),
-            line([0.0, 0.0], [0.0, 1.5]),
-        ];
-        let body = Body::try_from_parts(parts, &ValidationPolicy { max_gap: 1e-10 }).unwrap();
+        let body = crate::body::trims::tests::split_seam_cylinder();
         let output = body
             .realize(
                 Placement3::IDENTITY,

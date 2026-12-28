@@ -1098,6 +1098,64 @@ pub(crate) mod tests {
         ];
         parts
     }
+
+    pub(crate) fn split_seam_cylinder() -> Body {
+        use crate::body::{Coedge, Edge, VertexId};
+        let mut parts = cylinder_parts();
+        parts.vertices.push([2.0, 0.0, 1.5]);
+        let seam = parts.edges[2].regular().unwrap().0.clone();
+        parts.edges[2] = Edge::new(
+            seam.clone(),
+            ParameterRange::new(0.0, 0.5).unwrap(),
+            VertexId(0),
+            VertexId(2),
+            (),
+        );
+        parts.edges.push(Edge::new(
+            seam,
+            ParameterRange::new(0.5, 1.0).unwrap(),
+            VertexId(2),
+            VertexId(1),
+            (),
+        ));
+        parts.loops[0].coedges = vec![
+            Coedge {
+                edge: EdgeId(0),
+                reversed: false,
+            },
+            Coedge {
+                edge: EdgeId(2),
+                reversed: false,
+            },
+            Coedge {
+                edge: EdgeId(3),
+                reversed: false,
+            },
+            Coedge {
+                edge: EdgeId(1),
+                reversed: true,
+            },
+            Coedge {
+                edge: EdgeId(3),
+                reversed: true,
+            },
+            Coedge {
+                edge: EdgeId(2),
+                reversed: true,
+            },
+        ];
+        let line = |start, end| TrimCurve::Line { start, end };
+        parts.trims[0].curves = vec![
+            line([0.0, 0.0], [TAU, 0.0]),
+            line([TAU, 0.0], [TAU, 1.5]),
+            line([TAU, 1.5], [TAU, 3.0]),
+            line([0.0, 3.0], [TAU, 3.0]),
+            line([0.0, 1.5], [0.0, 3.0]),
+            line([0.0, 0.0], [0.0, 1.5]),
+        ];
+        Body::try_from_parts(parts, &POLICY).unwrap()
+    }
+
     const POLICY: ValidationPolicy = ValidationPolicy { max_gap: 1e-10 };
     #[test]
     fn canonical_curves_retain_distinct_seam_parameters_and_move_roles() {
