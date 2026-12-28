@@ -13,6 +13,7 @@ struct PairCheck {
     box_tests: usize,
     tests: Option<usize>,
     sections: bool,
+    unresolved_pairs: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -192,8 +193,29 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut face_box_tests = None;
     let mut tests = None;
     let mut sections = false;
+    let mut unresolved_pairs = false;
     while let Some(flag) = paths.next_if(|s| s.starts_with("--")) {
         match flag.as_str() {
+            "--help" => {
+                println!(
+                    "Check direct STEP solids and emit one JSON line per result.
+Usage: check_step [OPTIONS] [--] FILE...
+
+  --gap METRES             Model gap for boundary checks (default 1e-9)
+  --face-box-tests N       Search for native candidate pairs
+  --polygon-tests N        Classify convex polygon pairs
+  --contact-tests N        Classify polygon and supported curved pairs
+  --unresolved-pairs       Group unsupported pairs by surface and trim evidence
+  --mesh-tolerance METRES  Check contacts and winding on realized shells
+  --mesh-pairs N           Set the mesh pair limit (default 10000000)
+  --expect FILE            Compare all rows with a reviewed JSONL file
+
+Choose at most one of --polygon-tests and --contact-tests.
+Incomplete checks fail unless they match the supplied expectations."
+                );
+                return Ok(());
+            }
+            "--unresolved-pairs" => unresolved_pairs = true,
             "--expect" => {
                 let path = paths.next().ok_or("missing expectations path")?;
                 reference = Some(BufReader::new(File::open(path)?).lines());
@@ -237,6 +259,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     if mesh_pairs.is_some() && mesh_tolerance.is_none() {
         return Err("--mesh-pairs requires --mesh-tolerance".into());
     }
+    if unresolved_pairs && tests.is_none() {
+        return Err("--unresolved-pairs requires --polygon-tests or --contact-tests".into());
+    }
     let mesh_check = mesh_tolerance.map(|tolerance| MeshCheck {
         tolerance,
         max_pairs: mesh_pairs.unwrap_or(10_000_000),
@@ -247,6 +272,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             box_tests,
             tests,
             sections,
+            unresolved_pairs,
         });
     let mut failed = false;
     for path in paths {
@@ -313,6 +339,56 @@ mod tests {
     use exedra_step::{StepOptions, export_body};
 
     #[test]
+    fn unresolved_pairs_point_back_to_their_step_faces() {
+        let outline = Loop::new(vec![
+            Segment::line([0., 0.]),
+            Segment::line([1., 0.]),
+            Segment::arc_centered([0., 1.], [0., 0.], false),
+        ])
+        .unwrap();
+        let profile = Profile::new(outline, vec![], &ProfilePolicy::new(1e-9)).unwrap();
+        let sector = Extrusion::new(profile, Placement3::IDENTITY, 2.).unwrap();
+        let text = export_body(sector.body(), Placement3::IDENTITY, &StepOptions::default())
+            .unwrap()
+            .text;
+        let run = |sections, limit| {
+            let mut rows = Vec::new();
+            replay(
+                &text,
+                &BoundaryValidationPolicy::default(),
+                None,
+                Some(PairCheck {
+                    box_tests: 100,
+                    tests: Some(limit),
+                    sections,
+                    unresolved_pairs: true,
+                }),
+                |row| rows.push(row),
+            );
+            assert_eq!(rows.len(), 1);
+            rows.pop().unwrap()
+        };
+        for (sections, key) in [(false, "polygons"), (true, "contacts")] {
+            let row = run(sections, 1000);
+            let summary = &row["face_pairs"][key];
+            assert_eq!(summary["status"], "incomplete", "{row}");
+            let groups = summary["unresolved_pairs"].as_array().unwrap();
+            let total: u64 = groups.iter().map(|g| g["count"].as_u64().unwrap()).sum();
+            assert_eq!(summary["unsupported"], total);
+            let group = groups
+                .iter()
+                .find(|g| g["surfaces"] == json!(["cylinder", "plane"]))
+                .unwrap();
+            for id in group["example_faces"].as_array().unwrap() {
+                assert!(row["faces"].as_array().unwrap().contains(id));
+            }
+            let limited = run(sections, 0);
+            assert_eq!(limited["face_pairs"][key]["status"], "refused");
+            assert!(limited["face_pairs"][key].get("unresolved_pairs").is_none());
+        }
+    }
+
+    #[test]
     fn mesh_inspection_distinguishes_an_inverted_block_from_an_open_one() {
         let outline = Loop::new(vec![
             Segment::line([0., 0.]),
@@ -339,6 +415,7 @@ mod tests {
                     box_tests: max_pairs,
                     tests: Some(288),
                     sections: false,
+                    unresolved_pairs: false,
                 }),
                 |row| {
                     rows.push(row);

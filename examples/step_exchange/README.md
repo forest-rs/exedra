@@ -257,6 +257,28 @@ section attempt costs one unit plus one per planar edge for a supported
 plane and wall. Either limit refuses the contact summary. Choose one of
 `--contact-tests` and `--polygon-tests` per run.
 
+### Investigate an incomplete pair check
+
+```sh
+target/release/check_step --contact-tests 10000000 --unresolved-pairs part.step
+```
+
+Add `--unresolved-pairs` to either contact mode to group the pairs counted
+by `unsupported`. Each group in `face_pairs.contacts.unresolved_pairs`
+or `face_pairs.polygons.unresolved_pairs` gives the two supporting surface
+kinds, the pair count, and one pair of STEP face numbers in the same order.
+The example is the smallest pair in surface then source-number order.
+
+`trims_certified` is true when both local face arrangements passed. If
+false, look up the example faces in the solid's `findings`. This flag
+reports available evidence, not the cause of a failed contact proof.
+Unsupported pairs are distinct from positive contact examples. A refused
+query omits the groups because the search may be incomplete.
+
+The option leaves the verdict and exit status unchanged. Use the same
+flags when recording and replaying expectations. Existing rows are unchanged
+when the option is absent.
+
 ### Check the realized shell
 
 Pass `--mesh-tolerance` in metres to also realize each locally verified solid

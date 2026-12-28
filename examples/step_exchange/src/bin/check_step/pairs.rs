@@ -5,14 +5,68 @@
 
 use exedra_analytic::{
     bounds::{FaceIndex, FacePairError},
+    geometry::Surface,
     validation::{
         BoundaryValidationPolicy, PolygonContact as Contact, PolygonContactError, PolygonContacts,
-        SectionContact, SectionContactError, SectionContacts,
+        SectionContact, SectionContactError, SectionContacts, TrimValidation,
     },
 };
 use exedra_step_read::solid::InspectedBoundary;
 use serde_json::{Value, json};
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
+
+fn surface_name(surface: &Surface) -> &'static str {
+    match surface {
+        Surface::Plane(_) => "plane",
+        Surface::Cylinder(_) => "cylinder",
+        Surface::Cone(_) => "cone",
+        Surface::Sphere(_) => "sphere",
+        Surface::Torus(_) => "torus",
+        Surface::Ruled(_) => "ruled",
+        Surface::Spline(_) => "spline",
+    }
+}
+
+struct Group {
+    count: usize,
+    example: [u64; 2],
+}
+
+// Bounded by surface combinations and two trim states. Keep a real
+// source pair in each group independently of index traversal order.
+#[derive(Default)]
+struct Unresolved {
+    groups: BTreeMap<([&'static str; 2], bool), Group>,
+}
+
+impl Unresolved {
+    fn record(&mut self, mut faces: [(&'static str, u64); 2], certified: bool) {
+        faces.sort_unstable();
+        let ids = faces.map(|(_, id)| id);
+        let key = (faces.map(|(name, _)| name), certified);
+        let group = self.groups.entry(key).or_insert(Group {
+            count: 0,
+            example: ids,
+        });
+        group.count += 1;
+        group.example = ids.min(group.example);
+    }
+
+    fn finish(self) -> Value {
+        let groups = self
+            .groups
+            .into_iter()
+            .map(|((surfaces, certified), group)| {
+                json!({
+                    "surfaces": surfaces,
+                    "trims_certified": certified,
+                    "count": group.count,
+                    "example_faces": group.example,
+                })
+            });
+        Value::Array(groups.collect())
+    }
+}
 
 fn retain<T: Ord>(examples: &mut BinaryHeap<T>, item: T) {
     if examples.len() < 8 {
@@ -104,6 +158,7 @@ pub(super) fn check(
     let mut examples = BinaryHeap::with_capacity(8);
     let mut query = check.tests.map(|n| PolygonContacts::new(&b.body, n));
     let mut summary = Summary::default();
+    let mut unresolved = check.unresolved_pairs.then(Unresolved::default);
     let mut error = None;
     let mut sections = if let Some(n) = check.tests.filter(|_| check.sections) {
         match SectionContacts::prepare(&b.body, policy, n) {
@@ -144,6 +199,21 @@ pub(super) fn check(
                     }
                 }
             }
+            if let Some(groups) = &mut unresolved
+                && matches!(outcome, Err(PolygonContactError::Unsupported(_)))
+            {
+                let faces = pair.map(|id| {
+                    let face = &b.body.faces()[id.index()];
+                    (surface_name(&face.surface), face.role)
+                });
+                let certified = pair.iter().all(|id| {
+                    matches!(
+                        b.report.face_trims[id.index()],
+                        Some(TrimValidation::Certified(_))
+                    )
+                });
+                groups.record(faces, certified);
+            }
             error = summary.record(ids, outcome).err().map(|e| match e {
                 PolygonContactError::WorkLimit => "corner_budget",
                 _ => "polygon",
@@ -170,7 +240,13 @@ pub(super) fn check(
                 } else {
                     "polygons"
                 }] = match error {
-                    None => summary.finish(check.sections),
+                    None => {
+                        let mut verdict = summary.finish(check.sections);
+                        if let Some(groups) = unresolved {
+                            verdict["unresolved_pairs"] = groups.finish();
+                        }
+                        verdict
+                    }
                     Some(code) => json!({"status":"refused","code":code}),
                 };
             }
