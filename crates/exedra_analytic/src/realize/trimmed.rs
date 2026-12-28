@@ -92,7 +92,7 @@ fn deviation(points: &[[f64; 2]], triangle: [u32; 3], h: [f64; 3]) -> f64 {
 }
 
 // Inspect whole oriented trims, including the join across the loop origin.
-// The angular correspondence on a cone requires identical limits at every
+// The angular correspondence requires identical limits at every
 // height. Even small gaps accepted by body validation disqualify it.
 fn rectangular_chart<F, E>(body: &Body<F, E>, face: &Face<F>) -> bool {
     let [ring] = face.loops.as_slice() else {
@@ -115,6 +115,10 @@ fn rectangular_chart<F, E>(body: &Body<F, E>, face: &Face<F>) -> bool {
         };
         if let Surface::Cone(cone) = &face.surface
             && (!face.domain.v.contains(a[1]) || cone.radius_at(a[1]).is_none())
+        {
+            return false;
+        }
+        if matches!(face.surface, Surface::Sphere(_)) && a[1].abs() >= core::f64::consts::FRAC_PI_2
         {
             return false;
         }
@@ -173,11 +177,11 @@ pub(super) fn prepare_counts<F, E>(
         }
         let h = hessian(face);
         // In an angular strip, r_max * du² <= tolerance spends at
-        // most tolerance/8. For torus rectangles match the interior grid
-        // spacing in both directions (see rectangle::fill). Arbitrary
+        // most tolerance/8. For torus and sphere rectangles match the
+        // interior grid spacing in both directions (rectangle::fill). Arbitrary
         // polygons keep the larger margin for conforming refinement.
         let factor = match face.surface {
-            Surface::Cone(_) | Surface::Cylinder(_) | Surface::Torus(_)
+            Surface::Cone(_) | Surface::Cylinder(_) | Surface::Torus(_) | Surface::Sphere(_)
                 if rectangular_chart(body, face) =>
             {
                 1.
@@ -358,8 +362,10 @@ pub(super) fn emit_face<F, E>(
         }
         None
     };
-    let rectangle = matches!(face.surface, Surface::Cone(_) | Surface::Torus(_))
-        && rectangular_chart(body, face);
+    let rectangle = matches!(
+        face.surface,
+        Surface::Cone(_) | Surface::Torus(_) | Surface::Sphere(_)
+    ) && rectangular_chart(body, face);
     let strip = if rectangle && matches!(face.surface, Surface::Cone(_)) {
         angular_strip(&points, None)
     } else if matches!(face.surface, Surface::Cylinder(_)) && holes.is_empty() {
@@ -374,12 +380,15 @@ pub(super) fn emit_face<F, E>(
         // radial unit vector then costs at most r_max * width_u² / 8.
         // The remaining error is linear interpolation of (radius, height)
         // along the profile: zero on a cone, r_minor * width_v² / 8 on
-        // a ring torus. There is no mixed term. This map is continuous
+        // a ring torus, or R * width_v² / 8 on a sphere without poles.
+        // There is no mixed term. This map is continuous
         // across shared edges and fixes both angular endpoints at each v,
         // so every horizontal slice still covers the entire interval.
         h[1] = 0.;
     }
-    let mut cover = if (spline.is_some() || matches!(face.surface, Surface::Torus(_)))
+    let mut cover = if (spline.is_some()
+        || matches!(face.surface, Surface::Torus(_))
+        || (rectangle && matches!(face.surface, Surface::Sphere(_))))
         && holes.is_empty()
         && let Some(corners) = rectangle::corners(&points)
     {
@@ -1043,10 +1052,10 @@ mod tests {
         );
     }
     #[test]
-    fn spherical_trim_without_poles_uses_generic_chart_and_honest_error() {
+    fn spherical_rectangle_uses_a_grid_and_bounds_every_triangle() {
         let body = spherical_rectangle();
         let mut last = f64::INFINITY;
-        for tolerance in [0.1, 0.025] {
+        for tolerance in [0.1, 0.025, 0.005] {
             let output = body
                 .realize(
                     Placement3::IDENTITY,
@@ -1057,7 +1066,7 @@ mod tests {
                 )
                 .unwrap();
             assert!(output.report.within_tolerance());
-            assert!(output.report.work.trim_refinement_batches > 0);
+            assert_eq!(output.report.work.trim_refinement_batches, 0);
             assert!(output.report.work.trim_triangle_tests >= output.mesh_faces.len());
             assert!(output.report.work.trim_generated_vertices > 0);
             assert!(output.report.max_deviation < last);
@@ -1077,9 +1086,17 @@ mod tests {
                             .map(f64::from)
                     })
                     .collect();
+                // Distance alone allowed slivers whose normals pointed
+                // almost tangentially to the sphere. Check the final f32 mesh.
+                let ratio = crate::realize::quality::radius_edge_ratio([p[0], p[1], p[2]]);
+                assert!(ratio < 1.5, "radius-edge ratio {ratio}");
                 let center: [f64; 3] =
                     core::array::from_fn(|axis| p.iter().map(|p| p[axis] / 3.0).sum());
                 assert!((exedra_math::norm(center) - 2.0).abs() <= output.report.max_deviation);
+                let normal =
+                    exedra_math::normalize(cross(sub(p[1], p[0]), sub(p[2], p[0]))).unwrap();
+                let radial = exedra_math::normalize(center).unwrap();
+                assert!(dot(normal, radial) > 1. - tolerance / 2.);
             }
         }
     }

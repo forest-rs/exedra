@@ -250,26 +250,30 @@ seam copies. The method is additive and returns a distance in model units.
 A finite bound alone leaves domain containment and closure to body validation.
 
 `Body::realize` keeps bounded specialized paths for planar trims, cylindrical/conical
-strips, toroidal rectangles, bounded ruled rectangles and supported pole patches.
+strips, toroidal and spherical rectangles, bounded ruled rectangles and
+supported pole patches.
 Monotone collinear line-edge chains on strip boundaries retain every native
 split vertex without refining the whole strip; only adjacent panels change.
-For a toroidal rectangle with split rims or unequal side counts, a regular
-interior grid joins each boundary chain in parameter order. The same
-per-triangle error and orientation checks apply to the transition strips.
+For a toroidal or pole-free spherical rectangle with split rims or unequal
+side counts, a regular interior grid joins each boundary chain in parameter
+order. The same per-triangle error and orientation checks apply to the
+transition strips.
 Other elementary curved faces with complete explicit trims use chart polygon
 triangulation and conforming interior-edge refinement. Uniform second-partial
-bounds certify the surface interpolation error. On a cone or ring torus, a closed
-rectangle in parameter space can have multiple edges along each side. The
-straight trims must join exactly and advance monotonically between corners.
+bounds certify the surface interpolation error. On a cone, ring torus or
+sphere away from its poles, a closed rectangle in parameter space can have
+multiple edges along each side. The straight trims must join exactly and
+advance monotonically between corners.
 Each horizontal slice then spans the same angular interval. Weighting angles
 by the vertex radii preserves that interval. The geometric error is bounded by
 `(r_max * Δu² + r_profile * Δv²) / 8`, where the deltas are a triangle's
-parameter spans and `r_profile` is zero for a cone or the minor radius for a
-ring torus. This permits long triangles along cone generators and independent
-sampling in both torus directions. The per-triangle checks still apply.
+parameter spans. The profile radius is zero for a cone, the minor radius
+for a ring torus and the sphere radius for a spherical band. This permits
+long triangles along cone generators and independent sampling in both
+angular directions on a torus or sphere. The per-triangle checks still apply.
 Sample and triangle counts can change at a fixed tolerance.
-Shared boundary chains remain
-fixed, including periodic seam copies and hole boundaries. Generic chart triangles
+Shared boundary chains remain fixed, including periodic seam copies and
+hole boundaries. Generic chart triangles
 retain exact supporting-surface corner normals through the mesh's ordinary normal
 override layer; extraction selects them with `NormalsSource::CustomOrDerived`.
 The work report counts evaluated normal corners and peak temporary normal-table
