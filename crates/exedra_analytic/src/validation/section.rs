@@ -48,6 +48,7 @@ impl core::error::Error for SectionContactError {}
 #[derive(Debug)]
 enum Region {
     Plane(PlanarRegion),
+    Cone,
     // Every certified cylinder has a bounding chart. Only some have
     // the two ordered rims required to establish a crossing.
     Cylinder(Option<Box<Wall>>),
@@ -148,7 +149,10 @@ impl Wall {
 /// leave the pair unresolved unless stronger band evidence is available.
 /// Crossing requires two full turns, strict radial
 /// intersection and a common interval inside both walls at every azimuth.
-/// Skew axes stay unresolved.
+///
+/// For any two certified planes, cylinders or cones, disjoint projections
+/// of the complete parameter domains can establish separation, including
+/// for skew axes. Overlapping projections alone leave the pair unresolved.
 /// The caller can use [`crate::bounds::FaceIndex`] for candidate generation.
 /// These checks give model-gap evidence, not exact polygon predicates or
 /// a solid validity certificate.
@@ -190,6 +194,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                     Surface::Cylinder(_) => Region::Cylinder(
                         Wall::prepare(body, id, &boundary.trims, policy.max_gap).map(Box::new),
                     ),
+                    Surface::Cone(_) => Region::Cone,
                     _ => Region::Other,
                 }
             })
@@ -211,6 +216,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
     /// Check two distinct faces in either order. Charge one unit per pair
     /// and one per planar edge for a supported plane and band. The
     /// enclosing disk test uses cached bounds and needs no edge scan.
+    /// Chart projection uses at most eight directions within the pair charge.
     ///
     /// # Errors
     /// Invalid IDs and insufficient work are refused before testing the pair.
@@ -261,8 +267,16 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                 [x.as_deref(), y.as_deref()],
                 self.policy.max_gap,
             ),
+            (Region::Other, _) | (_, Region::Other) => return Ok(SectionContact::Unresolved),
             _ => None,
-        };
+        }
+        .or_else(|| {
+            crate::geometry::separated_charts(
+                [a, b].map(|id| (surface(id), face(id).domain)),
+                self.policy.max_gap,
+            )
+            .then_some(SectionContact::Separated)
+        });
         Ok(contact.unwrap_or(SectionContact::Unresolved))
     }
 }

@@ -135,12 +135,8 @@ pub(super) fn sin_cos_enclosure(x: Enclosure) -> Option<(Enclosure, Enclosure)> 
     (sine.finite() && cosine.finite()).then_some((sine, cosine))
 }
 
-// Cartesian ranges on the unit equator. Enclose the endpoints and
-// every possible interior extremum. Outside the bounded reduction range
-// the caller retains a full orbit.
-pub(crate) fn unit_arc_bounds([lo, hi]: [f64; 2]) -> Option<[[f64; 2]; 2]> {
-    use core::f64::consts::{FRAC_PI_2, TAU};
-    if lo < -32.0 || hi > 32.0 || hi - lo >= TAU {
+pub(super) fn unit_arc_ends([lo, hi]: [f64; 2]) -> Option<[[Enclosure; 2]; 2]> {
+    if lo < -32. || hi > 32. || hi - lo >= core::f64::consts::TAU {
         return None;
     }
     fn endpoint(mut x: f64) -> Option<[Enclosure; 2]> {
@@ -157,8 +153,15 @@ pub(crate) fn unit_arc_bounds([lo, hi]: [f64; 2]) -> Option<[[f64; 2]; 2]> {
         }
         Some([c, s])
     }
-    let a = endpoint(lo)?;
-    let b = endpoint(hi)?;
+    Some([endpoint(lo)?, endpoint(hi)?])
+}
+
+// Cartesian ranges on the unit equator. Enclose the endpoints and
+// every possible interior extremum. Outside the bounded reduction range
+// the caller retains a full orbit.
+pub(crate) fn unit_arc_bounds([lo, hi]: [f64; 2]) -> Option<[[f64; 2]; 2]> {
+    use core::f64::consts::FRAC_PI_2;
+    let [a, b] = unit_arc_ends([lo, hi])?;
     let mut ranges: [[_; 2]; 2] =
         core::array::from_fn(|k| [a[k].lo.min(b[k].lo), a[k].hi.max(b[k].hi)]);
     let quadrant = Enclosure::checked(FRAC_PI_2.next_down(), FRAC_PI_2.next_up());
@@ -176,4 +179,29 @@ pub(crate) fn unit_arc_bounds([lo, hi]: [f64; 2]) -> Option<[[f64; 2]; 2]> {
         }
     }
     Some(ranges)
+}
+
+pub(super) fn norm_upper<const N: usize>(vector: [Enclosure; N]) -> Option<f64> {
+    let square = vector.into_iter().fold(Enclosure::exact(0.0), |sum, n| {
+        let bound = Enclosure::exact(n.magnitude());
+        sum.add(bound.mul(bound))
+    });
+    if !square.finite() || square.hi <= 0.0 {
+        return None;
+    }
+    // sqrt is only a starting estimate. Outward multiplication independently
+    // certifies its upper endpoint; an unexpected approximation falls back.
+    let mut length = libm::sqrt(square.hi);
+    let mut certified = false;
+    for _ in 0..4 {
+        length = length.next_up();
+        if Enclosure::exact(length).mul(Enclosure::exact(length)).lo >= square.hi {
+            certified = true;
+            break;
+        }
+    }
+    if !certified || !length.is_finite() {
+        return None;
+    }
+    Some(length)
 }
