@@ -44,6 +44,16 @@ impl Enclosure {
         }
         Self::checked((self.lo - b.hi).next_down(), (self.hi - b.lo).next_up())
     }
+    /// Scale by a single stored coefficient. Only two endpoint
+    /// products are possible, with order reversed by a negative sign.
+    pub(super) fn scale(self, factor: f64) -> Self {
+        let (a, b) = if factor < 0. {
+            (self.hi, self.lo)
+        } else {
+            (self.lo, self.hi)
+        };
+        Self::checked((a * factor).next_down(), (b * factor).next_up())
+    }
     pub(super) fn mul(self, b: Self) -> Self {
         if !self.finite() || !b.finite() {
             return Self::checked(f64::NEG_INFINITY, f64::INFINITY);
@@ -85,6 +95,9 @@ impl Enclosure {
             f64::INFINITY
         }
     }
+}
+pub(super) fn project(a: [Enclosure; 3], b: [f64; 3]) -> Enclosure {
+    (0..3).fold(Enclosure::exact(0.), |s, i| s.add(a[i].scale(b[i])))
 }
 pub(super) fn enclosure_dot(a: [Enclosure; 3], b: [Enclosure; 3]) -> Enclosure {
     (0..3).fold(Enclosure::exact(0.0), |s, i| s.add(a[i].mul(b[i])))
@@ -176,20 +189,20 @@ pub(crate) fn unit_arc_bounds([lo, hi]: [f64; 2]) -> Option<[[f64; 2]; 2]> {
 }
 
 pub(super) fn norm_upper<const N: usize>(vector: [Enclosure; N]) -> Option<f64> {
-    let square = vector.into_iter().fold(Enclosure::exact(0.0), |sum, n| {
-        let bound = Enclosure::exact(n.magnitude());
-        sum.add(bound.mul(bound))
+    let square = vector.into_iter().fold(0., |sum, n| {
+        let bound = n.magnitude();
+        (sum + (bound * bound).next_up()).next_up()
     });
-    if !square.finite() || square.hi <= 0.0 {
+    if !square.is_finite() || square <= 0.0 {
         return None;
     }
     // sqrt is only a starting estimate. Outward multiplication independently
     // certifies its upper endpoint; an unexpected approximation falls back.
-    let mut length = libm::sqrt(square.hi);
+    let mut length = libm::sqrt(square);
     let mut certified = false;
     for _ in 0..4 {
         length = length.next_up();
-        if Enclosure::exact(length).mul(Enclosure::exact(length)).lo >= square.hi {
+        if (length * length).next_down() >= square {
             certified = true;
             break;
         }
@@ -204,6 +217,19 @@ pub(super) fn norm_upper<const N: usize>(vector: [Enclosure; N]) -> Option<f64> 
 mod tests {
     use super::*;
     use core::f64::consts::FRAC_PI_2;
+
+    #[test]
+    fn scaling_agrees_with_a_singleton_interval_including_overflow() {
+        let tiny = f64::from_bits(1);
+        for (a, b) in [(-2., -1.), (-1., 2.), (-tiny, tiny), (1., f64::MAX)] {
+            let x = Enclosure::checked(a, b);
+            for coefficient in [-f64::MAX, -2., -tiny, -0., 0., tiny, 2., f64::MAX] {
+                let scaled = x.scale(coefficient);
+                let product = x.mul(Enclosure::exact(coefficient));
+                assert_eq!([scaled.lo, scaled.hi], [product.lo, product.hi]);
+            }
+        }
+    }
 
     #[test]
     fn trigonometric_bounds_include_interior_extrema_and_sign_changes() {
