@@ -1,7 +1,8 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Bound contact at one vertex or along a segment using convex enclosures of the two outlines.
+//! Separate two convex outline enclosures or confine their common
+//! points to one native vertex or straight segment.
 
 use super::{Axis, Range, norm_upper, project};
 use crate::geometry::{Curve, Line, ParameterRange, enclosure::unit_angle};
@@ -20,11 +21,13 @@ pub(crate) struct ContactBound {
     controls: Vec<Control>,
     anchor: Axis,
     segment: Option<(Line, ParameterRange)>,
+    split: usize,
 }
 
 impl ContactBound {
     pub(crate) fn begin(&mut self, anchor: Axis, segment: Option<(&Line, ParameterRange)>) {
         self.controls.clear();
+        self.split = 0;
         self.anchor = anchor;
         self.segment = segment.map(|(line, range)| (line.clone(), range));
     }
@@ -81,6 +84,7 @@ impl ContactBound {
                 radius = radius.add(Range::exact(d.sub(Range::exact(v)).magnitude()));
             }
             let length = self.distance(offset)?;
+            self.split += usize::from(!reverse);
             self.controls.push(Control {
                 offset: if reverse { scale(offset, -1.) } else { offset },
                 error: radius.hi,
@@ -160,11 +164,42 @@ impl ContactBound {
                     Some(v) => normalize(sub(p.offset, scale(v, dot(p.offset, v)))),
                 })
         };
-        let mut n = rays().next()?;
+        Self::search(rays().next()?, 0.5, |n| {
+            rays().min_by(|&a, &b| dot(n, a).total_cmp(&dot(n, b)))
+        })
+    }
+
+    // For unrelated faces the directions are differences of two
+    // controls. Their least projection is a sum of two independent
+    // minima because the second outline already has the opposite sign.
+    // Never construct the Cartesian product of the outlines.
+    pub(crate) fn separated(&self, gap: f64) -> Option<()> {
+        let (a, b) = self.controls.split_at(self.split);
+        let start = normalize(add(a.first()?.offset, b.first()?.offset))?;
+        let axis = Self::search(start, 0., |n| {
+            let support = |ps: &[Control]| {
+                ps.iter()
+                    .map(|p| p.offset)
+                    .min_by(|&x, &y| dot(n, x).total_cmp(&dot(n, y)))
+            };
+            normalize(add(support(a)?, support(b)?))
+        })?;
+        let n = axis.map(Range::exact);
+        let length = Range::exact(norm_upper(n)?);
+        let minimum = |ps: &[Control]| {
+            ps.iter()
+                .map(|p| project(n, p.offset).sub(length.scale(p.error)).lo)
+                .fold(f64::INFINITY, f64::min)
+        };
+        let width = Range::exact(minimum(a)).add(Range::exact(minimum(b)));
+        (width.lo > super::clearance(axis, gap)?.hi).then_some(())
+    }
+
+    fn search(mut n: Axis, fraction: f64, worst: impl Fn(Axis) -> Option<Axis>) -> Option<Axis> {
         let mut rim = [n; 3];
         for _ in 0..32 {
-            let w = rays().min_by(|&a, &b| dot(n, a).total_cmp(&dot(n, b)))?;
-            if dot(n, w) > 0.5 * dot(n, rim[0]) {
+            let w = worst(n)?;
+            if dot(n, w) > fraction * dot(n, rim[0]) {
                 return Some(n);
             }
             // Two unit rays give a bisector. Three give the normal

@@ -83,26 +83,38 @@ impl OutlineQuery {
         trims: &[Option<&LoopTrims>],
         gap: f64,
     ) -> Option<SectionContact> {
-        let (id, edge) = shared_feature(body, faces, &mut self.ids)?;
-        let point = body.vertices()[id.index()];
-        let contact = if let Some(e) = edge {
-            if let Some(contact) = super::planar::shared_line(body, faces, trims, e, gap) {
-                return Some(contact);
+        let feature = shared_feature(body, faces, &mut self.ids)?;
+        let contact = match feature {
+            Feature::NoVertex => {
+                let anchor = body.vertices()[self.ids.first()?.0.index()];
+                self.bound.begin(anchor, None);
+                SectionContact::Separated
             }
-            let (Curve::Line(line), range) = body.edge(e)?.regular()? else {
-                return None;
-            };
-            self.bound.begin(point, Some((line, range)));
-            SectionContact::SharedEdge(e)
-        } else {
-            self.bound.begin(point, None);
-            SectionContact::SharedVertex(id)
+            Feature::Vertex(id) => {
+                self.bound.begin(body.vertices()[id.index()], None);
+                SectionContact::SharedVertex(id)
+            }
+            Feature::Edge(e) => {
+                if let Some(contact) = super::planar::shared_line(body, faces, trims, e, gap) {
+                    return Some(contact);
+                }
+                let edge = body.edge(e)?;
+                let (Curve::Line(line), range) = edge.regular()? else {
+                    return None;
+                };
+                self.bound
+                    .begin(body.vertices()[edge.start.index()], Some((line, range)));
+                SectionContact::SharedEdge(e)
+            }
         };
         for (slot, face_id) in faces.into_iter().enumerate() {
             let face = &body.faces()[face_id.index()];
             for &ring in &face.loops {
                 visit(body, face_id, ring, trims, |edge, trim| {
-                    if edge.start == id && edge.end == id {
+                    if let Feature::Vertex(id) = feature
+                        && edge.start == id
+                        && edge.end == id
+                    {
                         return None;
                     }
                     let (curve, range) = edge.regular()?;
@@ -111,9 +123,19 @@ impl OutlineQuery {
                 })?;
             }
         }
-        self.bound.isolated(gap)?;
+        match feature {
+            Feature::NoVertex => self.bound.separated(gap)?,
+            _ => self.bound.isolated(gap)?,
+        }
         Some(contact)
     }
+}
+
+#[derive(Clone, Copy)]
+enum Feature {
+    NoVertex,
+    Vertex(VertexId),
+    Edge(EdgeId),
 }
 
 // Look at starts on one face and ends on the other. A shared edge
@@ -123,7 +145,7 @@ fn shared_feature<F, E>(
     body: &Body<F, E>,
     faces: [FaceId; 2],
     scratch: &mut Vec<(VertexId, EdgeId)>,
-) -> Option<(VertexId, Option<EdgeId>)> {
+) -> Option<Feature> {
     let uses = |id: FaceId, end: bool| {
         body.faces()[id.index()]
             .loops
@@ -158,11 +180,12 @@ fn shared_feature<F, E>(
         }
     }
     match (sites, shared) {
-        ([Some(a), None], None) => Some((a, None)),
+        ([None, None], None) => Some(Feature::NoVertex),
+        ([Some(a), None], None) => Some(Feature::Vertex(a)),
         ([Some(a), Some(b)], Some(id)) => {
             let edge = body.edge(id)?;
             ((a == edge.start && b == edge.end) || (a == edge.end && b == edge.start))
-                .then_some((edge.start, Some(id)))
+                .then_some(Feature::Edge(id))
         }
         _ => None,
     }

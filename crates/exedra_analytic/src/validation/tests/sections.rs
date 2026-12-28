@@ -1169,3 +1169,24 @@ fn a_cylindrical_sector_meets_only_one_corner_of_the_split_side() {
     assert_eq!(other.classify([tri, wall]), Err(Error::WorkLimit));
     assert_eq!(other.remaining(), 3);
 }
+
+#[test]
+fn coplanar_triangles_can_clear_each_other_inside_the_same_chart() {
+    let policy = BoundaryValidationPolicy::default();
+    for (offset, expected) in [
+        (0.25, Contact::Separated),
+        (policy.max_gap, Contact::Unresolved),
+        (0., Contact::Unresolved),
+        (-0.25, Contact::Unresolved),
+    ] {
+        // Overlapping axis boxes. The only clearance is across x+y=2.
+        let a = double_face(vec![[0., 0.], [2., 0.], [0., 2.]], vec![]);
+        let b = double_face(vec![[offset, 2.], [2., offset], [2., 2.]], vec![]);
+        let body = join(a, b, None);
+        let mut query = SectionContacts::prepare(&body, &policy, 14).unwrap();
+        let pair = [FaceId(0), FaceId(2)];
+        assert_eq!(query.classify(pair), Ok(expected), "{offset}");
+        assert_eq!(query.classify([pair[1], pair[0]]), Ok(expected));
+        assert_eq!(query.remaining(), 0);
+    }
+}

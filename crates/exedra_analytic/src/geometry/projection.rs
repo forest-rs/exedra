@@ -8,8 +8,8 @@ use super::{
     enclosure::{Enclosure as Range, enclosure_dot, norm_upper, project, unit_arc_ends},
 };
 
-mod corner;
-pub(crate) use corner::ContactBound;
+mod contact;
+pub(crate) use contact::ContactBound;
 mod plane;
 pub(crate) use plane::{PlaneProjection, angular_slack, covers_section};
 

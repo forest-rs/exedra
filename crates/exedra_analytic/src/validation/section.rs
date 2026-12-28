@@ -222,8 +222,8 @@ impl Wall {
 /// For any two certified planes, cylinders or cones, disjoint projections
 /// of the complete parameter domains can establish separation, including
 /// for skew axes. Overlapping projections alone leave the pair unresolved.
-/// The lifted outlines of both faces can also confine the entire contact
-/// within the model gap of one shared vertex or straight segment.
+/// The lifted outlines can also separate unrelated faces or confine all
+/// contact within the model gap of one shared vertex or straight edge.
 /// Successful outline proofs are retained for repeated calls in either
 /// order, up to as many pairs as the body has edges. Only the first
 /// such pairs are stored. Hits consume the same budget as fresh checks.
@@ -322,7 +322,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
     /// per boundary use beyond the four sides included in the pair cost.
     /// Each certified pair also pays one per spline control on both
     /// boundaries, including the sources of projected rims.
-    /// An isolated corner test can search up to 32 directions within the
+    /// The outline test can search up to 32 directions within the
     /// pair charge. An inconclusive search cannot establish contact.
     ///
     /// For two planes, the face outlines can bound all possible contact

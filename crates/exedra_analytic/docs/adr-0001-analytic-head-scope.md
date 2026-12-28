@@ -156,6 +156,12 @@ check uses the original three-dimensional offsets and measures to points
 on the finite segment, so rounding the search or projection cannot admit
 an overrun.
 
+For unrelated faces, test the differences of opposite outline points.
+The minimum projection of those differences is the minimum on one
+outline minus the maximum on the other. This avoids a quadratic search
+over pairs of controls. Require the full clearance margin in addition
+to the error on both boundaries.
+
 When two planes share a native segment, validation can sometimes bound
 the complete contact without ordering the section events. Project both
 faces along the intersection direction. Either face may limit either end.
