@@ -1157,7 +1157,7 @@ fn support_gap_in(
         gap
     }
 }
-fn support_gap(curve: &Curve, range: ParameterRange, surface: &Surface) -> f64 {
+pub(crate) fn support_gap(curve: &Curve, range: ParameterRange, surface: &Surface) -> f64 {
     if matches!(surface, Surface::Spline(_)) {
         return f64::INFINITY;
     }

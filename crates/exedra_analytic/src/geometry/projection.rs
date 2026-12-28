@@ -23,6 +23,13 @@ struct Arc {
 }
 
 impl Arc {
+    fn new(u: Range) -> Self {
+        Self {
+            ends: unit_arc_ends([u.lo, u.hi]),
+            minor: u.hi - u.lo < core::f64::consts::PI.next_down(),
+        }
+    }
+
     fn project(&self, x: Range, y: Range) -> Range {
         let dot = |[a, b]: [Range; 2]| a.mul(x).add(b.mul(y));
         // A direction along the axis can leave subnormal radial terms.
@@ -89,10 +96,7 @@ impl Chart {
             Surface::Cone(c) => (c.radius(), c.slope()),
             _ => return None,
         };
-        let arc = Arc {
-            ends: unit_arc_ends([u.lo, u.hi]),
-            minor: u.hi - u.lo < core::f64::consts::PI.next_down(),
-        };
+        let arc = Arc::new(u);
         // These are candidate directions only. Rounding in the choice
         // of an axis can lose a separation, never manufacture one.
         let [lo, hi] = domain.u.bounds();
@@ -139,6 +143,65 @@ impl Chart {
     }
 }
 
+/// Which wall coordinate a known section trace spans.
+pub(crate) enum Coverage {
+    Azimuth,
+    Height { angles: [f64; 2] },
+}
+
+/// Bound the distance from any other plane intersection on the wall
+/// to the trace at the same covered coordinate, per unit of the trace's
+/// plane residual. None means another branch cannot be excluded.
+pub(crate) fn section_stretch(
+    plane: &super::Plane,
+    wall: &Surface,
+    domain: ParameterDomain,
+    coverage: Coverage,
+) -> Option<f64> {
+    let slope = match wall {
+        Surface::Cylinder(_) => 0.,
+        Surface::Cone(c) => {
+            for v in domain.v.bounds() {
+                c.radius_at(v)?;
+            }
+            c.slope()
+        }
+        _ => return None,
+    };
+    let column = |i: usize| plane.frame().rows.map(|r| Range::exact(r[i]));
+    let normal = super::enclosure::enclosure_cross(column(0), column(1));
+    let [x, y, z] =
+        [0, 1, 2].map(|i| enclosure_dot(normal, wall.frame().rows.map(|r| Range::exact(r[i]))));
+    let u = padded(domain.u);
+    let (component, length) = match coverage {
+        Coverage::Azimuth => {
+            // Every generator is affine in height. Its projection on
+            // the plane normal must stay strictly away from zero.
+            let slope = Range::exact(slope);
+            (
+                z.add(slope.mul(Arc::new(u).project(x, y))),
+                norm_upper([Range::exact(1.), slope])?,
+            )
+        }
+        Coverage::Height { angles: [lo, hi] } => {
+            // At equal height the chord from angle a to b is parallel
+            // to the tangent at (a+b)/2. This covers even a major arc
+            // without assuming monotonicity of the whole projection.
+            let middle = u.add(Range::checked(lo, hi)).mul(Range::exact(0.5));
+            (Arc::new(middle).project(y, Range::exact(0.).sub(x)), 1.)
+        }
+    };
+    let minimum = component.lo.max(-component.hi);
+    if !component.finite() || minimum <= 0. {
+        return None;
+    }
+    let stretch = Range::exact(norm_upper(normal)?)
+        .mul(Range::exact(length))
+        .mul(Range::exact(1. + 8. * super::FRAME_TOLERANCE))
+        .div(Range::exact(minimum))?;
+    Some(stretch.hi)
+}
+
 pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> bool {
     let [Some(a), Some(b)] = pair.map(|(s, d)| Chart::new(s, d)) else {
         return false;
@@ -177,6 +240,47 @@ mod tests {
         let bound = arc.project(tiny, tiny);
         assert!(bound.hi >= 2. * tiny.hi && bound.lo <= -2. * tiny.hi);
         assert!(bound.magnitude() < f64::MIN_POSITIVE);
+    }
+
+    #[test]
+    fn projected_chords_require_clearance_over_all_possible_branches() {
+        use core::f64::consts::{FRAC_PI_2, PI, TAU};
+        let Surface::Plane(plane) =
+            Surface::plane(Placement3::rotate_x_then_translate(FRAC_PI_2, 0., 0., 0.)).unwrap()
+        else {
+            unreachable!()
+        };
+        let cone = Surface::cone(Placement3::IDENTITY, 1., -0.5).unwrap();
+        let test = |end, v| {
+            section_stretch(
+                &plane,
+                &cone,
+                ParameterDomain {
+                    u: ParameterRange::new(TAU, TAU + end).unwrap(),
+                    v: ParameterRange::new(0., v).unwrap(),
+                },
+                Coverage::Height {
+                    angles: [TAU, TAU + 0.1],
+                },
+            )
+        };
+        assert!(test(FRAC_PI_2, 1.).unwrap() < 1.6);
+        assert!(test(PI, 1.).is_none());
+        assert!(test(FRAC_PI_2, 2.).is_none());
+        // On a generator parallel to the plane, the projection is
+        // constant and a common endpoint cannot exclude a whole line.
+        assert!(
+            section_stretch(
+                &plane,
+                &cone,
+                ParameterDomain {
+                    u: ParameterRange::UNIT,
+                    v: ParameterRange::UNIT
+                },
+                Coverage::Azimuth
+            )
+            .is_none()
+        );
     }
 
     #[test]

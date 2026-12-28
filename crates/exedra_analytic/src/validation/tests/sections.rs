@@ -343,8 +343,7 @@ fn sector_crossing_requires_clearance_over_the_entire_support_section() {
     }
 }
 
-#[test]
-fn tapered_sector_clearance_uses_the_whole_rim_and_the_model_gap() {
+fn tapered_sector(sweep: f64) -> (Body, FaceId) {
     use crate::revolve::Revolution;
     let ring = Loop::new(vec![
         Segment::line([2., 0.]),
@@ -354,8 +353,8 @@ fn tapered_sector_clearance_uses_the_whole_rim_and_the_model_gap() {
     ])
     .unwrap();
     let profile = Profile::new(ring, vec![], &ProfilePolicy::new(1e-9)).unwrap();
-    let solid = Revolution::new(profile, Placement3::IDENTITY, core::f64::consts::PI).unwrap();
-    let mut sector = solid.body().clone().map_roles(|_| (), |_| ());
+    let solid = Revolution::new(profile, Placement3::IDENTITY, sweep).unwrap();
+    let sector = solid.body().clone().map_roles(|_| (), |_| ());
     let wall = FaceId(crate::usize_to_u32(
         sector
             .faces()
@@ -363,6 +362,30 @@ fn tapered_sector_clearance_uses_the_whole_rim_and_the_model_gap() {
             .position(|f| matches!(f.surface, Surface::Cone(_)))
             .unwrap(),
     ));
+    (sector, wall)
+}
+
+#[test]
+fn a_full_cone_section_identifies_both_shared_circles() {
+    let (mut body, wall) = tapered_sector(core::f64::consts::TAU);
+    trim_rectangle(&mut body, wall);
+    let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 100).unwrap();
+    let uses = &body.loops()[body.faces()[wall.index()].loops[0].index()].coedges;
+    let mut rims = vec![];
+    for (i, f) in body.faces().iter().enumerate() {
+        if matches!(f.surface, Surface::Plane(_)) {
+            rims.push(q.classify([FaceId(crate::usize_to_u32(i)), wall]).unwrap());
+        }
+    }
+    assert_eq!(rims.len(), 2);
+    for i in [0, 2] {
+        assert!(rims.contains(&Contact::SharedRim(uses[i].edge)), "{rims:?}");
+    }
+}
+
+#[test]
+fn tapered_sector_clearance_uses_the_whole_rim_and_the_model_gap() {
+    let (mut sector, wall) = tapered_sector(core::f64::consts::PI);
     let cap = FaceId(crate::usize_to_u32(sector.faces().len()));
     let probe = |r: f64| cube([-0.2, 0.1, -r], 0.4);
     let policy = BoundaryValidationPolicy::default();
@@ -522,4 +545,31 @@ fn monotone_spline_cut_preserves_the_source_edge_and_charges_its_controls() {
     let [uv, _] = cut.support.parameters(end.parameter).unwrap();
     assert!((uv[1] - 1. / 6.).abs() <= end.uncertainty);
     assert_eq!(q.remaining(), 0);
+}
+
+#[test]
+fn a_shared_ruling_requires_a_single_branch_over_the_wall() {
+    // Both radial end planes also contain the opposite generator of
+    // the cylinder. The other generator lies outside the quarter turn,
+    // but strictly inside the major sector.
+    for (end, unique) in [
+        ([libm::cos(core::f64::consts::FRAC_PI_2), 1.], true),
+        ([0., -1.], false),
+    ] {
+        let body = disk_sector(end);
+        let wall = FaceId(4);
+        let mut q =
+            SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 100).unwrap();
+        let uses = &body.loops()[body.faces()[4].loops[0].index()].coedges;
+        for (i, face) in [(1, FaceId(2)), (3, FaceId(3))] {
+            let expected = if unique {
+                Contact::SharedEdge(uses[i].edge)
+            } else {
+                Contact::Unresolved
+            };
+            for pair in [[face, wall], [wall, face]] {
+                assert_eq!(q.classify(pair), Ok(expected));
+            }
+        }
+    }
 }

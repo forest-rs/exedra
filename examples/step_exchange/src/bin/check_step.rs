@@ -360,12 +360,11 @@ mod tests {
     use exedra_math::Placement3;
     use exedra_step::{StepOptions, export_body};
 
-    #[test]
-    fn unresolved_pairs_point_back_to_their_step_faces() {
+    fn sector(end_y: f64, sections: bool, limit: usize) -> Value {
         let outline = Loop::new(vec![
             Segment::line([0., 0.]),
             Segment::line([1., 0.]),
-            Segment::arc_centered([0., 1.], [0., 0.], false),
+            Segment::arc_centered([0., end_y], [0., 0.], false),
         ])
         .unwrap();
         let profile = Profile::new(outline, vec![], &ProfilePolicy::new(1e-9)).unwrap();
@@ -373,26 +372,41 @@ mod tests {
         let text = export_body(sector.body(), Placement3::IDENTITY, &StepOptions::default())
             .unwrap()
             .text;
-        let run = |sections, limit| {
-            let mut rows = Vec::new();
-            replay(
-                &text,
-                &BoundaryValidationPolicy::default(),
-                None,
-                Some(PairCheck {
-                    box_tests: 100,
-                    tests: Some(limit),
-                    sections,
-                    unresolved_pairs: true,
-                }),
-                None,
-                |row| rows.push(row),
-            );
-            assert_eq!(rows.len(), 1);
-            rows.pop().unwrap()
-        };
+
+        let mut rows = Vec::new();
+        replay(
+            &text,
+            &BoundaryValidationPolicy::default(),
+            None,
+            Some(PairCheck {
+                box_tests: 100,
+                tests: Some(limit),
+                sections,
+                unresolved_pairs: true,
+            }),
+            None,
+            |row| rows.push(row),
+        );
+        assert_eq!(rows.len(), 1);
+        rows.pop().unwrap()
+    }
+
+    #[test]
+    fn the_quarter_cylinder_has_only_native_shared_edges_and_rims() {
+        let row = sector(1., true, 1000);
+        let contacts = &row["face_pairs"]["contacts"];
+        assert_eq!(contacts["status"], "clear", "{row}");
+        assert_eq!(contacts["shared_edges"], 7);
+        assert_eq!(contacts["shared_rims"], 2);
+        assert_eq!(contacts["unresolved_pairs"], json!([]));
+    }
+
+    #[test]
+    fn unresolved_pairs_point_back_to_their_step_faces() {
+        // A three-quarter turn also contains the opposite generator of
+        // each radial end plane. Shared incidence cannot settle the pair.
         for (sections, key) in [(false, "polygons"), (true, "contacts")] {
-            let row = run(sections, 1000);
+            let row = sector(-1., sections, 1000);
             let summary = &row["face_pairs"][key];
             assert_eq!(summary["status"], "incomplete", "{row}");
             let groups = summary["unresolved_pairs"].as_array().unwrap();
@@ -405,7 +419,7 @@ mod tests {
             for id in group["example_faces"].as_array().unwrap() {
                 assert!(row["faces"].as_array().unwrap().contains(id));
             }
-            let limited = run(sections, 0);
+            let limited = sector(-1., sections, 0);
             assert_eq!(limited["face_pairs"][key]["status"], "refused");
             assert!(limited["face_pairs"][key].get("unresolved_pairs").is_none());
         }
