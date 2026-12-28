@@ -24,6 +24,7 @@ pub struct ProjectedRim {
     frame: Placement3,
     radial: [f64; 2],
     angles: [f64; 2],
+    centers: [f64; 2],
     height: [f64; 2],
     speed: [f64; 2],
     gap: f64,
@@ -48,8 +49,10 @@ fn parameters(point: [f64; 3], frame: Placement3) -> Option<[f64; 2]> {
 
 impl TrimCurve {
     /// Project a bounded NURBS edge with strictly monotone angular travel
-    /// of less than one revolution onto a cylinder or cone. The first
-    /// angle is principal. Adjust the returned [`Self::ProjectedRim`]'s
+    /// onto a cylinder or cone. For a full turn or longer sweep, each
+    /// half of the active parameter interval must be provably shorter
+    /// than one turn. This does not certify a single-cover face domain.
+    /// The first angle is principal. Adjust the returned [`Self::ProjectedRim`]'s
     /// `turns` by whole revolutions to join a neighboring chart.
     ///
     /// Evaluates the original spline at each fraction. No sampled fit or
@@ -88,7 +91,7 @@ impl TrimCurve {
         let travel = source
             .angular_traversal(frame, &mut scratch, &mut admit)
             .ok()??;
-        if travel.complete_turns != Some(0) {
+        if travel.complete_turns.is_some_and(|count| count > 1) {
             return None;
         }
         let gap = source
@@ -125,15 +128,13 @@ impl TrimCurve {
             .bounds()
             .map(|t| parameters(n.curve().view().evaluate(t), frame));
         let start = a?[0];
-        let mut end = b?[0];
-        match travel.direction {
-            AngularDirection::Increasing if end < start => end += TAU,
-            AngularDirection::Decreasing if end > start => end -= TAU,
-            _ => {}
-        }
-        // Keep the angle cut outside the sweep with a margin at both
-        // ends. A nearly complete revolution can be indistinguishable
-        // from a tiny arc after evaluating translated endpoints.
+        let principal = b?[0];
+        let shift = |from: f64, to: f64| match travel.direction {
+            AngularDirection::Increasing if to < from => TAU,
+            AngularDirection::Decreasing if to > from => -TAU,
+            _ => 0.,
+        };
+        let mut end = principal + shift(start, principal);
         let scale = frame
             .rows
             .map(|r| r[3])
@@ -143,9 +144,43 @@ impl TrimCurve {
             .fold(rho, f64::max);
         let guard = 1024. * f64::EPSILON * (scale / rho) * f64::from(n.curve().order());
         let sweep = (end - start).abs();
-        if sweep <= guard || TAU - sweep <= guard {
-            return None;
-        }
+        let centers = if travel.complete_turns == Some(0) && sweep > guard && TAU - sweep > guard {
+            [(start + end) * 0.5; 2]
+        } else {
+            // Near the cut, the endpoint rays alone cannot distinguish
+            // a tiny arc from a whole revolution. Prove the two halves
+            // separately in the original parameter, retaining one edge.
+            let [lo, hi] = range.bounds();
+            let mid = lo.midpoint(hi);
+            for parameters in [[lo, mid], [mid, hi]] {
+                let half = PreparedNurbsEnclosure::prepare(
+                    n.curve().view(),
+                    SourceRange {
+                        parameters,
+                        reversed: false,
+                    },
+                    budget.source(curve)?,
+                )
+                .ok()?;
+                let part = half
+                    .angular_traversal(frame, &mut scratch, || budget.enclosure())
+                    .ok()??;
+                if part.direction != travel.direction || part.complete_turns != Some(0) {
+                    return None;
+                }
+            }
+            let pivot = parameters(n.curve().view().evaluate(mid), frame)?[0];
+            let first = shift(start, pivot);
+            let second = shift(pivot, principal);
+            let middle = pivot + first;
+            end = principal + (first + second);
+            for delta in [(middle - start).abs(), (end - middle).abs()] {
+                if delta <= guard || TAU - delta <= guard {
+                    return None;
+                }
+            }
+            [start.midpoint(middle), middle.midpoint(end)]
+        };
         let trim = Self::ProjectedRim {
             rim: Box::new(ProjectedRim {
                 source: n.clone(),
@@ -153,6 +188,7 @@ impl TrimCurve {
                 frame,
                 radial: [radius, slope],
                 angles: [start, end],
+                centers,
                 height,
                 speed,
                 gap,
@@ -183,10 +219,10 @@ impl ProjectedRim {
     pub(super) fn evaluate(&self, fraction: f64, turns: i32) -> Option<[f64; 2]> {
         let t = self.range.at(fraction)?;
         let [u, v] = parameters(self.source.curve().view().evaluate(t), self.frame)?;
-        // The continuous angle lies within pi of the sweep midpoint.
-        // This choice is independent of query order, including reversal.
-        let [a, b] = self.angles;
-        let middle = (a + b) * 0.5;
+        // Each half stays within pi of its own center. Select by
+        // parameter so evaluation never depends on a previous query.
+        let [lo, hi] = self.range.bounds();
+        let middle = self.centers[usize::from(t > lo.midpoint(hi))];
         let angle = u + TAU * libm::round((middle - u) / TAU);
         Some([angle + f64::from(turns) * TAU, v])
     }
@@ -397,6 +433,65 @@ mod tests {
                 trim.correspondence_bound(&surface, &source, ParameterRange::UNIT),
                 None
             );
+        }
+    }
+
+    #[test]
+    fn a_rising_rim_can_return_to_its_starting_ray_without_losing_a_turn() {
+        let surface = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        let source = |quarters: usize, sign: f64| {
+            // Unequal knot spans put the half-parameter cut inside a quadrant.
+            let ring = [
+                [1., 0.],
+                [1., 1.],
+                [0., 1.],
+                [-1., 1.],
+                [-1., 0.],
+                [-1., -1.],
+                [0., -1.],
+                [1., -1.],
+            ];
+            let mut points = vec![];
+            let mut weights = vec![];
+            let mut knots = vec![0.; 3];
+            for i in 0..=2 * quarters {
+                let [x, y] = ring[i % 8];
+                points.push([x, y * sign, i as f64 / 8.]);
+                weights.push(if i % 2 == 0 { 1. } else { FRAC_1_SQRT_2 });
+            }
+            for i in 1..=quarters {
+                knots.extend([(i * i) as f64; 2]);
+            }
+            let last = (quarters * quarters) as f64;
+            knots.push(last);
+            let curve =
+                Curve::nurbs(NurbsCurve::new(3, knots, points, Some(weights)).unwrap()).unwrap();
+            (curve, ParameterRange::new(0., last).unwrap())
+        };
+        for sign in [-1., 1.] {
+            for quarters in [4, 5, 8] {
+                let (curve, range) = source(quarters, sign);
+                let rim = TrimCurve::from_revolved_nurbs(&surface, &curve, range, 1e-8);
+                if quarters == 8 {
+                    assert!(rim.is_none());
+                    continue;
+                }
+                let trim = rim.unwrap();
+                let stop = sign * quarters as f64 * PI / 2.;
+                let last = trim.evaluate(1.).unwrap();
+                assert!((last[0] - stop).abs() < 1e-12);
+                assert_eq!(trim.evaluate(0.).unwrap(), [0., 0.]);
+                let mut previous = last[0];
+                for j in (0..256).rev() {
+                    let s = f64::from(j) / 256.;
+                    let uv = trim.evaluate(s).unwrap();
+                    assert!(sign * (previous - uv[0]) > 0.);
+                    previous = uv[0];
+                    let native = curve.evaluate(range.at(s).unwrap()).unwrap().point;
+                    let lifted = surface.evaluate(uv).unwrap().point;
+                    assert!(norm(sub(native, lifted)) < 1e-12);
+                }
+            }
         }
     }
 

@@ -978,7 +978,7 @@ impl Reader {
                     .ok_or(DataError {
                         source: edge.role,
                         problem: Problem::Expected(
-                            "spline generator or monotone sub-turn rim within tolerance",
+                            "spline generator or monotone projected rim within tolerance",
                         ),
                     })?;
             }
