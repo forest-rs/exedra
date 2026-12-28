@@ -195,6 +195,59 @@ pub(crate) fn common_heights(
     (lo <= hi).then_some([lo, hi])
 }
 
+/// Prove that every generator outside the trace (plus a small allowance
+/// at each end) misses the plane. At a fixed angle the plane equation is
+/// affine in height, so the two limiting circles bound the whole sector.
+/// Return the maximum lateral travel to a covered angle in model units.
+pub(crate) fn sector_slack(
+    plane: &super::Plane,
+    wall: &Surface,
+    domain: ParameterDomain,
+    angles: [f64; 2],
+    allowance: f64,
+    uncertainty: f64,
+) -> Option<f64> {
+    let radius = match wall {
+        Surface::Cylinder(c) => c.radius(),
+        Surface::Cone(c) => Range::exact(c.radius())
+            .add(padded(domain.v).scale(c.slope()))
+            .magnitude(),
+        _ => return None,
+    };
+    let column = |i: usize| plane.frame().rows.map(|r| Range::exact(r[i]));
+    let normal = super::enclosure::enclosure_cross(column(0), column(1));
+    // A nearly level cut can miss the entire wall by less than the
+    // discrepancy of the shared edge. Never use that to certify a
+    // short fragment of an otherwise coincident rim.
+    let margin = (norm_upper(normal)? * uncertainty).next_up();
+    let offset = enclosure_dot(normal, column(3));
+    let [a, b] = angles;
+    if !(radius > 0. && radius.is_finite() && allowance >= 0. && allowance.is_finite()) {
+        return None;
+    }
+    let du = allowance / radius;
+    let u = padded(domain.u);
+    let mut travel = 0_f64;
+    for (end, limit, sign) in [(a.min(b), u.lo, -1.), (a.max(b), u.hi, 1.)] {
+        if sign * (limit - end) <= 0. {
+            continue;
+        }
+        let mut stop = end + sign * du;
+        if sign * (limit - stop) <= 0. {
+            stop = limit;
+        } else {
+            let u = ParameterRange::new(stop.min(limit), stop.max(limit)).ok()?;
+            let sector = Chart::new(wall, ParameterDomain { u, ..domain })?;
+            let residual = sector.project(normal).sub(offset);
+            if !residual.finite() || (residual.lo <= margin && residual.hi >= -margin) {
+                return None;
+            }
+        }
+        travel = travel.max((stop - end).abs().next_up());
+    }
+    Some((travel * radius).next_up())
+}
+
 /// Which wall coordinate a known section trace spans.
 pub(crate) enum Coverage {
     Azimuth,
@@ -414,6 +467,49 @@ mod tests {
             let [lo, hi] = heights(0.);
             assert!(lo <= 0. && hi >= 1.);
         }
+    }
+
+    #[test]
+    fn a_finite_cone_can_end_the_section_before_the_sector_side() {
+        use core::f64::consts::{FRAC_PI_2, FRAC_PI_6, PI};
+        // y = 1 meets the cone where (1 + v) sin(u) = 1. The two
+        // branches meet at v = 0, so height cannot isolate one branch.
+        let frame = Placement3::rotate_x_then_translate(FRAC_PI_2, 0., 1., 0.);
+        let Surface::Plane(plane) = Surface::plane(frame).unwrap() else {
+            unreachable!()
+        };
+        let cone = Surface::cone(Placement3::IDENTITY, 1., 1.).unwrap();
+        let check = |start, end, angles| {
+            let domain = ParameterDomain {
+                u: ParameterRange::new(start, end).unwrap(),
+                v: ParameterRange::UNIT,
+            };
+            sector_slack(&plane, &cone, domain, angles, 1e-7, 1e-10)
+        };
+        let left = [FRAC_PI_6, FRAC_PI_2];
+        let right = [PI - FRAC_PI_6, FRAC_PI_2];
+        for angles in [left, [left[1], left[0]]] {
+            assert!(check(0., FRAC_PI_2, angles).unwrap() < 1.01e-7);
+            // The omitted region contains the second branch.
+            assert!(check(0., PI, angles).is_none());
+        }
+        assert!(check(FRAC_PI_2, PI, right).unwrap() < 1.01e-7);
+        // A short trace on a single branch is insufficient too.
+        assert!(check(0., FRAC_PI_2, [FRAC_PI_6 + 1e-5, FRAC_PI_2]).is_none());
+    }
+
+    #[test]
+    fn a_sub_tolerance_offset_cannot_isolate_a_fragment_of_a_level_rim() {
+        let frame = Placement3::translate(0., 0., 1. + 1e-11);
+        let Surface::Plane(plane) = Surface::plane(frame).unwrap() else {
+            unreachable!()
+        };
+        let cylinder = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        let domain = ParameterDomain {
+            u: ParameterRange::UNIT,
+            v: ParameterRange::UNIT,
+        };
+        assert!(sector_slack(&plane, &cylinder, domain, [0.2, 0.3], 1e-7, 1e-10).is_none());
     }
 
     #[test]
