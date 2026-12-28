@@ -140,6 +140,9 @@ impl Wall {
 /// sectors. The axial comparison covers the entire section. A shared rim
 /// also requires the same native edge ID on a certified plane. Interior
 /// crossings require polygonal or complete elliptic planar rings.
+/// A disk enclosing the planar outline can also exclude a cylinder
+/// chart, even when its support intersects the plane at a rim or
+/// the outline contains spline trims. Disk overlap proves nothing.
 /// Parallel cylinders can be separated by the radial range of either
 /// complete chart, even with split sides or cutouts. Overlapping ranges
 /// leave the pair unresolved unless stronger band evidence is available.
@@ -206,7 +209,8 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
     }
 
     /// Check two distinct faces in either order. Charge one unit per pair
-    /// and one per planar edge for a supported plane and band.
+    /// and one per planar edge for a supported plane and band. The
+    /// enclosing disk test uses cached bounds and needs no edge scan.
     ///
     /// # Errors
     /// Invalid IDs and insufficient work are refused before testing the pair.
@@ -222,7 +226,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         let second = &self.regions[b.index()];
         let cost = match (first, second) {
             (Region::Plane(p), Region::Cylinder(Some(_)))
-            | (Region::Cylinder(Some(_)), Region::Plane(p)) => p.edges.len() + 1,
+            | (Region::Cylinder(Some(_)), Region::Plane(p)) => p.edge_count + 1,
             _ => 1,
         };
         self.remaining = self.remaining.checked_sub(cost).ok_or(Error::WorkLimit)?;
@@ -232,13 +236,25 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             Surface::Cylinder(c) => c,
             _ => unreachable!(),
         };
+        let plane_wall = |p, region: &PlanarRegion, c, wall: Option<&Wall>| {
+            let cylinder = cylinder(c);
+            let has_edge = |edge| {
+                face(p).loops.iter().any(|l| {
+                    self.body.loops()[l.index()]
+                        .coedges
+                        .iter()
+                        .any(|co| co.edge == edge)
+                })
+            };
+            wall.and_then(|band| cut(surface(p), region, has_edge, cylinder, band, &self.policy))
+                .or_else(|| {
+                    let (point, radius) = region.disk(face(p))?;
+                    misses_disk(cylinder, face(c).domain, point, radius, self.policy.max_gap)
+                })
+        };
         let contact = match (first, second) {
-            (Region::Plane(p), Region::Cylinder(Some(y))) => {
-                cut(surface(a), p, cylinder(b), y, &self.policy)
-            }
-            (Region::Cylinder(Some(x)), Region::Plane(p)) => {
-                cut(surface(b), p, cylinder(a), x, &self.policy)
-            }
+            (Region::Plane(p), Region::Cylinder(y)) => plane_wall(a, p, b, y.as_deref()),
+            (Region::Cylinder(x), Region::Plane(p)) => plane_wall(b, p, a, x.as_deref()),
             (Region::Cylinder(x), Region::Cylinder(y)) => parallel(
                 [a, b].map(cylinder),
                 [a, b].map(|id| face(id).domain),
@@ -266,6 +282,7 @@ fn difference(a: AxialHarmonic, b: AxialHarmonic) -> [f64; 2] {
 fn cut(
     surface: &Surface,
     region: &PlanarRegion,
+    has_edge: impl Fn(EdgeId) -> bool,
     cylinder: &Cylinder,
     band: &Wall,
     policy: &BoundaryValidationPolicy,
@@ -309,7 +326,7 @@ fn cut(
         return None;
     }
     for (i, edge) in band.rim_edges.into_iter().enumerate() {
-        if region.edges.contains(&edge) {
+        if has_edge(edge) {
             let deviation = margins[i].into_iter().map(f64::abs).fold(0., f64::max);
             return (deviation + allowance <= policy.max_gap && margins[1 - i][0] > clearance)
                 .then_some(Contact::SharedRim(edge));
@@ -354,18 +371,18 @@ fn heights(band: &Wall, origin: f64, scale: f64) -> Option<[[f64; 2]; 2]> {
 // are endpoints or lie on the line of centers. The chord normal points
 // at the mid-angle. Its half-space includes the entire arc, including
 // major arcs, without having to unwrap the direction of either extremum.
-fn clears_arc(
+fn arc_distances(
     arc: &Cylinder,
     u: ParameterRange,
     delta: [f64; 3],
     distance: f64,
-    radius: f64,
     margin: f64,
-) -> bool {
+) -> [f64; 2] {
     use exedra_math::dot;
+    let full = [(distance - arc.radius()).abs(), distance + arc.radius()];
     let [lo, hi] = u.bounds();
     if lo < -32. || hi > 32. || u.span() >= core::f64::consts::TAU {
-        return false;
+        return full;
     }
     let [x, y] = [0, 1].map(|i| dot(delta, arc.frame().rows.map(|r| r[i])));
     let (s, c) = libm::sincos(lo.midpoint(hi));
@@ -376,16 +393,52 @@ fn clears_arc(
     let near_outside = projection < limit;
     let far_outside = -projection < limit;
     if !near_outside && !far_outside {
-        return false;
+        return full;
     }
     let [a, b] = [lo, hi].map(|t| {
         let (s, c) = libm::sincos(t);
         libm::hypot(x - arc.radius() * c, y - arc.radius() * s)
     });
-    a.is_finite()
-        && b.is_finite()
-        && ((near_outside && a.min(b) > radius + margin)
-            || (far_outside && a.max(b) + margin < radius))
+    if !(a.is_finite() && b.is_finite()) {
+        return full;
+    }
+    [
+        if near_outside { a.min(b) } else { full[0] },
+        if far_outside { a.max(b) } else { full[1] },
+    ]
+}
+
+// Distance to the projected center ignores height, so it bounds every
+// point on the wall even for an oblique plane or a nonrectangular trim.
+fn misses_disk(
+    cylinder: &Cylinder,
+    domain: ParameterDomain,
+    point: [f64; 3],
+    radius: f64,
+    gap: f64,
+) -> Option<SectionContact> {
+    use exedra_math::{cross, normalize, sub};
+    let frame = cylinder.frame().rows;
+    let axis = normalize(frame.map(|r| r[2]))?;
+    let origin = frame.map(|r| r[3]);
+    let perpendicular = cross(sub(point, origin), axis);
+    let [x, y, z] = perpendicular;
+    let distance = libm::hypot(libm::hypot(x, y), z);
+    let scale = point
+        .into_iter()
+        .chain(origin)
+        .chain(domain.v.bounds())
+        .map(f64::abs)
+        .fold(f64::MIN_POSITIVE, f64::max);
+    let margin = 3. * gap
+        + 8. * FRAME_TOLERANCE * (distance + radius + cylinder.radius())
+        + 512. * f64::EPSILON * scale;
+    if !margin.is_finite() {
+        return None;
+    }
+    let offset = cross(axis, perpendicular);
+    let [near, _] = arc_distances(cylinder, domain.u, offset, distance, margin);
+    (near > radius + margin).then_some(SectionContact::Separated)
 }
 
 fn parallel(
@@ -444,16 +497,14 @@ fn parallel(
     // Remove axial displacement before using either radial frame.
     // Even tiny deviations from orthogonality can amplify a long offset.
     let offset = cross(axis, [dx, dy, dz]);
-    if clears_arc(a, domains[0].u, offset, distance, b.radius(), margin)
-        || clears_arc(
-            b,
-            domains[1].u,
-            offset.map(|x| -x),
-            distance,
-            a.radius(),
-            margin,
-        )
-    {
+    let outside = |[near, far]: [f64; 2], radius| near > radius + margin || far + margin < radius;
+    if outside(
+        arc_distances(a, domains[0].u, offset, distance, margin),
+        b.radius(),
+    ) || outside(
+        arc_distances(b, domains[1].u, offset.map(|x| -x), distance, margin),
+        a.radius(),
+    ) {
         return Some(SectionContact::Separated);
     }
     let [Some(x), Some(y)] = walls else {

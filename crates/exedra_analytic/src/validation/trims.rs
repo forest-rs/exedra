@@ -9,14 +9,59 @@ use super::{
     UnsupportedTrim,
 };
 use crate::body::{Body, Coedge, FaceId, LoopId, LoopTrims, TrimCurve};
-use crate::geometry::{Curve, Surface};
+use crate::geometry::{Curve, ParameterDomain, Surface};
 use alloc::{borrow::Cow, vec, vec::Vec};
 use exedra_curves::profile::{Loop, Profile, ProfilePolicy, Segment};
 
 #[derive(Debug)]
 pub(super) struct PlanarRegion {
-    pub(super) edges: Vec<crate::body::EdgeId>,
+    pub(super) edge_count: usize,
     rings: Option<Vec<Shape>>,
+    radius: Option<f64>,
+}
+
+fn center(domain: ParameterDomain) -> [f64; 2] {
+    [domain.u, domain.v].map(|range| {
+        let [lo, hi] = range.bounds();
+        lo.midpoint(hi)
+    })
+}
+
+// A disk enclosing the outer loop contains the entire planar face by
+// convexity. Use all positive-weight controls, even for a subrange.
+fn outer_radius(curves: &[TrimCurve], origin: [f64; 2]) -> Option<f64> {
+    let distance = |p| norm(sub(p, origin));
+    let mut radius = 0_f64;
+    for curve in curves {
+        let bound = match *curve {
+            TrimCurve::Line { start, end } => distance(start).max(distance(end)),
+            TrimCurve::Nurbs { ref curve, .. } => curve
+                .points()
+                .iter()
+                .copied()
+                .map(distance)
+                .fold(0., f64::max),
+            TrimCurve::Harmonic {
+                origin,
+                linear,
+                cosine,
+                sine,
+                ..
+            } if linear == [0.; 2] => {
+                // Largest stretch of the 2D map [cosine sine] on a unit
+                // circle, from its two complex rotation coefficients.
+                let [a, c] = cosine;
+                let [b, d] = sine;
+                distance(origin) + libm::hypot(a + d, c - b).midpoint(libm::hypot(a - d, c + b))
+            }
+            _ => return None,
+        };
+        if !bound.is_finite() {
+            return None;
+        }
+        radius = radius.max(bound);
+    }
+    Some(radius)
 }
 
 impl PlanarRegion {
@@ -27,11 +72,13 @@ impl PlanarRegion {
     ) -> Self {
         // A shared rim only needs edge identity on a certified plane.
         // General mixed outlines may lack a whole-section containment test.
-        let loops = &body.faces()[id.index()].loops;
-        let edges = loops
+        let face = &body.faces()[id.index()];
+        let loops = &face.loops;
+        let edge_count = loops
             .iter()
-            .flat_map(|l| body.loops()[l.index()].coedges.iter().map(|co| co.edge))
-            .collect();
+            .map(|l| body.loops()[l.index()].coedges.len())
+            .sum();
+        let mut radius = None;
         let rings = loops
             .iter()
             .map(|&loop_id| {
@@ -40,10 +87,36 @@ impl PlanarRegion {
                     Some(record) => Cow::Borrowed(record.curves.as_slice()),
                     None => Cow::Owned(geometry_chart(body, id, loop_id)?),
                 };
+                if loop_id == loops[0] {
+                    radius = outer_radius(&curves, center(face.domain));
+                }
                 shape(&curves, &ring.coedges, true)
             })
             .collect();
-        Self { edges, rings }
+        Self {
+            edge_count,
+            rings,
+            radius,
+        }
+    }
+
+    pub(super) fn disk<F>(&self, face: &crate::body::Face<F>) -> Option<([f64; 3], f64)> {
+        let radius = self.radius?;
+        let [u, v] = center(face.domain);
+        let frame = face.surface.frame();
+        let point = frame.transform_point([u, v, 0.]);
+        // Include center translation, the chart arithmetic and the
+        // possible stretch of the near-orthonormal plane frame.
+        let scale = frame
+            .rows
+            .map(|r| r[3])
+            .into_iter()
+            .chain([u, v, radius])
+            .map(f64::abs)
+            .fold(f64::MIN_POSITIVE, f64::max);
+        let padded =
+            radius * (1. + 4. * crate::geometry::FRAME_TOLERANCE) + 256. * f64::EPSILON * scale;
+        (padded.is_finite() && point.iter().all(|x| x.is_finite())).then_some((point, padded))
     }
 
     pub(super) fn contains_section(
@@ -1052,6 +1125,33 @@ fn cylinder_graphs<F, E>(
     Ok(Some(TrimValidation::Certified(
         TrimProof::CylindricalGraphs,
     )))
+}
+
+#[test]
+fn enclosing_disk_includes_interior_controls_and_oblique_harmonic_extrema() {
+    use crate::geometry::{NurbsCurve, ParameterRange};
+    let spline = TrimCurve::Nurbs {
+        curve: NurbsCurve::new(
+            3,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![[1., 0.], [0., 4.], [-1., 0.]],
+            Some(vec![1., 10., 1.]),
+        )
+        .unwrap(),
+        range: ParameterRange::UNIT,
+    };
+    assert_eq!(outer_radius(&[spline], [0.; 2]), Some(4.));
+    // At pi/4 the two columns reinforce. Neither column length alone
+    // bounds the distance from the center.
+    let arc = TrimCurve::Harmonic {
+        origin: [1., 0.],
+        linear: [0.; 2],
+        cosine: [2., 1.],
+        sine: [2., -1.],
+        range: ParameterRange::UNIT,
+    };
+    let radius = outer_radius(&[arc], [0.; 2]).unwrap();
+    assert!((radius - (1. + libm::sqrt(8.))).abs() < 1e-14);
 }
 
 #[test]
