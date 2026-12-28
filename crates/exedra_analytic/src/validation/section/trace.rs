@@ -56,7 +56,7 @@ pub(super) fn prepare<F, E>(
                 let Some(plane) = planes[co.edge.index()] else {
                     continue;
                 };
-                if let Some(contact) = trace(body, plane, wall, co.edge, trim, gap) {
+                if let Some(contact) = trace(body, plane, wall, co.edge, trim, trims, gap) {
                     traces.push(Trace {
                         pair: [plane.min(wall), plane.max(wall)],
                         contact,
@@ -84,6 +84,7 @@ fn trace<F, E>(
     w: FaceId,
     edge: EdgeId,
     trim: &TrimCurve,
+    trims: &[Option<&LoopTrims>],
     gap: f64,
 ) -> Option<SectionContact> {
     let face = &body.faces()[w.index()];
@@ -116,6 +117,18 @@ fn trace<F, E>(
             section_stretch(support, &face.surface, face.domain, Coverage::Azimuth)?,
             du * radius,
         )
+    } else if matches!(curve, Curve::Circle(_)) && a[0] != b[0] {
+        // For each incident arc scan at most the outer planar loop.
+        // Together these scans fit the per-face n² arrangement bound.
+        let stretch = section_stretch(support, &face.surface, face.domain, Coverage::Azimuth)?;
+        let distance = crate::geometry::angular_slack(
+            support,
+            &face.surface,
+            face.domain,
+            [a[0], b[0]],
+            |projection| super::outline::minimum(body, p, trims, projection),
+        )?;
+        (stretch, distance)
     } else {
         // A trace can stop short of a wall end when the other face
         // stops first. Account for any uncovered height on either end

@@ -550,6 +550,9 @@ exact polygon checks without changing existing callers.
 A plane can share an entire section with a cone or cylinder. Preparation
 looks for a common edge spanning the wall in angle or height. The height
 test can restrict the wall to the range reachable by the planar face.
+For a partial circular rim, radial planes through the arc ends can bound
+the angles reachable by the planar outline. The test includes extrema
+inside curved trims and charges any uncovered chord to the model gap.
 Any remaining uncovered height counts against the model gap. The test
 bounds the displacement from every possible intersection to that edge using
 generator directions or horizontal chords. The bound must include edge

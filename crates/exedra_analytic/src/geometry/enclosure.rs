@@ -139,21 +139,25 @@ pub(super) fn unit_arc_ends([lo, hi]: [f64; 2]) -> Option<[[Enclosure; 2]; 2]> {
     if lo < -32. || hi > 32. || hi - lo >= core::f64::consts::TAU {
         return None;
     }
-    fn endpoint(mut x: f64) -> Option<[Enclosure; 2]> {
-        // Halving a magnitude above two is exact. Reconstruct by
-        // outward-rounded double angles without a rounded period shift.
-        let mut steps = 0;
-        while x.abs() > 2.0 {
-            x *= 0.5;
-            steps += 1;
-        }
-        let (mut s, mut c) = sin_cos_enclosure(Enclosure::exact(x))?;
-        for _ in 0..steps {
-            (s, c) = (s.mul(c).mul(Enclosure::exact(2.0)), c.mul(c).sub(s.mul(s)));
-        }
-        Some([c, s])
+    Some([unit_angle(lo)?, unit_angle(hi)?])
+}
+
+pub(super) fn unit_angle(mut x: f64) -> Option<[Enclosure; 2]> {
+    if !x.is_finite() || x.abs() > 32. {
+        return None;
     }
-    Some([endpoint(lo)?, endpoint(hi)?])
+    // Halving a magnitude above two is exact. Reconstruct by
+    // outward-rounded double angles without a rounded period shift.
+    let mut steps = 0;
+    while x.abs() > 2.0 {
+        x *= 0.5;
+        steps += 1;
+    }
+    let (mut s, mut c) = sin_cos_enclosure(Enclosure::exact(x))?;
+    for _ in 0..steps {
+        (s, c) = (s.mul(c).mul(Enclosure::exact(2.0)), c.mul(c).sub(s.mul(s)));
+    }
+    Some([c, s])
 }
 
 // Cartesian ranges on the unit equator. Enclose the endpoints and

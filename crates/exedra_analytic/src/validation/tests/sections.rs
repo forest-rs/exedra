@@ -867,3 +867,81 @@ fn cone_sections_refuse_apex_and_grazing_cuts() {
         assert_eq!(q.classify([wall, plane]), Ok(Contact::Unresolved));
     }
 }
+
+#[test]
+fn the_plane_can_limit_both_ends_of_a_shared_arc() {
+    let mut body = quarter_disk(libm::cos(core::f64::consts::FRAC_PI_2));
+    let wall = FaceId(4);
+    let cap = FaceId(0);
+    let face = &mut body.parts.faces[wall.index()];
+    let [a, b] = face.domain.u.bounds();
+    face.domain.u = ParameterRange::new(a - 0.5, b + 0.5).unwrap();
+    let edge = body.parts.loops[face.loops[0].index()].coedges[0].edge;
+    let policy = BoundaryValidationPolicy::default();
+    let mut q = SectionContacts::prepare(&body, &policy, 10).unwrap();
+    for pair in [[cap, wall], [wall, cap]] {
+        assert_eq!(q.classify(pair), Ok(Contact::SharedRim(edge)));
+    }
+}
+
+#[test]
+fn neither_half_of_a_split_rim_proves_the_whole_contact() {
+    use crate::body::{TrimCurve, VertexId};
+    let mut body = quarter_disk(libm::cos(core::f64::consts::FRAC_PI_2));
+    let parts = &mut body.parts;
+    let wall = FaceId(4);
+    let ring = parts.faces[wall.index()].loops[0];
+    let edge = parts.loops[ring.index()].coedges[0].edge;
+    let next = EdgeId(crate::usize_to_u32(parts.edges.len()));
+    let vertex = VertexId(crate::usize_to_u32(parts.vertices.len()));
+    let source = &parts.edges[edge.index()];
+    let (curve, range) = source.regular().unwrap();
+    let [a, b] = range.bounds();
+    let mid = a.midpoint(b);
+    parts.vertices.push(curve.evaluate(mid).unwrap().point);
+    let first = Edge::new(
+        curve.clone(),
+        ParameterRange::new(a, mid).unwrap(),
+        source.start,
+        vertex,
+        (),
+    );
+    let second = Edge::new(
+        curve.clone(),
+        ParameterRange::new(mid, b).unwrap(),
+        vertex,
+        source.end,
+        (),
+    );
+    parts.edges[edge.index()] = first;
+    parts.edges.push(second);
+    for l in &mut parts.loops {
+        if let Some(i) = l.coedges.iter().position(|co| co.edge == edge) {
+            let reversed = l.coedges[i].reversed;
+            l.coedges.insert(
+                i + usize::from(!reversed),
+                Coedge {
+                    edge: next,
+                    reversed,
+                },
+            );
+        }
+    }
+    let curves = &mut parts
+        .trims
+        .iter_mut()
+        .find(|r| r.loop_id == ring)
+        .unwrap()
+        .curves;
+    let [start, middle, end] = [0., 0.5, 1.].map(|t| curves[0].evaluate(t).unwrap());
+    curves[0] = TrimCurve::Line { start, end: middle };
+    curves.insert(1, TrimCurve::Line { start: middle, end });
+    let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 10).unwrap();
+    assert_eq!(q.classify([FaceId(0), wall]), Ok(Contact::Unresolved));
+    assert_eq!(
+        q.classify([FaceId(1), wall]),
+        Ok(Contact::SharedRim(
+            body.loops()[ring.index()].coedges[3].edge
+        ))
+    );
+}

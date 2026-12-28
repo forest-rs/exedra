@@ -3,6 +3,7 @@
 
 mod cone;
 mod cylinder;
+mod outline;
 mod planar;
 mod trace;
 mod turn;
