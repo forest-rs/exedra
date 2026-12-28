@@ -3,9 +3,53 @@
 
 use super::{Region, SectionContact, SectionContactError, SectionContacts};
 use crate::{
-    body::FaceId,
+    body::{Body, EdgeId, FaceId, LoopTrims},
+    geometry::{Curve, Surface},
     query::section::{PlanarSection, clip},
 };
+
+use alloc::vec::Vec;
+
+// A failed event sweep can still have a complete native contact.
+// Do not turn this weaker metric evidence into construction spans.
+pub(super) fn shared_line<F, E>(
+    body: &Body<F, E>,
+    faces: [FaceId; 2],
+    trims: &[Option<&LoopTrims>],
+    scratch: &mut Vec<EdgeId>,
+    gap: f64,
+) -> Option<SectionContact> {
+    let edges = |id: FaceId| {
+        body.faces()[id.index()]
+            .loops
+            .iter()
+            .flat_map(|l| body.loops()[l.index()].coedges.iter().map(|co| co.edge))
+    };
+    scratch.clear();
+    scratch.extend(edges(faces[0]));
+    scratch.sort_unstable();
+    let mut common = edges(faces[1]).filter(|edge| scratch.binary_search(edge).is_ok());
+    let id = common.next()?;
+    if common.next().is_some() {
+        return None;
+    }
+    let (Curve::Line(line), range) = body.edge(id)?.regular()? else {
+        return None;
+    };
+    let [Some(a), Some(b)] = faces.map(|id| {
+        let face = &body.faces()[id.index()];
+        let Surface::Plane(p) = &face.surface else {
+            return None;
+        };
+        Some((p, face.domain))
+    }) else {
+        return None;
+    };
+    crate::geometry::covers_section([a, b], line, range, gap, |i, projection| {
+        super::outline::minimum(body, faces[i], trims, projection)
+    })?;
+    Some(SectionContact::SharedEdge(id))
+}
 
 pub(super) fn contact(section: &PlanarSection<'_>) -> SectionContact {
     if section.spans.is_empty() {

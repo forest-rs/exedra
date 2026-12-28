@@ -612,6 +612,13 @@ no spans means a miss. Scratch is reused between calls. The geometry is
 floating-point evidence at the requested gap. A gap below the arithmetic
 allowance can prevent a result.
 
+For validation, `SectionContacts::classify` can still report `SharedEdge`
+when the sweep is inconclusive. The planes must share one straight edge.
+The query bounds the edge's distance from both planes and uses their
+trimmed extents to limit possible contact beyond either end. The combined
+bound must fit within the model gap. This does not supply endpoints for
+construction or change the result of `planar_section`.
+
 **Migration.** Exhaustive matches on `SectionContact` must handle
 `SharedEdge(EdgeId)` for a single common straight edge, including a wall
 generator. `SharedRim` also covers curved sections of conical walls.

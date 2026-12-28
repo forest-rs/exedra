@@ -29,7 +29,8 @@ pub enum SectionContact {
     /// The section over the wall agrees with this shared curved edge within
     /// policy. A rim can be a projected spline on a cone or cylinder.
     SharedRim(EdgeId),
-    /// The complete common section is this shared straight boundary edge.
+    /// The shared straight boundary edge covers the complete common section
+    /// within the model gap. This does not guarantee constructible endpoints.
     SharedEdge(EdgeId),
     /// The faces cross along a section of positive length in both interiors.
     Crossing,
@@ -198,6 +199,7 @@ pub struct SectionContacts<'a, F = (), E = ()> {
     regions: Vec<Region>,
     trims: Vec<Option<&'a LoopTrims>>,
     sweep: Sweep,
+    edge_scratch: Vec<EdgeId>,
     traces: Vec<trace::Trace>,
     policy: BoundaryValidationPolicy,
     remaining: usize,
@@ -247,6 +249,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             regions,
             trims: boundary.trims,
             sweep: Sweep::default(),
+            edge_scratch: Vec::new(),
             policy: *policy,
             remaining: max_tests,
         })
@@ -264,6 +267,10 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
     /// Two planes also pay one per spline control on their boundaries. The
     /// enclosing disk test uses cached bounds and needs no edge scan.
     /// Chart projection uses at most nine directions within the pair charge.
+    ///
+    /// For two planes, the face outlines can bound all possible contact
+    /// within the model gap of one shared edge even if the event order
+    /// is uncertain and [`Self::planar_section`] returns `Ok(None)`.
     ///
     /// # Errors
     /// Invalid IDs and insufficient work are refused before testing the pair.
@@ -334,7 +341,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             })
         };
         let contact = match (first, second) {
-            (Region::Plane(_), Region::Plane(_)) => clip(
+            (Region::Plane(p), Region::Plane(q)) => clip(
                 self.body,
                 &self.trims,
                 &mut self.sweep,
@@ -342,6 +349,21 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                 self.policy.max_gap,
             )
             .map(|section| planar::contact(&section))
+            .or_else(|| {
+                // Sort only the smaller boundary into scratch.
+                let faces = if p.edge_count <= q.edge_count {
+                    [a, b]
+                } else {
+                    [b, a]
+                };
+                planar::shared_line(
+                    self.body,
+                    faces,
+                    &self.trims,
+                    &mut self.edge_scratch,
+                    self.policy.max_gap,
+                )
+            })
             .filter(|c| *c != SectionContact::Unresolved),
             (Region::Plane(p), Region::Cone(Some(band)))
             | (Region::Cone(Some(band)), Region::Plane(p)) => {
