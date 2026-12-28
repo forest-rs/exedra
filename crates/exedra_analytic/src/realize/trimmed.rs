@@ -225,6 +225,44 @@ pub(super) fn prepare_counts<F, E>(
     }
     Ok(())
 }
+
+struct ConeMetric {
+    scale: f64,
+    points: Vec<[f64; 2]>,
+}
+
+impl ConeMetric {
+    fn new(radius: f64, slope: f64) -> Self {
+        // Binary scaling preserves the signs of all chart orientations.
+        let ratio = radius / libm::hypot(1., slope);
+        let scale = if ratio.is_normal() {
+            libm::scalbn(1., libm::frexp(ratio).1 - 1)
+        } else {
+            1.
+        };
+        Self {
+            scale,
+            points: Vec::new(),
+        }
+    }
+
+    fn update(
+        &mut self,
+        points: &[[f64; 2]],
+        face: FaceId,
+    ) -> Result<&[[f64; 2]], RealizationError> {
+        self.points.reserve(points.len() - self.points.len());
+        for &[u, v] in &points[self.points.len()..] {
+            let x = u * self.scale;
+            if x / self.scale != u || !x.is_finite() {
+                return Err(RealizationError::UnsupportedSurfaceTrim { face });
+            }
+            self.points.push([x, v]);
+        }
+        Ok(&self.points)
+    }
+}
+
 fn edge(a: u32, b: u32) -> (u32, u32) {
     (a.min(b), a.max(b))
 }
@@ -386,6 +424,14 @@ pub(super) fn emit_face<F, E>(
         // so every horizontal slice still covers the entire interval.
         h[1] = 0.;
     }
+    // In a cone chart one radian spans r model units and a unit of
+    // height spans hypot(1,slope) along a generator. Match those scales
+    // for diagonal choices only. Keep native parameters for evaluation
+    // and all error bounds. Rectangular strips already have a fixed walk.
+    let mut metric = match &face.surface {
+        Surface::Cone(c) if !rectangle => Some(ConeMetric::new(h[0], c.slope())),
+        _ => None,
+    };
     let mut cover = if (spline.is_some()
         || matches!(face.surface, Surface::Torus(_))
         || (rectangle && matches!(face.surface, Surface::Sphere(_))))
@@ -418,6 +464,10 @@ pub(super) fn emit_face<F, E>(
     } else if let Some(triangles) = strip {
         triangles
     } else {
+        let points = match &mut metric {
+            Some(metric) => metric.update(&points, id)?,
+            None => points.as_slice(),
+        };
         let outer = &points[..holes.first().map_or(points.len(), |range| range.start)];
         let holes: Vec<_> = holes.into_iter().map(|r| &points[r]).collect();
         triangulate_preserving_boundary(
@@ -565,6 +615,13 @@ pub(super) fn emit_face<F, E>(
                     [t[2], t[0], center],
                 ]);
             }
+        }
+        // A split shared with a thin neighbor can leave a sliver that
+        // flips when lifted to the cone. Restore Delaunay diagonals before
+        // testing the new cover. The next pass rechecks every error bound.
+        if let Some(metric) = &mut metric {
+            exedra_triangulate::legalize(metric.update(&points, id)?, &mut refined)
+                .map_err(|error| RealizationError::Arrangement { face: id, error })?;
         }
         cover = refined;
     }
@@ -1058,4 +1115,31 @@ fn interpolation_bound_covers_a_mixed_term_at_its_extremum() {
     assert!((0.25..0.25 + f64::EPSILON).contains(&error));
     // For z = u², the same edge reaches the same error with no mixed term.
     assert_eq!(deviation(&points, [0, 1, 2], [2., 0., 0.]), error);
+}
+
+#[test]
+fn refined_cone_can_invert_a_positive_chart_triangle() {
+    let cone = Surface::cone(Placement3::IDENTITY, 0.00175, 1.75).unwrap();
+    let points = [
+        [0., 0.00032],
+        [0.03, 0.00030],
+        [0.06, 0.000281],
+        [0.03, 0.00045],
+    ];
+    let mut cover = [[0, 1, 2], [0, 2, 3]];
+    let outward = |t: [u32; 3]| {
+        let [a, b, c] = t.map(|i| cone.evaluate(points[i as usize]).unwrap().point);
+        let uv = core::array::from_fn(|k| t.iter().map(|&i| points[i as usize][k] / 3.).sum());
+        dot(
+            cross(sub(b, a), sub(c, a)),
+            cone.evaluate(uv).unwrap().normal,
+        ) > 0.
+    };
+    assert!(!outward(cover[0]));
+    let mut metric = ConeMetric::new(0.0026, 1.75);
+    metric.update(&points[..3], FaceId(0)).unwrap();
+    let scaled = metric.update(&points, FaceId(0)).unwrap();
+    assert_eq!(exedra_triangulate::legalize(scaled, &mut cover), Ok(1));
+    assert!(cover.into_iter().all(outward));
+    assert_eq!(cover, [[0, 1, 3], [1, 2, 3]]);
 }
