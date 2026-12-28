@@ -8,6 +8,9 @@ use super::{
     enclosure::{Enclosure as Range, enclosure_dot, norm_upper, unit_arc_ends},
 };
 
+mod plane;
+pub(crate) use plane::{PlaneProjection, angular_slack};
+
 type Axis = [f64; 3];
 
 // Include the domain slack admitted by both explicit and inferred trims.
