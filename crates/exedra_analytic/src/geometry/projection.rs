@@ -149,16 +149,46 @@ impl Chart {
 pub(crate) fn common_heights(
     plane: (&Surface, ParameterDomain),
     wall: (&Surface, ParameterDomain),
+    trace: [[f64; 2]; 2],
 ) -> Option<[f64; 2]> {
     let column = |i: usize| wall.0.frame().rows.map(|r| Range::exact(r[i]));
     let n = super::enclosure::enclosure_cross(column(0), column(1));
-    let projection = Chart::new(plane.0, plane.1)?.project(n);
-    let heights = projection
-        .sub(enclosure_dot(n, column(3)))
-        .div(enclosure_dot(n, column(2)))?;
+    let chart = Chart::new(plane.0, plane.1)?;
+    let offset = |d| chart.project(d).sub(enclosure_dot(d, column(3)));
+    let heights = offset(n).div(enclosure_dot(n, column(2)))?;
     let range = padded(wall.1.v);
-    let lo = heights.lo.max(range.lo);
-    let hi = heights.hi.min(range.hi);
+    let mut lo = heights.lo.max(range.lo);
+    let mut hi = heights.hi.min(range.hi);
+    if let Surface::Cone(c) = wall.0 {
+        // The plane may extend past the trace where the cone is too
+        // narrow to reach it. Use the smaller-radius end to suggest a
+        // direction only. The inequality covers every azimuth at h:
+        // min(plane) <= h * dot(d, z) + reach * (radius + slope * h).
+        let [a, b] = trace;
+        let u = if c.radius_at(a[1])? <= c.radius_at(b[1])? {
+            a[0]
+        } else {
+            b[0]
+        };
+        let (sin, cos) = libm::sincos(u);
+        let d = c
+            .frame()
+            .rows
+            .map(|r| Range::exact(cos * r[0] + sin * r[1]));
+        let dot = |i| enclosure_dot(d, column(i));
+        if let Some(reach) = norm_upper([dot(0), dot(1)]) {
+            let reach = Range::exact(reach);
+            let rate = dot(2).add(reach.mul(Range::exact(c.slope())));
+            let delta = offset(d).sub(reach.mul(Range::exact(c.radius())));
+            if let Some(limit) = delta.div(rate) {
+                if rate.lo > 0. {
+                    lo = lo.max(limit.lo);
+                } else {
+                    hi = hi.min(limit.hi);
+                }
+            }
+        }
+    }
     (lo <= hi).then_some([lo, hi])
 }
 
@@ -260,7 +290,7 @@ mod tests {
         for z in [-0.25, 0.5, 2.] {
             let plane =
                 Surface::plane(Placement3::rotate_x_then_translate(FRAC_PI_2, 0., 0., z)).unwrap();
-            let h = common_heights((&plane, domain), (&wall, domain));
+            let h = common_heights((&plane, domain), (&wall, domain), [[0., 0.], [0., 1.]]);
             if z > 1. {
                 assert!(h.is_none());
                 continue;
@@ -268,6 +298,31 @@ mod tests {
             let [a, b] = h.unwrap();
             assert!(a <= z.max(0.) && a > z.max(0.) - 1e-11);
             assert!(b >= (z + 1.).min(1.) && b < (z + 1.).min(1.) + 1e-11);
+        }
+    }
+
+    #[test]
+    fn the_narrow_end_of_a_cone_can_fall_short_of_the_plane() {
+        use core::f64::consts::FRAC_PI_2;
+        let domain = ParameterDomain {
+            u: ParameterRange::UNIT,
+            v: ParameterRange::UNIT,
+        };
+        // The closest point in each horizontal slice has radius 1.25.
+        let plane =
+            Surface::plane(Placement3::rotate_x_then_translate(FRAC_PI_2, 1., 0.75, 0.)).unwrap();
+        for (radius, slope, far) in [(1., 0.5, 1.), (1.5, -0.5, 0.)] {
+            let wall = Surface::cone(Placement3::IDENTITY, radius, slope).unwrap();
+            let heights = |angle| {
+                common_heights((&plane, domain), (&wall, domain), [[angle, 0.5], [0., far]])
+                    .unwrap()
+            };
+            let [lo, hi] = heights(libm::atan2(0.75, 1.));
+            assert!(lo <= 0.5 && hi >= 0.5 && lo <= far && hi >= far);
+            assert!(hi - lo < 0.5 + 1e-11);
+            // A poor direction cannot be taken as evidence of coverage.
+            let [lo, hi] = heights(0.);
+            assert!(lo <= 0. && hi >= 1.);
         }
     }
 
