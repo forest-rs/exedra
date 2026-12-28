@@ -185,8 +185,12 @@ arrangement against an explicit `ProfilePolicy`: winding, segments that
 cross, touch, overlap or come closer than `min_separation` (never finer than
 the rounding at their coordinates), and holes outside the outer loop or
 nested in one another. Profiles with Bezier segments are proved by
-outward-rounded enclosures subdivided under the policy's budget, and refused
-as unresolved where that cannot settle them. The first violation names its
+outward-rounded enclosures subdivided under the policy's budget.
+If separation fails on a pair of polynomial segments, a final bounded
+root isolation can establish an interior crossing. Callers can now see
+`ProfileError::Contact` for these pairs where they previously received
+`ProfileError::Unresolved`. A failed root search never accepts a profile.
+The first violation names its
 loops and segments. Nothing is moved, merged or healed. Areas and lengths are
 exact for lines and arcs, and Gauss-Legendre quadratures for Bezier segments.
 Regions do not yet combine Bezier segments, and refuse them.

@@ -1081,12 +1081,23 @@ mod tests {
         // within the separation of one reaching nearly to it, and clears
         // one a little lower.
         let hole = |top: f64| vec![square([0.4, 0.8], [0.6, top]).reversed()];
-        for top in [1.4, 1.36 - 1e-10] {
-            assert!(matches!(
-                Profile::new(bowed_square(), hole(top), &POLICY),
-                Err(ProfileError::Unresolved { .. })
-            ));
-        }
+        assert!(matches!(
+            Profile::new(bowed_square(), hole(1.4), &POLICY),
+            Err(ProfileError::Contact {
+                first: SegmentRef {
+                    loop_ref: LoopRef::Outer,
+                    segment: 2
+                },
+                second: SegmentRef {
+                    loop_ref: LoopRef::Hole(0),
+                    ..
+                },
+            })
+        ));
+        assert!(matches!(
+            Profile::new(bowed_square(), hole(1.36 - 1e-10), &POLICY),
+            Err(ProfileError::Unresolved { .. })
+        ));
         Profile::new(bowed_square(), hole(1.36 - 1e-6), &POLICY).unwrap();
         // A cubic that loops over itself.
         let looping = Loop::new(vec![

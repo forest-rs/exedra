@@ -128,3 +128,8 @@ one shared edge cannot conceal another intersection. Ambiguous order,
 missing local evidence and unsupported curves remain inconclusive. The
 planar query borrows its result from reusable scratch and never splits or
 heals the body.
+
+Planar arrangement failures keep the distinction between a proved crossing
+and inconclusive separation. The underlying curve profile validator can
+isolate an interior root on the original polynomial pair after an inconclusive
+hull comparison. Only positive crossing evidence changes the diagnostic.
