@@ -543,6 +543,13 @@ hole. Partial cuts and grazing contacts can remain unresolved.
 The query uses the model gap and chart separation. It can supplement the
 exact polygon checks without changing existing callers.
 
+A plane can share an entire section with a cone or cylinder. Preparation
+looks for a common edge spanning the wall in angle or height. It bounds
+the displacement from every possible intersection to that edge using
+generator directions or horizontal chords. The bound must include edge
+and trim disagreement. A tangent or a possible second branch can prevent
+a result. A projected spline rim can qualify even when its height varies.
+
 ### Intersecting two planar faces
 
 Use `geometry::intersection::plane_plane` for the supporting line alone.
@@ -567,8 +574,8 @@ floating-point evidence at the requested gap. A gap below the arithmetic
 allowance can prevent a result.
 
 **Migration.** Exhaustive matches on `SectionContact` must handle
-`SharedEdge(EdgeId)` for a single common straight edge. Existing
-`SharedRim` results retain their meaning. Planar pair queries now charge
+`SharedEdge(EdgeId)` for a single common straight edge, including a wall
+generator. `SharedRim` also covers curved sections of conical walls. Planar pair queries now charge
 one unit per boundary use and spline control in addition to the pair cost.
 
 ### Further separation tests

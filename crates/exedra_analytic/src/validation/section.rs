@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 mod planar;
+mod trace;
 use crate::query::section::{Sweep, clip};
 
 use super::{
@@ -21,7 +22,8 @@ use alloc::{boxed::Box, vec::Vec};
 pub enum SectionContact {
     /// The bounded faces are disjoint.
     Separated,
-    /// The section over the wall agrees with this shared rim edge within policy.
+    /// The section over the wall agrees with this shared curved edge within
+    /// policy. A rim can be a projected spline on a cone or cylinder.
     SharedRim(EdgeId),
     /// The complete common section is this shared straight boundary edge.
     SharedEdge(EdgeId),
@@ -142,6 +144,11 @@ impl Wall {
 
 /// Repeated whole-section checks on a locally validated body.
 ///
+/// For planes meeting cylinders or cones, preparation checks common
+/// edges that cover a complete wall coordinate. If every other possible
+/// intersection is bounded by the gap to that edge, repeated queries
+/// reuse that evidence. A shared edge alone proves no such bound.
+///
 /// Supports transverse cuts of full-turn cylinder bands and rectangular
 /// sectors. The axial comparison covers the entire section. A shared rim
 /// also requires the same native edge ID on a certified plane. Interior
@@ -167,6 +174,7 @@ pub struct SectionContacts<'a, F = (), E = ()> {
     regions: Vec<Region>,
     trims: Vec<Option<&'a LoopTrims>>,
     sweep: Sweep,
+    traces: Vec<trace::Trace>,
     policy: BoundaryValidationPolicy,
     remaining: usize,
 }
@@ -185,7 +193,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
     ) -> Result<Self, BoundaryValidationError> {
         let boundary =
             body.indexed_boundary(policy, &mut crate::geometry::SourceBudget::default())?;
-        let regions = body
+        let regions: Vec<_> = body
             .faces()
             .iter()
             .enumerate()
@@ -206,7 +214,9 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                 }
             })
             .collect();
+        let traces = trace::prepare(body, &regions, &boundary.trims, policy.max_gap);
         Ok(Self {
+            traces,
             body,
             regions,
             trims: boundary.trims,
@@ -250,6 +260,19 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             _ => 1,
         };
         self.remaining = self.remaining.checked_sub(cost).ok_or(Error::WorkLimit)?;
+        let i = self.traces.partition_point(|t| t.pair < [a, b]);
+        if let Some(t) = self.traces.get(i)
+            && t.pair == [a, b]
+        {
+            if self
+                .traces
+                .get(i + 1)
+                .is_some_and(|next| next.pair == t.pair)
+            {
+                return Ok(SectionContact::Unresolved);
+            }
+            return Ok(t.contact);
+        }
         let face = |id: FaceId| &self.body.faces()[id.index()];
         let surface = |id| &face(id).surface;
         let cylinder = |id| match surface(id) {
