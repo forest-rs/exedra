@@ -25,7 +25,10 @@ struct Arc {
 impl Arc {
     fn project(&self, x: Range, y: Range) -> Range {
         let dot = |[a, b]: [Range; 2]| a.mul(x).add(b.mul(y));
-        let reach = norm_upper([x, y]).unwrap_or(f64::INFINITY);
+        // A direction along the axis can leave subnormal radial terms.
+        // If the squared norm cannot be certified, the L1 bound still
+        // encloses the projection without squaring either component.
+        let reach = norm_upper([x, y]).unwrap_or_else(|| (x.magnitude() + y.magnitude()).next_up());
         let Some([a, b]) = self.ends else {
             return Range::checked(-reach, reach);
         };
@@ -163,6 +166,18 @@ pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> boo
 mod tests {
     use super::*;
     use exedra_math::{Placement3, dot};
+
+    #[test]
+    fn axial_projection_stays_bounded_with_subnormal_radial_components() {
+        let arc = Arc {
+            ends: None,
+            minor: false,
+        };
+        let tiny = Range::exact(f64::from_bits(1));
+        let bound = arc.project(tiny, tiny);
+        assert!(bound.hi >= 2. * tiny.hi && bound.lo <= -2. * tiny.hi);
+        assert!(bound.magnitude() < f64::MIN_POSITIVE);
+    }
 
     #[test]
     fn rotated_cone_projections_enclose_minor_major_and_wrapped_arcs() {
