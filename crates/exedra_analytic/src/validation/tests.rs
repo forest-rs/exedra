@@ -1050,3 +1050,38 @@ fn inspection_distinguishes_unknown_arrangements_and_work_refusals() {
 
 mod contacts;
 mod sections;
+
+#[test]
+fn whole_hull_separation_precedes_bezier_subdivision_without_hiding_crossings() {
+    use crate::geometry::NurbsCurve;
+    let inspect = |height| {
+        let mut b = double_face(vec![[0., 0.], [2., 0.], [2., 1.], [0., 1.]], vec![]);
+        let (curve, _) = b.parts.edges[0].regular_mut().unwrap();
+        *curve = Curve::nurbs(
+            NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![[0., 0., 0.], [1., height, 0.], [2., 0., 0.]],
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        b.validate_boundary(&BoundaryValidationPolicy::default())
+    };
+    // The control triangle clears the opposite side.
+    assert_eq!(
+        inspect(0.25).unwrap().face_trims,
+        [TrimValidation::Certified(TrimProof::SeparatedHulls); 2]
+    );
+    // The hull reaches through y=1, but the curve peaks at y=0.75.
+    assert_eq!(
+        inspect(1.5).unwrap().face_trims,
+        [TrimValidation::Certified(TrimProof::PlanarBezier); 2]
+    );
+    // A peak of 1.5 crosses the opposite edge twice.
+    assert_eq!(
+        inspect(3.).unwrap().face_trims,
+        [TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved); 2]
+    );
+}
