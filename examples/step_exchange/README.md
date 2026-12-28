@@ -245,7 +245,9 @@ This mode runs the polygon checks first and tries whole-section checks on
 unsupported pairs. It reports `face_pairs.contacts` with a separate
 `shared_rims` count. A complete transverse plane cut through a cylinder wall
 can establish a crossing or miss, including a miss through a planar hole.
-Parallel cylinder walls can also establish separation or crossing. A washer
+Parallel cylinder walls can also establish separation or crossing. The
+angular limits of either face can rule out contact even on a cylinder
+with a split seam. Crossings still require two complete bands. A washer
 can therefore pass with four shared rims and one separated pair of walls.
 A shared rim may be a complete circle or ellipse, or one arc spanning a
 rectangular cylinder sector. Cuts clipped by other trims and unresolved
