@@ -568,7 +568,7 @@ fn generic_body_tags_are_distinct_in_authored_order_and_content_identity() {
 }
 
 #[test]
-fn refined_generic_spherical_faces_keep_render_normals_correspondence_and_cache_scopes() {
+fn spherical_grids_keep_render_normals_correspondence_and_cache_scopes() {
     use exedra_analytic::body::{
         Body, BodyParts, BoundaryLoop, Coedge, Edge, EdgeId, Face, LoopId, LoopTrims, Sense,
         TrimCurve, ValidationPolicy, VertexId,
@@ -673,7 +673,7 @@ fn refined_generic_spherical_faces_keep_render_normals_correspondence_and_cache_
         let installed = snapshot.body(PartId(0), 0).unwrap();
         let native = installed.native_realization().unwrap();
         assert!(native.report.work.trim_generated_vertices > 0);
-        assert!(native.report.work.trim_refinement_batches > 0);
+        assert_eq!(native.report.work.trim_refinement_batches, 0);
         assert!(native.report.within_tolerance());
         let tri = &snapshot.compiled().part(PartId(0)).unwrap().bodies[0].tri;
         assert_eq!(tri.positions.len(), tri.normals.len());
