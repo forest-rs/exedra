@@ -4,6 +4,8 @@
 //! Bounded analytic intersections with explicit parameter correspondence.
 //! These operations construct geometry; they do not edit a body or certify a solid.
 
+pub(crate) mod axis;
+
 use super::{Curve, Cylinder, Ellipse, GeometryError, Plane, Surface};
 use exedra_math::{Placement3, add, cross, dot, scale, sub};
 

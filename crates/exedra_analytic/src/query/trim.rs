@@ -3,6 +3,7 @@
 
 //! Continuous chart predicates; no polygonal approximation of curved trims.
 use super::{Meter, QueryError};
+use crate::geometry::intersection::axis::{Segment, conic, segment, unwrap_angle};
 use crate::geometry::{NurbsCurve, ParameterRange, frame_coordinates};
 use exedra_math::Placement3;
 
@@ -49,10 +50,6 @@ fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 fn rotate(p: [f64; 2], axis: [f64; 2]) -> [f64; 2] {
     [dot(p, axis), cross(axis, p)]
-}
-fn unwrapped(t: f64, range: ParameterRange) -> f64 {
-    let lo = range.bounds()[0];
-    t + core::f64::consts::TAU * libm::ceil((lo - t) / core::f64::consts::TAU)
 }
 impl Curve2 {
     pub(super) fn from_edge<F, E>(
@@ -199,7 +196,7 @@ impl Curve2 {
                 if minimum * (radius - 1.0).abs() > allowance {
                     return Ok(Some(false));
                 }
-                let t = unwrapped(libm::atan2(q[1], q[0]), range);
+                let t = unwrap_angle(libm::atan2(q[1], q[0]), range);
                 let angular = allowance / minimum
                     + 128.0
                         * f64::EPSILON
@@ -290,23 +287,25 @@ impl Curve2 {
             }
             Self::Line([a, b]) => {
                 let (a, b) = (rotate(a, axis), rotate(b, axis));
-                if ((point[1] - a[1]).abs() <= allowance || (point[1] - b[1]).abs() <= allowance)
-                    && a[0].max(b[0]) >= point[0] - allowance
-                {
-                    return Ok(None);
-                }
-                if (a[1] > point[1]) == (b[1] > point[1]) {
+                if a[0].max(b[0]) < point[0] - allowance {
                     return Ok(Some(0));
                 }
-                let x = a[0] + (point[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
-                if !x.is_finite() || (x - point[0]).abs() <= allowance {
-                    return Ok(None);
+                match segment([a, b], point[1], allowance) {
+                    Some(Segment::Miss) => Some(0),
+                    Some(Segment::Point(hit)) if hit.end.is_none() => {
+                        if (hit.x - point[0]).abs() <= hit.uncertainty {
+                            return Ok(None);
+                        }
+                        Some(if hit.x < point[0] {
+                            0
+                        } else if hit.rising {
+                            1
+                        } else {
+                            -1
+                        })
+                    }
+                    _ => None,
                 }
-                Some(if x > point[0] {
-                    if b[1] > a[1] { 1 } else { -1 }
-                } else {
-                    0
-                })
             }
             Self::Conic {
                 center,
@@ -320,63 +319,18 @@ impl Curve2 {
                     rotate(cosine, axis),
                     rotate(sine, axis),
                 );
-                let radius = libm::hypot(a[1], b[1]);
-                if radius == 0.0 || !radius.is_finite() {
-                    return Ok(None);
-                }
-                let height = point[1] - center[1];
-                if height.abs() > radius + allowance {
-                    return Ok(Some(0));
-                }
-                if (height.abs() - radius).abs() <= allowance {
-                    return Ok(None);
-                }
-                let phase = libm::atan2(b[1], a[1]);
-                let angle = libm::acos(height / radius);
-                // Inverse-trig roots become ill-conditioned near a tangent.
-                // Bound their angular sensitivity over the full Y uncertainty
-                // interval; allowance/radius would silently miss near-end roots.
-                let derivative_min = libm::sqrt(
-                    (radius - height.abs() - allowance) * (radius + height.abs() + allowance),
-                );
-                if !derivative_min.is_finite() || derivative_min <= 0.0 {
-                    return Ok(None);
-                }
-                let [lo, hi] = range.bounds();
-                let angular = 512.0 * f64::EPSILON * lo.abs().max(hi.abs()).max(1.0)
-                    + 2.0 * allowance / derivative_min;
                 let mut winding = 0;
-                for root in [phase + angle, phase - angle] {
-                    let base = unwrapped(root, range);
-                    // Keep the preceding periodic copy when a root lies just
-                    // below the lower endpoint; unwrapping must not discard it.
-                    for t in [base, base - core::f64::consts::TAU] {
-                        if t < lo - angular || t > hi + angular {
-                            continue;
-                        }
-                        let (s, c) = (libm::sin(t), libm::cos(t));
-                        let x = center[0] + a[0] * c + b[0] * s;
-                        if x < point[0] - allowance {
-                            continue;
-                        }
-                        if (x - point[0]).abs() <= allowance
-                            || (t - lo).abs() <= angular
-                            || (t - hi).abs() <= angular
-                        {
-                            return Ok(None);
-                        }
-                        let derivative = -a[1] * s + b[1] * c;
-                        if derivative.abs() <= allowance {
-                            return Ok(None);
-                        }
-                        winding += if (derivative > 0.0) != reversed {
-                            1
-                        } else {
-                            -1
-                        };
+                conic(center, a, b, range, point[1], allowance, |hit| {
+                    if hit.x < point[0] - hit.uncertainty {
+                        return Some(());
                     }
-                }
-                Some(winding)
+                    if (hit.x - point[0]).abs() <= hit.uncertainty || hit.end.is_some() {
+                        return None;
+                    }
+                    winding += if hit.rising != reversed { 1 } else { -1 };
+                    Some(())
+                })
+                .map(|()| winding)
             }
         })
     }
