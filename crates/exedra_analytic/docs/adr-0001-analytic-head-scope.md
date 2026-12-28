@@ -202,16 +202,21 @@ Preparation retains only successful matches by native face pair.
 A trace need only span the angles that can meet the plane. Project both
 limiting arcs of each uncovered sector onto the plane normal. Strict
 separation on the same side beyond the combined edge and trim errors
-excludes the whole sector by affinity in height. Charge any angular allowance at either end as travel at maximum
-radius, including rounding, before accepting the generator bound.
+excludes the whole sector by affinity in height. Charge any angular
+allowance at either end as travel at maximum radius, including rounding,
+before accepting the generator bound.
 This also works for a spline ending at a tangent to a limiting circle
 where projection along horizontal chords is ill-conditioned.
 
 To bound angular coverage of a circular rim, project the outer planar
 loop onto the signed radial planes through both ends. Include interior
 extrema of elliptic trims. Convert the possible overrun into chord
-travel at the trace radius. A half turn can reach the opposite ray and
-defeats this test. For separation, a candidate wall normal must separate
+travel at the trace radius. If an uncovered interval reaches the opposite
+ray, divide the complementary arc at its midpoint. Both endpoint bounds
+are then required, including the end across the seam. Each half stays
+short of a half turn for a nonzero trace.
+
+For separation, a candidate wall normal must separate
 the entire bounded wall from the entire outer loop with clearance.
 
 For a cone meeting a cylinder, a cone chord admits a plane through the

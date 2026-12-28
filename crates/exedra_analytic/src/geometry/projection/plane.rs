@@ -141,11 +141,25 @@ pub(crate) fn angular_slack(
     }
     let [a, b] = angles;
     let u = padded(domain.u);
+    let [lo, hi] = [a.min(b), a.max(b)];
+    let mut reach = [(lo - u.lo).next_up(), (u.hi - hi).next_up()];
+    if reach
+        .iter()
+        .any(|&d| d >= core::f64::consts::PI.next_down())
+    {
+        // A long remainder can pass the ray opposite either end.
+        // Split the complementary arc at its midpoint. Every uncovered
+        // angle is within half that arc of its nearer endpoint, even
+        // across the chart seam. Both radial bounds are then required.
+        let sweep = (hi - lo).next_down();
+        let half = (core::f64::consts::TAU.next_up() - sweep).next_up() * 0.5;
+        if half <= 0. || !half.is_finite() {
+            return None;
+        }
+        reach = [half; 2];
+    }
     let mut slack = 0_f64;
-    for (end, sign, delta) in [
-        (a.min(b), 1., a.min(b) - u.lo),
-        (a.max(b), -1., u.hi - a.max(b)),
-    ] {
+    for (end, sign, delta) in [(lo, 1., reach[0]), (hi, -1., reach[1])] {
         if delta <= 0. {
             continue;
         }
@@ -289,11 +303,26 @@ mod tests {
         assert!(p.point([-1., 0.5]) > 0. && p.point([1., 0.5]) > 0.);
         let lo = p.arc([0., 0.5], [1., 0.], [0., 1.], range);
         assert!(lo <= -0.5 && lo > -0.50000001);
+    }
+
+    #[test]
+    fn the_opposite_ray_needs_the_other_endpoint_across_the_seam() {
+        let Surface::Plane(plane) = Surface::plane(Placement3::IDENTITY).unwrap() else {
+            unreachable!()
+        };
+        let wall = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
         let domain = ParameterDomain {
             u: ParameterRange::new(-PI, FRAC_PI_2).unwrap(),
             v: ParameterRange::UNIT,
         };
-        // Beyond a half turn the same half-space contains both rays.
-        assert!(angular_slack(&plane, &wall, domain, [0., FRAC_PI_2], |_| Some(0.)).is_none());
+        for ends in [[0., FRAC_PI_2], [FRAC_PI_2, 0.]] {
+            let travel = |point| {
+                angular_slack(&plane, &wall, domain, ends, |p| Some(p.point(point))).unwrap()
+            };
+            assert!(travel([1., 0.]) < 1e-12);
+            // The ray opposite angle zero is on its radial plane.
+            // The other radial plane still detects the overrun.
+            assert!(travel([-1., 0.]) >= core::f64::consts::SQRT_2);
+        }
     }
 }

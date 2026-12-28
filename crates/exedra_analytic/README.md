@@ -553,6 +553,7 @@ test can restrict the wall to the range reachable by the planar face.
 For a partial circular rim, radial planes through the arc ends can bound
 the angles reachable by the planar outline. The test includes extrema
 inside curved trims and charges any uncovered chord to the model gap.
+On a full turn it can use the nearer arc end across the chart seam.
 For a partial trace, including a spline, the wall's finite height can
 also exclude the sectors beyond the trace ends. A cut tangent to a
 limiting circle may still cross every generator it meets transversely.

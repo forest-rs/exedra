@@ -908,14 +908,20 @@ fn the_plane_can_limit_both_ends_of_a_shared_arc() {
     let mut body = quarter_disk(libm::cos(core::f64::consts::FRAC_PI_2));
     let wall = FaceId(4);
     let cap = FaceId(0);
-    let face = &mut body.parts.faces[wall.index()];
-    let [a, b] = face.domain.u.bounds();
-    face.domain.u = ParameterRange::new(a - 0.5, b + 0.5).unwrap();
-    let edge = body.parts.loops[face.loops[0].index()].coedges[0].edge;
-    let policy = BoundaryValidationPolicy::default();
-    let mut q = SectionContacts::prepare(&body, &policy, 10).unwrap();
-    for pair in [[cap, wall], [wall, cap]] {
-        assert_eq!(q.classify(pair), Ok(Contact::SharedRim(edge)));
+    let [a, b] = body.faces()[wall.index()].domain.u.bounds();
+    for [lo, hi] in [
+        [a - 0.5, b + 0.5],
+        [a, a + core::f64::consts::TAU],
+        [b - core::f64::consts::TAU, b],
+    ] {
+        let face = &mut body.parts.faces[wall.index()];
+        face.domain.u = ParameterRange::new(lo, hi).unwrap();
+        let edge = body.parts.loops[face.loops[0].index()].coedges[0].edge;
+        let policy = BoundaryValidationPolicy::default();
+        let mut q = SectionContacts::prepare(&body, &policy, 10).unwrap();
+        for pair in [[cap, wall], [wall, cap]] {
+            assert_eq!(q.classify(pair), Ok(Contact::SharedRim(edge)));
+        }
     }
 }
 
