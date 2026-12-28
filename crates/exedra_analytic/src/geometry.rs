@@ -13,6 +13,7 @@
 //! the bounded portions and their oriented uses. Texture coordinates are not
 //! surface parameters.
 
+use alloc::borrow::Cow;
 /// Rational B-spline curves, as [`Curve::Nurbs`] and NURBS trims hold them.
 pub use exedra_curves::NurbsCurve;
 /// Tensor-product spline data for independent evaluation before trimming.
@@ -221,8 +222,26 @@ impl Nurbs {
 
     /// The curve over `range` alone, clamped there, so its controls bound
     /// that piece; `None` unless `range` lies in the domain.
-    pub(crate) fn piece(&self, range: ParameterRange) -> Option<NurbsCurve> {
-        self.curve.segment(range.bounds())
+    pub(crate) fn piece(&self, range: ParameterRange) -> Option<Cow<'_, NurbsCurve>> {
+        clamped_piece(&self.curve, range)
+    }
+}
+
+// The common full clamped interval already has exactly the controls
+// that segment() would produce. Borrow them for both spatial and chart
+// bounds. A narrower range or an unclamped end needs knot insertion.
+pub(crate) fn clamped_piece<const N: usize>(
+    curve: &NurbsCurve<N>,
+    range: ParameterRange,
+) -> Option<Cow<'_, NurbsCurve<N>>> {
+    let [a, b] = range.bounds();
+    if curve.domain() == [a, b]
+        && curve.knots().first() == Some(&a)
+        && curve.knots().last() == Some(&b)
+    {
+        Some(Cow::Borrowed(curve))
+    } else {
+        curve.segment([a, b]).map(Cow::Owned)
     }
 }
 
@@ -1132,6 +1151,32 @@ mod tests {
         for i in 0..3 {
             assert!((a[i] - b[i]).abs() < tolerance, "{a:?} != {b:?}");
         }
+    }
+
+    #[test]
+    fn only_a_complete_clamped_piece_borrows_its_controls() {
+        use alloc::vec;
+        let curve = |knots| {
+            NurbsCurve::new(
+                3,
+                knots,
+                vec![[0., 0.], [0.5, 1.], [1., 0.]],
+                Some(vec![1., 2., 1.]),
+            )
+            .unwrap()
+        };
+        let complete = curve(vec![0., 0., 0., 1., 1., 1.]);
+        let open = curve(vec![-1., 0., 0., 1., 1., 2.]);
+        for (input, range, borrowed) in [
+            (&complete, ParameterRange::UNIT, true),
+            (&complete, ParameterRange::new(0., 0.5).unwrap(), false),
+            (&open, ParameterRange::UNIT, false),
+        ] {
+            let piece = clamped_piece(input, range).unwrap();
+            assert_eq!(matches!(piece, Cow::Borrowed(_)), borrowed);
+            assert_eq!(*piece, input.segment(range.bounds()).unwrap());
+        }
+        assert!(clamped_piece(&complete, ParameterRange::new(-1., 1.).unwrap()).is_none());
     }
 
     #[test]

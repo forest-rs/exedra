@@ -381,7 +381,7 @@ impl TrimCurve {
             }
             Self::Nurbs { ref curve, range } => {
                 // The piece's controls hold it.
-                let piece = curve.segment(range.bounds())?;
+                let piece = crate::geometry::clamped_piece(curve, range)?;
                 core::array::from_fn(|i| {
                     // Padding the angular copy of a seam could make a
                     // full-period domain look wider than one revolution.
