@@ -200,6 +200,33 @@ The output is a comparison aid for a fixed corpus. It does not detect all
 coordinate changes. Keep separate physical assertions for dimensions,
 volume, mesh deviation and intersection behavior.
 
+### Try opening a nearly tangent planar join
+
+```sh
+target/release/check_step --gap 1e-5 --trial-arc-inset 0.001 \
+  --mesh-tolerance 1e-5 --contact-tests 10000000 part.step
+```
+
+Two arcs can double back at a shared corner. Rounding can make a tiny
+second crossing indistinguishable from tangency. For an unverified source,
+`--trial-arc-inset F` adds a separate `arc_trial` result. The source
+verdict still determines the exit status and `--expect` compares both.
+No edits are saved.
+
+The experiment considers unresolved planar outer loops and inferred arcs
+with symmetric angle ranges. At equal evaluated corners it selects the
+shorter chord if the two departing unit tangents differ by less than F
+in Euclidean distance. It reduces that arc's bulge toward its chord by
+the fraction F (0.001 means 0.1%). This is a selection heuristic. Only a
+fresh boundary inspection can establish a local result.
+
+Each edit must preserve both evaluated endpoints exactly and stay within
+`--gap` of the unchanged 3D edge over the entire curve. The trial records
+the face, edge, zero-based outer loop occurrence and bound in metres.
+It skips solids without eligible joins and refuses the trial if any edit
+fails. Requested pair and mesh checks use the same limits again on the
+candidate. A locally verified candidate can still have unresolved contacts.
+
 ### Inspect native face pairs
 
 ```sh
