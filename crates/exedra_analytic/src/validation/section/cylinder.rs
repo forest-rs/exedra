@@ -179,7 +179,7 @@ impl<F, E> super::SectionContacts<'_, F, E> {
             &self.regions,
             &mut self.remaining,
             |region| match region {
-                super::Region::Cylinder(wall) => wall.as_deref(),
+                super::Region::Cylinder(wall) => wall.band.as_deref(),
                 _ => None,
             },
         )?

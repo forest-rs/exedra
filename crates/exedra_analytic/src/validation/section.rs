@@ -63,11 +63,40 @@ impl core::error::Error for SectionContactError {}
 #[derive(Debug)]
 enum Region {
     Plane(PlanarRegion),
-    Cone(Option<Box<Wall>>),
+    Cone(CircularRegion),
     // Every certified cylinder has a bounding chart. Only some have
     // the two ordered rims required to establish a crossing.
-    Cylinder(Option<Box<Wall>>),
+    Cylinder(CircularRegion),
     Other,
+}
+
+#[derive(Debug)]
+struct CircularRegion {
+    band: Option<Box<Wall>>,
+    edge_count: usize,
+    spline_controls: usize,
+}
+
+impl Region {
+    fn edge_count(&self) -> usize {
+        match self {
+            Self::Plane(p) => p.edge_count,
+            Self::Cone(w) | Self::Cylinder(w) => w.edge_count,
+            Self::Other => 0,
+        }
+    }
+
+    // One pair test includes the four sides of a rectangular wall.
+    fn boundary_work(&self) -> usize {
+        match self {
+            Self::Plane(p) => p.section_work,
+            Self::Cone(w) | Self::Cylinder(w) => w
+                .edge_count
+                .saturating_sub(4)
+                .saturating_add(w.spline_controls),
+            Self::Other => 0,
+        }
+    }
 }
 
 // Both views enclose the axial limits over a whole turn. For a sector
@@ -193,6 +222,9 @@ impl Wall {
 /// For any two certified planes, cylinders or cones, disjoint projections
 /// of the complete parameter domains can establish separation, including
 /// for skew axes. Overlapping projections alone leave the pair unresolved.
+/// When a single common native vertex is the only candidate, the
+/// classifier can also bound the entire contact within the model gap
+/// around that vertex using the lifted boundary curves of both faces.
 /// The caller can use [`crate::bounds::FaceIndex`] for candidate generation.
 /// These checks give model-gap evidence, not exact polygon predicates or
 /// a solid validity certificate.
@@ -203,6 +235,7 @@ pub struct SectionContacts<'a, F = (), E = ()> {
     trims: Vec<Option<&'a LoopTrims>>,
     sweep: Sweep,
     edge_scratch: Vec<EdgeId>,
+    vertex: outline::VertexQuery,
     traces: Vec<trace::Trace>,
     policy: BoundaryValidationPolicy,
     remaining: usize,
@@ -231,16 +264,31 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                     return Region::Other;
                 }
                 let id = FaceId(crate::usize_to_u32(i));
+                let circular = || {
+                    let uses = || {
+                        f.loops
+                            .iter()
+                            .flat_map(|l| body.loops()[l.index()].coedges.iter())
+                    };
+                    let spline_controls = uses()
+                        .filter_map(|co| match body.edges()[co.edge.index()].regular()? {
+                            (crate::geometry::Curve::Nurbs(n), _) => Some(n.curve().points().len()),
+                            _ => None,
+                        })
+                        .fold(0_usize, usize::saturating_add);
+                    CircularRegion {
+                        band: Wall::prepare(body, id, &boundary.trims, policy.max_gap)
+                            .map(Box::new),
+                        edge_count: uses().count(),
+                        spline_controls,
+                    }
+                };
                 match &f.surface {
                     Surface::Plane(_) => {
                         Region::Plane(PlanarRegion::prepare(body, id, &boundary.trims))
                     }
-                    Surface::Cylinder(_) => Region::Cylinder(
-                        Wall::prepare(body, id, &boundary.trims, policy.max_gap).map(Box::new),
-                    ),
-                    Surface::Cone(_) => Region::Cone(
-                        Wall::prepare(body, id, &boundary.trims, policy.max_gap).map(Box::new),
-                    ),
+                    Surface::Cylinder(_) => Region::Cylinder(circular()),
+                    Surface::Cone(_) => Region::Cone(circular()),
                     _ => Region::Other,
                 }
             })
@@ -253,6 +301,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             trims: boundary.trims,
             sweep: Sweep::default(),
             edge_scratch: Vec::new(),
+            vertex: outline::VertexQuery::default(),
             policy: *policy,
             remaining: max_tests,
         })
@@ -267,9 +316,12 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
     /// Check two distinct faces in either order. Charge one unit per pair
     /// and one per planar edge for two certified planes or a certified
     /// plane paired with a certified cone or cylinder.
-    /// Two planes also pay one per spline control on their boundaries. The
-    /// enclosing disk test uses cached bounds and needs no edge scan.
-    /// Chart projection uses at most nine directions within the pair charge.
+    /// For two certified faces, each cone or cylinder pays one more unit
+    /// per boundary use beyond the four sides included in the pair cost.
+    /// Each certified pair also pays one per spline control on both
+    /// boundaries, including the sources of projected rims.
+    /// An isolated corner test can search up to 32 directions within the
+    /// pair charge. An inconclusive search cannot establish contact.
     ///
     /// For two planes, the face outlines can bound all possible contact
     /// within the model gap of one shared edge even if the event order
@@ -288,13 +340,11 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         let first = &self.regions[a.index()];
         let second = &self.regions[b.index()];
         let cost = match (first, second) {
-            (Region::Plane(p), Region::Plane(q)) => p
-                .section_work
-                .saturating_add(q.section_work)
+            (Region::Other, _) | (_, Region::Other) => 1,
+            _ => first
+                .boundary_work()
+                .saturating_add(second.boundary_work())
                 .saturating_add(1),
-            (Region::Plane(p), Region::Cone(_) | Region::Cylinder(_))
-            | (Region::Cone(_) | Region::Cylinder(_), Region::Plane(p)) => p.edge_count + 1,
-            _ => 1,
         };
         self.remaining = self.remaining.checked_sub(cost).ok_or(Error::WorkLimit)?;
         let i = self.traces.partition_point(|t| t.pair < [a, b]);
@@ -343,59 +393,61 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                 misses_disk(cylinder, face(c).domain, point, radius, self.policy.max_gap)
             })
         };
+        let smaller_first = if first.edge_count() <= second.edge_count() {
+            [a, b]
+        } else {
+            [b, a]
+        };
         let contact = match (first, second) {
-            (Region::Plane(p), Region::Plane(q)) => clip(
-                self.body,
-                &self.trims,
-                &mut self.sweep,
-                [a, b],
-                self.policy.max_gap,
-            )
-            .map(|section| planar::contact(&section))
-            .or_else(|| {
-                // Sort only the smaller boundary into scratch.
-                let faces = if p.edge_count <= q.edge_count {
-                    [a, b]
-                } else {
-                    [b, a]
-                };
+            (Region::Plane(_), Region::Plane(_)) => {
+                if let Some(section) = clip(
+                    self.body,
+                    &self.trims,
+                    &mut self.sweep,
+                    [a, b],
+                    self.policy.max_gap,
+                ) {
+                    return Ok(planar::contact(&section));
+                }
                 planar::shared_line(
                     self.body,
-                    faces,
+                    smaller_first,
                     &self.trims,
                     &mut self.edge_scratch,
                     self.policy.max_gap,
                 )
-            })
-            .filter(|c| *c != SectionContact::Unresolved),
-            (Region::Plane(p), Region::Cone(Some(band)))
-            | (Region::Cone(Some(band)), Region::Plane(p)) => {
-                let slot = usize::from(matches!(first, Region::Cone(_)));
-                cone::clip(
-                    self.body,
-                    [a, b],
-                    turn::Input {
-                        slot,
-                        plane: p,
-                        band,
-                    },
-                    &self.policy,
-                    &mut self.sweep,
-                )
-                .map(|section| {
-                    if section.spans.is_empty() {
-                        SectionContact::Separated
-                    } else {
-                        SectionContact::Crossing
-                    }
-                })
             }
-            (Region::Plane(p), Region::Cylinder(y)) => plane_wall(a, p, b, y.as_deref()),
-            (Region::Cylinder(x), Region::Plane(p)) => plane_wall(b, p, a, x.as_deref()),
+            (Region::Plane(p), Region::Cone(wall)) | (Region::Cone(wall), Region::Plane(p)) => {
+                let slot = usize::from(matches!(first, Region::Cone(_)));
+                wall.band
+                    .as_deref()
+                    .and_then(|band| {
+                        cone::clip(
+                            self.body,
+                            [a, b],
+                            turn::Input {
+                                slot,
+                                plane: p,
+                                band,
+                            },
+                            &self.policy,
+                            &mut self.sweep,
+                        )
+                    })
+                    .map(|section| {
+                        if section.spans.is_empty() {
+                            SectionContact::Separated
+                        } else {
+                            SectionContact::Crossing
+                        }
+                    })
+            }
+            (Region::Plane(p), Region::Cylinder(y)) => plane_wall(a, p, b, y.band.as_deref()),
+            (Region::Cylinder(x), Region::Plane(p)) => plane_wall(b, p, a, x.band.as_deref()),
             (Region::Cylinder(x), Region::Cylinder(y)) => parallel(
                 [a, b].map(cylinder),
                 [a, b].map(|id| face(id).domain),
-                [x.as_deref(), y.as_deref()],
+                [x.band.as_deref(), y.band.as_deref()],
                 self.policy.max_gap,
             ),
             (Region::Other, _) | (_, Region::Other) => return Ok(SectionContact::Unresolved),
@@ -426,6 +478,10 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             )?;
             (outline::minimum(self.body, p, &self.trims, &projection)? > 0.)
                 .then_some(SectionContact::Separated)
+        });
+        let contact = contact.or_else(|| {
+            self.vertex
+                .classify(self.body, smaller_first, &self.trims, self.policy.max_gap)
         });
         Ok(contact.unwrap_or(SectionContact::Unresolved))
     }

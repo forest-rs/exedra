@@ -589,6 +589,28 @@ plane of the wall can separate it from a trimmed outline even when the
 rectangular parameter bounds overlap. Some formerly unresolved pairs can
 now report a crossing, shared rim or separation.
 
+### Isolated vertex contacts
+
+A plane, cylinder or cone consists of straight rulings. A point in a
+bounded face lies on a segment of a ruling between boundary points.
+This lets the classifier use the actual trimmed outlines even when the
+supporting rectangles overlap along a whole line.
+
+When there is one common native vertex, the query looks for a direction
+in which the two outlines depart from it on opposite sides. It checks
+the complete edge enclosures, including conic arcs, spline controls and
+the trim-to-edge errors. Only a bound confining all common points to the
+model gap around the vertex gives `SharedVertex`. A second intersection
+outside that ball prevents the result. The search is bounded and may be
+inconclusive. It supplies no construction geometry.
+
+**Migration.** For `classify` on two certified planes or circular walls,
+including mixed pairs, budget one unit for the pair, one per planar
+boundary use, one per wall boundary use beyond the first four on each
+wall, and one per spline control on either boundary. Count projected
+rim source controls too. The dedicated clipping queries retain their
+previous charges.
+
 ### Intersecting two planar faces
 
 Use `geometry::intersection::plane_plane` for the supporting line alone.

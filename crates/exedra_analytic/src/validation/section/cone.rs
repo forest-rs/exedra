@@ -100,7 +100,7 @@ impl<F, E> SectionContacts<'_, F, E> {
                 &self.regions,
                 &mut self.remaining,
                 |region| match region {
-                    Region::Cone(w) => w.as_deref(),
+                    Region::Cone(w) => w.band.as_deref(),
                     _ => None,
                 },
             )?

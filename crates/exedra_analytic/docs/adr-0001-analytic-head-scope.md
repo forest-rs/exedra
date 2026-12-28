@@ -139,6 +139,16 @@ its entire result is one point with the same native vertex on both faces.
 A point against the other face's interior, coincident coordinates with
 distinct identities or a second isolated point cannot establish this.
 
+For bounded ruled faces, a convex bound on every lifted boundary curve
+extends to every interior point via segments of the rulings. For a
+single shared vertex, take displacements from it with opposite signs
+on the two faces. Seek a direction n and a common positive k for which
+`n·d >= k (|d| - gap)` holds for every signed displacement d. At an
+intersection the projections cancel, bounding the distance by the gap.
+A spherical cap search proposes n. Only outward bounds on all controls
+and correspondence errors establish the inequality. Charge for the
+boundary uses and spline controls even if a cheaper test succeeds.
+
 When two planes share a native segment, validation can sometimes bound
 the complete contact without ordering the section events. Project both
 faces along the intersection direction. Either face may limit either end.

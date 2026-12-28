@@ -283,13 +283,15 @@ cylinder or cone. The checker requires evidence covering the whole
 section. Disjoint projections of complete charts can also rule out
 contact between planes, cones and cylinders. These tests require
 certified trims on both faces. Unresolved pairs count as unsupported.
-The supplied limit
-applies independently to polygon corner pairs and section work. Each
-section attempt costs one unit plus one per planar edge for a certified
-plane paired with a certified cone or cylinder, including irregular trims.
-Two certified planes pay for both boundaries, including spline controls.
-A single shared straight section counts in `shared_edges` only when the
-same edge on both faces covers the whole section within the model gap.
+The supplied limit applies independently to polygon corner pairs and
+section work. Each section attempt costs one unit. For two certified
+faces, add one per planar edge, one per wall boundary use beyond the
+first four on each wall, and one per spline control on either boundary,
+including projected rim sources.
+
+A section counts in `shared_vertices` when all contact lies within the
+model gap of a single shared vertex. A straight section counts in
+`shared_edges` when one shared edge covers it within the model gap.
 Either limit refuses the contact summary. Choose one of
 `--contact-tests` and `--polygon-tests` per run.
 

@@ -269,7 +269,7 @@ fn split_seams_can_exclude_contact_but_do_not_imply_full_coverage() {
         ));
         let body = join(split.clone(), cut.body, None);
         let mut q =
-            SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 2).unwrap();
+            SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 6).unwrap();
         assert_eq!(q.classify([wall, other]), Ok(expected));
         assert_eq!(q.classify([other, wall]), Ok(expected));
     }
@@ -936,7 +936,7 @@ fn neither_half_of_a_split_rim_proves_the_whole_contact() {
     let [start, middle, end] = [0., 0.5, 1.].map(|t| curves[0].evaluate(t).unwrap());
     curves[0] = TrimCurve::Line { start, end: middle };
     curves.insert(1, TrimCurve::Line { start: middle, end });
-    let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 10).unwrap();
+    let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 12).unwrap();
     assert_eq!(q.classify([FaceId(0), wall]), Ok(Contact::Unresolved));
     assert_eq!(
         q.classify([FaceId(1), wall]),
@@ -966,7 +966,7 @@ fn a_diagonal_trim_can_clear_a_wall_inside_its_chart_box() {
             f.domain = ParameterDomain { u: range, v: range };
         }
         let body = join(cylinder.clone(), plate, None);
-        let mut q = SectionContacts::prepare(&body, &policy, 11).unwrap();
+        let mut q = SectionContacts::prepare(&body, &policy, 15).unwrap();
         assert_eq!(q.classify([plane, wall]), Ok(expected));
         assert_eq!(q.classify([wall, plane]), Ok(expected));
         assert_eq!(q.classify([plane, wall]), Err(Error::WorkLimit));
@@ -1074,11 +1074,7 @@ fn a_bounded_shared_line_can_qualify_without_a_construction_span() {
     }
 }
 
-#[test]
-fn a_diagonal_on_the_cap_leaves_two_sides_touching_at_one_vertex_each() {
-    // Split a square cap into two triangles without changing the solid.
-    let mut body = cube([0.; 3], 2.);
-    let cap = FaceId(1);
+fn split_quad(body: &mut Body, cap: FaceId) -> [VertexId; 2] {
     let mut triangle = body.faces()[cap.index()].clone();
     let ring = triangle.loops[0];
     let second = body.parts.loops[ring.index()].coedges.split_off(2);
@@ -1105,7 +1101,14 @@ fn a_diagonal_on_the_cap_leaves_two_sides_touching_at_one_vertex_each() {
     });
     body.parts.loops.push(other);
     body.parts.faces.push(triangle);
+    [a, b]
+}
 
+#[test]
+fn a_diagonal_on_the_cap_leaves_two_sides_touching_at_one_vertex_each() {
+    let mut body = cube([0.; 3], 2.);
+    let cap = FaceId(1);
+    let [a, b] = split_quad(&mut body, cap);
     for body in [explicit(body.clone()), body] {
         let mut q =
             SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 64).unwrap();
@@ -1127,4 +1130,35 @@ fn a_diagonal_on_the_cap_leaves_two_sides_touching_at_one_vertex_each() {
         assert_eq!(vertices.len(), 2);
         assert!(vertices.contains(&a) && vertices.contains(&b));
     }
+}
+
+#[test]
+fn a_cylindrical_sector_meets_only_one_corner_of_the_split_side() {
+    let mut body = quarter_disk(libm::cos(core::f64::consts::FRAC_PI_2));
+    let wall = FaceId(4);
+    let side = FaceId(3);
+    let other = FaceId(crate::usize_to_u32(body.faces().len()));
+    let [a, b] = split_quad(&mut body, side);
+    let ring = body.faces()[wall.index()].loops[0];
+    let is_wall_vertex = |v| {
+        body.loops()[ring.index()]
+            .coedges
+            .iter()
+            .any(|co| body.coedge_vertices(*co).unwrap().contains(&v))
+    };
+    assert_ne!(is_wall_vertex(a), is_wall_vertex(b));
+    let expected = Contact::SharedVertex(if is_wall_vertex(a) { a } else { b });
+    let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 16).unwrap();
+    let mut points = 0;
+    for tri in [side, other] {
+        let c = q.classify([tri, wall]).unwrap();
+        if c == expected {
+            points += 1;
+        } else {
+            assert!(matches!(c, Contact::SharedEdge(_)));
+        }
+        assert_eq!(q.classify([wall, tri]), Ok(c));
+    }
+    assert_eq!(points, 1);
+    assert_eq!(q.remaining(), 0);
 }
