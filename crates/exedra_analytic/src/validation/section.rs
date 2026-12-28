@@ -19,7 +19,7 @@ use crate::{
         intersection::AxialHarmonic,
     },
 };
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 
 /// Whole-section evidence on a pair of bounded native faces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,6 +224,9 @@ impl Wall {
 /// for skew axes. Overlapping projections alone leave the pair unresolved.
 /// The lifted outlines of both faces can also confine the entire contact
 /// within the model gap of one shared vertex or straight segment.
+/// Successful outline proofs are retained for repeated calls in either
+/// order, up to as many pairs as the body has edges. Only the first
+/// such pairs are stored. Hits consume the same budget as fresh checks.
 /// The caller can use [`crate::bounds::FaceIndex`] for candidate generation.
 /// These checks give model-gap evidence, not exact polygon predicates or
 /// a solid validity certificate.
@@ -235,6 +238,7 @@ pub struct SectionContacts<'a, F = (), E = ()> {
     sweep: Sweep,
     outline: outline::OutlineQuery,
     traces: Vec<trace::Trace>,
+    proven: BTreeMap<[FaceId; 2], SectionContact>,
     policy: BoundaryValidationPolicy,
     remaining: usize,
 }
@@ -294,6 +298,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         let traces = trace::prepare(body, &regions, &boundary.trims, policy.max_gap);
         Ok(Self {
             traces,
+            proven: BTreeMap::new(),
             body,
             regions,
             trims: boundary.trims,
@@ -356,6 +361,9 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                 return Ok(SectionContact::Unresolved);
             }
             return Ok(t.contact);
+        }
+        if let Some(&contact) = self.proven.get(&[a, b]) {
+            return Ok(contact);
         }
         let face = |id: FaceId| &self.body.faces()[id.index()];
         let surface = |id| &face(id).surface;
@@ -470,11 +478,21 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             (outline::minimum(self.body, p, &self.trims, &projection)? > 0.)
                 .then_some(SectionContact::Separated)
         });
-        let contact = contact.or_else(|| {
+        if let Some(c) = contact {
+            return Ok(c);
+        }
+        let Some(c) =
             self.outline
                 .classify(self.body, smaller_first, &self.trims, self.policy.max_gap)
-        });
-        Ok(contact.unwrap_or(SectionContact::Unresolved))
+        else {
+            return Ok(SectionContact::Unresolved);
+        };
+        // A high-valence vertex can generate quadratically many pairs.
+        // Keep positive outline proofs within the size of the edge table.
+        if self.proven.len() < self.body.edges().len() {
+            self.proven.insert([a, b], c);
+        }
+        Ok(c)
     }
 }
 

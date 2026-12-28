@@ -1149,16 +1149,23 @@ fn a_cylindrical_sector_meets_only_one_corner_of_the_split_side() {
     assert_ne!(is_wall_vertex(a), is_wall_vertex(b));
     let expected = Contact::SharedVertex(if is_wall_vertex(a) { a } else { b });
     let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 16).unwrap();
-    let mut points = 0;
+    let mut point = None;
     for tri in [side, other] {
         let c = q.classify([tri, wall]).unwrap();
         if c == expected {
-            points += 1;
+            assert!(point.replace(tri).is_none());
         } else {
             assert!(matches!(c, Contact::SharedEdge(_)));
         }
         assert_eq!(q.classify([wall, tri]), Ok(c));
     }
-    assert_eq!(points, 1);
+    let tri = point.unwrap();
     assert_eq!(q.remaining(), 0);
+    assert_eq!(q.classify([tri, wall]), Err(Error::WorkLimit));
+    // A fresh query starting in reverse order must agree with reuse.
+    let mut other =
+        SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 7).unwrap();
+    assert_eq!(other.classify([wall, tri]), Ok(expected));
+    assert_eq!(other.classify([tri, wall]), Err(Error::WorkLimit));
+    assert_eq!(other.remaining(), 3);
 }
