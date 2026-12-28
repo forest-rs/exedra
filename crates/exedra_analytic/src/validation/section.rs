@@ -199,7 +199,9 @@ impl Wall {
 /// Repeated whole-section checks on a locally validated body.
 ///
 /// For planes meeting cylinders or cones, preparation checks common
-/// edges that cover a complete wall coordinate. If every other possible
+/// edges that cover a wall coordinate over all possible intersections.
+/// The wall's height can exclude sectors beyond a trace, including
+/// a spline terminating at a limiting circle. If every other possible
 /// intersection is bounded by the gap to that edge, repeated queries
 /// reuse that evidence. A shared edge alone proves no such bound.
 /// A cylinder and cone can also share a rim when it spans the cylinder
