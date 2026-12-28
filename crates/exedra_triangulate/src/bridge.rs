@@ -337,7 +337,8 @@ mod tests {
             &points,
             4,
             &[(4, 4), (8, 4)],
-            &triangles
+            &triangles,
+            ring,
         ));
 
         // The old splice crossed the traversal at vertex zero. Its failure

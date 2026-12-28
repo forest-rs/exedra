@@ -65,7 +65,6 @@ mod spatial;
 #[cfg(test)]
 mod torture;
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::bridge::{bridge_holes, prune_collinear_between};
@@ -453,7 +452,7 @@ fn build_ear_cover(input: &PolygonInput<'_>, order: BridgeOrder) -> Result<Cover
     }
 
     boundary::validate(input)?;
-    let ring: Vec<u32> = (0..).take(input.outer.len()).collect();
+    let outer_len = len_u32(input.outer.len());
 
     // EarClip keeps its historical label-first cover. Delaunay's canonical
     // result does not depend on its accepted starting cover, so it can prefer
@@ -483,7 +482,7 @@ fn build_ear_cover(input: &PolygonInput<'_>, order: BridgeOrder) -> Result<Cover
     for (rank, descending_y_ties, nearest_candidates) in attempts {
         let composite = match bridge_holes(
             &points,
-            ring.clone(),
+            (0..outer_len).collect(),
             &hole_ranges,
             descending_y_ties,
             nearest_candidates,
@@ -494,16 +493,17 @@ fn build_ear_cover(input: &PolygonInput<'_>, order: BridgeOrder) -> Result<Cover
                 continue;
             }
         };
-        let mut triangles = Vec::with_capacity(points.len().saturating_sub(2));
+        let mut triangles = Vec::with_capacity(composite.len().saturating_sub(2));
         if let Err(error) = earclip_ring(&points, &composite, &mut triangles) {
             record_error(rank, error);
             continue;
         }
         if !triangulation_preserves_boundaries(
             &points,
-            len_u32(input.outer.len()),
+            outer_len,
             &hole_ranges,
             &triangles,
+            composite,
         ) {
             record_error(
                 rank,
@@ -531,17 +531,15 @@ fn triangulation_preserves_boundaries(
     outer_len: u32,
     holes: &[(u32, u32)],
     triangles: &[[u32; 3]],
+    mut ring: Vec<u32>,
 ) -> bool {
     let edge = |a: u32, b: u32| (a.min(b), a.max(b));
-    let mut expected = Vec::<(u32, u32)>::new();
-    let mut rings = Vec::<Vec<u32>>::with_capacity(holes.len() + 1);
-    rings.push((0..outer_len).collect());
-    rings.extend(
-        holes
-            .iter()
-            .map(|&(base, len)| (base..base + len).collect()),
-    );
-    for mut ring in rings {
+    let mut expected = Vec::with_capacity(points.len());
+    // Reuse the clipped polygon's storage, but rebuild each ring from
+    // the input so the check is independent of the chosen bridges.
+    for (base, len) in core::iter::once((0, outer_len)).chain(holes.iter().copied()) {
+        ring.clear();
+        ring.extend(base..base + len);
         prune_collinear_between(points, &mut ring);
         if ring.len() < 3 {
             return false;
@@ -552,23 +550,22 @@ fn triangulation_preserves_boundaries(
     }
     expected.sort_unstable();
 
-    let mut incidence = BTreeMap::<(u32, u32), u8>::new();
-    for triangle in triangles {
-        for corner in 0..3 {
-            let count = incidence
-                .entry(edge(triangle[corner], triangle[(corner + 1) % 3]))
-                .or_default();
-            *count = count.saturating_add(1);
-            if *count > 2 {
-                return false;
-            }
+    // Sorting puts all uses of an edge together. Compare singleton
+    // runs directly with the ordered boundary, skipping interior pairs.
+    let mut incidence = Vec::with_capacity(3 * triangles.len());
+    for &[a, b, c] in triangles {
+        incidence.extend([edge(a, b), edge(b, c), edge(c, a)]);
+    }
+    incidence.sort_unstable();
+    let mut boundary = expected.into_iter();
+    for uses in incidence.chunk_by(|a, b| a == b) {
+        match uses {
+            [single] if boundary.next() == Some(*single) => {}
+            [_, _] => {}
+            _ => return false,
         }
     }
-    let actual: Vec<_> = incidence
-        .into_iter()
-        .filter_map(|(edge, count)| (count == 1).then_some(edge))
-        .collect();
-    actual == expected
+    boundary.next().is_none()
 }
 
 /// Triangulation parameters.
@@ -969,6 +966,7 @@ pub struct RefineStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::collections::BTreeMap;
 
     const SQUARE: [[f64; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
 
@@ -1213,6 +1211,22 @@ mod tests {
         let doubled: [[f64; 2]; 5] = [[0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         let result = assert_triangulation(&doubled, 2.0);
         assert_eq!(result.len(), 2);
+    }
+
+    #[test]
+    fn incidence_rejects_overused_interior_edges_even_with_a_complete_outline() {
+        let hexagon = [[0., 1.], [1., 0.], [2., 0.], [3., 1.], [2., 2.], [1., 2.]];
+        let center = [0, 2, 4];
+        let mut triangles = alloc::vec![[0, 1, 2], [2, 3, 4], [4, 5, 0], center];
+        let valid = |tris: &[[u32; 3]]| {
+            triangulation_preserves_boundaries(&hexagon, 6, &[], tris, Vec::new())
+        };
+        assert!(valid(&triangles));
+        // Repeating the center leaves all six boundary counts unchanged.
+        triangles.push(center);
+        assert!(!valid(&triangles));
+        triangles.push(center);
+        assert!(!valid(&triangles));
     }
 
     #[test]
