@@ -80,6 +80,24 @@ impl PlaneProjection {
         })
     }
 
+    /// If the entire planar chart lies on one side of a radial plane,
+    /// all possible contacts lie in one open half turn, modulo a period.
+    pub(super) fn half_turn(
+        plane: &Plane,
+        domain: ParameterDomain,
+        wall: &Surface,
+        center: f64,
+    ) -> Option<Range> {
+        let start = center - core::f64::consts::FRAC_PI_2;
+        let p = Self::radial(plane, wall, start, 1.)?;
+        let side = p
+            .origin
+            .add(p.u.mul(padded(domain.u)))
+            .add(p.v.mul(padded(domain.v)));
+        let end = (start + core::f64::consts::PI.next_up()).next_up();
+        (side.lo > 0.).then(|| Range::checked(start, end))
+    }
+
     // Signed distance in wall coordinates from the radial plane at
     // the end of the trace. Use the dual basis so the axis contributes
     // exactly zero even when the stored frame isn't quite orthogonal.

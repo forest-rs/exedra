@@ -179,7 +179,10 @@ fn trace<F, E>(
                         support,
                         &face.surface,
                         face.domain,
-                        Coverage::Height { angles },
+                        Coverage::Height {
+                            angles,
+                            plane_domain: neighbor.domain,
+                        },
                     )?,
                     dv * (1. + slope),
                 )

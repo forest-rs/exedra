@@ -556,7 +556,9 @@ inside curved trims and charges any uncovered chord to the model gap.
 The same budget covers any remaining height difference. The test bounds
 the displacement from every possible intersection to that edge using
 generator directions or horizontal chords. The bound must include edge
-and trim disagreement. A tangent or a possible second branch can prevent
+and trim disagreement. When an axial plane meets a cylinder in two lines,
+the bounded plane can rule out the opposite line even on a major sector.
+A tangent or a possible second branch can prevent
 a result. A projected spline rim can qualify even when its height varies.
 
 For a cylinder and cone, a shared rim must cover the cylinder's entire

@@ -198,7 +198,10 @@ pub(crate) fn common_heights(
 /// Which wall coordinate a known section trace spans.
 pub(crate) enum Coverage {
     Azimuth,
-    Height { angles: [f64; 2] },
+    Height {
+        angles: [f64; 2],
+        plane_domain: ParameterDomain,
+    },
 }
 
 /// Bound the distance from any other plane intersection on the wall
@@ -225,6 +228,7 @@ pub(crate) fn section_stretch(
     let [x, y, z] =
         [0, 1, 2].map(|i| enclosure_dot(normal, wall.frame().rows.map(|r| Range::exact(r[i]))));
     let u = padded(domain.u);
+    let distance_from_zero = |r: Range| r.lo.max(-r.hi);
     let (component, length) = match coverage {
         Coverage::Azimuth => {
             // Every generator is affine in height. Its projection on
@@ -235,15 +239,35 @@ pub(crate) fn section_stretch(
                 norm_upper([Range::exact(1.), slope])?,
             )
         }
-        Coverage::Height { angles: [lo, hi] } => {
+        Coverage::Height {
+            angles: [lo, hi],
+            plane_domain,
+        } => {
             // At equal height the chord from angle a to b is parallel
             // to the tangent at (a+b)/2. This covers even a major arc
             // without assuming monotonicity of the whole projection.
-            let middle = u.add(Range::checked(lo, hi)).mul(Range::exact(0.5));
-            (Arc::new(middle).project(y, Range::exact(0.).sub(x)), 1.)
+            let component = |angles: Range| {
+                let middle = angles.add(Range::checked(lo, hi)).mul(Range::exact(0.5));
+                Arc::new(middle).project(y, Range::exact(0.).sub(x))
+            };
+            let mut bound = component(u);
+            // The opposite branch can be inside or just outside the
+            // wall, yet far beyond the plane. Either domain gives an
+            // independent bound. Use the better conditioned one even
+            // when the first excludes zero by a tiny margin. Shifting
+            // an angle by a turn only reverses the chord direction.
+            if let Some(half) =
+                PlaneProjection::half_turn(plane, plane_domain, wall, lo.midpoint(hi))
+            {
+                let local = component(half);
+                if distance_from_zero(local) > distance_from_zero(bound) {
+                    bound = local;
+                }
+            }
+            (bound, 1.)
         }
     };
-    let minimum = component.lo.max(-component.hi);
+    let minimum = distance_from_zero(component);
     if !component.finite() || minimum <= 0. {
         return None;
     }
@@ -414,7 +438,7 @@ mod tests {
             unreachable!()
         };
         let cone = Surface::cone(Placement3::IDENTITY, 1., -0.5).unwrap();
-        let test = |end, v| {
+        let test = |end, v, start| {
             section_stretch(
                 &plane,
                 &cone,
@@ -424,12 +448,24 @@ mod tests {
                 },
                 Coverage::Height {
                     angles: [TAU, TAU + 0.1],
+                    plane_domain: ParameterDomain {
+                        u: ParameterRange::new(start, 2.).unwrap(),
+                        v: ParameterRange::UNIT,
+                    },
                 },
             )
         };
-        assert!(test(FRAC_PI_2, 1.).unwrap() < 1.6);
-        assert!(test(PI, 1.).is_none());
-        assert!(test(FRAC_PI_2, 2.).is_none());
+        assert!(test(FRAC_PI_2, 1., -2.).unwrap() < 1.6);
+        assert!(test(PI, 1., -2.).is_none());
+        assert!(test(PI, 1., 0.25).unwrap() < 1.6);
+        // The angular extent of the trace adds 0.1 to the chord sum.
+        // Stop just shy of the opposite branch, so a full-wall bound
+        // exists but would amplify even tiny input errors.
+        let near = PI - 0.1 - 1e-8;
+        assert!(test(near, 1., -2.).unwrap() > 1e7);
+        assert!(test(near, 1., 0.25).unwrap() < 1.6);
+        assert!(test(PI, 1., 0.).is_none());
+        assert!(test(FRAC_PI_2, 2., -2.).is_none());
         // On a generator parallel to the plane, the projection is
         // constant and a common endpoint cannot exclude a whole line.
         assert!(
