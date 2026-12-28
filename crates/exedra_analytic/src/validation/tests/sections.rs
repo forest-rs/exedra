@@ -973,3 +973,43 @@ fn a_diagonal_trim_can_clear_a_wall_inside_its_chart_box() {
         assert_eq!(q.remaining(), 3);
     }
 }
+
+#[test]
+fn a_cylinder_and_cone_can_share_an_orbit_in_either_order() {
+    use crate::revolve::Revolution;
+    for (sweep, radius) in [(1.2, 3.), (core::f64::consts::TAU, 1.5)] {
+        let ring = Loop::new(vec![
+            Segment::line([2., 0.]),
+            Segment::line([2., 1.]),
+            Segment::line([radius, 2.]),
+            Segment::line([1., 2.]),
+            Segment::line([1., 0.]),
+        ])
+        .unwrap();
+        let profile = Profile::new(ring, vec![], &ProfilePolicy::new(1e-9)).unwrap();
+        let solid = Revolution::new(profile, Placement3::translate(100., 0., 0.), sweep).unwrap();
+        let mut body = solid.body().clone().map_roles(|_| (), |_| ());
+        let face = |test: fn(&Surface) -> bool| {
+            FaceId(crate::usize_to_u32(
+                body.faces().iter().position(|f| test(&f.surface)).unwrap(),
+            ))
+        };
+        let cone = face(|s| matches!(s, Surface::Cone(_)));
+        let cylinder = face(|s| matches!(s,Surface::Cylinder(c) if c.radius()==2.));
+        trim_rectangle(&mut body, cone);
+        trim_rectangle(&mut body, cylinder);
+        let rim = body.loops()[body.faces()[cylinder.index()].loops[0].index()].coedges[2].edge;
+        let policy = BoundaryValidationPolicy::default();
+        let mut q = SectionContacts::prepare(&body, &policy, 2).unwrap();
+        for pair in [[cone, cylinder], [cylinder, cone]] {
+            assert_eq!(q.classify(pair), Ok(Contact::SharedRim(rim)));
+        }
+        if sweep < core::f64::consts::TAU {
+            // The edge can no longer account for all permitted generators.
+            body.parts.faces[cylinder.index()].domain.u =
+                ParameterRange::new(0., sweep + 0.1).unwrap();
+            let mut q = SectionContacts::prepare(&body, &policy, 1).unwrap();
+            assert_eq!(q.classify([cylinder, cone]), Ok(Contact::Unresolved));
+        }
+    }
+}

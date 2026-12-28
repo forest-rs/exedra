@@ -147,6 +147,20 @@ travel needed to bring the native edge to that plane. This also excludes
 a second distant intersection branch.
 Preparation retains only successful matches by native face pair.
 
+To bound angular coverage of a circular rim, project the outer planar
+loop onto the signed radial planes through both ends. Include interior
+extrema of elliptic trims. Convert the possible overrun into chord
+travel at the trace radius. A half turn can reach the opposite ray and
+defeats this test. For separation, a candidate wall normal must separate
+the entire bounded wall from the entire outer loop with clearance.
+
+For a cone meeting a cylinder, a cone chord admits a plane through the
+two points whose local normal has axial component equal to the negative
+cone slope and radial component of length at most one. Bound oblique
+projection along the cylinder generator over all such normals. This
+requires a strictly positive lower bound on the normal component and
+a common trace spanning the cylinder in angle.
+
 Closed transverse sections use the same span and site representation as
 line sections. Order transverse events cyclically, check uncertainty
 across the seam, establish membership in one clear interval and require

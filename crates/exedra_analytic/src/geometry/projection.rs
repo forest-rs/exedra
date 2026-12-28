@@ -254,6 +254,40 @@ pub(crate) fn section_stretch(
     Some(stretch.hi)
 }
 
+/// Bound the stretch of projection along a cylinder generator onto
+/// a cone. For two cone points, the change in radius is slope * dz.
+/// By the reverse triangle inequality this is also w · (dx,dy) for
+/// some w of length at most one. Hence the chord lies in a plane with
+/// local normal (w, -slope). Bound the projection for *every* such plane.
+pub(crate) fn cone_stretch(cone: &super::Cone, cylinder: &super::Cylinder) -> Option<f64> {
+    use super::enclosure::enclosure_cross;
+    let column = |i: usize| cone.frame().rows.map(|r| Range::exact(r[i]));
+    let [x, y, z] = [0, 1, 2].map(column);
+    let axis = cylinder.frame().rows.map(|r| Range::exact(r[2]));
+    // Use the dual basis without dividing out the common determinant.
+    let [a, b, c] = [
+        enclosure_cross(y, z),
+        enclosure_cross(z, x),
+        enclosure_cross(x, y),
+    ];
+    let [dx, dy, dz] = [a, b, c].map(|n| enclosure_dot(n, axis));
+    let radial =
+        norm_upper([dx, dy]).unwrap_or_else(|| (dx.magnitude() + dy.magnitude()).next_up());
+    let slope = Range::exact(cone.slope());
+    let axial = slope.mul(dz);
+    let minimum = (axial.lo.max(-axial.hi) - radial).next_down();
+    if !minimum.is_finite() || minimum <= 0. {
+        return None;
+    }
+    // The normal map uses the cofactors of a checked rigid frame.
+    // Bound its norm and the generator length with the frame allowance.
+    let length = norm_upper([Range::exact(1.), slope])?;
+    let ratio = Range::exact(length)
+        .mul(Range::exact(1. + 32. * super::FRAME_TOLERANCE))
+        .div(Range::exact(minimum))?;
+    Some(ratio.hi)
+}
+
 fn clearance(axis: Axis, gap: f64) -> Option<Range> {
     // Allow one gap per trim-to-edge and edge-to-vertex comparison
     // on each face, plus the requested clearance. The L1 norm bounds
@@ -288,6 +322,29 @@ pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> boo
 mod tests {
     use super::*;
     use exedra_math::{Placement3, dot};
+
+    #[test]
+    fn a_generator_must_cross_the_cone_faster_than_the_radius_can_change() {
+        use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        let Surface::Cone(cone) = Surface::cone(Placement3::IDENTITY, 1., 1.).unwrap() else {
+            unreachable!()
+        };
+        let stretch = |angle| {
+            let frame = Placement3::rotate_x_then_translate(angle, 0., 0., 0.);
+            let Surface::Cylinder(cylinder) = Surface::cylinder(frame, 1.).unwrap() else {
+                unreachable!()
+            };
+            cone_stretch(&cone, &cylinder)
+        };
+        for angle in [0., PI, 0.1] {
+            let k = stretch(angle).unwrap();
+            assert!((core::f64::consts::SQRT_2..1.6).contains(&k));
+        }
+        // A ruling parallel to the cone side can coincide with it.
+        // A horizontal ruling through the axis can meet both sides.
+        assert!(stretch(FRAC_PI_4).is_none());
+        assert!(stretch(FRAC_PI_2).is_none());
+    }
 
     #[test]
     fn a_plane_can_restrict_either_end_of_a_wall_trace() {

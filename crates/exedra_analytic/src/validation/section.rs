@@ -169,6 +169,8 @@ impl Wall {
 /// edges that cover a complete wall coordinate. If every other possible
 /// intersection is bounded by the gap to that edge, repeated queries
 /// reuse that evidence. A shared edge alone proves no such bound.
+/// A cylinder and cone can also share a rim when it spans the cylinder
+/// in angle and each cylinder generator can meet the cone at most once.
 ///
 /// Polygonal planes can cut rectangular cone and cylinder bands, including
 /// sectors and full turns. The cone query excludes apex cuts. For cylinders,
