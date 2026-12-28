@@ -556,6 +556,14 @@ generator directions or horizontal chords. The bound must include edge
 and trim disagreement. A tangent or a possible second branch can prevent
 a result. A projected spline rim can qualify even when its height varies.
 
+### Plane sections of cones
+
+`geometry::intersection::plane_cone` gives the supporting conic in cone
+azimuth. Its point and parameter queries work on the regular nappe.
+They return `None` across the asymptote or on the opposite nappe. A plane
+through the apex can contain whole generators and is refused. This is an
+additive query. Existing plane and cylinder APIs remain unchanged.
+
 ### Intersecting two planar faces
 
 Use `geometry::intersection::plane_plane` for the supporting line alone.
