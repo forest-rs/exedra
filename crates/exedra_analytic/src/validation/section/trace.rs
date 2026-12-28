@@ -23,29 +23,37 @@ pub(super) fn prepare<F, E>(
     trims: &[Option<&LoopTrims>],
     gap: f64,
 ) -> Vec<Trace> {
-    let mut traces = Vec::new();
     let planes = regions.iter().any(|r| matches!(r, Region::Plane(_)));
     let cones = regions.iter().any(|r| matches!(r, Region::Cone(_)));
     let cylinders = regions.iter().any(|r| matches!(r, Region::Cylinder(_)));
     if !(planes && (cones || cylinders) || cones && cylinders) {
-        return traces;
+        return Vec::new();
     }
-    // Two opposite uses per regular edge. A cone can be either the
-    // wall opposite a plane or the support opposite a cylinder. Give
-    // planes priority regardless of the order of the face table.
-    let mut supports = vec![None; body.edges().len()];
+    // Local validation guarantees exactly two uses per regular edge.
+    // On the second use, retain the support opposite the wall and
+    // count this candidate once, irrespective of face order.
+    let mut supports = vec![None::<FaceId>; body.edges().len()];
+    let mut candidates = 0;
     for (i, region) in regions.iter().enumerate() {
-        if matches!(region, Region::Plane(_) | Region::Cone(_)) {
-            for l in &body.faces()[i].loops {
-                for co in &body.loops()[l.index()].coedges {
-                    let owner = &mut supports[co.edge.index()];
-                    if owner.is_none() || matches!(region, Region::Plane(_)) {
-                        *owner = Some(FaceId(crate::usize_to_u32(i)));
-                    }
-                }
+        let id = FaceId(crate::usize_to_u32(i));
+        for l in &body.faces()[i].loops {
+            for co in &body.loops()[l.index()].coedges {
+                let owner = &mut supports[co.edge.index()];
+                let Some(first) = *owner else {
+                    *owner = Some(id);
+                    continue;
+                };
+                use Region::{Cone, Cylinder, Plane};
+                *owner = match (&regions[first.index()], region) {
+                    (Plane(_), Cone(_) | Cylinder(_)) | (Cone(_), Cylinder(_)) => Some(first),
+                    (Cone(_) | Cylinder(_), Plane(_)) | (Cylinder(_), Cone(_)) => Some(id),
+                    _ => None,
+                };
+                candidates += usize::from(owner.is_some());
             }
         }
     }
+    let mut traces = Vec::with_capacity(candidates);
     for (i, region) in regions.iter().enumerate() {
         if !matches!(region, Region::Cone(_) | Region::Cylinder(_)) {
             continue;
@@ -59,10 +67,7 @@ pub(super) fn prepare<F, E>(
                 let Some(other) = supports[co.edge.index()] else {
                     continue;
                 };
-                if matches!(
-                    (region, &regions[other.index()]),
-                    (Region::Cone(_), Region::Cone(_))
-                ) {
+                if other == wall {
                     continue;
                 }
                 if let Some(contact) = trace(body, other, wall, co.edge, trim, trims, gap) {
