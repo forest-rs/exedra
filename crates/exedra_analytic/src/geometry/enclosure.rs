@@ -97,42 +97,32 @@ pub(super) fn enclosure_cross(a: [Enclosure; 3], b: [Enclosure; 3]) -> [Enclosur
     })
 }
 
-// Small-angle Taylor enclosures avoid assuming a libm rounding direction when
-// certifying a plane distance. All callers stay inside [-2,2]; the next term
-// bounds the alternating tail after twelve terms, including interval arithmetic.
+// Evaluate the alternating Taylor series for cos(x) and sin(x)/x
+// from the inside out. At order 24 the omitted factor lies in [0,1]
+// since successive term magnitudes decrease. Until the final step
+// each divisor is at least 12, so for |x| <= 2 both input factors
+// are nonnegative and the extremal products use matching endpoints.
 pub(super) fn sin_cos_enclosure(x: Enclosure) -> Option<(Enclosure, Enclosure)> {
     if !x.finite() || x.magnitude() > 2.0 {
         return None;
     }
     let square = x.mul(x);
-    let mut sine_term = x;
-    let mut cosine_term = Enclosure::exact(1.0);
-    let mut sine = sine_term;
-    let mut cosine = cosine_term;
-    for k in 1..=12_u32 {
-        let n = f64::from(2 * k);
-        sine_term = sine_term.mul(square).div(Enclosure::exact(n * (n + 1.0)))?;
-        cosine_term = cosine_term
-            .mul(square)
-            .div(Enclosure::exact((n - 1.0) * n))?;
-        if k == 12 {
-            sine = sine.add(Enclosure::checked(
-                -sine_term.magnitude(),
-                sine_term.magnitude(),
-            ));
-            cosine = cosine.add(Enclosure::checked(
-                -cosine_term.magnitude(),
-                cosine_term.magnitude(),
-            ));
-        } else if k.is_multiple_of(2) {
-            sine = sine.add(sine_term);
-            cosine = cosine.add(cosine_term);
-        } else {
-            sine = sine.sub(sine_term);
-            cosine = cosine.sub(cosine_term);
+    let step = |factor: Enclosure, divisor: f64| {
+        let lo = ((square.lo.max(0.) * factor.lo).next_down() / divisor).next_down();
+        let hi = ((square.hi * factor.hi).next_up() / divisor).next_up();
+        Enclosure {
+            lo: (1. - hi).next_down(),
+            hi: (1. - lo).next_up(),
         }
+    };
+    let mut sinc = Enclosure::checked(0., 1.);
+    let mut cosine = sinc;
+    for k in (1..=12_u32).rev() {
+        let n = f64::from(2 * k);
+        sinc = step(sinc, n * (n + 1.));
+        cosine = step(cosine, n * (n - 1.));
     }
-    (sine.finite() && cosine.finite()).then_some((sine, cosine))
+    Some((x.mul(sinc), cosine))
 }
 
 pub(super) fn unit_arc_ends([lo, hi]: [f64; 2]) -> Option<[[Enclosure; 2]; 2]> {
@@ -208,4 +198,32 @@ pub(super) fn norm_upper<const N: usize>(vector: [Enclosure; N]) -> Option<f64> 
         return None;
     }
     Some(length)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::f64::consts::FRAC_PI_2;
+
+    #[test]
+    fn trigonometric_bounds_include_interior_extrema_and_sign_changes() {
+        let tiny = f64::from_bits(1);
+        for [a, b] in [
+            [-2., 2.],
+            [-2., -1.],
+            [1., 2.],
+            [-tiny, tiny],
+            [-0.1, 0.2],
+            [FRAC_PI_2.next_down(), FRAC_PI_2.next_up()],
+        ] {
+            let (s, c) = sin_cos_enclosure(Enclosure::checked(a, b)).unwrap();
+            for x in [a, a.midpoint(b), b, -FRAC_PI_2, 0., FRAC_PI_2] {
+                if (a..=b).contains(&x) {
+                    assert!((s.lo..=s.hi).contains(&libm::sin(x)));
+                    assert!((c.lo..=c.hi).contains(&libm::cos(x)));
+                }
+            }
+        }
+        assert!(sin_cos_enclosure(Enclosure::exact(2_f64.next_up())).is_none());
+    }
 }
