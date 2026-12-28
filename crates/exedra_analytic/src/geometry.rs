@@ -19,6 +19,8 @@ pub use exedra_curves::NurbsCurve;
 pub use exedra_curves::{NurbsSurface, NurbsSurfaceError, SurfacePartials};
 use exedra_math::{FrameError, Placement3};
 
+mod enclosure;
+pub(crate) use enclosure::unit_arc_bounds;
 pub mod intersection;
 mod ruled;
 mod sphere;
@@ -27,7 +29,7 @@ pub(crate) use ruled::{RuledBoundaries, SourceBudget};
 pub use sphere::Sphere;
 pub(crate) use sphere::{
     cone_generator_gap, cone_pole_bounds, cone_pole_gap, harmonic_gap as sphere_harmonic_gap,
-    pole_gap as sphere_pole_gap, transformed_normal, unit_arc_bounds, unit_sphere_triangle_gap,
+    pole_gap as sphere_pole_gap, transformed_normal, unit_sphere_triangle_gap,
 };
 
 /// Absolute tolerance for rigid frame axis lengths and dot products.
