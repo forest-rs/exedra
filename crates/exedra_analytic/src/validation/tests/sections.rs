@@ -575,6 +575,32 @@ fn a_shared_ruling_requires_a_single_branch_over_the_wall() {
 }
 
 #[test]
+fn a_shared_ruling_pays_for_the_projected_offset_once() {
+    let policy = BoundaryValidationPolicy {
+        max_gap: 1e-6,
+        ..Default::default()
+    };
+    let wall = FaceId(4);
+    // Chords from one side of a quarter turn have a worst-case
+    // projection factor of sqrt(2). Translate the cylinder within the gap.
+    for (fraction, proven) in [(0.6, true), (0.8, false)] {
+        let mut body = quarter_disk(libm::cos(core::f64::consts::FRAC_PI_2));
+        let edge = body.loops()[body.faces()[4].loops[0].index()].coedges[3].edge;
+        let surface = &mut body.parts.faces[wall.index()].surface;
+        let mut frame = surface.frame();
+        frame.rows[0][3] += fraction * policy.max_gap;
+        *surface = Surface::cylinder(frame, 1.).unwrap();
+        let mut q = SectionContacts::prepare(&body, &policy, 10).unwrap();
+        let expected = if proven {
+            Contact::SharedEdge(edge)
+        } else {
+            Contact::Unresolved
+        };
+        assert_eq!(q.classify([wall, FaceId(3)]), Ok(expected));
+    }
+}
+
+#[test]
 fn a_slot_splits_a_closed_section_into_two_arcs_in_both_face_orders() {
     let cut = bore(-5., 0., 0., 1.);
     let plane = FaceId(crate::usize_to_u32(cut.body.faces().len()));
