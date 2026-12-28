@@ -909,10 +909,13 @@ polygon validation and rectangular chart sampling.
 ### Projected spline rims
 
 Use `TrimCurve::from_revolved_nurbs` for a NURBS edge moving around a
-cylinder or cone at a strictly ordered angle through less than one turn.
-It retains the original spatial spline and active interval. Each query
-projects the source point onto the frame axes, keeping axial height and
-choosing the continuous angle closest to the middle of the sweep.
+cylinder or cone at a strictly ordered angle. It retains the spatial
+spline and active interval. Each query projects the source point onto
+the frame axes, keeping axial height and choosing a continuous angle.
+A short sweep uses one reference angle. When a rim returns to its
+starting ray, the kernel checks each half of the parameter interval
+separately and selects the reference by parameter. This keeps the two
+ends of a helical turn distinct without inserting a vertex.
 Queries may arrive in any order. The surface gap, angular direction and
 speed bounds apply to the entire active interval. A successful projection
 alone says nothing about crossings with another boundary.
@@ -921,8 +924,14 @@ Migration for exhaustive matches on `TrimCurve` requires handling the new
 `ProjectedRim { rim, turns }` variant. Shift `turns` by whole revolutions to
 choose the seam copy for this use. The original source, interval and support
 must agree when the body is validated. Keep using `from_generator_nurbs`
-for edges running along a fixed angle. Ambiguous sweeps near a complete
-revolution, possible reversals and passage through the axis are refused.
+for edges running along a fixed angle.
+
+**Migration.** A successful projection can now span a full revolution
+or more when each half travels strictly less than one turn. Check the
+unwrapped bounds if a consumer requires a shorter sweep. Face validation
+still refuses to certify a domain covering more than one period.
+Unresolved winding, possible reversals and passage through the axis
+remain unsupported.
 
 `TrimProof::CylindricalGraphs` also covers full cylinder bands with two
 axial seams and piecewise rims containing projected splines. Each rim

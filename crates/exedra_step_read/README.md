@@ -446,8 +446,11 @@ geometry tolerance. Shared seams keep their original traversal speed and
 two distinct parameter copies.
 
 A direct spline that travels around the support can also use a projected
-rim. The angle must be provably monotone over the full source interval,
-with less than one revolution and room to distinguish the two ends.
+rim. The angle must be provably monotone over the full source interval.
+A spline can return to its starting ray at another height if both
+parameter halves admit unambiguous sweeps shorter than a revolution.
+The [projection contract](../exedra_analytic/README.md#projected-spline-rims)
+preserves the original edge and checks the face domain separately.
 The reader selects a continuous chart copy before joining neighboring
 trims. Check `report.face_trims` separately for the arrangement result.
 Cylindrical bands can include such rims when their full height bounds

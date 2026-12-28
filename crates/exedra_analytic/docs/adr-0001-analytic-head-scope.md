@@ -118,6 +118,17 @@ Tradeoffs:
 - realized faces map one-to-many onto mesh faces, so analytic-face provenance
   is carried as correspondence rather than identity.
 
+## Angular correspondence across a complete turn
+
+A spline can return to the same radial direction at a different height.
+If a single angular reference is ambiguous, certify the two halves of
+the active parameter range against the same source and work budget.
+Both must advance in the same direction by strictly less than one turn,
+with room for endpoint arithmetic. Accumulate their integer period shifts
+and use the corresponding half's center to unwrap each evaluation.
+This preserves the spatial edge, knot vector and traversal speed. Keep
+the independent face-domain and arrangement checks in force.
+
 ## Bounded sections
 
 A supporting intersection supplies a common spatial and chart parameter.
