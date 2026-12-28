@@ -9,7 +9,7 @@ use super::{
 };
 
 mod corner;
-pub(crate) use corner::VertexBound;
+pub(crate) use corner::ContactBound;
 mod plane;
 pub(crate) use plane::{PlaneProjection, angular_slack, covers_section};
 

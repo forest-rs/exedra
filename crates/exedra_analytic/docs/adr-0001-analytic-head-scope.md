@@ -149,6 +149,13 @@ A spherical cap search proposes n. Only outward bounds on all controls
 and correspondence errors establish the inequality. Charge for the
 boundary uses and spline controls even if a cheaper test succeeds.
 
+The same inequality applies to distance from a bounded segment because
+that distance is convex. Keep one common anchor for the signed projections.
+A direction perpendicular to the line is a search heuristic. The final
+check uses the original three-dimensional offsets and measures to points
+on the finite segment, so rounding the search or projection cannot admit
+an overrun.
+
 When two planes share a native segment, validation can sometimes bound
 the complete contact without ordering the section events. Project both
 faces along the intersection direction. Either face may limit either end.
