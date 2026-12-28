@@ -1080,8 +1080,16 @@ fn whole_hull_separation_precedes_bezier_subdivision_without_hiding_crossings() 
         [TrimValidation::Certified(TrimProof::PlanarBezier); 2]
     );
     // A peak of 1.5 crosses the opposite edge twice.
+    assert!(matches!(
+        inspect(3.),
+        Err(BoundaryValidationError::PolygonArrangement {
+            error: exedra_curves::profile::ProfileError::Contact { .. },
+            ..
+        })
+    ));
+    // A tangent has no isolated transverse root.
     assert_eq!(
-        inspect(3.).unwrap().face_trims,
+        inspect(2.).unwrap().face_trims,
         [TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved); 2]
     );
 }

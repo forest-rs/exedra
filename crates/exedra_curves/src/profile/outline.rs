@@ -496,7 +496,9 @@ pub struct ProfilePolicy {
     /// add by halving segments to tell them apart ([`Profile::validate`]).
     /// Halving the pieces that meet at a vertex until they lie within its
     /// corner, which every corner beside a Bezier segment needs whatever
-    /// the budget, is not counted.
+    /// the budget, is not counted. On failure one polynomial pair may
+    /// also use up to `min(max_proof_pieces, 256)` root-isolation steps
+    /// to distinguish a proved contact from an unresolved pair.
     pub max_proof_pieces: u32,
 }
 
@@ -748,10 +750,81 @@ impl Profile {
         // segment need a proof.
         exact_contacts(outer, holes, separation)?;
         if outer.has_bezier() || holes.iter().any(Loop::has_bezier) {
-            let chords = proved_chords(outer, holes, policy)?;
+            let chords = proved_chords(outer, holes, policy)
+                .map_err(|error| self.diagnose_crossing(error, policy))?;
             return arrangement(&chords[0], &chords[1..]);
         }
         arrangement(outer, holes)
+    }
+
+    // Failing to separate two hulls says nothing about whether the
+    // original curves cross. Spend a bounded second pass on the one
+    // reported pair and upgrade only a proved interior intersection.
+    fn diagnose_crossing(&self, error: ProfileError, policy: &ProfilePolicy) -> ProfileError {
+        use crate::intersect::{MAX_ORDER, Piece, System, crossings};
+        let ProfileError::Unresolved {
+            first,
+            second: Some(second),
+        } = error
+        else {
+            return error;
+        };
+        if first == second || policy.max_proof_pieces == 0 {
+            return error;
+        }
+        let load = |id: SegmentRef, out: &mut [[f64; 2]; MAX_ORDER]| {
+            let ring = match id.loop_ref {
+                LoopRef::Outer => &self.outer,
+                LoopRef::Hole(i) => &self.holes[i],
+            };
+            let (from, s) = ring.iter_with_starts().nth(id.segment)?;
+            match &s.curve {
+                Curve::Line => {
+                    out[..2].copy_from_slice(&[from, s.to]);
+                    Some(2)
+                }
+                Curve::Bezier(b) if b.is_polynomial() && b.order() <= MAX_ORDER => {
+                    for (dst, p) in out.iter_mut().zip(b.controls(from, s.to)) {
+                        *dst = p;
+                    }
+                    Some(b.order())
+                }
+                _ => None,
+            }
+        };
+        let mut a = [[0.; 2]; MAX_ORDER];
+        let mut b = a;
+        let (Some(n), Some(m)) = (load(first, &mut a), load(second, &mut b)) else {
+            return error;
+        };
+        let system = System::Pieces(Piece::Polynomial(&a[..n]), Piece::Polynomial(&b[..m]));
+        let mut steps = 0;
+        let limit = policy.max_proof_pieces.min(256);
+        if crossings(system, policy.min_separation, || {
+            steps += 1;
+            steps <= limit
+        })
+        .is_ok_and(|hits| !hits.is_empty())
+        {
+            // Subdivision order can differ from original loop order.
+            let key = |r: SegmentRef| {
+                (
+                    match r.loop_ref {
+                        LoopRef::Outer => 0,
+                        LoopRef::Hole(i) => i + 1,
+                    },
+                    r.segment,
+                )
+            };
+            let (first, second) = if key(first) < key(second) {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            ProfileError::Contact { first, second }
+        } else {
+            error
+        }
     }
 
     /// Replaces every boundary segment's tag without changing geometry or storage.
