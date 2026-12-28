@@ -173,8 +173,12 @@ toward the pair budget. Arcs just over a quarter or half turn may need more
 pair tests than in earlier versions. Source edges and sample intervals
 remain unchanged. For nonadjacent pieces, only the region within half the
 control triangle's altitude from its chord needs to clear the other piece.
-The middle control's contribution never exceeds one half. Adjacent triangles
-must meet only at shared ends. Independently parameterized arcs must have
+The middle control's contribution never exceeds one half. At a shared end,
+a line through the corner usually separates the two control triangles.
+For nested bends with overlapping triangles, a parabola through the corner
+can separate the curves while the shorter chord straightens first. That
+chord must then clear the longer arc's entire triangle except at the join.
+Both tests preserve the supplied chart. Independently parameterized arcs must have
 exactly equal evaluated corners. The model tolerance cannot bridge a gap
 or resolve a tangential reversal. Two arcs on the same basis can share a corner
 across the angle cut when their directed parameters wrap by exactly one turn.

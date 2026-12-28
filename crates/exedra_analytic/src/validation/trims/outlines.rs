@@ -4,8 +4,8 @@
 //! Sufficient test for one planar outline with lines and elliptic arcs.
 //! A rational quadratic with middle weight in (0, 1] stays within half
 //! the altitude of its control triangle from the chord. Prove those
-//! regions disjoint except at shared ends. Each arc can then deform
-//! to its chord without changing the winding.
+//! regions disjoint for nonincident pieces. At a join prove that the
+//! arcs meet only there while straightening in increasing chord length.
 
 use super::{Coedge, TrimCurve, UnsupportedTrim, dot, minimum_scale, norm, sub};
 use crate::geometry::ParameterRange;
@@ -97,7 +97,7 @@ impl Hull {
                 let half = range.span() * 0.5;
                 let weight = libm::cos(half);
                 if half >= core::f64::consts::FRAC_PI_2
-                    || weight < 0.125
+                    || weight < 0.7
                     || minimum_scale(cosine, sine) <= margin
                 {
                     return None;
@@ -148,7 +148,55 @@ impl Hull {
                 let axis = [a[0] + b[0], a[1] + b[1]];
                 rays.iter().all(|&v| dot(v, axis) > 2. * margin)
             })
-        })
+        }) || self.parabolic_separator(next, margin)
+    }
+
+    // Two arcs can depart in almost the same direction and bend to the
+    // same side. Their tangent triangles overlap even when a parabola
+    // through the join separates the curves. Straighten the shorter
+    // chord first, a consistent order across the entire outline.
+    fn parabolic_separator(&self, next: &Self, gap: f64) -> bool {
+        let join = self.end;
+        let mut short = [sub(self.control, join), sub(self.start, join)];
+        let mut long = [sub(next.control, join), sub(next.end, join)];
+        match norm(short[1]).partial_cmp(&norm(long[1])) {
+            Some(core::cmp::Ordering::Greater) => core::mem::swap(&mut short, &mut long),
+            Some(core::cmp::Ordering::Less) => {}
+            _ => return false,
+        }
+        let unit = |p: Point| {
+            let len = norm(p);
+            p.map(|v| v / len)
+        };
+        let a = unit(short[0]);
+        let b = unit(long[0]);
+        if dot(a, b) <= 0. {
+            return false;
+        }
+        let x = unit([a[0] + b[0], a[1] + b[1]]);
+        let mut y = [-x[1], x[0]];
+        if dot(a, y) < 0. {
+            y = [x[1], -x[0]];
+        }
+        let project = |p| [dot(p, x), dot(p, y)];
+        let [[sx, sy], [ex, ey]] = short.map(project);
+        let [[lx, ly], [fx, fy]] = long.map(project);
+        if !(sx > gap && ex > gap && lx > gap && fx > gap && sy > gap && ly < -gap && ey > gap) {
+            return false;
+        }
+        // With the join at zero, P(t) = t (2w(1-t) C + t E) / D,
+        // where C is the control, E the end, 0.7 <= w <= 1 and
+        // 1/2 <= D <= 1. Bound X D/t by the two coefficients. Moving
+        // the short control to E/2 preserves its upper bound and Y > 0.
+        // Thus Y/X² >= D E.y / upper² on the short arc, and
+        // Y/X² <= max(0, E.y) / lower² on the stationary long arc.
+        let upper = (2. * sx).max(ex) + 2. * gap;
+        let lower = (1.4 * lx).min(fx) - 2. * gap;
+        // Once straight, the short chord must also lie above the entire
+        // long triangle (compare slopes) as that arc straightens.
+        lower > gap
+            && (ey - gap) / (ex + gap) > (fy + gap) / (fx - gap)
+            && 0.5 * (ey - gap) / upper / upper > (fy.max(0.) + gap) / lower / lower
     }
 
     fn separated(&self, other: &Self, gap: f64) -> bool {
@@ -387,6 +435,62 @@ mod tests {
         )
         .ok()
         .map(|o| o.winding)
+    }
+
+    #[test]
+    fn nested_bends_need_more_than_a_line_through_the_join() {
+        // Both quadrants start at zero. The short arc starts just
+        // above the long one but below its chord. Their control
+        // triangles overlap. A negative slope gives a second crossing.
+        let arc = |cosine: Point, sine| TrimCurve::Harmonic {
+            origin: cosine.map(|x| -x),
+            linear: [0.; 2],
+            cosine,
+            sine,
+            range: ParameterRange::new(0., core::f64::consts::FRAC_PI_2).unwrap(),
+        };
+        let winding = |slope, reverse| {
+            let short = arc([0., -1.], [1., slope]);
+            let long = arc([-8., -2.], [10., 0.]);
+            let link = TrimCurve::Line {
+                start: short.evaluate(1.).unwrap(),
+                end: long.evaluate(1.).unwrap(),
+            };
+            let mut curves = [short, link, long];
+            let mut uses = [0, 1, 2].map(|i| Coedge {
+                edge: EdgeId(i),
+                reversed: (i == 2) != reverse,
+            });
+            if reverse {
+                curves.reverse();
+                uses.reverse();
+            }
+            super::check(&curves, &uses, 1e-8).ok().map(|o| o.winding)
+        };
+        assert_eq!(winding(0.001, false), Some(-1.));
+        assert_eq!(winding(0.001, true), Some(1.));
+        for slope in [-0.001, 0., 1e-10] {
+            assert_eq!(winding(slope, false), None);
+            assert_eq!(winding(slope, true), None);
+        }
+    }
+
+    #[test]
+    fn tangent_and_chord_order_can_agree_despite_an_interior_crossing() {
+        // For unit weights, at x = 0.75 the short quadratic has y < 0.03
+        // while the long one has y > 0.04. At x = 2 the short one is
+        // above again. Checking the two slopes alone would miss both roots.
+        let short = Hull {
+            start: [2., 0.201],
+            control: [1., 0.001],
+            end: [0., 0.],
+        };
+        let long = Hull {
+            start: [0., 0.],
+            control: [0.5, 0.],
+            end: [5., 0.4],
+        };
+        assert!(!short.meets_only_at_end(&long, 1e-8));
     }
 
     #[test]
