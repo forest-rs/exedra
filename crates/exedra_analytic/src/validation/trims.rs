@@ -99,20 +99,26 @@ impl PlanarRegion {
                 section_work = section_work.saturating_add(n);
             }
         }
-        let rings = loops
-            .iter()
-            .map(|&loop_id| {
-                let ring = &body.loops()[loop_id.index()];
-                let curves = match trims[loop_id.index()] {
-                    Some(record) => Cow::Borrowed(record.curves.as_slice()),
-                    None => Cow::Owned(geometry_chart(body, id, loop_id)?),
-                };
-                if loop_id == loops[0] {
-                    radius = outer_radius(&curves, center(face.domain));
-                }
-                shape(&curves, &ring.coedges, true)
-            })
-            .collect();
+        // Collecting an iterator of optional shapes loses the exact
+        // loop count and reserves four slots even for a single ring.
+        let mut rings = Vec::new();
+        let complete = loops.iter().try_for_each(|&loop_id| {
+            let ring = &body.loops()[loop_id.index()];
+            let curves = match trims[loop_id.index()] {
+                Some(record) => Cow::Borrowed(record.curves.as_slice()),
+                None => Cow::Owned(geometry_chart(body, id, loop_id)?),
+            };
+            if loop_id == loops[0] {
+                radius = outer_radius(&curves, center(face.domain));
+            }
+            let shape = shape(&curves, &ring.coedges, true)?;
+            if rings.is_empty() {
+                rings.reserve_exact(loops.len());
+            }
+            rings.push(shape);
+            Some(())
+        });
+        let rings = complete.map(|()| rings);
         Self {
             edge_count,
             section_work,

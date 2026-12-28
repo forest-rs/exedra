@@ -226,9 +226,9 @@ impl Wall {
 /// for skew axes. Overlapping projections alone leave the pair unresolved.
 /// The lifted outlines can also separate unrelated faces or confine all
 /// contact within the model gap of one shared vertex or straight edge.
-/// Successful outline proofs are retained for repeated calls in either
-/// order, up to as many pairs as the body has edges. Only the first
-/// such pairs are stored. Hits consume the same budget as fresh checks.
+/// Repeated calls in either order reuse outline results, including
+/// inconclusive checks. Only the first pairs up to the body's edge count
+/// are stored. Hits consume the same budget as fresh checks.
 /// The caller can use [`crate::bounds::FaceIndex`] for candidate generation.
 /// These checks give model-gap evidence, not exact polygon predicates or
 /// a solid validity certificate.
@@ -240,7 +240,7 @@ pub struct SectionContacts<'a, F = (), E = ()> {
     sweep: Sweep,
     outline: outline::OutlineQuery,
     traces: Vec<trace::Trace>,
-    proven: BTreeMap<[FaceId; 2], SectionContact>,
+    outline_results: BTreeMap<[FaceId; 2], SectionContact>,
     policy: BoundaryValidationPolicy,
     remaining: usize,
 }
@@ -300,7 +300,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         let traces = trace::prepare(body, &regions, &boundary.trims, policy.max_gap);
         Ok(Self {
             traces,
-            proven: BTreeMap::new(),
+            outline_results: BTreeMap::new(),
             body,
             regions,
             trims: boundary.trims,
@@ -364,7 +364,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             }
             return Ok(t.contact);
         }
-        if let Some(&contact) = self.proven.get(&[a, b]) {
+        if let Some(&contact) = self.outline_results.get(&[a, b]) {
             return Ok(contact);
         }
         let face = |id: FaceId| &self.body.faces()[id.index()];
@@ -483,16 +483,15 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         if let Some(c) = contact {
             return Ok(c);
         }
-        let Some(c) =
-            self.outline
-                .classify(self.body, smaller_first, &self.trims, self.policy.max_gap)
-        else {
-            return Ok(SectionContact::Unresolved);
-        };
-        // A high-valence vertex can generate quadratically many pairs.
-        // Keep positive outline proofs within the size of the edge table.
-        if self.proven.len() < self.body.edges().len() {
-            self.proven.insert([a, b], c);
+        let c = self
+            .outline
+            .classify(self.body, smaller_first, &self.trims, self.policy.max_gap)
+            .unwrap_or(SectionContact::Unresolved);
+        // Repeating an inconclusive search over the same immutable
+        // outlines cannot improve it. Bound storage even at vertices
+        // with quadratically many pairs.
+        if self.outline_results.len() < self.body.edges().len() {
+            self.outline_results.insert([a, b], c);
         }
         Ok(c)
     }
