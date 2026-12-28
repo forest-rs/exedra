@@ -961,26 +961,28 @@ impl Profile {
 /// The first two segments of the loops, neither a Bezier segment, that
 /// cross, touch, overlap or come within `separation`, judged exactly.
 fn exact_contacts(outer: &Loop, holes: &[Loop], separation: f64) -> Result<(), ProfileError> {
-    let loops: Vec<_> = core::iter::once((LoopRef::Outer, outer))
-        .chain(
-            holes
-                .iter()
-                .enumerate()
-                .map(|(i, hole)| (LoopRef::Hole(i), hole)),
-        )
-        .map(|(loop_ref, loop_)| {
-            (
-                loop_ref,
-                loop_
-                    .pieces()
-                    .map(|p| (p.bounds(), p))
-                    .map(|(b, p)| (p, b))
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .collect();
-    for (first_loop, (first_ref, first)) in loops.iter().enumerate() {
-        for (second_loop, (second_ref, second)) in loops.iter().enumerate().skip(first_loop) {
+    // Cache each piece and its bounds once in loop order. The loops
+    // already supply the slice lengths and the source indices.
+    let rings = core::iter::once((LoopRef::Outer, outer)).chain(
+        holes
+            .iter()
+            .enumerate()
+            .map(|(i, hole)| (LoopRef::Hole(i), hole)),
+    );
+    let mut pieces = Vec::with_capacity(rings.clone().map(|(_, ring)| ring.segments.len()).sum());
+    for (_, ring) in rings.clone() {
+        pieces.extend(ring.pieces().map(|p| {
+            let bounds = p.bounds();
+            (p, bounds)
+        }));
+    }
+    let loops = rings.scan(pieces.as_slice(), |rest, (id, ring)| {
+        let (current, tail) = rest.split_at(ring.segments.len());
+        *rest = tail;
+        Some((id, current))
+    });
+    for (first_loop, (first_ref, first)) in loops.clone().enumerate() {
+        for (second_loop, (second_ref, second)) in loops.clone().enumerate().skip(first_loop) {
             for (i, (p, p_bounds)) in first.iter().enumerate() {
                 let start = if first_loop == second_loop { i + 1 } else { 0 };
                 for (j, (q, q_bounds)) in second.iter().enumerate().skip(start) {
@@ -1008,11 +1010,11 @@ fn exact_contacts(outer: &Loop, holes: &[Loop], separation: f64) -> Result<(), P
                     if contact {
                         return Err(ProfileError::Contact {
                             first: SegmentRef {
-                                loop_ref: *first_ref,
+                                loop_ref: first_ref,
                                 segment: i,
                             },
                             second: SegmentRef {
-                                loop_ref: *second_ref,
+                                loop_ref: second_ref,
                                 segment: j,
                             },
                         });
@@ -1593,34 +1595,39 @@ const TANGENT_SINE: f64 = 1e-12;
 /// vertex.
 fn adjacent_contact(first: &Piece, second: &Piece, separation: f64) -> bool {
     // Each shared vertex, with whether the pieces are tangent there.
-    let shared: Vec<([f64; 2], bool)> = [(true, false), (false, true)]
-        .into_iter()
-        .filter_map(|(first_end, second_end)| {
-            let vertex = if first_end { first.to() } else { first.from() };
-            let other = if second_end {
-                second.to()
-            } else {
-                second.from()
-            };
-            (vertex == other).then(|| {
-                let (a, b) = (first.tangent(first_end), second.tangent(second_end));
-                (vertex, cross(a, b).abs() <= TANGENT_SINE)
-            })
+    let shared = [(true, false), (false, true)].map(|(first_end, second_end)| {
+        let vertex = if first_end { first.to() } else { first.from() };
+        let other = if second_end {
+            second.to()
+        } else {
+            second.from()
+        };
+        (vertex == other).then(|| {
+            let (a, b) = (first.tangent(first_end), second.tangent(second_end));
+            (vertex, cross(a, b).abs() <= TANGENT_SINE)
         })
-        .collect();
-    let mut meetings: Vec<[f64; 2]> = first.meetings(second).iter().collect();
-    for &(vertex, tangent) in &shared {
-        if tangent {
-            meetings.clear();
-        } else if let Some(nearest) = (0..meetings.len()).min_by(|&a, &b| {
-            length(sub(meetings[a], vertex)).total_cmp(&length(sub(meetings[b], vertex)))
-        }) {
-            meetings.swap_remove(nearest);
-        }
+    });
+    let intersections = first.meetings(second);
+    let mut meetings = intersections.as_slice();
+    for (vertex, tangent) in shared.iter().flatten().copied() {
+        // At most two intersections. Discard the one nearest this
+        // shared end, keeping the second in case it is a crossing.
+        meetings = match meetings {
+            [a, b] if !tangent => {
+                let dist = |p| length(sub(p, vertex));
+                if dist(*a).total_cmp(&dist(*b)).is_gt() {
+                    core::slice::from_ref(a)
+                } else {
+                    core::slice::from_ref(b)
+                }
+            }
+            _ => &[],
+        };
     }
     let away = |point: &[f64; 2]| {
         shared
             .iter()
+            .flatten()
             .all(|(vertex, _)| length(sub(*point, *vertex)) >= separation)
     };
     let probes = |piece: &Piece| [piece.from(), piece.to(), piece.midpoint()];
