@@ -129,6 +129,7 @@ fn trace<F, E>(
             let [lo, hi] = crate::geometry::common_heights(
                 (plane, planar.domain),
                 (&face.surface, face.domain),
+                [a, b],
             )?;
             let missing = (a[1].min(b[1]) - lo)
                 .max(hi - a[1].max(b[1]))
