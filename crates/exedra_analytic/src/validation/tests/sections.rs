@@ -1042,3 +1042,34 @@ fn an_annular_sector_can_exclude_the_opposite_generator() {
         );
     }
 }
+
+#[test]
+fn a_bounded_shared_line_can_qualify_without_a_construction_span() {
+    let policy = BoundaryValidationPolicy {
+        max_gap: 1e-6,
+        ..Default::default()
+    };
+    let pair = [FaceId(0), FaceId(2)];
+    for (offset, proven) in [(0.25, true), (0.8, false)] {
+        let mut body = explicit(cube([100., -2., 0.], 4.));
+        let edge = body.loops()[body.faces()[2].loops[0].index()].coedges[0].edge;
+        // Both trimmed planes move toward the cube interior. Each
+        // still fits the edge, but the combined offset can exceed the gap.
+        for (id, axis) in [(pair[0], 2), (pair[1], 0)] {
+            let surface = &mut body.parts.faces[id.index()].surface;
+            let mut frame = surface.frame();
+            frame.rows[axis][3] += offset * policy.max_gap;
+            *surface = Surface::plane(frame).unwrap();
+        }
+        let mut q = SectionContacts::prepare(&body, &policy, 27).unwrap();
+        assert!(q.planar_section(pair).unwrap().is_none());
+        let expected = if proven {
+            Contact::SharedEdge(edge)
+        } else {
+            Contact::Unresolved
+        };
+        assert_eq!(q.classify(pair), Ok(expected));
+        assert_eq!(q.classify([pair[1], pair[0]]), Ok(expected));
+        assert_eq!(q.remaining(), 0);
+    }
+}

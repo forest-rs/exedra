@@ -80,6 +80,13 @@ impl PlaneProjection {
         })
     }
 
+    fn domain_minimum(&self, domain: ParameterDomain) -> f64 {
+        self.origin
+            .add(self.u.mul(padded(domain.u)))
+            .add(self.v.mul(padded(domain.v)))
+            .lo
+    }
+
     /// If the entire planar chart lies on one side of a radial plane,
     /// all possible contacts lie in one open half turn, modulo a period.
     pub(super) fn half_turn(
@@ -90,12 +97,8 @@ impl PlaneProjection {
     ) -> Option<Range> {
         let start = center - core::f64::consts::FRAC_PI_2;
         let p = Self::radial(plane, wall, start, 1.)?;
-        let side = p
-            .origin
-            .add(p.u.mul(padded(domain.u)))
-            .add(p.v.mul(padded(domain.v)));
         let end = (start + core::f64::consts::PI.next_up()).next_up();
-        (side.lo > 0.).then(|| Range::checked(start, end))
+        (p.domain_minimum(domain) > 0.).then(|| Range::checked(start, end))
     }
 
     // Signed distance in wall coordinates from the radial plane at
@@ -168,11 +171,114 @@ pub(crate) fn angular_slack(
     Some(slack)
 }
 
+/// Check the entire possible section against a known native segment.
+/// For plane normals n, m and d = n × m, any displacement e satisfies
+/// |d| |e| <= |d·e| + |m| |n·e| + |n| |m·e|. Bound the last two
+/// terms at the segment ends. For the first term match each possible
+/// common projection to the nearest projection on the segment.
+pub(crate) fn covers_section(
+    planes: [(&Plane, ParameterDomain); 2],
+    line: &crate::geometry::Line,
+    range: ParameterRange,
+    gap: f64,
+    minimum: impl Fn(usize, &PlaneProjection) -> Option<f64>,
+) -> Option<()> {
+    let column = |i: usize| planes.map(|(p, _)| p.frame().rows.map(|r| Range::exact(r[i])));
+    let [x, u] = column(0);
+    let [y, v] = column(1);
+    let [a, b] = column(3);
+    let n = enclosure_cross(x, y);
+    let m = enclosure_cross(u, v);
+    let d = enclosure_cross(n, m);
+    // A single component suffices for a lower bound on |d|.
+    let length = d.into_iter().map(|c| c.lo.max(-c.hi)).fold(0., f64::max);
+    if length < 1e-6 {
+        return None;
+    }
+    let points = range.bounds().map(|t| {
+        core::array::from_fn(|i| {
+            Range::exact(line.origin()[i])
+                .add(Range::exact(line.direction()[i]).mul(Range::exact(t)))
+        })
+    });
+    let residual = |normal, origin: [Range; 3]| {
+        points
+            .into_iter()
+            .map(|p| {
+                enclosure_dot(normal, core::array::from_fn(|i| p[i].sub(origin[i]))).magnitude()
+            })
+            .fold(0., f64::max)
+    };
+    let normal_error = Range::exact(residual(n, a))
+        .mul(Range::exact(super::norm_upper(m)?))
+        .add(Range::exact(residual(m, b)).mul(Range::exact(super::norm_upper(n)?)));
+    let budget = Range::exact(gap)
+        .mul(Range::exact(length))
+        .sub(normal_error)
+        .lo;
+    if budget < 0. {
+        return None;
+    }
+    let [first, last] = points.map(|p| enclosure_dot(d, p));
+    if first.hi >= last.lo && last.hi >= first.lo {
+        return None;
+    }
+    let ends = [first.hi.min(last.hi), first.lo.max(last.lo)];
+    for (end, sign) in ends.into_iter().zip([1., -1.]) {
+        let value = |p| enclosure_dot(d, p).mul(Range::exact(sign));
+        let mut covered = false;
+        for (i, (plane, domain)) in planes.iter().enumerate() {
+            let dot = |j: usize| value(plane.frame().rows.map(|r| Range::exact(r[j])));
+            let projection = PlaneProjection {
+                origin: dot(3).sub(Range::exact(sign * end)),
+                u: dot(0),
+                v: dot(1),
+            };
+            if projection.domain_minimum(*domain) >= -budget
+                || minimum(i, &projection).is_some_and(|lo| lo >= -budget)
+            {
+                covered = true;
+                break;
+            }
+        }
+        if !covered {
+            return None;
+        }
+    }
+    Some(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::f64::consts::{FRAC_PI_2, PI, TAU};
     use exedra_math::Placement3;
+
+    #[test]
+    fn a_partial_edge_cannot_hide_a_longer_common_line() {
+        let Surface::Plane(a) = Surface::plane(Placement3::IDENTITY).unwrap() else {
+            unreachable!()
+        };
+        let Surface::Plane(b) =
+            Surface::plane(Placement3::rotate_x_then_translate(FRAC_PI_2, 0., 0., 0.)).unwrap()
+        else {
+            unreachable!()
+        };
+        let domain = |lo, hi| ParameterDomain {
+            u: ParameterRange::new(lo, hi).unwrap(),
+            v: ParameterRange::UNIT,
+        };
+        let planes = [(&a, domain(0., 2.)), (&b, domain(-1., 1.))];
+        for (start, end) in [(0., 1.), (1., 0.), (0., 0.8), (0.1, 1.)] {
+            let crate::geometry::Curve::Line(line) =
+                crate::geometry::Curve::line([start, 0., 0.], [end - start, 0., 0.]).unwrap()
+            else {
+                unreachable!()
+            };
+            let covered = covers_section(planes, &line, ParameterRange::UNIT, 1e-9, |_, _| None);
+            assert_eq!(covered.is_some(), (end - start).abs() == 1.);
+        }
+    }
 
     #[test]
     fn a_returning_arc_can_cross_the_radial_plane_between_its_ends() {

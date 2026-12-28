@@ -9,7 +9,7 @@ use super::{
 };
 
 mod plane;
-pub(crate) use plane::{PlaneProjection, angular_slack};
+pub(crate) use plane::{PlaneProjection, angular_slack, covers_section};
 
 type Axis = [f64; 3];
 
