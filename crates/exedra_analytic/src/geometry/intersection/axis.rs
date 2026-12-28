@@ -134,6 +134,75 @@ pub(crate) fn conic(
     })
 }
 
+#[derive(Debug)]
+pub(crate) enum Spline {
+    Miss,
+    Point(Hit),
+    Ends([Hit; 2]),
+}
+
+// Both ends can meet the line while the intervening arc stays on
+// one side. The whole control hull includes the chord on the line,
+// so bound each half of the parameter interval separately.
+//
+// On the first half the last basis function is at most t^p, and
+// the first at most (1-t)^p, with t normalized and p the degree.
+// For p >= 2 their complement is at least 2t(1-t) >= 2t^p.
+// Thus the far endpoint contributes at most half as much basis
+// weight as the interior controls together. Reverse for the other
+// half. For linear splines with interior controls the two endpoint
+// functions have disjoint interiors of support.
+fn end_hits<const N: usize>(
+    curve: &super::super::NurbsCurve<N>,
+    project: impl Fn([f64; N]) -> Option<[f64; 2]>,
+    ends: [f64; 2],
+    guard: f64,
+    roundoff: f64,
+) -> Option<Spline> {
+    super::super::continuous(curve).ok()?;
+    let [_, inside @ .., _] = curve.points() else {
+        return None;
+    };
+    let sign = project(*inside.first()?)?[1].signum();
+    let mut height = f64::INFINITY;
+    let span = (ends[0] - ends[1]).abs();
+    if !span.is_finite() {
+        return None;
+    }
+    let mut width = span;
+    for &p in inside {
+        let [x, y] = project(p)?;
+        if !x.is_finite() || !y.is_finite() || sign * y <= guard {
+            return None;
+        }
+        height = height.min(sign * y);
+        width = width.max((x - ends[0]).abs()).max((x - ends[1]).abs());
+    }
+    let ratio = if curve.order() == 2 {
+        0.
+    } else if let Some(weights) = curve.weights() {
+        let [a, middle @ .., b] = weights else {
+            return None;
+        };
+        a.max(*b) / middle.iter().copied().fold(f64::INFINITY, f64::min) * 0.5
+    } else {
+        0.5
+    };
+    // In the guard strip, interior controls can carry at most this
+    // fraction of total rational weight. Include the far end as well.
+    let fraction = (guard + roundoff) / (height + roundoff);
+    let uncertainty = guard + width * fraction * (1. + ratio);
+    if !uncertainty.is_finite() || 2. * uncertainty >= span {
+        return None;
+    }
+    Some(Spline::Ends([0, 1].map(|i| Hit {
+        x: ends[i],
+        uncertainty,
+        rising: (i == 0) == (sign > 0.),
+        end: Some(i),
+    })))
+}
+
 // A positive-weight clamped spline lies in the convex hull of its controls.
 // When all controls except one end strictly clear the line on the same
 // side, only that end can meet it. The widest ray from the endpoint to
@@ -144,7 +213,7 @@ pub(crate) fn spline<const N: usize>(
     project: impl Fn([f64; N]) -> Option<[f64; 2]>,
     guard: f64,
     roundoff: f64,
-) -> Option<Segment> {
+) -> Option<Spline> {
     let points = curve.points();
     let [lo, hi] = curve.domain();
     if range.bounds() != [lo, hi] || curve.knots()[0] != lo || curve.knots().last() != Some(&hi) {
@@ -153,14 +222,14 @@ pub(crate) fn spline<const N: usize>(
     let first = project(points[0])?;
     let last = project(*points.last()?)?;
     let end = match (first[1].abs() <= roundoff, last[1].abs() <= roundoff) {
-        (true, true) => return None,
+        (true, true) => return end_hits(curve, project, [first[0], last[0]], guard, roundoff),
         (true, false) => Some(0),
         (false, true) => Some(1),
         (false, false) => None,
     };
     if end.is_none() && first[1].is_sign_positive() != last[1].is_sign_positive() {
         super::super::continuous(curve).ok()?;
-        return monotone_crossing(points, project, first, last, guard).map(Segment::Point);
+        return monotone_crossing(points, project, first, last, guard).map(Spline::Point);
     }
     let sign = if end == Some(0) {
         last[1].signum()
@@ -180,10 +249,10 @@ pub(crate) fn spline<const N: usize>(
         slope = slope.max((t - x).abs() / (y.abs() - roundoff));
     }
     if end.is_none() {
-        return Some(Segment::Miss);
+        return Some(Spline::Miss);
     }
     let uncertainty = guard + (guard + roundoff) * slope;
-    (x.is_finite() && uncertainty.is_finite()).then_some(Segment::Point(Hit {
+    (x.is_finite() && uncertainty.is_finite()).then_some(Spline::Point(Hit {
         x,
         uncertainty,
         rising: last[1] > first[1],
@@ -280,10 +349,10 @@ mod tests {
             .unwrap();
             spline(&curve, ParameterRange::UNIT, Some, 1e-8, 1e-13)
         };
-        assert!(matches!(cut([1., 3., 2., 1.]), Some(Segment::Miss)));
+        assert!(matches!(cut([1., 3., 2., 1.]), Some(Spline::Miss)));
         assert!(matches!(
             cut([0., 2., 1., 2.]),
-            Some(Segment::Point(Hit {
+            Some(Spline::Point(Hit {
                 end: Some(0),
                 rising: true,
                 ..
@@ -291,17 +360,27 @@ mod tests {
         ));
         assert!(matches!(
             cut([2., 2., 1., 0.]),
-            Some(Segment::Point(Hit {
+            Some(Spline::Point(Hit {
                 end: Some(1),
                 rising: false,
                 ..
             }))
         ));
-        let Some(Segment::Point(hit)) = cut([-1., 0., 1., 2.]) else {
+        let Some(Spline::Point(hit)) = cut([-1., 0., 1., 2.]) else {
             panic!()
         };
         assert_eq!(hit.end, None);
         assert!((hit.x - 1.).abs() <= hit.uncertainty && hit.uncertainty < 1e-7);
+        for sign in [-1., 1.] {
+            let Some(Spline::Ends([a, b])) = cut([0., sign, 2. * sign, 0.]) else {
+                panic!()
+            };
+            assert_eq!([a.end, b.end], [Some(0), Some(1)]);
+            assert_eq!([a.rising, b.rising], [sign > 0., sign < 0.]);
+            assert_eq!([a.x, b.x], [0., 3.]);
+        }
+        assert!(cut([0., -1., 1., 0.]).is_none());
+        assert!(cut([0., 0., 1., 0.]).is_none());
         assert!(cut([1., -1., -1., 1.]).is_none());
         assert!(cut([0., 1e-10, 1., 2.]).is_none());
         assert!(cut([-1., 2., 1., 3.]).is_none());

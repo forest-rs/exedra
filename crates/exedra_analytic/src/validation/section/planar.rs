@@ -67,7 +67,7 @@ impl<F, E> SectionContacts<'_, F, E> {
     /// Intersect two certified planar faces along their common line.
     /// Supports straight and elliptic boundaries, including holes and
     /// collinear edges. A full clamped spline can be excluded by its hull,
-    /// meet the line at one end, or cross once with strictly ordered
+    /// meet the line at one or both ends, or cross once with strictly ordered
     /// control heights. A result can include several disjoint intervals.
     /// No topology is changed. Scratch grows to the largest query so far.
     ///

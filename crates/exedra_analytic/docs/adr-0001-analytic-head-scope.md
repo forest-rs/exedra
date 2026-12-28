@@ -129,6 +129,13 @@ missing local evidence and unsupported curves remain inconclusive. The
 planar query borrows its result from reusable scratch and never splits or
 heals the body.
 
+When both spline endpoints meet the section line, a single control
+hull would include the chord. Bound the two ends separately. For a
+clamped spline of degree at least two, the far endpoint basis function
+on each half of the domain is bounded by half the sum of all interior
+basis functions. Include the rational weight ratio and reject overlapping
+endpoint intervals. The winding sweep receives two opposite events.
+
 Planar arrangement failures keep the distinction between a proved crossing
 and inconclusive separation. The underlying curve profile validator can
 isolate an interior root on the original polynomial pair after an inconclusive
