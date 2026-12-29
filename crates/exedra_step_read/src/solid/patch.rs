@@ -9,7 +9,7 @@ use exedra_analytic::{
     validation::{SplineBoundary, validate_spline_boundary},
 };
 
-/// One spline face in original file units, with a checked rectangular boundary.
+/// One spline face in original file units, with a checked spline boundary.
 /// Edge and vertex IDs are local to this face.
 #[derive(Debug)]
 pub struct SplineFace {
@@ -173,11 +173,13 @@ impl Entity<'_> {
     /// context, scale conversion or shell is required.
     ///
     /// Checks one loop of at least three edges or one or two closed rims
-    /// against a clamped knot rectangle. With four or more edges the reader
+    /// against a clamped rectangle or strip. With four or more edges the reader
     /// can restrict an extended support to an interior rectangle. It projects
     /// nearby loop vertices from the four corners, then checks each side
     /// against the full edge geometry. Ambiguous or distant corners can
-    /// prevent recovery. General trimming curves are unsupported.
+    /// prevent recovery. When a rectangle does not fit, the original support
+    /// can still admit a strip with transverse cuts. Its directed paths
+    /// reference the original edges. General trimming curves are unsupported.
     ///
     /// A three-edge loop
     /// requires an exactly collapsed side. Only direct 3D edge geometry is
@@ -361,6 +363,69 @@ mod tests {
         }
     }
 
+    // A cubic-by-quadratic cap with height 3u(1-u)(v-u/4)(1-v)
+    // in normalized coordinates. The oblique zero set is shared by
+    // the cap and its flat back. The surface continues below the edge.
+    #[test]
+    fn transverse_cut_preserves_a_closed_shell_and_the_original_net() {
+        use exedra_analytic::validation::{TrimProof, TrimValidation};
+        let text = shell()
+            .replace("(2.,0.,0.)", "(2.,0.25,0.)")
+            .replace(
+                "2,2,((#1,#61,#4),(#5,#62,#6),(#2,#63,#3))",
+                "3,2,((#1,#61,#4),(#81,#82,#83),(#84,#85,#86),(#87,#63,#3))",
+            )
+            .replace("(3,3),(3,3)", "(4,4),(3,3)")
+            .replace(
+                "#7=B_SPLINE",
+                "
+#81=CARTESIAN_POINT('',(0.6666666666666666,0.,0.));
+#82=CARTESIAN_POINT('',(0.6666666666666666,0.5,0.5));
+#83=CARTESIAN_POINT('',(0.6666666666666666,1.,0.));
+#84=CARTESIAN_POINT('',(1.3333333333333333,0.,-0.25));
+#85=CARTESIAN_POINT('',(1.3333333333333333,0.5,0.375));
+#86=CARTESIAN_POINT('',(1.3333333333333333,1.,0.));
+#87=CARTESIAN_POINT('',(2.,0.,0.));
+#7=B_SPLINE",
+            );
+        for text in [
+            text.clone(),
+            text.replace("#51,.T.", "#51,.X.")
+                .replace("#51,.F.", "#51,.T.")
+                .replace("#51,.X.", "#51,.F.")
+                .replace("#7,.T.", "#7,.F.")
+                .replace("#67,.F.", "#67,.T."),
+        ] {
+            let doc = Document::parse(&text, &Limits::default()).unwrap();
+            let policy = BoundaryValidationPolicy::default();
+            let face = doc.entity(53).unwrap().spline_face(&policy).unwrap();
+            assert_eq!(face.surface.domain(), [[-1., 4.], [2., 6.]]);
+            let SplineSide::Graph(cut) = &face.boundary.sides[0] else {
+                panic!()
+            };
+            assert_eq!(face.edges[cut[0].coedge.edge.index()].role, 31);
+            assert_eq!(cut[0].samples.len(), 2);
+            let b = doc.entity(74).unwrap().boundary(71, &policy).unwrap();
+            assert_eq!(
+                b.report.face_trims[0],
+                TrimValidation::Certified(TrimProof::SplineStrip)
+            );
+            let mesh = b
+                .body
+                .realize(
+                    exedra_math::Placement3::IDENTITY,
+                    &exedra_analytic::realize::RealizationPolicy {
+                        tolerance: 1e-5,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert!(mesh.report.within_tolerance(), "{:?}", mesh.report);
+            assert!(mesh.mesh.boundary_loops().unwrap().is_empty());
+            assert_eq!(mesh.edge_chains.len(), 4);
+        }
+    }
+
     #[test]
     fn extended_bowed_patch_keeps_its_shared_edges_in_metres() {
         // Continue the quadratic in U beyond both ends of the flat back.
@@ -533,10 +598,34 @@ mod tests {
     }
 
     #[test]
-    fn split_loop_screen_only_rejects_impossible_corner_matches() {
+    fn cut_can_leave_a_natural_side_part_way_along_a_split_loop() {
+        let data = split_loop()
+            .replace("(2.,0.,0.)", "(2.,0.25,0.)")
+            .replace("(#2,#3))", "(#99,#3))")
+            + "#99=CARTESIAN_POINT('',(2.,0.,0.));";
+        let face = read(&data).unwrap();
+        let SplineSide::Graph(traces) = &face.boundary.sides[0] else {
+            panic!()
+        };
+        assert_eq!(traces.len(), 2);
+        let [first, second] = [&traces[0], &traces[1]];
+        assert_eq!(face.edges[first.coedge.edge.index()].role, 31);
+        assert_eq!(face.edges[second.coedge.edge.index()].role, 35);
+        assert!(second.coedge.reversed);
+        assert_eq!(first.samples.last().unwrap().uv, second.samples[0].uv);
+        assert_eq!(second.samples.last().unwrap().uv, [4., 3.]);
+        let SplineSide::Split(rail) = &face.boundary.sides[1] else {
+            panic!()
+        };
+        assert_eq!(rail.len(), 1);
+        assert_eq!(rail[0].parameters, [3., 6.]);
+    }
+
+    #[test]
+    fn ambiguous_rail_junctions_and_missing_edge_sources_are_refused() {
         let moved = split_loop().replace("#11=VERTEX_POINT('',#1)", "#11=VERTEX_POINT('',#99)")
             + "#99=CARTESIAN_POINT('',(8.E-10,8.E-10,0.));";
-        // Both coordinates fit the screen but the Euclidean gap is too large.
+        // Both adjacent sides fit, but the Euclidean corner gap is too large.
         assert!(matches!(
             read(&moved),
             Err(SplineFaceError::Boundary {
@@ -544,16 +633,16 @@ mod tests {
                 error: SplineBoundaryError::Layout
             })
         ));
-        // A missing corner can be detected before following the edge curves.
+        // A missing corner can indicate a cut. Read the edge before deciding.
         let absent = moved
             .replace("8.E-10", "0.25")
             .replace("#12,#15,#25", "#12,#15,#999");
         assert!(matches!(
             read(&absent),
-            Err(SplineFaceError::Boundary {
-                source: 51,
-                error: SplineBoundaryError::Layout
-            })
+            Err(SplineFaceError::Data(DataError {
+                source: 35,
+                problem: Problem::Missing(999)
+            }))
         ));
     }
 

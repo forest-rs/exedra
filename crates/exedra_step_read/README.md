@@ -340,9 +340,17 @@ for the position and derivatives through order two. A pole may have
 dependent partials. Descriptive closure flags do not certify a shared seam.
 
 On an `ADVANCED_FACE`, call `entity.spline_face(&policy)` to check a
-rectangular boundary. Set `policy.max_gap` in **source length units**.
-A loop of four or more edges must match a clamped knot rectangle in
-face order. Each side can follow several consecutive source edges.
+rectangle or strip. Set `policy.max_gap` in **source length units**.
+A loop of four or more edges can follow the clamped knot rectangle
+or use two opposite rails joined by transverse cuts. Each side can
+follow several consecutive source edges.
+
+For a strip, the support retains its full domain. Each junction must lie
+on the natural boundary. The cuts can include lines and B-splines and
+must progress across the chart in disjoint bands. See the
+[native boundary contract](../exedra_analytic/README.md) for limits.
+The reader follows edge references even when a corner is absent, so a
+malformed edge can now be reported before a layout failure.
 
 When the supporting surface extends beyond the loop, the reader tries
 to recover a smaller rectangle. It projects the nearest loop vertex
@@ -373,6 +381,10 @@ U maximum, V maximum and U minimum. For an edge use `co`, look up
 the single-edge preview, also handle `SplineSide::Split(spans)`. Each
 `span.coedge` uses the same edge table. The two `span.parameters` give
 the varying knot coordinate at the start and end of the oriented use.
+A partial rail may have a single span. Handle `SplineSide::Graph(traces)`
+by following each `trace.coedge` and its directed fraction-to-UV samples.
+The boundary report distinguishes `TrimProof::SplineStrip` from a full
+rectangle.
 
 To inspect the interior independently, call
 `face.surface.regularity(&mut scratch, admit)` with an
@@ -384,7 +396,7 @@ alone does not establish that a side is an exact pole.
 For a closed shell, call `representation.boundary(item_id, &policy)`
 with the gap in **metres**. This scales the controls and shared edges
 once, preserving knot units, weights and source IDs. It checks both the
-rectangular boundary and local regularity and requires exact pole collapse.
+spline boundary and local regularity and requires exact pole collapse.
 The reader charges the control count times the sum of squared orders
 against the same spline decoding budget as the edges.
 
@@ -392,7 +404,7 @@ against the same spline decoding budget as the edges.
 Its implicit boundaries have no `LoopTrims` entries. Use loop IDs for
 lookup and inspect `report.face_trims` for each face, including neighboring
 planar caps. A `TrimProof::SplineRectangle` applies only to that patch.
-`Body::realize` now accepts spline rectangles bounded by explicit edges,
+`Body::realize` now accepts spline rectangles and strips bounded by explicit edges,
 including split sides. Imported faces retain source entity numbers in
 `body.faces()[id.index()].role` for each native face ID in `mesh_faces`.
 Check mesh accuracy and trim validation separately. Realization still refuses
