@@ -88,6 +88,89 @@ fn ordered_span(
 }
 
 impl PreparedNurbsEnclosure<'_, 3> {
+    /// Bound the slope in a rotated cylinder chart on a continuous spline.
+    ///
+    /// With U the unwrapped polar angle and V the local axial height,
+    /// set X = a U and Y = b V using the two signed scales. Proves that
+    /// X+Y increases strictly in increasing source parameter and returns
+    /// an upper bound for |d(X-Y)/d(X+Y)|. This permits tangency to either
+    /// coordinate axis. It does not check surface distance or select a cut.
+    ///
+    /// Returns `Ok(None)` on an inconclusive direction, a possible jump,
+    /// or a span whose local XY bounds meet the axis. The source reversal
+    /// flag does not affect the proof. Uses one scratch row without allocating.
+    ///
+    /// # Errors
+    /// Rejects invalid frames, zero or nonfinite scales, arithmetic limits,
+    /// insufficient scratch and exhausted work budgets.
+    pub fn cylindrical_graph_slope(
+        &self,
+        frame: Placement3,
+        scales: [f64; 2],
+        scratch: &mut EnclosureScratch<3>,
+        mut admit: impl FnMut() -> bool,
+    ) -> Result<Option<f64>, EnclosureError> {
+        if !frame.rows.iter().flatten().all(|v| v.is_finite())
+            || !scales.iter().all(|v| v.is_finite() && *v != 0.)
+        {
+            return Err(EnclosureError::InvalidInput);
+        }
+        let [a, b] = scales.map(I::p);
+        let column = |i: usize| frame.rows.map(|r| r[i]);
+        let knots = self.source.curve().knots;
+        let mut previous = None;
+        let mut bound = Some(0_f64);
+        self.visit_spans([0., 1.], scratch, None, &mut admit, |k, s, admit| {
+            if knots[k + 1] <= self.range[0] || knots[k] >= self.range[1] || bound.is_none() {
+                return Ok(());
+            }
+            if previous.is_some_and(|j| k - j >= self.order()) {
+                bound = None;
+                return Ok(());
+            }
+            previous = Some(k);
+            let controls = &mut s.row[..self.order()];
+            for c in controls.iter_mut() {
+                if !admit() {
+                    return Err(EnclosureError::WorkLimit);
+                }
+                let project = |i| projected(c.point, column(3), column(i));
+                c.point = [project(0)?, project(1)?, project(2)?];
+            }
+            let extent = |i: usize| {
+                controls
+                    .iter()
+                    .fold(controls[0].point[i], |s, c| s.union(c.point[i]))
+            };
+            let (x, y) = (extent(0), extent(1));
+            let rho2 = checked(x.square() + y.square())?;
+            if rho2.lo <= 0. {
+                bound = None;
+                return Ok(());
+            }
+            // Positive rational weights give a positive combination of
+            // adjacent differences in the open span. Check the same cone
+            // for every generator over the complete XY rectangle.
+            for pair in controls.windows(2) {
+                if !admit() {
+                    return Err(EnclosureError::WorkLimit);
+                }
+                let [dx, dy, dz] = core::array::from_fn(|i| pair[1].point[i] - pair[0].point[i]);
+                let u = checked(a * (x * dy - y * dx) / rho2)?;
+                let v = checked(b * dz)?;
+                let advance = checked(u + v)?;
+                if advance.lo <= 0. {
+                    bound = None;
+                    return Ok(());
+                }
+                let ratio = checked((u - v) / advance)?;
+                bound = bound.map(|r| r.max(ratio.hi).max(-ratio.lo));
+            }
+            Ok(())
+        })?;
+        Ok(bound.filter(|_| previous.is_some()))
+    }
+
     /// Prove strict angular travel about a frame's axis without sampling.
     ///
     /// Uses dot products of the offset from the frame origin with the X and
@@ -217,6 +300,36 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn diagonal_graph_permits_axis_tangencies_but_refuses_backtracking() {
+        let query = |h, limit| {
+            let curve = NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![[1., 0., 0.], [1., 0., h], [1., 0.1, h]],
+                None,
+            )
+            .unwrap();
+            let source = prepare(&curve, SourceRange::UNIT);
+            let mut cost = 0;
+            let slope = source.cylindrical_graph_slope(
+                Placement3::IDENTITY,
+                [1., 1.],
+                &mut EnclosureScratch::new(3).unwrap(),
+                || {
+                    cost += 1;
+                    cost <= limit
+                },
+            );
+            (cost, slope)
+        };
+        let (cost, result) = query(0.1, 1000);
+        let slope = result.unwrap().unwrap();
+        assert!((1.0..1.1).contains(&slope));
+        assert_eq!(query(0.1, cost - 1).1, Err(EnclosureError::WorkLimit));
+        assert_eq!(query(-0.1, 1000).1, Ok(None));
     }
 
     #[test]

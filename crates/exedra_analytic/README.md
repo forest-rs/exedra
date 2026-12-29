@@ -168,10 +168,14 @@ or sampling enters this proof.
 a single loop of lines and monotone pieces. On a plane it supports full
 clamped NURBS with strictly ordered controls along one chart axis,
 including Bézier spans. A single planar loop can now report
-`SeparatedHulls` before trying `PlanarBezier`. On a cylinder or cone it supports projected spline
-rims inside a partial turn. The angular traversal must be monotone and
-the spatial controls must bound the graph strictly between the endpoint
-heights. No trim is refitted.
+`SeparatedHulls` before trying `PlanarBezier`. On a cylinder or cone an
+ordered rim can qualify when its spatial controls bound the graph
+strictly between the endpoint heights. A local spline projection can
+also qualify when its tangent advances along a diagonal of the unrolled
+chart, even at tangencies to a generator or parallel. A full revolution
+requires opposite copies of the same seam with no other cut contacts.
+On a partial ring torus the proof uses strict meridian travel with
+bounded azimuth change. No trim is refitted.
 
 Each piece stays inside its convex enclosure while straightening to its
 chord. Nonadjacent enclosures must clear one another and adjacent ones
@@ -245,7 +249,7 @@ separate from topology limits; controls count cumulative preparation admissions,
 not unique geometry or peak scratch. The report separates metadata eligibility,
 preparation bounds and actual enclosure callback work. The complete immutable
 result still clones input-sized geometry and caller metadata. These source
-counters cover partial ruled domains and spline edges on cones and cylinders.
+counters cover partial ruled domains and spline edges on cones, cylinders and ring tori.
 Other support, endpoint and trim checks retain their own scope and input-size cost.
 Zero source work does not mean zero general geometry evaluation.
 

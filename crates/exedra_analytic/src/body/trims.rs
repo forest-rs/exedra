@@ -319,6 +319,17 @@ impl TrimCurve {
             }
             (_, Self::ProjectedRim { rim, .. }, Curve::Nurbs(n)) => rim.gap(surface, n, range)?,
             (_, _, Curve::Nurbs(_)) => return None,
+            (Surface::Cylinder(c), Self::Line { start, end }, Curve::Line(_))
+                if start[0] != end[0] =>
+            {
+                let reference = Self::Line {
+                    start: *start,
+                    end: [start[0], end[1]],
+                };
+                let motion = (end[0] - start[0]).abs() * c.radius();
+                composed(surface, &reference)?.gap(&curve_coefficients(curve, range))
+                    + motion * (1. + 8. * crate::geometry::FRAME_TOLERANCE)
+            }
             (Surface::Torus(t), Self::Line { start, end }, Curve::Circle(_))
                 if start[0] != end[0] && start[1] != end[1] =>
             {

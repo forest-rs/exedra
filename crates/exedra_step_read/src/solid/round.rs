@@ -521,6 +521,18 @@ pub(super) fn join_projected(
         let (line, rim) = match (geometry(i), geometry(j)) {
             (Curve::Line(_), Curve::Ellipse(_) | Curve::Nurbs(_)) if planar => (i, j),
             (Curve::Ellipse(_) | Curve::Nurbs(_), Curve::Line(_)) if planar => (j, i),
+            (Curve::Line(_), Curve::Nurbs(_))
+                if matches!(surface, Surface::Cylinder(_))
+                    && matches!(curves[j], TrimCurve::ProjectedSpline { .. }) =>
+            {
+                (i, j)
+            }
+            (Curve::Nurbs(_), Curve::Line(_))
+                if matches!(surface, Surface::Cylinder(_))
+                    && matches!(curves[i], TrimCurve::ProjectedSpline { .. }) =>
+            {
+                (j, i)
+            }
             (Curve::Circle(_), Curve::Nurbs(_))
                 if matches!(
                     curves[j],
@@ -551,13 +563,16 @@ pub(super) fn join_projected(
             TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. }
         ) {
             // The projection follows the original spline throughout.
-            // Match its endpoint on the circular use only if the whole
-            // adjusted chart still follows that circle on the same turn.
+            // Match its endpoint only when the adjusted chart follows
+            // the original generator or circle on the same turn.
             let TrimCurve::Line { mut start, mut end } = curves[line] else {
                 continue;
             };
             let torus = matches!(surface, Surface::Torus(_));
-            let axis = usize::from(torus && (end[1] - start[1]).abs() > (end[0] - start[0]).abs());
+            let axis = usize::from(
+                matches!(geometry(line), Curve::Line(_))
+                    || torus && (end[1] - start[1]).abs() > (end[0] - start[0]).abs(),
+            );
             let sweep = end[axis] - start[axis];
             let corner = if at_start(line) { &mut start } else { &mut end };
             if (corner[0] - p[0]).abs() >= PI || (torus && (corner[1] - p[1]).abs() >= PI) {

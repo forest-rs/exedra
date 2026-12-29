@@ -11,23 +11,29 @@ use exedra_curves::enclosure::{BezierEnclosure, HullSeparation};
 
 // Try whole control hulls before subdividing Bezier spans. The caller
 // still sends faces with holes to the full profile checker. A periodic
-// chart needs a cut outside the whole outline.
+// chart needs a clear cut or two copies of the same axial seam.
 pub(super) fn applicable(
     surface: &super::Surface,
-    spans: [f64; 2],
+    domain: crate::geometry::ParameterDomain,
+    uses: &[Coedge],
     curves: &[TrimCurve],
     gap: f64,
 ) -> bool {
     match surface {
         super::Surface::Plane(_) => curves.iter().any(|c| matches!(c, TrimCurve::Nurbs { .. })),
         super::Surface::Cylinder(_) | super::Surface::Cone(_) => {
-            spans[0] < core::f64::consts::TAU - gap
-                && curves
-                    .iter()
-                    .any(|c| matches!(c, TrimCurve::ProjectedRim { .. }))
+            curves.iter().any(|c| {
+                matches!(
+                    c,
+                    TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. }
+                )
+            }) && (domain.u.span() < core::f64::consts::TAU - gap
+                || paired_cut(domain.u.bounds(), uses, curves, gap))
         }
         super::Surface::Torus(_) => {
-            spans.into_iter().all(|w| w < core::f64::consts::TAU - gap)
+            [domain.u.span(), domain.v.span()]
+                .into_iter()
+                .all(|w| w < core::f64::consts::TAU - gap)
                 && curves
                     .iter()
                     .any(|c| matches!(c, TrimCurve::ProjectedSpline { .. }))
@@ -36,13 +42,59 @@ pub(super) fn applicable(
     }
 }
 
+// For a full period the only coincident boundary pieces after wrapping
+// must be the two opposite uses of one axial seam. Every other piece must
+// lie strictly inside the cut, except straight lines ending on that seam.
+fn paired_cut([lo, hi]: [f64; 2], uses: &[Coedge], curves: &[TrimCurve], gap: f64) -> bool {
+    if hi - lo != core::f64::consts::TAU {
+        return false;
+    }
+    let mut sides = [None; 2];
+    let mut ends = [0; 2];
+    for (co, curve) in uses.iter().zip(curves) {
+        if let TrimCurve::Line { start, end } = curve {
+            if start[0] == end[0] && (start[0] == lo || start[0] == hi) {
+                let side = usize::from(start[0] == hi);
+                if sides[side]
+                    .replace((co.edge, co.reversed, start[1], end[1]))
+                    .is_some()
+                {
+                    return false;
+                }
+                continue;
+            }
+            for u in [start[0], end[0]] {
+                if u == lo || u == hi {
+                    ends[usize::from(u == hi)] += 1;
+                } else if !(lo + gap < u && u < hi - gap) {
+                    return false;
+                }
+            }
+            continue;
+        }
+        let Some([[a, b], _]) = curve.bounds() else {
+            return false;
+        };
+        if !(a > lo + gap && b < hi - gap) {
+            return false;
+        }
+    }
+    let [Some((edge, reversed, a, b)), other] = sides else {
+        return false;
+    };
+    // Exact hull joins consume one non-seam endpoint at each end of
+    // each copy. An extra touch elsewhere on the cut could meet its
+    // periodic image even when the open chart is simple.
+    ends == [2, 2] && other == Some((edge, !reversed, a, b))
+}
+
 fn enclosure(c: &TrimCurve, gap: f64) -> Option<BezierEnclosure> {
     match c {
         TrimCurve::Line { start, end } if start != end => {
             BezierEnclosure::new(&[*start, *end], None).ok()
         }
         TrimCurve::ProjectedSpline { projection, .. } => {
-            let points = projection.meridian_hull(c.evaluate(0.)?, c.evaluate(1.)?, gap)?;
+            let points = projection.graph_hull(c.evaluate(0.)?, c.evaluate(1.)?, gap)?;
             BezierEnclosure::new(&points, None).ok()
         }
         TrimCurve::ProjectedRim { rim, .. } => {
@@ -163,6 +215,71 @@ mod tests {
             end[0] += 1e-15;
         }
         assert_eq!(check(&curves, true), None);
+    }
+
+    #[test]
+    fn a_diagonal_graph_can_join_an_axial_line_to_a_parallel() {
+        let cylinder = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        let curve = Curve::nurbs(
+            NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![
+                    [1., 0., 0.],
+                    [1., 0., 0.001],
+                    [libm::cos(0.001), libm::sin(0.001), 0.001],
+                ],
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let trim =
+            TrimCurve::from_projected_nurbs(&cylinder, &curve, ParameterRange::UNIT, 1e-6).unwrap();
+        let a = trim.evaluate(0.).unwrap();
+        let b = trim.evaluate(1.).unwrap();
+        let c = [0.02, b[1]];
+        let d = [0.02, -0.01];
+        let e = [a[0], d[1]];
+        let line = |start, end| TrimCurve::Line { start, end };
+        let mut curves = [trim, line(b, c), line(c, d), line(d, e), line(e, a)];
+        let uses = [0, 1, 2, 3, 4].map(|i| Coedge {
+            edge: EdgeId(i),
+            reversed: false,
+        });
+        assert_eq!(winding(&curves, &uses, 1e-8), Some(-1.));
+        curves[4] = line(e, [a[0], a[1] + 1e-15]);
+        assert_eq!(winding(&curves, &uses, 1e-8), None);
+    }
+
+    #[test]
+    fn a_full_turn_requires_matching_seam_uses_and_no_other_cut_contacts() {
+        let tau = core::f64::consts::TAU;
+        let line = |start, end| TrimCurve::Line { start, end };
+        let mut curves = [
+            line([0., 0.], [tau, 0.]),
+            line([tau, 0.], [tau, 1.]),
+            line([tau, 1.], [0., 1.]),
+            line([0., 0.], [0., 1.]),
+        ];
+        let mut uses = [0, 1, 2, 1].map(|i| Coedge {
+            edge: EdgeId(i),
+            reversed: false,
+        });
+        assert!(!paired_cut([0., tau], &uses, &curves, 1e-9));
+        uses[3].reversed = true;
+        assert!(paired_cut([0., tau], &uses, &curves, 1e-9));
+        uses[3].edge = EdgeId(3);
+        assert!(!paired_cut([0., tau], &uses, &curves, 1e-9));
+        uses[3].edge = EdgeId(1);
+        curves[3] = line([0., 0.], [0., 1.01]);
+        assert!(!paired_cut([0., tau], &uses, &curves, 1e-9));
+        curves[3] = line([0., 0.], [0., 1.]);
+        let mut more = curves.to_vec();
+        more.push(line([0., 2.], [1., 2.]));
+        let mut extra = uses.to_vec();
+        extra.push(uses[0]);
+        assert!(!paired_cut([0., tau], &extra, &more, 1e-9));
     }
 
     #[test]
