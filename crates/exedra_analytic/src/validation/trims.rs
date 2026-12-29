@@ -601,7 +601,7 @@ pub(super) fn check<F, E>(
     if charts.len() == 1
         && hulls::applicable(
             &f.surface,
-            f.domain.u.span(),
+            [f.domain.u.span(), f.domain.v.span()],
             &charts[0],
             policy.chart_separation,
         )

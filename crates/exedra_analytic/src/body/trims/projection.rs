@@ -7,7 +7,9 @@ use super::{Curve, ParameterRange, Surface, TrimCurve};
 use crate::geometry::{Nurbs, SourceBudget};
 use alloc::boxed::Box;
 use core::f64::consts::{PI, TAU};
-use exedra_curves::enclosure::{EnclosureScratch, PreparedNurbsEnclosure, SourceRange};
+use exedra_curves::enclosure::{
+    AngularDirection, EnclosureScratch, PreparedNurbsEnclosure, SourceRange,
+};
 
 /// A continuous projection bound to one spline, parameter range and support.
 /// Construct with [`TrimCurve::from_projected_nurbs`].
@@ -18,6 +20,7 @@ pub struct ProjectedSpline {
     surface: Surface,
     extent: [[f64; 2]; 2],
     pub(super) speed: [f64; 2],
+    meridian: Option<(AngularDirection, f64)>,
     gap: f64,
     target: f64,
 }
@@ -133,10 +136,12 @@ impl TrimCurve {
             .fold(radius, f64::max)
             * f64::from(n.curve().order());
         let mut admit = || budget.enclosure();
+        let mut meridian = None;
         let (extent, divisors, gap) = if let Surface::Torus(t) = surface {
             let mut scratch = EnclosureScratch::new(order.checked_mul(2)? - 1).ok()?;
             let mut lifts = Some(start.map(Lift::new));
             let mut gap = 0_f64;
+            let mut ordered = true;
             source
                 .torus_spans(
                     t.frame(),
@@ -146,6 +151,13 @@ impl TrimCurve {
                     &mut admit,
                     |span| {
                         gap = gap.max(span.gap_upper);
+                        if let Some((sense, slope)) = span.meridian_graph {
+                            let (direction, limit) = meridian.get_or_insert((sense, slope));
+                            ordered &= *direction == sense;
+                            *limit = limit.max(slope);
+                        } else {
+                            ordered = false;
+                        }
                         lifts = lifts.and_then(|mut axes| {
                             axes[0].extend(span.azimuth, scale)?;
                             axes[1].extend(span.meridian, scale)?;
@@ -154,6 +166,9 @@ impl TrimCurve {
                     },
                 )
                 .ok()?;
+            if !ordered {
+                meridian = None;
+            }
             let axes = lifts?;
             (axes.map(|a| a.bounds), axes.map(|a| a.minimum), gap)
         } else {
@@ -198,6 +213,7 @@ impl TrimCurve {
                 range,
                 surface: surface.clone(),
                 extent,
+                meridian,
                 speed,
                 gap,
                 target: max_gap,
@@ -213,6 +229,31 @@ impl ProjectedSpline {
     #[must_use]
     pub const fn target(&self) -> f64 {
         self.target
+    }
+
+    // From either endpoint the graph lies in a cone of slopes [-L,L].
+    // Enclose each half by a triangle from its endpoint to the common
+    // midpoint section. Cover both cone widths there, even after rounding.
+    pub(crate) fn meridian_hull(
+        &self,
+        a: [f64; 2],
+        b: [f64; 2],
+        gap: f64,
+    ) -> Option<[[f64; 2]; 4]> {
+        let (direction, slope) = self.meridian?;
+        let dv = b[1] - a[1];
+        if dv.abs() <= gap || (dv > 0.) != (direction == AngularDirection::Increasing) {
+            return None;
+        }
+        let v = a[1].midpoint(b[1]);
+        if v == a[1] || v == b[1] {
+            return None;
+        }
+        let half = (v - a[1]).abs().max((b[1] - v).abs()).next_up();
+        let reach = (half * slope).next_up() + gap;
+        let lo = (a[0].min(b[0]) - reach).next_down();
+        let hi = (a[0].max(b[0]) + reach).next_up();
+        Some([a, [lo, v], [hi, v], b])
     }
 
     pub(super) fn gap(

@@ -14,17 +14,23 @@ use exedra_curves::enclosure::{BezierEnclosure, HullSeparation};
 // chart needs a cut outside the whole outline.
 pub(super) fn applicable(
     surface: &super::Surface,
-    width: f64,
+    spans: [f64; 2],
     curves: &[TrimCurve],
     gap: f64,
 ) -> bool {
     match surface {
         super::Surface::Plane(_) => curves.iter().any(|c| matches!(c, TrimCurve::Nurbs { .. })),
         super::Surface::Cylinder(_) | super::Surface::Cone(_) => {
-            width < core::f64::consts::TAU - gap
+            spans[0] < core::f64::consts::TAU - gap
                 && curves
                     .iter()
                     .any(|c| matches!(c, TrimCurve::ProjectedRim { .. }))
+        }
+        super::Surface::Torus(_) => {
+            spans.into_iter().all(|w| w < core::f64::consts::TAU - gap)
+                && curves
+                    .iter()
+                    .any(|c| matches!(c, TrimCurve::ProjectedSpline { .. }))
         }
         _ => false,
     }
@@ -34,6 +40,10 @@ fn enclosure(c: &TrimCurve, gap: f64) -> Option<BezierEnclosure> {
     match c {
         TrimCurve::Line { start, end } if start != end => {
             BezierEnclosure::new(&[*start, *end], None).ok()
+        }
+        TrimCurve::ProjectedSpline { projection, .. } => {
+            let points = projection.meridian_hull(c.evaluate(0.)?, c.evaluate(1.)?, gap)?;
+            BezierEnclosure::new(&points, None).ok()
         }
         TrimCurve::ProjectedRim { rim, .. } => {
             // U is strictly monotone by construction. Trim the two
@@ -153,6 +163,46 @@ mod tests {
             end[0] += 1e-15;
         }
         assert_eq!(check(&curves, true), None);
+    }
+
+    #[test]
+    fn meridian_graph_requires_order_and_clearance_beyond_the_chord() {
+        let torus = Surface::torus(Placement3::IDENTITY, 3., 1.).unwrap();
+        let outline = |middle, last, width| {
+            let curve = Curve::nurbs(
+                NurbsCurve::new(
+                    3,
+                    vec![0., 0., 0., 1., 1., 1.],
+                    vec![[4., 0., 0.], middle, last],
+                    Some(vec![1., core::f64::consts::FRAC_1_SQRT_2, 1.]),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let trim = TrimCurve::from_projected_nurbs(&torus, &curve, ParameterRange::UNIT, 1e-3)
+                .unwrap();
+            let a = trim.evaluate(0.).unwrap();
+            let b = trim.evaluate(1.).unwrap();
+            let c = [width, b[1]];
+            let d = [width, a[1]];
+            vec![
+                trim,
+                TrimCurve::Line { start: b, end: c },
+                TrimCurve::Line { start: c, end: d },
+                TrimCurve::Line { start: d, end: a },
+            ]
+        };
+        let arc = |width| outline([4., 0.02, 1.], [3., 0., 1.], width);
+        let mut clear = arc(0.2);
+        assert_eq!(check(&clear, false), Some(-1.));
+        clear.reverse();
+        assert_eq!(check(&clear, true), Some(1.));
+        let crossing = arc(0.001);
+        assert!(crossing[0].evaluate(0.5).unwrap()[0] > 0.001);
+        assert_eq!(check(&crossing, false), None);
+        let reversal = outline([4., 0., 0.02], [4., 0., 0.01], 0.2);
+        assert!(reversal[0].evaluate(0.5).unwrap()[1] > reversal[0].evaluate(1.).unwrap()[1]);
+        assert_eq!(check(&reversal, false), None);
     }
 
     #[test]

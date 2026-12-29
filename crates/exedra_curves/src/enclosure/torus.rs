@@ -4,8 +4,8 @@
 //! Rational Bernstein bounds for the implicit ring torus.
 
 use super::{
-    EnclosureError, EnclosureScratch, I, PreparedNurbsEnclosure, RationalControl, checked,
-    next_binomial, radial::local_point,
+    AngularDirection, EnclosureError, EnclosureScratch, I, PreparedNurbsEnclosure, RationalControl,
+    checked, next_binomial, radial::local_point,
 };
 use exedra_math::Placement3;
 
@@ -20,6 +20,10 @@ pub struct TorusSpan {
     pub azimuth: [[f64; 2]; 2],
     /// Inclusive ranges of local radial distance minus major radius, and Z.
     pub meridian: [[f64; 2]; 2],
+    /// When proved, strict meridian direction in increasing source parameter
+    /// and an upper bound on absolute azimuth change per meridian radian.
+    /// A missing proof does not imply a reversal.
+    pub meridian_graph: Option<(AngularDirection, f64)>,
 }
 
 impl PreparedNurbsEnclosure<'_, 3> {
@@ -205,8 +209,52 @@ impl Support {
             gap_upper: gap.hi,
             azimuth: [x, y].map(bounds),
             meridian: [radial, z].map(bounds),
+            meridian_graph: graph(controls, xyz, rho, radial, d, admit)?,
         }))
     }
+}
+
+// In the open span the rational tangent is a positive combination of
+// control differences P_j-P_i for i<j. Each such difference is a sum of
+// adjacent ones. The chart differential is linear at a fixed point, so
+// a common bound |du| <= L * signed_dv on those generators also holds
+// along the curve. Enclose the differential over the entire span.
+fn graph(
+    controls: &[RationalControl<3>],
+    [x, y, z]: [I; 3],
+    rho: I,
+    radial: I,
+    d: I,
+    admit: &mut impl FnMut() -> bool,
+) -> Result<Option<(AngularDirection, f64)>, EnclosureError> {
+    let mut direction = None;
+    let mut slope = 0_f64;
+    for pair in controls.windows(2) {
+        if !admit() {
+            return Err(EnclosureError::WorkLimit);
+        }
+        let [dx, dy, dz] = core::array::from_fn(|i| pair[1].point[i] - pair[0].point[i]);
+        let dr = (x * dx + y * dy) / rho;
+        let dv = (radial * dz - z * dr) / d.square();
+        if !dv.valid() || !dv.excludes_zero() {
+            return Ok(None);
+        }
+        let sense = if dv.lo > 0. {
+            AngularDirection::Increasing
+        } else {
+            AngularDirection::Decreasing
+        };
+        if *direction.get_or_insert(sense) != sense {
+            return Ok(None);
+        }
+        let du = (x * dy - y * dx) / rho.square();
+        let ratio = du / dv;
+        if !ratio.valid() {
+            return Ok(None);
+        }
+        slope = slope.max(ratio.hi).max(-ratio.lo);
+    }
+    Ok(direction.map(|sense| (sense, slope)))
 }
 
 #[cfg(test)]
