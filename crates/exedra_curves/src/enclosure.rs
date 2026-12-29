@@ -21,6 +21,7 @@
 mod angular;
 mod gap;
 mod hull;
+mod pitch;
 mod radial;
 mod surface;
 mod torus;
