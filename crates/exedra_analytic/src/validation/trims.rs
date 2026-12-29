@@ -414,10 +414,9 @@ fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape
 }
 
 // Count exact Bezier spans on all rings and arc subdivisions on composite
-// outer loops. Only one proof runs, so charge the larger count before
+// loops. Only one proof runs, so charge the larger count before
 // building hulls. Inferred charts use the canonical edge interval.
 pub(super) fn planar_work<F, E>(
-    outer: bool,
     body: &Body<F, E>,
     id: LoopId,
     chart: Option<&LoopTrims>,
@@ -448,7 +447,7 @@ pub(super) fn planar_work<F, E>(
         };
         n.checked_add(span.map_or(1, outlines::pieces) as usize)
     })?;
-    Some(if outer && uses.len() >= 3 {
+    Some(if uses.len() >= 3 {
         count.max(bezier_count)
     } else {
         bezier_count
@@ -619,68 +618,53 @@ pub(super) fn check<F, E>(
         }
         return Ok(TrimValidation::Certified(TrimProof::SeparatedHulls));
     }
-    let outer = if planar {
-        match outlines::check(
-            &charts[0],
-            &body.loops()[f.loops[0].index()].coedges,
-            policy.chart_separation,
-        ) {
-            Ok(outline) => Some(outline),
-            Err(UnsupportedTrim::CurveFamily) => None,
-            Err(reason) => return Ok(TrimValidation::Unsupported(reason)),
-        }
-    } else {
-        None
-    };
-    if let Some(outline) = &outer {
-        if outline.winding != f.sense.sign() {
-            return Err(Error::Winding {
-                face,
-                loop_id: f.loops[0],
-            });
-        }
-        if f.loops.len() == 1 {
-            return Ok(TrimValidation::Certified(TrimProof::PlanarEllipses));
-        }
-        // Reuse the polygon nesting checks only after proving each hole
-        // stays clear of the deformation from arcs to chords below.
-        shapes.push(Shape::Polygon(outline.chords()));
-    }
-    for (i, curves) in charts.iter().enumerate().skip(shapes.len()) {
+    let mut curved = Vec::new();
+    for (i, curves) in charts.iter().enumerate() {
         let ring = &body.loops()[f.loops[i].index()];
+        let expected = f.sense.sign() * if i == 0 { 1.0 } else { -1.0 };
+        if planar {
+            match outlines::check(curves, &ring.coedges, policy.chart_separation) {
+                Ok(outline) => {
+                    if outline.winding != expected {
+                        return Err(Error::Winding {
+                            face,
+                            loop_id: f.loops[i],
+                        });
+                    }
+                    if charts.len() == 1 {
+                        return Ok(TrimValidation::Certified(TrimProof::PlanarEllipses));
+                    }
+                    shapes.push(Shape::Polygon(outline.chords()));
+                    curved.push((i, outline));
+                    continue;
+                }
+                Err(UnsupportedTrim::CurveFamily) => {}
+                Err(reason) => return Ok(TrimValidation::Unsupported(reason)),
+            }
+        }
         let Some(s) = shape(curves, &ring.coedges, planar) else {
             if planar && curves.iter().any(|c| matches!(c, TrimCurve::Nurbs { .. })) {
                 return bezier::check(body, face, &charts, policy);
             }
             return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));
         };
-        if let Some(outline) = &outer {
-            let clear = match &s {
-                Shape::Ellipse {
-                    center,
-                    cosine,
-                    sine,
-                    ..
-                } => outline.clears_ellipse(*center, *cosine, *sine, policy.chart_separation),
-                Shape::Polygon(points) => outline.clears_polygon(points, policy.chart_separation),
-            };
-            if !clear {
-                return Ok(TrimValidation::Unsupported(
-                    UnsupportedTrim::SeparationUnresolved,
-                ));
-            }
-        }
-        let expected = f.sense.sign() * if i == 0 { 1.0 } else { -1.0 };
         if !s.area().is_finite() {
             return Ok(TrimValidation::Unsupported(UnsupportedTrim::NumericLimit));
         }
-        if s.area() * expected <= 0.0 {
+        if s.area() * expected <= 0. {
             return Err(Error::Winding {
                 face,
                 loop_id: f.loops[i],
             });
         }
         shapes.push(s);
+    }
+    // No containment decision on chords until every straightening stays
+    // clear of the other boundaries, including other moving arcs.
+    if !outlines::clear(&curved, &shapes, policy.chart_separation) {
+        return Ok(TrimValidation::Unsupported(
+            UnsupportedTrim::SeparationUnresolved,
+        ));
     }
     if shapes.iter().all(|s| matches!(s, Shape::Polygon(_))) {
         let loops = shapes
@@ -698,7 +682,7 @@ pub(super) fn check<F, E>(
             &profile_policy(policy),
         )
         .map_err(|error| Error::PolygonArrangement { face, error })?;
-        return Ok(TrimValidation::Certified(if outer.is_some() {
+        return Ok(TrimValidation::Certified(if !curved.is_empty() {
             TrimProof::PlanarEllipses
         } else {
             TrimProof::Polygon

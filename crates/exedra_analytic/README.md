@@ -178,9 +178,11 @@ chord. Nonadjacent enclosures must clear one another and adjacent ones
 may share only the exact common endpoint. The chord polygon then gives
 the winding. Overlapping bounds defer to the remaining arrangement checks.
 
-`TrimProof::PlanarEllipses` also covers a single planar outline of three or
-more segments made of elliptic arcs with or without lines. The outline may
-contain polygonal or full elliptic holes. A cycle of concentric arcs still
+`TrimProof::PlanarEllipses` also covers outlines and holes of three or
+more segments made of elliptic arcs with or without lines. Each curved
+loop must stay clear of the other loops as it straightens to chords.
+In a full elliptic outline, all control triangles of a curved hole
+must fit inside the ellipse with clearance. A cycle of concentric arcs still
 requires the full ellipse proof above. For validation
 only, bisect arcs until each piece spans at most a quarter turn. This gives
 at most four positive-weight rational quadratics per arc. Each piece counts

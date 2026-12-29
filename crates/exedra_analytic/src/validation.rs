@@ -66,9 +66,8 @@ pub enum TrimProof {
     PlanarBezier,
     /// Straight chart loops checked for winding, crossings, separation and nesting.
     Polygon,
-    /// Planar polygons and full ellipses, or one outline of elliptic arcs
-    /// with optional lines and polygonal or full elliptic holes,
-    /// checked using whole-curve bounds.
+    /// Planar polygons, full ellipses and outlines of elliptic arcs and
+    /// lines, including holes checked using whole-curve bounds.
     PlanarEllipses,
     /// One cylinder chart bounded by two separated height graphs and two seams.
     /// The graphs may combine harmonic segments and monotone spline projections.
@@ -463,18 +462,14 @@ impl<F, E> Body<F, E> {
             trim_index[record.loop_id.index()] = Some(record);
         }
         let pair_test_bound = self.faces().iter().try_fold(0_usize, |sum, face| {
-            let n = face
-                .loops
-                .iter()
-                .enumerate()
-                .try_fold(0_usize, |n, (i, &id)| {
-                    let count = if matches!(face.surface, crate::geometry::Surface::Plane(_)) {
-                        trims::planar_work(i == 0, self, id, trim_index[id.index()])?
-                    } else {
-                        self.loops()[id.index()].coedges.len()
-                    };
-                    n.checked_add(count.max(4))
-                })?;
+            let n = face.loops.iter().try_fold(0_usize, |n, &id| {
+                let count = if matches!(face.surface, crate::geometry::Surface::Plane(_)) {
+                    trims::planar_work(self, id, trim_index[id.index()])?
+                } else {
+                    self.loops()[id.index()].coedges.len()
+                };
+                n.checked_add(count.max(4))
+            })?;
             n.checked_mul(n).and_then(|n| sum.checked_add(n))
         });
         if pair_test_bound.is_none_or(|n| n > policy.max_pair_tests) {
