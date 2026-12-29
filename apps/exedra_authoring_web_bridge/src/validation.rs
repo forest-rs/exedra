@@ -76,6 +76,7 @@ pub(super) fn inspect(source: &NativeSource, gap: f64, options: Options) -> Resu
                 let proof = match proof {
                     TrimProof::PlanarBezier => "planarBezier",
                     TrimProof::SplineRectangle => "splineRectangle",
+                    TrimProof::SplineStrip => "splineStrip",
                     TrimProof::Polygon => "polygon",
                     TrimProof::PlanarEllipses => "planarEllipses",
                     TrimProof::RimSegment => "rimSegment",

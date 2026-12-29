@@ -21,7 +21,8 @@ pub use contact::{PolygonContact, PolygonContactError, PolygonContacts};
 pub use convex::{ConvexSolidError, ConvexSolidReport};
 pub use section::{SectionContact, SectionContactError, SectionContacts};
 pub use spline::{
-    SplineBoundary, SplineBoundaryError, SplineSide, SplineSpan, validate_spline_boundary,
+    SplineBoundary, SplineBoundaryError, SplineSample, SplineSide, SplineSpan, SplineTrace,
+    validate_spline_boundary,
 };
 pub(crate) use trims::{inferred_planar_trim, separated_cylinder_rims};
 
@@ -62,6 +63,8 @@ impl Default for BoundaryValidationPolicy {
 pub enum TrimProof {
     /// Full natural spline rectangle, including any matched seams or poles.
     SplineRectangle,
+    /// Two opposite natural rails joined by separated transverse graphs.
+    SplineStrip,
     /// Planar lines and exact rational Bezier spans checked as one profile.
     PlanarBezier,
     /// Straight chart loops checked for winding, crossings, separation and nesting.
@@ -282,6 +285,13 @@ impl BoundaryInspection {
     }
 }
 
+struct Admission {
+    geometry: ValidationReport,
+    coedges: usize,
+    // Sparse, in face order. Ordinary rectangles need no extra storage.
+    strips: Vec<(FaceId, f64)>,
+}
+
 struct ArrangementChecks<'a> {
     trims: Vec<Option<&'a crate::body::LoopTrims>>,
     pair_test_bound: usize,
@@ -339,8 +349,9 @@ impl<F, E> Body<F, E> {
         &self,
         policy: &BoundaryValidationPolicy,
     ) -> Result<BoundaryInspection, BoundaryValidationError> {
-        let (geometry, _) =
-            self.admit_boundary(policy, &mut crate::geometry::SourceBudget::default())?;
+        let Admission {
+            geometry, strips, ..
+        } = self.admit_boundary(policy, &mut crate::geometry::SourceBudget::default())?;
         let mut violations = Vec::new();
         let shells = topology::check(self, |issue| {
             violations.push(issue);
@@ -350,7 +361,7 @@ impl<F, E> Body<F, E> {
         let mut face_trims = Vec::with_capacity(self.faces().len());
         for i in 0..self.faces().len() {
             let face = FaceId(crate::usize_to_u32(i));
-            match trims::check(self, face, policy, &checks.trims) {
+            match trims::check(self, face, policy, &checks.trims, &strips) {
                 Ok(status) => face_trims.push(Some(status)),
                 Err(error) => {
                     violations.push(error);
@@ -373,11 +384,23 @@ impl<F, E> Body<F, E> {
         policy: &BoundaryValidationPolicy,
         source_budget: &mut crate::geometry::SourceBudget,
     ) -> Result<IndexedBoundary<'_>, BoundaryValidationError> {
-        let (geometry, coedges) = self.admit_boundary(policy, source_budget)?;
+        let Admission {
+            geometry,
+            coedges,
+            strips,
+        } = self.admit_boundary(policy, source_budget)?;
         let shells = topology::check(self, Err)?;
         let checks = self.arrangement_checks(policy)?;
         let face_trims = (0..self.faces().len())
-            .map(|i| trims::check(self, FaceId(crate::usize_to_u32(i)), policy, &checks.trims))
+            .map(|i| {
+                trims::check(
+                    self,
+                    FaceId(crate::usize_to_u32(i)),
+                    policy,
+                    &checks.trims,
+                    &strips,
+                )
+            })
             .collect::<Result<_, _>>()?;
         let report = BoundaryValidationReport {
             geometry,
@@ -396,7 +419,7 @@ impl<F, E> Body<F, E> {
         &self,
         policy: &BoundaryValidationPolicy,
         source_budget: &mut crate::geometry::SourceBudget,
-    ) -> Result<(ValidationReport, usize), BoundaryValidationError> {
+    ) -> Result<Admission, BoundaryValidationError> {
         use BoundaryValidationError as Error;
         if !policy.max_gap.is_finite()
             || policy.max_gap < 0.0
@@ -439,15 +462,27 @@ impl<F, E> Body<F, E> {
                 maximum,
             });
         }
+        let mut strips = Vec::new();
         let geometry = self
-            .validate_with_source_budget(
+            .validate_collecting_splines(
                 &ValidationPolicy {
                     max_gap: policy.max_gap,
                 },
                 source_budget,
+                |id, boundary| {
+                    if let crate::geometry::Surface::Spline(net) = &self.faces()[id.index()].surface
+                        && let Some(width) = boundary.strip_separation(net)
+                    {
+                        strips.push((id, width));
+                    }
+                },
             )
             .map_err(Error::Geometry)?;
-        Ok((geometry, coedges.expect("bounded count")))
+        Ok(Admission {
+            geometry,
+            coedges: coedges.expect("bounded count"),
+            strips,
+        })
     }
 
     fn arrangement_checks(

@@ -1,7 +1,7 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Natural boundaries of clamped tensor-product splines.
+//! Rectangles and transverse cuts on clamped tensor-product splines.
 
 use super::BoundaryValidationPolicy;
 use crate::{
@@ -12,6 +12,7 @@ use exedra_curves::enclosure::{EnclosureError, PointEnclosure};
 mod gap;
 use gap::Work;
 mod split;
+mod strip;
 #[cfg(test)]
 mod tests;
 
@@ -27,13 +28,34 @@ pub struct SplineSpan {
     pub parameters: [f64; 2],
 }
 
-/// The use of one side of the spline's parameter rectangle.
+/// One knot of a piecewise linear correspondence in the surface chart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplineSample {
+    /// Fraction along the oriented edge use, from zero to one.
+    pub fraction: f64,
+    /// Native surface knot coordinates.
+    pub uv: [f64; 2],
+}
+
+/// A directed source edge and its certified parameter-space path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplineTrace {
+    /// Original oriented edge use.
+    pub coedge: Coedge,
+    /// Strictly ordered in fraction and monotone across the strip.
+    /// Interpolate UV linearly in the fraction between successive samples.
+    pub samples: alloc::boxed::Box<[SplineSample]>,
+}
+
+/// One side of a spline rectangle or a strip cut from it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SplineSide {
     /// An input edge in face traversal order.
     Edge(Coedge),
-    /// Two or more consecutive edge uses covering this entire side.
+    /// Consecutive uses on a natural side. A trimmed rail may have only one.
     Split(alloc::boxed::Box<[SplineSpan]>),
+    /// A transverse graph joining opposite rails, in face traversal order.
+    Graph(alloc::boxed::Box<[SplineTrace]>),
     /// One of two coincident opposite sides joining closed rims.
     Seam,
     /// An implicit side whose entire control hull lies within the gap
@@ -41,17 +63,18 @@ pub enum SplineSide {
     Pole,
 }
 
-/// Correspondence of the four natural sides of a spline patch.
+/// Correspondence of the four sides of a spline patch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SplineBoundary {
     /// Sides at V minimum, U maximum, V maximum and U minimum, in that
     /// order regardless of face sense or the source loop's starting edge.
+    /// A graph replaces the corresponding side toward the interior.
     pub sides: [SplineSide; 4],
     /// Largest accepted endpoint, side, implicit seam or pole gap bound.
     pub max_gap: f64,
 }
 
-/// Why a spline face could not be matched to its entire knot rectangle.
+/// Why a spline face could not be matched to a rectangle or strip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SplineBoundaryError {
@@ -181,12 +204,12 @@ fn whole_side<E>(
     .ok_or(Error::Correspondence(co.edge))
 }
 
-/// Match an oriented boundary to the full parameter rectangle of a
+/// Match an oriented rectangle or strip to a
 /// clamped, continuous spline surface. Coordinates and `policy.max_gap`
 /// must have the same units. No input geometry is moved or healed.
 ///
-/// Supply a loop of distinct edges in face order. For more than four
-/// edges each corner must match a unique loop vertex. Consecutive edges
+/// Supply a loop of distinct edges in face order. On a rectangle each
+/// corner must match a unique loop vertex. Consecutive edges
 /// may divide a side at interior knots or within spans. The search for
 /// split parameters is approximate. Acceptance requires ordered cuts,
 /// vertex agreement and whole-interval bounds on every piece. A three-edge
@@ -201,9 +224,17 @@ fn whole_side<E>(
 /// intervals must span less than one turn with both endpoints within
 /// two turns of zero. Gaps are checked along the entire sides.
 ///
+/// A strip follows opposite natural sides (rails) and crosses between
+/// them along lines or spline edges. All edge junctions must be on the
+/// natural boundary. Transverse cuts advance strictly across the chart
+/// and occupy disjoint ranges along the rails. A cut may follow part
+/// of a natural side. Each linear UV piece is checked against its source
+/// interval over the original rational surface. Projection only proposes
+/// the correspondence and may miss a valid cut.
+///
 /// This checks a proposed boundary only. It does not establish regularity
-/// or injectivity inside the rectangle, or certify a shell. No interior
-/// cuts or holes are inferred.
+/// or injectivity inside the rectangle, or certify a shell. General
+/// interior loops and holes are unsupported.
 ///
 /// # Errors
 /// Returns a structured refusal for invalid topology, ambiguous corners,
@@ -302,7 +333,12 @@ fn check<E>(
             }
             let point = |v: VertexId| vertices.get(v.index()).copied().ok_or(Error::Edge(id));
             let points = [point(edge.start)?, point(edge.end)?];
-            let (k, corner) = match_side(&endpoints, co, sense, points, tol)?;
+            let (k, corner) = match match_side(&endpoints, co, sense, points, tol) {
+                Err(Error::Corners(_)) if chain.len() == 4 => {
+                    return split::validate(surface, sense, vertices, edges, chain, policy, work);
+                }
+                result => result?,
+            };
             let offset = *first.get_or_insert(k);
             let step = if sense == Sense::Forward { 1 } else { 3 };
             // Strict cyclic order allows one omitted pole in a triangle.

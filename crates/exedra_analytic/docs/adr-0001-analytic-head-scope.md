@@ -292,3 +292,20 @@ using the simple chart to infer winding on the periodic surface.
 For planar faces check the whole deformation of each composite arc loop
 to its chord polygon against the other loops. Charge arc subdivisions for
 holes too. Only then reuse straight-loop nesting and containment.
+
+### Transverse cuts on spline patches
+
+Keep the clamped support intact when two opposite natural rails end at
+different knot coordinates. A strip carries its correspondence in the
+boundary proof. Each transverse edge has a piecewise linear UV path in
+oriented edge fraction. At each source junction the adjacent paths use
+the same chart point. Strict progress across the chart and separated
+ordinate ranges suffice for a simple loop in either parameter direction.
+
+Projection supplies candidates only. The curve kernel bounds each
+candidate segment against the original surface by restricting both
+Bernstein bases to the same parameter. Subdivision and projection share
+the face proof budget. Ambiguous junctions, overlapping ranges and
+inconclusive bounds fail admission. Body admission still checks local
+regularity over the full support. The strip certificate excludes claims
+about global injectivity, holes and arbitrary trim arrangements.

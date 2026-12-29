@@ -459,17 +459,23 @@ pub(super) fn check<F, E>(
     face: FaceId,
     policy: &BoundaryValidationPolicy,
     trim_index: &[Option<&LoopTrims>],
+    strips: &[(FaceId, f64)],
 ) -> Result<TrimValidation, Error> {
     let f = &body.faces()[face.index()];
     if matches!(f.surface, Surface::Spline(_)) {
         // Local admission proved coverage in side order and ruled out other trims.
-        return Ok(
-            if f.domain.u.span().min(f.domain.v.span()) > policy.chart_separation {
-                TrimValidation::Certified(TrimProof::SplineRectangle)
-            } else {
-                TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved)
-            },
-        );
+        let mut separation = f.domain.u.span().min(f.domain.v.span());
+        let proof = if let Ok(i) = strips.binary_search_by_key(&face, |&(id, _)| id) {
+            separation = separation.min(strips[i].1);
+            TrimProof::SplineStrip
+        } else {
+            TrimProof::SplineRectangle
+        };
+        return Ok(if separation > policy.chart_separation {
+            TrimValidation::Certified(proof)
+        } else {
+            TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved)
+        });
     }
     let repeated = match f.surface {
         Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) => {

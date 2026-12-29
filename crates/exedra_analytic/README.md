@@ -17,16 +17,29 @@ Body validation checks correspondence independently.
 These additions require no changes to existing callers.
 
 For a clamped spline surface, `validation::validate_spline_boundary`
-checks correspondence to the entire parameter rectangle before building
+checks correspondence to a parameter rectangle or strip before building
 a body. Supply a loop or closed rims in face order. A three-edge
 loop is supported when the fourth side collapses exactly to a point
 within tolerance of the shared vertex. The report lists the edge uses,
-implicit seams and collapsed sides in chart order. A loop with more
-than four edges must have exactly one vertex at each corner within
+implicit seams and collapsed sides in chart order. A split rectangle must have one vertex at each corner within
 tolerance. Intermediate vertices divide the side into consecutive
 intervals in the original knot domain. Each interval and its source edge
 must agree along their entire length. A failed search leaves the match
 unresolved and never changes the source geometry.
+
+A strip follows parts of two opposite natural sides. Lines and spline
+edges can cross the interior between them. Each junction must be on a
+natural side. The cuts must advance strictly across the chart and their
+ranges along the rails must be disjoint. The search can miss valid cuts.
+A successful check covers the full edge and every surface knot crossing.
+It leaves the original knot domain intact.
+
+**Migration for strips.** Handle `SplineSide::Graph(traces)` in face order.
+Each trace has a source `coedge` and samples pairing oriented fractions
+with knot coordinates. Interpolate linearly between samples. A partial
+rail uses `SplineSide::Split` even for one span. Handle
+`TrimProof::SplineStrip` (`splineStrip` in the authoring bridge) separately
+from a full rectangle.
 
 **Migration from the single-edge preview.** Handle `SplineSide::Split` by
 iterating its spans in face order. Each span has a `coedge` and directed
