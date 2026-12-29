@@ -489,6 +489,31 @@ pub(super) fn emit_face<F, E>(
     // All chart boundary samples stay authoritative. Only interior edges split;
     // every incident triangle sees the same split in a deterministic batch.
     // This preserves shared native chains, seam copies and hole boundaries.
+
+    // A valid parameter triangle can turn over after lifting to a
+    // curved surface. Test the actual shared vertices, including the
+    // effect of narrowing and native boundary displacement.
+    let outward = |t: [u32; 3], points: &[[f64; 2]], indices: &[u32], emitted: &[[f32; 3]]| {
+        let p = t.map(|j| emitted[indices[j as usize] as usize].map(f64::from));
+        let uv =
+            core::array::from_fn(|axis| t.iter().map(|&j| points[j as usize][axis] / 3.).sum());
+        let normal = body
+            .evaluate_support(id, uv)
+            .ok_or(RealizationError::DegenerateFace { face: id })?
+            .normal;
+        Ok::<_, RealizationError>(
+            face.sense.sign()
+                * dot(
+                    cross(sub(p[1], p[0]), sub(p[2], p[0])),
+                    placement.transform_vector(normal),
+                )
+                > 0.,
+        )
+    };
+    // Splitting cannot always resolve a rounded or displaced boundary.
+    // Limit the extra work and reject any remaining inversion.
+    const MAX_LIFT_REFINEMENTS: usize = 4;
+    let mut lift_refinements = 0;
     let mut bad = Vec::new();
     let mut bound;
     loop {
@@ -496,7 +521,19 @@ pub(super) fn emit_face<F, E>(
         work.triangle_tests += cover.len();
         bad.clear();
         if let Some(s) = &spline {
-            bound = s.measure(&points, &cover, &mut work.spline_proof_work)?;
+            for (i, &t) in cover.iter().enumerate() {
+                if !outward(t, &points, &indices, emitted)? {
+                    if lift_refinements >= MAX_LIFT_REFINEMENTS {
+                        return Err(RealizationError::DegenerateFace { face: id });
+                    }
+                    bad.push(i);
+                }
+            }
+            if bad.is_empty() {
+                bound = s.measure(&points, &cover, &mut work.spline_proof_work)?;
+            } else {
+                lift_refinements += 1;
+            }
         } else {
             for (i, &t) in cover.iter().enumerate() {
                 let gap = deviation(&points, t, h);
@@ -552,7 +589,7 @@ pub(super) fn emit_face<F, E>(
                 displacement,
                 &mut points,
                 &mut indices,
-                None,
+                spline.as_mut().map(|s| &mut s.xyz),
             )?;
             midpoint.insert((a, b), index);
         }
@@ -612,7 +649,7 @@ pub(super) fn emit_face<F, E>(
                     displacement,
                     &mut points,
                     &mut indices,
-                    None,
+                    spline.as_mut().map(|s| &mut s.xyz),
                 )?;
                 refined.extend([
                     [t[0], t[1], center],
@@ -659,18 +696,7 @@ pub(super) fn emit_face<F, E>(
         if face.sense == Sense::Reverse {
             corners.swap(1, 2);
         }
-        let p = corners.map(|j| emitted[j as usize].map(f64::from));
-        let uv =
-            core::array::from_fn(|axis| t.iter().map(|&j| points[j as usize][axis] / 3.0).sum());
-        let normal = body
-            .evaluate_support(id, uv)
-            .ok_or(RealizationError::DegenerateFace { face: id })?
-            .normal;
-        if dot(
-            cross(sub(p[1], p[0]), sub(p[2], p[0])),
-            placement.transform_vector(normal),
-        ) <= 0.0
-        {
+        if spline.is_none() && !outward(t, &points, &indices, emitted)? {
             return Err(RealizationError::DegenerateFace { face: id });
         }
         let required = triangles.len().saturating_add(1);
