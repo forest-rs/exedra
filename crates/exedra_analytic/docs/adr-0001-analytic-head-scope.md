@@ -309,3 +309,15 @@ the face proof budget. Ambiguous junctions, overlapping ranges and
 inconclusive bounds fail admission. Body admission still checks local
 regularity over the full support. The strip certificate excludes claims
 about global injectivity, holes and arbitrary trim arrangements.
+
+### Shared vertices on projected rims
+
+Independently rounded clamped edges can project to distinct chart
+endpoints at the same vertex. Preserve strict chart closure and the
+source curves. A projected rim can instead use shared endpoint controls
+in its own copy. Positive rational basis functions sum to one, so the
+maximum control displacement bounds the pointwise change over the
+entire curve. Charge that displacement against the correspondence gap
+and recheck the projection, including angular order, on the new copy.
+Bind the proof to the original controls and include the replacement
+endpoints in native fingerprints and archive replay.

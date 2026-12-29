@@ -235,6 +235,12 @@ Apache-2.0 OR MIT
 The writer keeps version 1 for existing trim families. A body with a
 monotone projected spline rim needs version 2. General spline
 projections require version 3, including both signed chart turns.
+Shared-vertex rim projections require version 4. The archive stores
+both chart endpoints in canonical edge order and recomputes their
+displacement from the original controls on restore. Existing projection
+kinds retain their previous encoding. See the [rim projection
+contract](../exedra_analytic/README.md#projected-spline-rims).
+
 Update readers before sharing these bodies. Each projection stores the
 requested tolerance. Restore derives the projection again from the stored edge,
 interval and face surface, then checks the whole body against the caller's

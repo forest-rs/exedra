@@ -19,6 +19,9 @@ use exedra_math::Placement3;
 /// Moving it to a different edge or surface requires a fresh projection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectedRim {
+    // The chart uses the adjusted net throughout, including all bounds.
+    // Keep the displaced controls for exact binding to the original edge.
+    original_ends: Option<[[f64; 3]; 2]>,
     source: Nurbs,
     range: ParameterRange,
     frame: Placement3,
@@ -48,6 +51,78 @@ pub(super) fn parameters(point: [f64; 3], frame: Placement3) -> Option<[f64; 2]>
 }
 
 impl TrimCurve {
+    /// Project a full clamped spline onto a cylinder or cone using shared
+    /// vertices for its two chart endpoints, in canonical edge order.
+    ///
+    /// Only the projection uses the replacement controls. The edge stays
+    /// unchanged. With the same knots and positive weights the displacement
+    /// everywhere is at most the larger endpoint displacement. This cost
+    /// and the new radial gap must fit `max_gap` together. Angular order is
+    /// proved again on the adjusted curve. The returned trim retains its
+    /// binding to the original edge.
+    ///
+    /// Returns `None` for unclamped or partial curves, invalid endpoints or
+    /// any limit of [`Self::from_revolved_nurbs`].
+    #[must_use]
+    pub fn from_revolved_nurbs_with_vertices(
+        surface: &Surface,
+        curve: &Curve,
+        range: ParameterRange,
+        vertices: [[f64; 3]; 2],
+        max_gap: f64,
+    ) -> Option<Self> {
+        use exedra_curves::{NurbsCurve, enclosure::PointEnclosure};
+        let Curve::Nurbs(n) = curve else {
+            return None;
+        };
+        let c = n.curve();
+        let [lo, hi] = c.domain();
+        if range.bounds() != [lo, hi]
+            || c.knots()[0] != lo
+            || c.knots().last() != Some(&hi)
+            || c.points().len() < 2
+            || !max_gap.is_finite()
+            || max_gap < 0.
+        {
+            return None;
+        }
+        let last = c.points().len() - 1;
+        let ends = [c.points()[0], c.points()[last]];
+        if ends == vertices {
+            return Self::from_revolved_nurbs(surface, curve, range, max_gap);
+        }
+        let mut movement = 0_f64;
+        for (p, q) in ends.into_iter().zip(vertices) {
+            movement = movement.max(PointEnclosure::point(p).ok()?.distance_bounds(q).ok()?[1]);
+        }
+        let remaining = (max_gap - movement).next_down();
+        if remaining <= 0. {
+            return None;
+        }
+        SourceBudget::default().admit_controls(c.points().len())?;
+        let mut controls = c.points().to_vec();
+        controls[0] = vertices[0];
+        controls[last] = vertices[1];
+        let chart = Curve::nurbs(
+            NurbsCurve::new(
+                c.order(),
+                c.knots().to_vec(),
+                controls,
+                c.weights().map(<[f64]>::to_vec),
+            )
+            .ok()?,
+        )
+        .ok()?;
+        let mut trim = Self::from_revolved_nurbs(surface, &chart, range, remaining)?;
+        let Self::ProjectedRim { rim, .. } = &mut trim else {
+            return None;
+        };
+        rim.original_ends = Some(ends);
+        rim.target = max_gap;
+        rim.gap = (rim.gap + movement).next_up();
+        (trim.correspondence_bound(surface, curve, range)? <= max_gap).then_some(trim)
+    }
+
     /// Project a bounded NURBS edge with strictly monotone angular travel
     /// onto a cylinder or cone. For a full turn or longer sweep, each
     /// half of the active parameter interval must be provably shorter
@@ -183,6 +258,7 @@ impl TrimCurve {
         };
         let trim = Self::ProjectedRim {
             rim: Box::new(ProjectedRim {
+                original_ends: None,
                 source: n.clone(),
                 range,
                 frame,
@@ -208,12 +284,35 @@ impl ProjectedRim {
         self.target
     }
 
+    /// Replacement endpoint controls for replaying a shared-vertex
+    /// projection. Ordinary projections return `None`.
+    #[must_use]
+    pub fn chart_vertices(&self) -> Option<[[f64; 3]; 2]> {
+        self.original_ends?;
+        let p = self.source.curve().points();
+        Some([p[0], p[p.len() - 1]])
+    }
+
+    fn matches_source(&self, n: &Nurbs) -> bool {
+        let Some(ends) = self.original_ends else {
+            return &self.source == n;
+        };
+        let (a, b) = (self.source.curve(), n.curve());
+        let last = a.points().len() - 1;
+        a.order() == b.order()
+            && a.knots() == b.knots()
+            && a.weights() == b.weights()
+            && a.points().len() == b.points().len()
+            && [b.points()[0], b.points()[last]] == ends
+            && a.points()[1..last] == b.points()[1..last]
+    }
+
     pub(super) fn gap(&self, surface: &Surface, n: &Nurbs, range: ParameterRange) -> Option<f64> {
         (self.frame == surface.frame()
             && self.radial == radial(surface)?
             && self.range == range
-            && &self.source == n)
-            .then_some(self.gap)
+            && self.matches_source(n))
+        .then_some(self.gap)
     }
 
     pub(super) fn evaluate(&self, fraction: f64, turns: i32) -> Option<[f64; 2]> {
@@ -391,6 +490,35 @@ mod tests {
             .unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn shared_vertex_projection_pays_for_control_motion_and_stays_bound_to_the_edge() {
+        let frame = Placement3::IDENTITY;
+        let surface = Surface::cylinder(frame, 2.).unwrap();
+        let curve = quarter(frame, 0.5, false);
+        let vertices = [[2., 0., 1e-6], [0., 2., -1e-6]];
+        let project = |range, tol| {
+            TrimCurve::from_revolved_nurbs_with_vertices(&surface, &curve, range, vertices, tol)
+        };
+        let unit = ParameterRange::UNIT;
+        assert!(project(unit, 5e-7).is_none());
+        assert!(project(ParameterRange::new(0., 0.5).unwrap(), 1e-4).is_none());
+        let trim = project(unit, 2e-6).unwrap();
+        let bound = trim.correspondence_bound(&surface, &curve, unit).unwrap();
+        assert!((1e-6..=2e-6).contains(&bound));
+        for (i, t) in [0., 1.].into_iter().enumerate() {
+            assert_eq!(trim.evaluate(t).unwrap()[1], vertices[i][2]);
+        }
+        for i in 0..=64 {
+            let t = f64::from(i) / 64.;
+            let a = surface.evaluate(trim.evaluate(t).unwrap()).unwrap().point;
+            let b = curve.evaluate(t).unwrap().point;
+            assert!(norm(sub(a, b)) <= bound);
+        }
+        for different in [quarter(frame, 0.6, false), quarter(frame, 0.5, true)] {
+            assert_eq!(trim.correspondence_bound(&surface, &different, unit), None);
+        }
     }
 
     #[test]

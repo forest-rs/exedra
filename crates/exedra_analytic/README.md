@@ -958,6 +958,18 @@ Queries may arrive in any order. The surface gap, angular direction and
 speed bounds apply to the entire active interval. A successful projection
 alone says nothing about crossings with another boundary.
 
+When neighboring clamped splines disagree at a shared vertex,
+`TrimCurve::from_revolved_nurbs_with_vertices` can align the projection.
+It replaces just the two endpoint controls in a private chart copy.
+The largest displacement counts against the requested model gap.
+The adjusted projection must independently pass the same angular,
+radial and speed checks. The original edge remains authoritative.
+
+**Migration for projection replay.** If `rim.chart_vertices()` returns
+endpoints, supply them to the shared-vertex constructor in canonical
+order and use `rim.target()` as the total tolerance. Otherwise the
+ordinary constructor is unchanged.
+
 Migration for exhaustive matches on `TrimCurve` requires handling the new
 `ProjectedRim { rim, turns }` variant. Shift `turns` by whole revolutions to
 choose the seam copy for this use. The original source, interval and support

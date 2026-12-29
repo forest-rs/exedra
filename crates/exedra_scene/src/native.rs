@@ -149,7 +149,8 @@ impl core::error::Error for ArchiveError {}
 /// face-local trim records in table order; no display data is present.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeArchive {
-    /// Encoding version. Monotone projected rims require `2`, general projections `3`.
+    /// Encoding version. Monotone projected rims require `2`, general projections `3`,
+    /// and shared-vertex rim projections `4`.
     pub version: u32,
     /// Integer table lengths, IDs, senses, feature tags and support discriminants.
     pub topology: Vec<u32>,
@@ -248,7 +249,7 @@ pub fn read_native_body(
     let Value::UInt(version) = read(FORMAT)? else {
         return Err(ArchiveError::Attribute(FORMAT));
     };
-    if !matches!(version, 1..=3) {
+    if !matches!(version, 1..=4) {
         return Err(ArchiveError::Version(version));
     }
     let Value::TypedArray(topology) = read(TOPOLOGY)? else {
@@ -478,10 +479,12 @@ mod recovery_tests {
     }
     #[test]
     fn projected_rims_restore_from_edges_and_cannot_overrule_the_gap_policy() {
-        check_projected_archive(false);
-        check_projected_archive(true);
+        check_projected_archive(2);
+        check_projected_archive(3);
+        check_projected_archive(4);
     }
-    fn check_projected_archive(toroidal: bool) {
+    fn check_projected_archive(version: u32) {
+        let toroidal = version == 3;
         use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, TAU};
         use exedra_analytic::geometry::NurbsCurve;
 
@@ -498,7 +501,7 @@ mod recovery_tests {
                     3,
                     vec![0., 0., 0., 1., 1., 1.],
                     vec![
-                        [1., 0., 0.],
+                        [1., 0., if version == 4 { height * 1e-11 } else { 0. }],
                         [1., 1., if toroidal { 0. } else { height }],
                         [0., 1., 0.],
                     ],
@@ -510,6 +513,15 @@ mod recovery_tests {
             let mut trim = if toroidal {
                 TrimCurve::from_projected_nurbs(&surface, &curve, ParameterRange::UNIT, 1e-7)
                     .unwrap()
+            } else if version == 4 {
+                TrimCurve::from_revolved_nurbs_with_vertices(
+                    &surface,
+                    &curve,
+                    ParameterRange::UNIT,
+                    [[1., 0., 0.], [0., 1., 0.]],
+                    1e-7,
+                )
+                .unwrap()
             } else {
                 TrimCurve::from_revolved_nurbs(&surface, &curve, ParameterRange::UNIT, 1e-7)
                     .unwrap()
@@ -571,7 +583,7 @@ mod recovery_tests {
         let source = NativeSource::from_body(body, Placement3::IDENTITY).unwrap();
         let limits = ArchiveLimits::default();
         let mut archive = NativeArchive::capture(&source, &limits).unwrap();
-        assert_eq!(archive.version, if toroidal { 3 } else { 2 });
+        assert_eq!(archive.version, version);
         let restored = archive.restore(&policy, &limits).unwrap();
         assert_eq!(restored.fingerprint(), source.fingerprint());
         assert_eq!(restored.to_body(), source.to_body());
