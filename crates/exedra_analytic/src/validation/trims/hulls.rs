@@ -43,50 +43,79 @@ pub(super) fn applicable(
     }
 }
 
-// For a full period the only coincident boundary pieces after wrapping
-// must be the two opposite uses of one axial seam. Every other piece must
-// lie strictly inside the cut, except straight lines ending on that seam.
+// On at least one border, only the seam and its two incident edges
+// may touch the cut. The other border may have additional contacts:
+// winding() proves that they clear the same seam in the open chart.
+// After wrapping there is nothing else on the opposite side to meet.
 fn paired_cut([lo, hi]: [f64; 2], uses: &[Coedge], curves: &[TrimCurve], gap: f64) -> bool {
-    if hi - lo != core::f64::consts::TAU {
+    use super::band::close;
+    if !close(lo + core::f64::consts::TAU, hi) {
         return false;
     }
     let mut sides = [None; 2];
-    let mut ends = [0; 2];
+    let mut contacts = [0_usize; 2];
     for (co, curve) in uses.iter().zip(curves) {
-        if let TrimCurve::Line { start, end } = curve {
-            if start[0] == end[0] && (start[0] == lo || start[0] == hi) {
-                let side = usize::from(start[0] == hi);
-                if sides[side]
-                    .replace((co.edge, co.reversed, start[1], end[1]))
-                    .is_some()
-                {
-                    return false;
-                }
-                continue;
-            }
-            for u in [start[0], end[0]] {
-                if u == lo || u == hi {
-                    ends[usize::from(u == hi)] += 1;
-                } else if !(lo + gap < u && u < hi - gap) {
-                    return false;
-                }
-            }
-            continue;
-        }
         let Some([[a, b], _]) = curve.bounds() else {
             return false;
         };
-        if !(a > lo + gap && b < hi - gap) {
+        if a > lo + gap && b < hi - gap {
+            continue;
+        }
+        // Projected rims advance strictly in angle. Their extrema,
+        // like those of a straight segment, occur at the endpoints.
+        if !matches!(
+            curve,
+            TrimCurve::Line { .. } | TrimCurve::ProjectedRim { .. }
+        ) {
             return false;
         }
+        for u in [a, b] {
+            if close(u, lo) {
+                contacts[0] += 1;
+            } else if close(u, hi) {
+                contacts[1] += 1;
+            } else if !(lo + gap < u && u < hi - gap) {
+                return false;
+            }
+        }
+        if let TrimCurve::Line { start, end } = *curve {
+            for (side, u) in [lo, hi].into_iter().enumerate() {
+                if close(a, u) && close(b, u) {
+                    sides[side] = Some((co, start, end));
+                }
+            }
+        }
     }
-    let [Some((edge, reversed, a, b)), other] = sides else {
+    // Count both incidences at each vertex. Four incidences leave
+    // exactly two vertices on the cut, the seam endpoints.
+    if contacts.iter().any(|n| *n < 4 || !n.is_multiple_of(2)) {
         return false;
-    };
-    // Exact hull joins consume one non-seam endpoint at each end of
-    // each copy. An extra touch elsewhere on the cut could meet its
-    // periodic image even when the open chart is simple.
-    ends == [2, 2] && other == Some((edge, !reversed, a, b))
+    }
+    for (side, n) in contacts.into_iter().enumerate() {
+        let Some((seam, start, end)) = sides[side] else {
+            continue;
+        };
+        if n != 4 {
+            continue;
+        }
+        let shift = if side == 0 {
+            core::f64::consts::TAU
+        } else {
+            -core::f64::consts::TAU
+        };
+        return curves.iter().zip(uses).any(|(c, co)| {
+            let TrimCurve::Line { start: a, end: b } = *c else {
+                return false;
+            };
+            co.edge == seam.edge
+                && co.reversed != seam.reversed
+                && close(start[0] + shift, a[0])
+                && close(end[0] + shift, b[0])
+                && a[1] == start[1]
+                && b[1] == end[1]
+        });
+    }
+    false
 }
 
 // The mean value theorem bounds the displacement from the endpoint
@@ -329,7 +358,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_turn_requires_matching_seam_uses_and_no_other_cut_contacts() {
+    fn a_full_turn_requires_opposite_uses_of_one_seam() {
         let tau = core::f64::consts::TAU;
         let line = |start, end| TrimCurve::Line { start, end };
         let mut curves = [
@@ -356,6 +385,45 @@ mod tests {
         let mut extra = uses.to_vec();
         extra.push(uses[0]);
         assert!(!paired_cut([0., tau], &extra, &more, 1e-9));
+    }
+
+    #[test]
+    fn a_return_to_one_border_must_have_a_clear_opposite_side() {
+        let tau = core::f64::consts::TAU;
+        let line = |start, end| TrimCurve::Line { start, end };
+        let mut curves = vec![
+            line([tau, 3.], [0., 3.]),
+            line([0., 3.], [0., 2.]),
+            line([0., 2.], [3., 2.]),
+            line([3., 2.], [3., 1.25]),
+            line([3., 1.25], [0., 1.25]),
+            line([0., 1.25], [0., 0.]),
+            line([0., 0.], [tau, 2.]),
+            line([tau, 3.], [tau, 2.]),
+        ];
+        let mut uses = [0, 1, 2, 3, 4, 5, 6, 1]
+            .map(|i| Coedge {
+                edge: EdgeId(i),
+                reversed: false,
+            })
+            .to_vec();
+        uses[7].reversed = true;
+        let check = |c: &[TrimCurve], u: &[Coedge]| paired_cut([0., tau], u, c, 1e-8);
+        assert!(check(&curves, &uses));
+        assert_eq!(winding(&curves, &uses, 1e-8), Some(1.));
+        // The unrolled chart is still simple, but now the two low
+        // vertical runs would coincide after identification.
+        curves[6] = line([0., 0.], [tau, 0.]);
+        curves.insert(7, line([tau, 0.], [tau, 2.]));
+        uses.insert(
+            7,
+            Coedge {
+                edge: EdgeId(7),
+                reversed: false,
+            },
+        );
+        assert_eq!(winding(&curves, &uses, 1e-8), Some(1.));
+        assert!(!check(&curves, &uses));
     }
 
     #[test]

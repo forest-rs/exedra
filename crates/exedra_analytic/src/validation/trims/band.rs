@@ -8,7 +8,7 @@ use core::f64::consts::TAU;
 
 // Use the same arithmetic allowance as explicit chart closure. A model
 // gap must never turn two different generators into a periodic seam.
-fn close(a: f64, b: f64) -> bool {
+pub(super) fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 256. * f64::EPSILON * a.abs().max(b.abs()).max(1.)
 }
 

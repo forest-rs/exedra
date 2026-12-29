@@ -208,7 +208,9 @@ ordered rim can qualify when its spatial controls bound the graph
 strictly between the endpoint heights. A local spline projection can
 also qualify when its tangent advances along a diagonal of the unrolled
 chart, even at tangencies to a generator or parallel. A closed band
-requires opposite copies of the same seam with no other cut contacts.
+requires opposite copies of the same seam. A loop may return to the
+cut on one side if those contacts clear the seam and the other side
+contains only the seam and its endpoints.
 An open rising strip can span multiple turns when its entire chart
 stays strictly clear of its periodic copies.
 On a partial ring torus the proof uses strict meridian travel with
