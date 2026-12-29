@@ -362,3 +362,13 @@ the witness. Count crossings on the ordered control polygon. Elliptic
 arcs require a witness inside their ellipse and a sub-half-turn sweep.
 A radial line can prompt a second witness, with every test repeated.
 This proof neither fits circles to splines nor alters the stored knots.
+
+### Extra contacts at one side of a cut
+
+For a simple unrolled loop, identifying the two sides of a period can
+introduce contacts only across those borders. If one border contains
+exactly one seam and its endpoints, it suffices to match that seam on
+the other border. The same-side hull checks already separate additional
+contacts from this copy. Require monotone angular travel for spline
+pieces reaching a border. If both sides have extra contacts this test
+is inconclusive.

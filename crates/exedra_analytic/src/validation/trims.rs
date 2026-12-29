@@ -597,14 +597,8 @@ pub(super) fn check<F, E>(
         }
         return Ok(TrimValidation::Certified(TrimProof::PeriodicBand));
     }
-    if repeated
-        && !(matches!(f.surface, Surface::Cylinder(_) | Surface::Cone(_))
-            && charts.len() == 1
-            && hulls::separate_turns(&charts[0], policy.chart_separation))
-    {
-        return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));
-    }
-    if f.loops.len() == 1
+    if !repeated
+        && f.loops.len() == 1
         && matches!(f.surface, Surface::Cylinder(_) | Surface::Cone(_))
         && let Some(winding) = rim_segment(
             &charts[0],
@@ -620,7 +614,8 @@ pub(super) fn check<F, E>(
         }
         return Ok(TrimValidation::Certified(TrimProof::RimSegment));
     }
-    if matches!(f.surface, Surface::Cylinder(_))
+    if !repeated
+        && matches!(f.surface, Surface::Cylinder(_))
         && f.loops.len() == 1
         && let Some(status) = cylinder_graphs(body, face, &charts[0], policy)?
     {
@@ -647,6 +642,9 @@ pub(super) fn check<F, E>(
             });
         }
         return Ok(TrimValidation::Certified(TrimProof::SeparatedHulls));
+    }
+    if repeated {
+        return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));
     }
     if planar
         && charts.len() == 2
