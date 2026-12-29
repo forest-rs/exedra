@@ -39,7 +39,7 @@ fn radial(surface: &Surface) -> Option<[f64; 2]> {
     }
 }
 
-fn parameters(point: [f64; 3], frame: Placement3) -> Option<[f64; 2]> {
+pub(super) fn parameters(point: [f64; 3], frame: Placement3) -> Option<[f64; 2]> {
     // Use precisely the dot products bounded by the radial and angular
     // queries, including axial height for cones (no nearest-point shift).
     let [x, y, z] = super::super::coordinates(frame, point);

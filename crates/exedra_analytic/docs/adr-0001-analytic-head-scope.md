@@ -280,3 +280,15 @@ and successive spans must agree in direction. Use the resulting two
 endpoint cones only to enclose the graph for hull separation. Crossing
 a branch cut does not change the differential. Reject a repeated chart,
 a reversal or an unresolved neighbor before inferring winding.
+
+On a cylinder or cone, scale azimuth by the base radius and orient both
+coordinates toward the far endpoint. A derivative cone in the sum and
+difference of these coordinates allows tangency to either chart axis.
+For a single full period, also require opposite copies of the same
+axial edge with matching height intervals. The only other contacts with
+the cut may be the four incident line ends. Reject extra touches before
+using the simple chart to infer winding on the periodic surface.
+
+For planar faces check the whole deformation of each composite arc loop
+to its chord polygon against the other loops. Charge arc subdivisions for
+holes too. Only then reuse straight-loop nesting and containment.

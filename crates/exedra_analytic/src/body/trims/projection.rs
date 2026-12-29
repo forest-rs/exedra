@@ -20,9 +20,25 @@ pub struct ProjectedSpline {
     surface: Surface,
     extent: [[f64; 2]; 2],
     pub(super) speed: [f64; 2],
-    meridian: Option<(AngularDirection, f64)>,
+    graph: Option<Graph>,
     gap: f64,
     target: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Graph {
+    Meridian(AngularDirection, f64),
+    Diagonal([f64; 2], f64),
+}
+
+// The radial proof fixes the original axial height. Nearest projection
+// on a cone would move that coordinate and invalidate the graph bound.
+fn parameters(surface: &Surface, point: [f64; 3]) -> Option<[f64; 2]> {
+    match surface {
+        Surface::Torus(_) => surface.parameters(point),
+        Surface::Cylinder(_) | Surface::Cone(_) => super::rim::parameters(point, surface.frame()),
+        _ => None,
+    }
 }
 
 fn near(angle: f64, center: f64) -> f64 {
@@ -126,7 +142,7 @@ impl TrimCurve {
         .ok()?;
         let order = source.order();
         let frame = surface.frame();
-        let start = surface.parameters(n.curve().view().evaluate(range.bounds()[0]))?;
+        let start = parameters(surface, n.curve().view().evaluate(range.bounds()[0]))?;
         let scale = frame
             .rows
             .iter()
@@ -136,12 +152,13 @@ impl TrimCurve {
             .fold(radius, f64::max)
             * f64::from(n.curve().order());
         let mut admit = || budget.enclosure();
-        let mut meridian = None;
+        let graph;
         let (extent, divisors, gap) = if let Surface::Torus(t) = surface {
             let mut scratch = EnclosureScratch::new(order.checked_mul(2)? - 1).ok()?;
             let mut lifts = Some(start.map(Lift::new));
             let mut gap = 0_f64;
             let mut ordered = true;
+            let mut meridian = None;
             source
                 .torus_spans(
                     t.frame(),
@@ -166,9 +183,9 @@ impl TrimCurve {
                     },
                 )
                 .ok()?;
-            if !ordered {
-                meridian = None;
-            }
+            graph = meridian
+                .filter(|_| ordered)
+                .map(|(direction, slope)| Graph::Meridian(direction, slope));
             let axes = lifts?;
             (axes.map(|a| a.bounds), axes.map(|a| a.minimum), gap)
         } else {
@@ -195,7 +212,17 @@ impl TrimCurve {
             };
             let mut u = Lift::new(start[0]);
             u.extend([coordinate(0)?, coordinate(1)?], scale)?;
-            ([u.bounds, coordinate(2)?], [u.minimum, 1.], gap)
+            let heights = coordinate(2)?;
+            let end = parameters(surface, n.curve().view().evaluate(range.bounds()[1]))?;
+            let scales = [
+                radius.copysign(near(end[0], start[0]) - start[0]),
+                1_f64.copysign(end[1] - start[1]),
+            ];
+            graph = source
+                .cylindrical_graph_slope(frame, scales, &mut scratch, &mut admit)
+                .ok()?
+                .map(|k| Graph::Diagonal(scales, k));
+            ([u.bounds, heights], [u.minimum, 1.], gap)
         };
         if gap > max_gap {
             return None;
@@ -213,7 +240,7 @@ impl TrimCurve {
                 range,
                 surface: surface.clone(),
                 extent,
-                meridian,
+                graph,
                 speed,
                 gap,
                 target: max_gap,
@@ -234,13 +261,27 @@ impl ProjectedSpline {
     // From either endpoint the graph lies in a cone of slopes [-L,L].
     // Enclose each half by a triangle from its endpoint to the common
     // midpoint section. Cover both cone widths there, even after rounding.
-    pub(crate) fn meridian_hull(
-        &self,
-        a: [f64; 2],
-        b: [f64; 2],
-        gap: f64,
-    ) -> Option<[[f64; 2]; 4]> {
-        let (direction, slope) = self.meridian?;
+    pub(crate) fn graph_hull(&self, a: [f64; 2], b: [f64; 2], gap: f64) -> Option<[[f64; 2]; 4]> {
+        let (direction, slope) = match self.graph? {
+            Graph::Meridian(direction, slope) => (direction, slope),
+            Graph::Diagonal([x, y], k) => {
+                // With X=xU and Y=yV the graph advances in X+Y. At
+                // the middle section, enclose X-Y from both endpoints.
+                // Moving by (w,-w) in (X,Y) changes X-Y by twice w.
+                let dx = x * (b[0] - a[0]);
+                let dy = y * (b[1] - a[1]);
+                let pad = gap * (x.abs() + y.abs());
+                if dx + dy <= pad {
+                    return None;
+                }
+                // Allow the chart guard in both transformed coordinates,
+                // including the slope times the midpoint error in X+Y.
+                let w = (k * (dx + dy) + (dx - dy).abs()) * 0.25 + (1. + k) * pad;
+                let mid = [a[0].midpoint(b[0]), a[1].midpoint(b[1])];
+                let corner = |w: f64| [mid[0] + w / x, mid[1] - w / y];
+                return Some([a, corner(w), corner(-w), b]);
+            }
+        };
         let dv = b[1] - a[1];
         if dv.abs() <= gap || (dv > 0.) != (direction == AngularDirection::Increasing) {
             return None;
@@ -281,7 +322,7 @@ impl ProjectedSpline {
             .curve()
             .view()
             .evaluate(self.range.at(fraction)?);
-        let angles = self.surface.parameters(point)?;
+        let angles = parameters(&self.surface, point)?;
         Some(core::array::from_fn(|i| {
             let [lo, hi] = self.extent[i];
             if self.surface.periods()[i].is_some() {
@@ -345,6 +386,25 @@ mod tests {
                 assert!((uv[axis] - next[axis]).abs() * 256. <= speed[axis]);
             }
         }
+    }
+
+    #[test]
+    fn cone_projection_keeps_the_height_used_in_the_residual() {
+        let surface = Surface::cone(Placement3::IDENTITY, 1., 0.5).unwrap();
+        let curve = spline([[1., 0., 0.], [1., 0.001, 0.], [1., 0., 0.]]);
+        let trim =
+            TrimCurve::from_projected_nurbs(&surface, &curve, ParameterRange::UNIT, 1e-6).unwrap();
+        let mid = trim.evaluate(0.5).unwrap();
+        assert_eq!(mid[1], 0.);
+        let point = curve.evaluate(0.5).unwrap().point;
+        assert!(surface.parameters(point).unwrap()[1] > 0.);
+        let error = norm(sub(point, surface.evaluate(mid).unwrap().point));
+        assert!(
+            error
+                <= trim
+                    .correspondence_bound(&surface, &curve, ParameterRange::UNIT)
+                    .unwrap()
+        );
     }
 
     #[test]
