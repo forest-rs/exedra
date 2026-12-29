@@ -26,20 +26,11 @@ impl Piece<'_> {
         self,
         row: &mut [Control],
         i: usize,
+        ends: [I; 2],
         admit: &mut impl FnMut() -> bool,
     ) -> Result<Control, Error> {
         let switch = row.len() - i;
-        self.reduce_with(
-            row,
-            |r| {
-                I::p(if r < switch {
-                    self.parameter.lo
-                } else {
-                    self.parameter.hi
-                })
-            },
-            admit,
-        )
+        self.reduce_with(row, |r| ends[usize::from(r >= switch)], admit)
     }
 }
 
@@ -169,7 +160,8 @@ impl NurbsSurface {
                 let clipped = us.map(|x| {
                     ts.map(|y| from_fn(|k| a[k].lerp(b[k], x).lerp(d[k].lerp(c[k], x), y)))
                 });
-                self.bezier_patch(u, v, scratch, &mut admit)?;
+                let ends = [u, v].map(|p| [I::p(p.parameter.lo), I::p(p.parameter.hi)]);
+                self.bezier_patch([u, v], ends, scratch, &mut admit)?;
                 gap = gap.max(bilinear_gap(
                     &scratch.right[..count],
                     self.orders(),
@@ -184,10 +176,10 @@ impl NurbsSurface {
         Ok(checked(I::p(gap) + I::p(0.25) * I::norm(twist))?.hi)
     }
 
-    fn bezier_patch(
+    pub(in crate::enclosure) fn bezier_patch(
         &self,
-        u: Piece<'_>,
-        v: Piece<'_>,
+        [u, v]: [Piece<'_>; 2],
+        [us, vs]: [[I; 2]; 2],
         scratch: &mut EnclosureScratch,
         admit: &mut impl FnMut() -> bool,
     ) -> Result<(), Error> {
@@ -208,7 +200,7 @@ impl NurbsSurface {
                         weight: I::p(self.weights().map_or(1., |w| w[start + k])),
                     };
                 }
-                columns[j * nu + i] = v.bezier(&mut row[..nv], j, admit)?;
+                columns[j * nu + i] = v.bezier(&mut row[..nv], j, vs, admit)?;
             }
         }
         for j in 0..nv {
@@ -217,7 +209,7 @@ impl NurbsSurface {
                     charge(admit)?;
                     row[k] = columns[j * nu + k];
                 }
-                patch[i * nv + j] = u.bezier(&mut row[..nu], i, admit)?;
+                patch[i * nv + j] = u.bezier(&mut row[..nu], i, us, admit)?;
             }
         }
         Ok(())
