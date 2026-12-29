@@ -333,3 +333,12 @@ This linear coordinate also bounds the interior and shifts by a fixed
 amount on each periodic copy. Validation and meshing share this test.
 It establishes clearance between copies only. Winding and separation
 within the unrolled chart remain independent checks.
+
+### Periodic bands with projected rims
+
+A padded angular enclosure can cross a seam even when a monotone
+rim ends exactly there. Use angular order to locate the actual
+extrema. Opposite uses of one edge a turn apart must join two ordered
+chains with disjoint ordinate ranges. Keep the second angular range
+on a torus below a full turn. Apply the same arithmetic allowance
+as chart closure, independent of the accepted model-space gap.

@@ -176,7 +176,7 @@ impl TrimCurve {
         if gap > max_gap {
             return None;
         }
-        let height = source
+        let mut height = source
             .project(
                 [0., 1.],
                 frame.rows.map(|r| r[3]),
@@ -203,8 +203,8 @@ impl TrimCurve {
         let [a, b] = range
             .bounds()
             .map(|t| parameters(n.curve().view().evaluate(t), frame));
-        let start = a?[0];
-        let principal = b?[0];
+        let [start, z0] = a?;
+        let [principal, z1] = b?;
         let shift = |from: f64, to: f64| match travel.direction {
             AngularDirection::Increasing if to < from => TAU,
             AngularDirection::Decreasing if to > from => -TAU,
@@ -262,6 +262,28 @@ impl TrimCurve {
             .axial_slope_bounds(frame, &mut scratch, || budget.enclosure())
             .ok()
             .flatten();
+        // A cone section can bow between equal-height ends. If a
+        // control extends past them, try one subdivision before using
+        // the full hull. Keep the coarse bound on budget exhaustion.
+        if slope != 0.
+            && (height[0] < z0.min(z1) - guard * rho || height[1] > z0.max(z1) + guard * rho)
+        {
+            let mut bound = |part| {
+                source
+                    .project(
+                        part,
+                        frame.rows.map(|r| r[3]),
+                        frame.rows.map(|r| r[2]),
+                        &mut scratch,
+                        || budget.enclosure(),
+                    )
+                    .ok()
+                    .map(|v| v.bounds())
+            };
+            if let (Some(l), Some(r)) = (bound([0., 0.5]), bound([0.5, 1.])) {
+                height = [height[0].max(l[0].min(r[0])), height[1].min(l[1].max(r[1]))];
+            }
+        }
         let trim = Self::ProjectedRim {
             rim: Box::new(ProjectedRim {
                 original_ends: None,
@@ -628,6 +650,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cone_height_bounds_include_the_bow_but_exclude_the_outer_control() {
+        let frame = Placement3::IDENTITY;
+        let cone = Surface::cone(frame, 2., 0.1).unwrap();
+        let c = quarter(frame, 0.1, false);
+        let trim = TrimCurve::from_revolved_nurbs(&cone, &c, ParameterRange::UNIT, 0.02).unwrap();
+        let [lo, hi] = trim.bounds().unwrap()[1];
+        assert!(lo <= 0. && hi < 0.05);
+        assert!(hi >= trim.evaluate(0.5).unwrap()[1]);
     }
 
     #[test]

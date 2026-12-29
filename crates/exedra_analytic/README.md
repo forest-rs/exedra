@@ -179,8 +179,15 @@ the pair budget. The validator can still return an unresolved arrangement
 if subdivision cannot prove the requested separation. No circle fitting
 or sampling enters this proof.
 
-**Migration.** Exhaustive matches on `TrimProof` should also handle
-`SeparatedHulls` (`separatedHulls` in the authoring bridge). This checks
+**Migration.** Exhaustive matches on `TrimProof` should handle
+`PeriodicBand` (`periodicBand` in the authoring bridge). The two rims
+must travel in opposite angular directions, with disjoint height or
+meridian ranges. The cut must use the same seam twice, a turn apart.
+A conservative angular box can extend beyond the seam when monotonicity
+places the actual extreme at the endpoint. A torus must also stay
+strictly within one meridian period.
+
+Exhaustive matches should also handle `SeparatedHulls` (`separatedHulls` in the authoring bridge). This checks
 a single loop of lines and monotone pieces. On a plane it supports full
 clamped NURBS with strictly ordered controls along one chart axis,
 including Bézier spans. A single planar loop can now report

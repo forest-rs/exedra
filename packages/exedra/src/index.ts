@@ -1231,6 +1231,7 @@ export type NativeTrimValidation =
         | "rimSegment"
         | "separatedHulls"
         | "cylindricalGraphs"
+        | "periodicBand"
         | "planarBezier"
         | "splineRectangle"
         | "splineStrip";
