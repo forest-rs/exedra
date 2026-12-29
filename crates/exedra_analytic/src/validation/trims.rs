@@ -5,6 +5,7 @@ mod band;
 mod bezier;
 mod hulls;
 mod outlines;
+mod polar;
 
 use super::{
     BoundaryValidationError as Error, BoundaryValidationPolicy, TrimProof, TrimValidation,
@@ -646,6 +647,37 @@ pub(super) fn check<F, E>(
             });
         }
         return Ok(TrimValidation::Certified(TrimProof::SeparatedHulls));
+    }
+    if planar
+        && charts.len() == 2
+        && charts
+            .iter()
+            .flat_map(|cs| cs.iter())
+            .any(|c| matches!(c, TrimCurve::Nurbs { .. }))
+    {
+        for i in 0..2 {
+            let ring = |j: usize| &body.loops()[f.loops[j].index()].coedges;
+            if charts[i]
+                .iter()
+                .all(|c| matches!(c, TrimCurve::Harmonic { .. }))
+                && let Some(ellipse @ Shape::Ellipse { .. }) = shape(&charts[i], ring(i), true)
+                && polar::nested(
+                    &ellipse,
+                    i == 0,
+                    &charts[1 - i],
+                    ring(1 - i),
+                    policy.chart_separation,
+                )
+            {
+                if ellipse.area().signum() != f.sense.sign() * if i == 0 { 1. } else { -1. } {
+                    return Err(Error::Winding {
+                        face,
+                        loop_id: f.loops[i],
+                    });
+                }
+                return Ok(TrimValidation::Certified(TrimProof::PolarNesting));
+            }
+        }
     }
     let mut curved = Vec::new();
     for (i, curves) in charts.iter().enumerate() {

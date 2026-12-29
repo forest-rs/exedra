@@ -174,6 +174,14 @@ When opting into inspection, check `BoundaryInspection::status()` even on
 an inward-facing shell. Use `validate_convex_solid` for the stronger convex
 planar certificate.
 
+**Migration.** Exhaustive matches on `TrimProof` should handle
+`PolarNesting` (`polarNesting` in the authoring bridge). A planar
+face with one hole may use a complete ellipse on either boundary and
+an angularly ordered loop of full clamped splines, lines and elliptic
+arcs on the other. The proof checks one turn, opposite winding and
+clearance over the entire curves. It can handle simple interior knots.
+A failed radial bound alone gives no evidence of an intersection.
+
 **Migration.** Handle `TrimProof::PlanarBezier` (`planarBezier` in the
 authoring bridge) for planar profiles of lines and full clamped splines.
 Each interior knot must have multiplicity equal to the degree. This lets

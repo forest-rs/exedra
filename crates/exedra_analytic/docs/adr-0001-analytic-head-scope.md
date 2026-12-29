@@ -349,3 +349,16 @@ extrema. Opposite uses of one edge a turn apart must join two ordered
 chains with disjoint ordinate ranges. Keep the second angular range
 on a torus below a full turn. Apply the same arithmetic allowance
 as chart closure, independent of the accepted model-space gap.
+
+### Mixed planar loops around an ellipse
+
+A full ellipse and a mixed spline boundary can have provably disjoint
+radial ranges about a common interior point. Require strict angular
+order and a single turn for the mixed boundary. Each active window of
+positive rational controls must lie in an open half-plane about the
+witness. Knot insertion preserves order there, and projection of the
+controls onto the half-plane normal bounds the entire span away from
+the witness. Count crossings on the ordered control polygon. Elliptic
+arcs require a witness inside their ellipse and a sub-half-turn sweep.
+A radial line can prompt a second witness, with every test repeated.
+This proof neither fits circles to splines nor alters the stored knots.

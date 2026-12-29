@@ -67,6 +67,8 @@ pub enum TrimProof {
     SplineStrip,
     /// Planar lines and exact rational Bezier spans checked as one profile.
     PlanarBezier,
+    /// One full ellipse and an angularly ordered planar loop with disjoint radial ranges.
+    PolarNesting,
     /// Straight chart loops checked for winding, crossings, separation and nesting.
     Polygon,
     /// Planar polygons, full ellipses and outlines of elliptic arcs and
