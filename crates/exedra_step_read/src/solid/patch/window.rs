@@ -29,7 +29,6 @@ pub(super) fn propose(
     // Rotation, winding and the number of splits vary independently.
     // Choose a seed per corner without allocating a second loop.
     let corners = corners_of(&net);
-    let mut seen = [false; 4];
     let mut closest = corners;
     let mut best = [f64::INFINITY; 4];
     for v in list.children() {
@@ -43,7 +42,6 @@ pub(super) fn propose(
             reader.unit,
         );
         for i in 0..4 {
-            seen[i] |= (0..3).all(|k| (p[k] - corners[i][k]).abs() <= reader.max_gap);
             let d = distance_squared(p, corners[i]);
             if d < best[i] {
                 best[i] = d;
@@ -69,14 +67,8 @@ pub(super) fn propose(
             return Ok(cut);
         }
     }
-    // Retain the original box screen on split loops. A box hit still
-    // has to pass the Euclidean corner and whole-edge checks.
-    if seen != [true; 4] && list.children().len() > 4 {
-        return Err(SplineFaceError::Boundary {
-            source: chain.number(),
-            error: SplineBoundaryError::Layout,
-        });
-    }
+    // Opposite rails can be joined by transverse cuts. Keep the original
+    // net so the native checker can bound those cuts in its chart.
     Ok(net)
 }
 
