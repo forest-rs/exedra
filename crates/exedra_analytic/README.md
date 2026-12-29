@@ -906,6 +906,22 @@ constant angles only. Curves winding around the support require a different
 projection. The same ordered-control proof applies to generator trims for
 polygon validation and rectangular chart sampling.
 
+### Continuous spline projections
+
+Use `TrimCurve::from_projected_nurbs` for a spline on a ring torus or
+a local cylinder or cone patch. Projecting the original edge preserves
+its fraction even when an angle reverses. For each torus span the kernel
+encloses both directions and bounds displacement to the surface. Each
+angle needs a continuous chart narrower than a full turn. For a cylinder
+or cone the local XY bounds must exclude the axis. Use the ordered rim
+operation below for longer sweeps.
+
+**Migration.** Handle `TrimCurve::ProjectedSpline { projection, turns }`
+in exhaustive matches. Unlike `ProjectedRim`, this curve carries no
+angular order guarantee. Shift the two integer turns independently on
+a torus. Leave the second at zero on cylinders and cones. Always check
+the face trim report before relying on a simple loop.
+
 ### Projected spline rims
 
 Use `TrimCurve::from_revolved_nurbs` for a NURBS edge moving around a

@@ -968,6 +968,11 @@ impl Identity {
                         self.word(3);
                         self.values([f64::from(*turns), rim.target()]);
                     }
+                    exedra_analytic::body::TrimCurve::ProjectedSpline { projection, turns } => {
+                        self.word(4);
+                        self.values(turns.map(f64::from));
+                        self.values([projection.target()]);
+                    }
                     exedra_analytic::body::TrimCurve::Nurbs { curve, range } => {
                         self.word(2);
                         self.nurbs(curve);

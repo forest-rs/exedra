@@ -230,13 +230,18 @@ fn preflight<F, E>(
         items = items.saturating_add(trims.curves.len());
         for (i, curve) in trims.curves.iter().enumerate() {
             let (extra_words, curve_scalars) = match curve {
-                TrimCurve::ProjectedRim { .. } => {
+                TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. } => {
                     let use_ = body.loops()[trims.loop_id.index()].coedges[i];
                     let (source, _) = body.edges()[use_.edge.index()]
                         .regular()
                         .expect("validated projected rim");
                     charge_projection(&mut boundary_checks, source, limits)?;
-                    (1, 1)
+                    let turns = if matches!(curve, TrimCurve::ProjectedSpline { .. }) {
+                        2
+                    } else {
+                        1
+                    };
+                    (turns, 1)
                 }
                 TrimCurve::Line { .. } => (0, 4),
                 TrimCurve::Harmonic { .. } => (0, 10),
@@ -368,9 +373,15 @@ fn capture_body<F, E>(
                     }
                 }
                 TrimCurve::ProjectedRim { rim, turns } => {
-                    version = 2;
+                    version = version.max(2);
                     out.words.extend([3, turns.cast_unsigned()]);
                     out.scalars.push(rim.target());
+                }
+                TrimCurve::ProjectedSpline { projection, turns } => {
+                    version = 3;
+                    out.words.push(4);
+                    out.words.extend(turns.map(i32::cast_unsigned));
+                    out.scalars.push(projection.target());
                 }
                 TrimCurve::Nurbs { curve, range } => {
                     out.words.push(2);
@@ -399,7 +410,7 @@ fn capture_body<F, E>(
     Ok(archive)
 }
 fn check_limits(archive: &NativeArchive, limits: &ArchiveLimits) -> Result<(), ArchiveError> {
-    if !matches!(archive.version, 1 | 2) {
+    if !matches!(archive.version, 1..=3) {
         return Err(ArchiveError::Version(archive.version));
     }
     if archive.topology.len() > limits.topology_words {
@@ -634,7 +645,7 @@ pub(super) fn restore_streams(
     policy: &ValidationPolicy,
     limits: &ArchiveLimits,
 ) -> Result<NativeSource, ArchiveError> {
-    if !matches!(version, 1 | 2) {
+    if !matches!(version, 1..=3) {
         return Err(ArchiveError::Version(version));
     }
     if words.len() > limits.topology_words {
@@ -723,7 +734,7 @@ pub(super) fn restore_streams(
         loops.push(BoundaryLoop { coedges });
     }
     let mut faces = Vec::new();
-    let mut owners = (version == 2).then(|| alloc::vec![None; loops.len()]);
+    let mut owners = (version >= 2).then(|| alloc::vec![None; loops.len()]);
     let mut boundary_checks = 0;
     input.record = "face";
     input.index = 0;
@@ -807,8 +818,13 @@ pub(super) fn restore_streams(
                     curve: input.nurbs()?,
                     range: input.range()?,
                 },
-                3 if version == 2 => {
-                    let copy = input.word("rim turns")?.cast_signed();
+                kind @ (3 | 4) if (kind == 3 && version >= 2) || version == 3 => {
+                    let u = input.word("rim turns")?.cast_signed();
+                    let v = if kind == 4 {
+                        Some(input.word("meridian turns")?.cast_signed())
+                    } else {
+                        None
+                    };
                     let [target] = input.values("rim target")?;
                     let owner = owners
                         .as_ref()
@@ -820,11 +836,17 @@ pub(super) fn restore_streams(
                         .and_then(|co| edges[co.edge.index()].regular())
                         .ok_or_else(|| input.error("projected rim edge"))?;
                     charge_projection(&mut boundary_checks, curve, limits)?;
-                    let mut trim =
-                        TrimCurve::from_revolved_nurbs(&faces[owner].surface, curve, range, target)
-                            .ok_or_else(|| input.error("projected rim correspondence"))?;
-                    if let TrimCurve::ProjectedRim { turns, .. } = &mut trim {
-                        *turns = copy;
+                    let surface = &faces[owner].surface;
+                    let mut trim = if v.is_some() {
+                        TrimCurve::from_projected_nurbs(surface, curve, range, target)
+                    } else {
+                        TrimCurve::from_revolved_nurbs(surface, curve, range, target)
+                    }
+                    .ok_or_else(|| input.error("projected rim correspondence"))?;
+                    match (&mut trim, v) {
+                        (TrimCurve::ProjectedSpline { turns, .. }, Some(v)) => *turns = [u, v],
+                        (TrimCurve::ProjectedRim { turns, .. }, None) => *turns = u,
+                        _ => return Err(input.error("projection kind")),
                     }
                     trim
                 }

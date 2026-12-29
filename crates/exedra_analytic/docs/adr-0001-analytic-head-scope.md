@@ -257,3 +257,18 @@ coordinates and cone height. The radius numerator is constant. Its sign
 relative to the divisor selects the regular nappe. Keep the divisor
 through clipping so finite arcs cannot join through a point at infinity.
 A plane through the apex requires separate generator analysis.
+
+### Continuous projection and angular order
+
+A spline may be tangent to a generator or change direction in either
+torus angle. Keep its correspondence proof separate from a monotone
+rim. The curve kernel bounds the ring torus residual in homogeneous
+coordinates and provides two direction boxes per span. The analytic
+kernel joins overlapping angular intervals at shared knots. A single
+branch must cover the complete range on each axis, so evaluation is
+independent of previous queries. A projected edge alone cannot establish
+a simple loop. Body validation still charges its own source budget.
+
+The native archive records turn counts and requested tolerance. Rebuild
+the projection from the edge and support on restore and check it against
+the caller's policy. Never accept a persisted gap as evidence.
