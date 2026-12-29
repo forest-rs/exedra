@@ -62,10 +62,11 @@ mass properties remain unsupported for these faces.
 `Body::realize` accepts a spline rectangle or strip with four explicit sides,
 including sides split across several edges. Both faces use the same vertex
 IDs along a shared edge. Opposite sides may have different sample counts.
-A rectangle connects its interior grid to those chains in parameter
-order. For a strip, the mesher looks up the chain samples on each
-transverse graph, triangulates the resulting outline and refines the
-interior. The original edge schedule remains shared across faces. A nonlinear
+Both layouts connect an interior grid to those chains in parameter
+order. On a strip the grid follows the sampled transverse cuts. Their
+slopes contribute to the spacing estimate. Every transition triangle
+must preserve chart orientation. Sample counts and diagonals can change
+at a fixed tolerance. The original edge schedule remains shared across faces. A nonlinear
 edge parameterization can require a one-dimensional search along its side.
 A failed monotonicity check refuses the chart. Implicit spline seams and
 poles still return `UnsupportedSurfaceTrim`.

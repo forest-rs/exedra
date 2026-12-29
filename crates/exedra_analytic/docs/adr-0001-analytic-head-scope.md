@@ -310,6 +310,13 @@ inconclusive bounds fail admission. Body admission still checks local
 regularity over the full support. The strip certificate excludes claims
 about global injectivity, holes and arbitrary trim arrangements.
 
+Use the same interior lattice for rectangles and strips. Interpolate
+between the sampled transverse graphs and keep the native boundary
+chains fixed. This decouples the number of interior rows from the
+density of the rail samples. Include the largest graph slope in the
+spacing estimate, check chart orientation and verify each cell against
+the original net. A folded transition is an explicit refusal.
+
 ### Shared vertices on projected rims
 
 Independently rounded clamped edges can project to distinct chart

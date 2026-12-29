@@ -1,16 +1,23 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Rectangular chart interiors with independently sampled boundary chains.
+//! Four-sided chart interiors with independently sampled boundary chains.
 
 use super::{RealizationError, RealizationPolicy};
 use crate::usize_to_u32;
 use alloc::vec::Vec;
 
+#[derive(Clone, Copy)]
+pub(super) struct Layout {
+    pub corners: [usize; 4],
+    /// Axis on which opposite sides are graphs. None for a rectangle.
+    pub across: Option<usize>,
+}
+
 /// Find the four corners in counterclockwise order, starting at the minimum.
 /// Require four strictly monotone runs. Split edges and repeated seam vertices
 /// are ordinary boundary samples in the unwrapped chart.
-pub(super) fn corners(points: &[[f64; 2]]) -> Option<[usize; 4]> {
+pub(super) fn corners(points: &[[f64; 2]]) -> Option<Layout> {
     let n = points.len();
     let mut at = (0..n).min_by(|&a, &b| points[a].partial_cmp(&points[b]).unwrap())?;
     let mut corners = [0; 4];
@@ -34,7 +41,27 @@ pub(super) fn corners(points: &[[f64; 2]]) -> Option<[usize; 4]> {
             return None;
         }
     }
-    (remaining == 0).then_some(corners)
+    (remaining == 0).then_some(Layout {
+        corners,
+        across: None,
+    })
+}
+
+// Spline charts start at corner zero. Walk the sampled polyline, so
+// the grid meets exactly the boundary used by the adjacent face. The
+// last side wraps back to the first point.
+fn graph(points: &[[f64; 2]], corners: [usize; 4], side: usize, k: usize, u: f64) -> f64 {
+    let start = corners[side];
+    let end = corners.get(side + 1).copied().unwrap_or(points.len());
+    let i =
+        start + points[start..end].partition_point(|p| if side < 2 { p[k] < u } else { p[k] > u });
+    let b = points[i % points.len()];
+    if i == start || b[k] == u {
+        return b[1 - k];
+    }
+    let a = points[i - 1];
+    let t = (u - a[k]) / (b[k] - a[k]);
+    a[1 - k] + t * (b[1 - k] - a[1 - k])
 }
 
 #[expect(
@@ -43,7 +70,7 @@ pub(super) fn corners(points: &[[f64; 2]]) -> Option<[usize; 4]> {
 )]
 pub(super) fn fill(
     points: &mut Vec<[f64; 2]>,
-    corners: [usize; 4],
+    Layout { corners, across }: Layout,
     h: [f64; 3],
     policy: &RealizationPolicy,
     face: super::FaceId,
@@ -51,7 +78,13 @@ pub(super) fn fill(
     mut insert: impl FnMut([f64; 2], &mut Vec<[f64; 2]>) -> Result<u32, RealizationError>,
 ) -> Result<Vec<[u32; 3]>, RealizationError> {
     let n = points.len();
-    let [lo, hi] = [points[corners[0]], points[corners[2]]];
+    let [mut lo, mut hi] = [points[corners[0]], points[corners[2]]];
+    if let Some(k) = across {
+        for q in points.iter() {
+            lo[1 - k] = lo[1 - k].min(q[1 - k]);
+            hi[1 - k] = hi[1 - k].max(q[1 - k]);
+        }
+    }
     // Split the tolerance/4 target equally between the two profile
     // directions. With a mixed term, h_uv <= sqrt(h_uu h_vv) on a ring
     // torus, so halve both allowances again. The caller checks every
@@ -96,10 +129,17 @@ pub(super) fn fill(
     let index = |x, y| usize_to_u32(n + y * width + x);
     for y in 0..height {
         for x in 0..width {
-            let uv = core::array::from_fn(|axis| {
+            let mut uv = core::array::from_fn(|axis| {
                 let t = f64::from(usize_to_u32([x, y][axis] + 1)) / f64::from(steps[axis]);
                 lo[axis] + t * (hi[axis] - lo[axis])
             });
+            if let Some(k) = across {
+                let ordinate = |side| graph(&points[..n], corners, side, k, uv[k]);
+                let side = if k == 0 { 0 } else { 3 };
+                let (a, b) = (ordinate(side), ordinate(side ^ 2));
+                let t = f64::from(usize_to_u32([x, y][1 - k] + 1)) / f64::from(steps[1 - k]);
+                uv[1 - k] = a + t * (b - a);
+            }
             let d = insert(uv, points)?;
             if x > 0 && y > 0 {
                 let [a, b, c] = [index(x - 1, y - 1), index(x, y - 1), index(x - 1, y)];
@@ -135,6 +175,16 @@ pub(super) fn fill(
         }
     }
     debug_assert_eq!(triangles.len(), count, "every rectangular panel was filled");
+    // A steep bend can fold a transition triangle. Refuse it before
+    // using a positive chart cover as evidence for the surface bound.
+    if across.is_some()
+        && triangles.iter().any(|tri| {
+            let [a, b, c] = tri.map(|i| points[i as usize]);
+            exedra_math::predicates::orient2d(a, b, c) != exedra_math::predicates::Orientation::Ccw
+        })
+    {
+        return Err(RealizationError::UnsupportedSurfaceTrim { face });
+    }
     Ok(triangles)
 }
 
@@ -195,6 +245,60 @@ mod tests {
                     assert!(edges.remove(&(usize_to_u32(i), usize_to_u32((i + 1) % ring.len()))));
                 }
                 assert!(edges.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn grid_follows_both_graphs_and_retains_unequal_rails_in_either_direction() {
+        let mut ring = [
+            [0., 0.],
+            [0.5, 0.1],
+            [1., 0.15],
+            [1., 0.5],
+            [1., 0.8],
+            [0.5, 1.],
+            [0., 0.9],
+            [0., 0.7],
+            [0., 0.2],
+        ];
+        for k in 0..2 {
+            let layout = Layout {
+                corners: if k == 0 { [0, 2, 4, 6] } else { [0, 3, 5, 7] },
+                across: Some(k),
+            };
+            let mut points = ring.to_vec();
+            let tris = fill(
+                &mut points,
+                layout,
+                [1., 0., 1.],
+                &RealizationPolicy {
+                    tolerance: 0.25,
+                    ..Default::default()
+                },
+                super::super::FaceId(0),
+                ring.len(),
+                |uv, out| {
+                    out.push(uv);
+                    Ok(usize_to_u32(out.len() - 1))
+                },
+            )
+            .unwrap();
+            assert_eq!(points.len(), ring.len() + 1);
+            assert_eq!(tris.len(), ring.len());
+            let p = points[ring.len()];
+            assert_eq!(p[k], 0.5);
+            assert!((p[1 - k] - 0.55).abs() < 1e-15);
+            for i in 0..ring.len() {
+                assert!(tris.contains(&[
+                    usize_to_u32(i),
+                    usize_to_u32((i + 1) % ring.len()),
+                    usize_to_u32(ring.len())
+                ]));
+            }
+            ring[1..].reverse();
+            for p in &mut ring {
+                p.swap(0, 1);
             }
         }
     }

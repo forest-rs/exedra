@@ -71,7 +71,26 @@ pub(super) fn prepare(
     counts: &mut [u32],
     policy: &RealizationPolicy,
 ) -> Result<(), Error> {
-    let h = spacing(s, id)?;
+    // Following the two graphs shifts a grid step along the rails
+    // by at most slope * step_across. Split the squared displacement
+    // with (a+b)^2 <= 2a^2 + 2b^2. As with rectangles these estimates
+    // only choose samples. The net independently bounds every triangle.
+    let base = spacing(s, id)?;
+    let mut h = base;
+    for (side, boundary) in plan.boundary.sides.iter().enumerate() {
+        if let SplineSide::Graph(traces) = boundary {
+            let k = side % 2;
+            for pair in traces.iter().flat_map(|t| t.samples.windows(2)) {
+                let (a, b) = (pair[0].uv, pair[1].uv);
+                let slope = (b[1 - k] - a[1 - k]) / (b[k] - a[k]);
+                h[2 * k] = h[2 * k].max(base[2 * k] + 2. * slope * slope * base[2 * (1 - k)]);
+                h[2 * (1 - k)] = 2. * base[2 * (1 - k)];
+            }
+        }
+    }
+    if h.iter().any(|v| !v.is_finite()) {
+        return Err(Error::UnsupportedSurfaceTrim { face: id });
+    }
     plan.spacing = h;
     for (side, boundary) in plan.boundary.sides.iter().enumerate() {
         let axis = side % 2;
@@ -129,6 +148,7 @@ pub(super) struct Chart<'a> {
     net: &'a NurbsSurface,
     face: FaceId,
     pub(super) xyz: Vec<Point>,
+    pub(super) layout: super::rectangle::Layout,
     pub(super) spacing: [f64; 3],
 }
 
@@ -147,11 +167,14 @@ impl<'a> Chart<'a> {
             points.capacity(),
         )?;
         let mut xyz = Vec::with_capacity(points.capacity());
+        let mut corners = [0; 4];
+        let mut across = None;
         let reverse = body.faces()[id.index()].sense == Sense::Reverse;
         let refuse = || Error::UnsupportedSurfaceTrim { face: id };
         // Walk counterclockwise in parameter space. Source edge direction
         // and chart traversal direction are independent.
         for (side, boundary) in plan.boundary.sides.iter().enumerate() {
+            corners[side] = points.len();
             let axis = side % 2;
             let fixed = net.domain()[1 - axis][usize::from(side == 1 || side == 2)];
             let mut append =
@@ -224,6 +247,7 @@ impl<'a> Chart<'a> {
                     }
                 }
                 SplineSide::Graph(traces) => {
+                    across = Some(axis);
                     for k in 0..traces.len() {
                         let trace = &traces[if reverse { traces.len() - 1 - k } else { k }];
                         let samples = &trace.samples;
@@ -244,6 +268,11 @@ impl<'a> Chart<'a> {
             net,
             face: id,
             xyz,
+            layout: if across.is_some() {
+                super::rectangle::Layout { corners, across }
+            } else {
+                super::rectangle::corners(points).ok_or_else(refuse)?
+            },
             spacing: plan.spacing,
         })
     }
