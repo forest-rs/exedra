@@ -59,10 +59,13 @@ The control hull supplies a conservative bound. Evaluation returns no
 normal at a singular point. Inverse projection, STEP writing and analytic
 mass properties remain unsupported for these faces.
 
-`Body::realize` accepts a full spline rectangle with four explicit sides,
+`Body::realize` accepts a spline rectangle or strip with four explicit sides,
 including sides split across several edges. Both faces use the same vertex
 IDs along a shared edge. Opposite sides may have different sample counts.
-The interior grid connects to those chains in parameter order. A nonlinear
+A rectangle connects its interior grid to those chains in parameter
+order. For a strip, the mesher looks up the chain samples on each
+transverse graph, triangulates the resulting outline and refines the
+interior. The original edge schedule remains shared across faces. A nonlinear
 edge parameterization can require a one-dimensional search along its side.
 A failed monotonicity check refuses the chart. Implicit spline seams and
 poles still return `UnsupportedSurfaceTrim`.

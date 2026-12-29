@@ -1,12 +1,12 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Natural spline rectangles with independently sampled, possibly split sides.
+//! Spline rectangles and strips with independently sampled, possibly split sides.
 
 use super::{Body, Chains, FaceId, RealizationError as Error, RealizationPolicy, Sense};
 use crate::{
     geometry::NurbsSurface,
-    validation::{SplineBoundary, SplineSide, SplineSpan},
+    validation::{SplineBoundary, SplineSample, SplineSide, SplineSpan},
 };
 use alloc::vec::Vec;
 use exedra_curves::enclosure::{EnclosureError, EnclosureScratch};
@@ -112,6 +112,19 @@ pub(super) fn prepare(
     Ok(())
 }
 
+// The proof samples follow the coedge. A face with reverse sense
+// walks them backwards to build a counterclockwise chart.
+fn interpolate(samples: &[SplineSample], fraction: f64) -> [f64; 2] {
+    let i = samples.partition_point(|p| p.fraction < fraction);
+    let b = samples[i];
+    if fraction == b.fraction {
+        return b.uv;
+    }
+    let a = samples[i - 1];
+    let t = (fraction - a.fraction) / (b.fraction - a.fraction);
+    core::array::from_fn(|k| a.uv[k] + t * (b.uv[k] - a.uv[k]))
+}
+
 pub(super) struct Chart<'a> {
     net: &'a NurbsSurface,
     face: FaceId,
@@ -141,67 +154,92 @@ impl<'a> Chart<'a> {
         for (side, boundary) in plan.boundary.sides.iter().enumerate() {
             let axis = side % 2;
             let fixed = net.domain()[1 - axis][usize::from(side == 1 || side == 2)];
-            let mut append = |span: SplineSpan| -> Result<(), Error> {
-                let mut ab = span.parameters;
-                if reverse {
-                    ab.reverse();
-                }
-                let [a, b] = ab;
-                let edge = span.coedge.edge;
-                let chain = chains.get(edge);
-                let n = chain.len() - 1;
-                for k in 0..n {
-                    let j = if reverse != span.coedge.reversed {
-                        n - k
-                    } else {
-                        k
-                    };
-                    let p = body
-                        .edge_point(edge, j as f64 / n as f64)
-                        .ok_or_else(refuse)?;
-                    let mut uv = [fixed; 2];
-                    uv[axis] = a;
-                    if k > 0 {
-                        uv[axis] = a + (b - a) * (k as f64 / n as f64);
-                        // A circular edge and a rational conic, for example,
-                        // need not have the same speed. Project in one axis
-                        // only. The triangle bound includes any residual.
-                        for _ in 0..8 {
-                            let e = net.evaluation(uv).ok_or_else(refuse)?;
-                            let d = [e.du, e.dv][axis];
-                            let next = uv[axis] + dot(sub(p, e.point), d) / dot(d, d);
-                            if next == uv[axis] || !(a.min(b) < next && next < a.max(b)) {
-                                break;
-                            }
-                            uv[axis] = next;
-                        }
+            let mut append =
+                |span: SplineSpan, samples: Option<&[SplineSample]>| -> Result<(), Error> {
+                    let mut ab = span.parameters;
+                    if reverse {
+                        ab.reverse();
                     }
-                    points.push(uv);
-                    indices.push(chain[j]);
-                    xyz.push(p);
-                }
-                Ok(())
-            };
+                    let [a, b] = ab;
+                    let edge = span.coedge.edge;
+                    let chain = chains.get(edge);
+                    let n = chain.len() - 1;
+                    let mut prior = a;
+                    for k in 0..n {
+                        let j = if reverse != span.coedge.reversed {
+                            n - k
+                        } else {
+                            k
+                        };
+                        let p = body
+                            .edge_point(edge, j as f64 / n as f64)
+                            .ok_or_else(refuse)?;
+                        let mut uv = [fixed; 2];
+                        uv[axis] = a;
+                        if let Some(samples) = samples {
+                            let fraction = if reverse { n - k } else { k } as f64 / n as f64;
+                            uv = interpolate(samples, fraction);
+                        } else if k > 0 {
+                            uv[axis] = a + (b - a) * (k as f64 / n as f64);
+                            // A circular edge and a rational conic, for example,
+                            // need not have the same speed. Project in one axis
+                            // only. The triangle bound includes any residual.
+                            for _ in 0..8 {
+                                let e = net.evaluation(uv).ok_or_else(refuse)?;
+                                let d = [e.du, e.dv][axis];
+                                let next = uv[axis] + dot(sub(p, e.point), d) / dot(d, d);
+                                if next == uv[axis] || !(a.min(b) < next && next < a.max(b)) {
+                                    break;
+                                }
+                                uv[axis] = next;
+                            }
+                        }
+                        if k > 0 && !(prior.min(b) < uv[axis] && uv[axis] < prior.max(b)) {
+                            return Err(refuse());
+                        }
+                        prior = uv[axis];
+                        points.push(uv);
+                        indices.push(chain[j]);
+                        xyz.push(p);
+                    }
+                    Ok(())
+                };
             match boundary {
                 SplineSide::Edge(coedge) => {
                     let mut parameters = net.domain()[axis];
                     if reverse != (side >= 2) {
                         parameters.reverse();
                     }
-                    append(SplineSpan {
-                        coedge: *coedge,
-                        parameters,
-                    })?;
+                    append(
+                        SplineSpan {
+                            coedge: *coedge,
+                            parameters,
+                        },
+                        None,
+                    )?;
                 }
                 SplineSide::Split(spans) => {
                     for k in 0..spans.len() {
-                        append(spans[if reverse { spans.len() - 1 - k } else { k }])?;
+                        append(spans[if reverse { spans.len() - 1 - k } else { k }], None)?;
+                    }
+                }
+                SplineSide::Graph(traces) => {
+                    for k in 0..traces.len() {
+                        let trace = &traces[if reverse { traces.len() - 1 - k } else { k }];
+                        let samples = &trace.samples;
+                        append(
+                            SplineSpan {
+                                coedge: trace.coedge,
+                                parameters: [samples[0].uv[axis], samples.last().unwrap().uv[axis]],
+                            },
+                            Some(samples),
+                        )?;
                     }
                 }
                 _ => return Err(refuse()),
             }
         }
-        super::rectangle::corners(points).ok_or_else(refuse)?;
+
         Ok(Self {
             net,
             face: id,
