@@ -15,10 +15,10 @@ use exedra_curves::enclosure::{
 // Face-local proof state. Borrowing the same two sets of rows across
 // edges avoids allocating de Casteljau scratch for every comparison.
 #[derive(Default)]
-struct Scratch(Option<(usize, EnclosureScratch)>);
+pub(super) struct Scratch(Option<(usize, EnclosureScratch)>);
 
 impl Scratch {
-    fn rows(&mut self, order: usize) -> Result<&mut EnclosureScratch, Error> {
+    pub(super) fn rows(&mut self, order: usize) -> Result<&mut EnclosureScratch, Error> {
         if self
             .0
             .as_ref()
@@ -32,8 +32,8 @@ impl Scratch {
 
 pub(super) struct Work<'a> {
     pub(super) budget: &'a mut SourceBudget,
-    left: Scratch,
-    right: Scratch,
+    pub(super) left: Scratch,
+    pub(super) right: Scratch,
 }
 
 impl<'a> Work<'a> {
@@ -214,6 +214,32 @@ pub(super) fn edge(
     piece(&a, Some(pair), edge, range, vertices, tol, work)
 }
 
+pub(super) fn line_segment(
+    line: &crate::geometry::Line,
+    range: ParameterRange,
+    vertices: [Point; 2],
+) -> Result<(Curve, f64, f64), Error> {
+    // Represent the segment by its rounded endpoints. Affinity
+    // bounds the substitution error by the larger endpoint error.
+    let traversal = SourceRange {
+        parameters: range.bounds(),
+        reversed: false,
+    };
+    let mut points = [[0.; 3]; 2];
+    let mut error = 0_f64;
+    let mut endpoint = 0_f64;
+    for (i, t) in [0., 1.].into_iter().enumerate() {
+        let p = line_enclosure(line.origin(), line.direction(), traversal, [t, t])?;
+        points[i] = p.midpoint();
+        error = error.max(p.distance_bounds(points[i])?[1]);
+        endpoint = endpoint.max(p.distance_bounds(vertices[i])?[1]);
+    }
+    let segment = NurbsCurve::new(2, vec![0., 0., 1., 1.], points.to_vec(), None)
+        .map_err(|_| Error::Numeric)?;
+    let segment = Curve::nurbs(segment).map_err(|_| Error::Numeric)?;
+    Ok((segment, error, endpoint))
+}
+
 pub(super) fn piece(
     a: &Prepared<'_>,
     exact_ends: Option<[Point; 2]>,
@@ -229,24 +255,7 @@ pub(super) fn piece(
             Ok(Some(compare(a, &b, Some(vertices), tol, work)?))
         }
         Curve::Line(line) => {
-            // Represent the segment by its rounded endpoints. Affinity
-            // bounds the substitution error by the larger endpoint error.
-            let traversal = SourceRange {
-                parameters: range.bounds(),
-                reversed: false,
-            };
-            let mut points = [[0.; 3]; 2];
-            let mut error = 0_f64;
-            let mut endpoint = 0_f64;
-            for (i, t) in [0., 1.].into_iter().enumerate() {
-                let p = line_enclosure(line.origin(), line.direction(), traversal, [t, t])?;
-                points[i] = p.midpoint();
-                error = error.max(p.distance_bounds(points[i])?[1]);
-                endpoint = endpoint.max(p.distance_bounds(vertices[i])?[1]);
-            }
-            let segment = NurbsCurve::new(2, vec![0., 0., 1., 1.], points.to_vec(), None)
-                .map_err(|_| Error::Numeric)?;
-            let segment = Curve::nurbs(segment).map_err(|_| Error::Numeric)?;
+            let (segment, error, endpoint) = line_segment(line, range, vertices)?;
             let b = prepare(&segment, None, false, work)?;
             let gap = compare(a, &b, None, tol, work)?;
             Ok(Some((gap + error).next_up().max(endpoint)))

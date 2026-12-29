@@ -64,7 +64,12 @@ fn starts<E>(
 
 // Only propose a cut. The caller checks the vertex against the enclosed
 // point and proves both neighboring pieces over their full intervals.
-fn project(curve: &Curve, point: Point, work: &mut Work<'_>) -> Result<f64, Error> {
+pub(super) fn project(
+    curve: &Curve,
+    point: Point,
+    tol: f64,
+    work: &mut Work<'_>,
+) -> Result<Option<f64>, Error> {
     let Curve::Nurbs(n) = curve else {
         return Err(Error::Input);
     };
@@ -72,21 +77,10 @@ fn project(curve: &Curve, point: Point, work: &mut Work<'_>) -> Result<f64, Erro
     let c = source.view();
     let [lo, hi] = c.domain();
     let order = u64::from(source.order());
-    // Charge the knot scan, four probes per span and twelve damped
-    // tangent steps. Position uses a de Boor triangle, the derivative
-    // also extracts the Bezier controls. Include the knot searches.
+    // A span can only reach a vertex if the control hull intersects
+    // its tolerance box. Charge probes only on those spans. In particular
+    // a long helical rail need not be evaluated once per turn per vertex.
     let sample = order.saturating_pow(2).saturating_add(64);
-    let probes = (source.knots().len() as u64)
-        .saturating_mul(4)
-        .saturating_add(50);
-    let bound = probes.saturating_mul(sample).saturating_add(
-        12_u64
-            .saturating_mul(order.saturating_add(2))
-            .saturating_mul(sample),
-    );
-    if !work.budget.enclosures(bound) {
-        return Err(Error::Limit);
-    }
     let mut best = (f64::INFINITY, lo);
     let mut consider = |t| {
         let d = distance_squared(c.evaluate(t), point);
@@ -94,17 +88,38 @@ fn project(curve: &Curve, point: Point, work: &mut Work<'_>) -> Result<f64, Erro
             best = (d, t);
         }
     };
-    consider(hi);
-    for knots in source.knots().windows(2) {
-        let a = knots[0];
-        let b = knots[1];
-        if a < b {
-            for j in 0..4 {
-                consider(a + (b - a) * (f64::from(j) * 0.25));
-            }
+    let n = source.order() as usize;
+    for k in n - 1..source.points().len() {
+        if !work.budget.enclosures(1 + order) {
+            return Err(Error::Limit);
         }
+        let a = source.knots()[k];
+        let b = source.knots()[k + 1];
+        if a >= b {
+            continue;
+        }
+        let hull = &source.points()[k + 1 - n..=k];
+        if (0..3).any(|i| {
+            hull.iter().all(|p| p[i] < (point[i] - tol).next_down())
+                || hull.iter().all(|p| p[i] > (point[i] + tol).next_up())
+        }) {
+            continue;
+        }
+        if !work.budget.enclosures(5_u64.saturating_mul(sample)) {
+            return Err(Error::Limit);
+        }
+        for j in 0..4 {
+            consider(a + (b - a) * (f64::from(j) * 0.25));
+        }
+        consider(b);
+    }
+    if !best.0.is_finite() {
+        return Ok(None);
     }
     for _ in 0..12 {
+        if !work.budget.enclosures((order + 6).saturating_mul(sample)) {
+            return Err(Error::Limit);
+        }
         let e = c.evaluation(best.1);
         let delta = dot(sub(point, e.point), e.first) / dot(e.first, e.first);
         if !delta.is_finite() || delta == 0. {
@@ -124,7 +139,7 @@ fn project(curve: &Curve, point: Point, work: &mut Work<'_>) -> Result<f64, Erro
             break;
         }
     }
-    Ok(best.1)
+    Ok(Some(best.1))
 }
 
 pub(super) fn validate<E>(
@@ -141,27 +156,69 @@ pub(super) fn validate<E>(
         return Err(Error::Limit);
     }
     let tol = policy.max_gap;
-    let (starts, mut max_gap) = starts(
+    let corners = starts(
         &side_endpoints(surface)?,
         sense,
         vertices,
         edges,
         chain,
         tol,
-    )?;
+    );
+    let curves = sections(surface)?;
+    let (starts, mut max_gap, strip) = match corners {
+        Ok((starts, gap)) => (starts, gap, None),
+        Err(Error::Layout) => {
+            let layout = strip::layout(surface, &curves, sense, vertices, edges, chain, tol, work)?;
+            (layout.starts, layout.gap, Some(layout))
+        }
+        Err(e) => return Err(e),
+    };
     let step = if sense == Sense::Forward { 1 } else { 3 };
     // The four directed distances must cover the chain exactly once.
     // A different corner order would traverse it two or three times.
     let counts = core::array::from_fn::<_, 4, _>(|k| (starts[(k + step) % 4] + n - starts[k]) % n);
-    if counts.iter().sum::<usize>() != n {
+    if counts.contains(&0) || counts.iter().sum::<usize>() != n {
         return Err(Error::Layout);
     }
     let mut sides = [const { SplineSide::Seam }; 4];
-    for (k, curve) in sections(surface)?.iter().enumerate() {
+    for (k, curve) in curves.iter().enumerate() {
         let backwards = inverted(k, sense);
         let [lo, hi] = surface.domain()[k % 2];
-        let [mut start, last] = if backwards { [hi, lo] } else { [lo, hi] };
-        if counts[k] == 1 {
+        let [mut start, mut last] = if backwards { [hi, lo] } else { [lo, hi] };
+        if let Some(layout) = &strip {
+            let i = starts[k];
+            let j = starts[(k + step) % 4];
+            let uv = [layout.uv[i], layout.uv[j]];
+            let axis = k % 2;
+            if axis == layout.across {
+                let fixed = surface.domain()[1 - axis][usize::from(k == 1 || k == 2)];
+                if (0..=counts[k]).any(|l| layout.uv[(i + l) % n][1 - axis] != fixed) {
+                    let mut traces = Vec::with_capacity(counts[k]);
+                    for l in 0..counts[k] {
+                        let co = chain[(i + l) % n];
+                        let pair = [layout.uv[(i + l) % n], layout.uv[(i + l + 1) % n]];
+                        let (trace, gap) = strip::trace(
+                            surface,
+                            co,
+                            &edges[co.edge.index()],
+                            vertices,
+                            pair,
+                            axis,
+                            tol,
+                            work,
+                        )?;
+                        max_gap = max_gap.max(gap);
+                        traces.push(trace);
+                    }
+                    sides[k] = SplineSide::Graph(traces.into_boxed_slice());
+                    continue;
+                }
+            } else {
+                start = uv[0][axis];
+                last = uv[1][axis];
+            }
+        }
+        if counts[k] == 1 && start.min(last) == lo && start.max(last) == hi {
             let co = chain[starts[k]];
             let gap = whole_side(curve, backwards, co, edges, vertices, tol, work)?;
             max_gap = max_gap.max(gap);
@@ -178,8 +235,10 @@ pub(super) fn validate<E>(
             let points = [vertices[edge.start.index()], vertices[edge.end.index()]];
             let vertex = points[usize::from(!co.reversed)];
             let cut = i + 1 < counts[k];
-            let end = if cut {
-                project(curve, vertex, work)?
+            let end = if let Some(layout) = &strip {
+                layout.uv[(starts[k] + i + 1) % n][k % 2]
+            } else if cut {
+                project(curve, vertex, tol, work)?.ok_or(Error::Corners(id))?
             } else {
                 last
             };
@@ -195,7 +254,7 @@ pub(super) fn validate<E>(
                 },
                 reversed: backwards != co.reversed,
             })?;
-            if cut {
+            if cut && strip.is_none() {
                 let t = if co.reversed { 0. } else { 1. };
                 let gap = work.endpoint_gap(&prepared, t, vertex)?;
                 if gap > tol {
@@ -215,5 +274,9 @@ pub(super) fn validate<E>(
         }
         sides[k] = SplineSide::Split(spans.into_boxed_slice());
     }
-    Ok(SplineBoundary { sides, max_gap })
+    let boundary = SplineBoundary { sides, max_gap };
+    if boundary.strip_separation(surface).is_some_and(|w| w <= 0.) {
+        return Err(Error::Layout);
+    }
+    Ok(boundary)
 }

@@ -461,3 +461,149 @@ fn relaxing_the_gap_keeps_the_same_parameter_correspondence() {
         assert!(bound <= tol, "{bound} exceeds {tol}");
     }
 }
+
+// The bottom cut follows the natural boundary for one edge, then curves
+// across the interior. The top is a single oblique cut. Transposing the
+// chart flips face sense without changing the source cycle.
+#[test]
+fn transverse_graphs_retain_each_use_and_check_between_vertices() {
+    use crate::body::{Body, BodyParts, Face, LoopId, ValidationPolicy};
+    use crate::geometry::{ParameterDomain, Surface};
+    use crate::validation::{TrimProof, TrimValidation, UnsupportedTrim};
+    let vertices = vec![
+        [0., 0., 0.],
+        [0.25, 0., 0.],
+        [1., 0.2, 0.],
+        [1., 0.9, 0.],
+        [0., 0.8, 0.],
+    ];
+    let make = |transpose: bool, control: Point| {
+        let positions = [[0.; 3], [0., 1., 0.], [1., 0., 0.], [1., 1., 0.]];
+        let net = NurbsSurface::new(
+            [2, 2],
+            [vec![0., 0., 1., 1.], vec![0., 0., 1., 1.]],
+            positions
+                .map(|[x, y, z]| if transpose { [y, x, z] } else { [x, y, z] })
+                .to_vec(),
+            None,
+        )
+        .unwrap();
+        let mut edges = vec![];
+        let mut coedges = vec![];
+        for i in 0..5_u32 {
+            let j = (i + 1) % 5;
+            let (a, b) = if i == 1 { (j, i) } else { (i, j) };
+            let (p, q) = (vertices[a as usize], vertices[b as usize]);
+            let curve = if i == 1 {
+                Curve::nurbs(
+                    NurbsCurve::new(3, vec![0., 0., 0., 1., 1., 1.], vec![p, control, q], None)
+                        .unwrap(),
+                )
+                .unwrap()
+            } else {
+                Curve::line(p, exedra_math::sub(q, p)).unwrap()
+            };
+            edges.push(Edge::new(
+                curve,
+                ParameterRange::UNIT,
+                VertexId(a),
+                VertexId(b),
+                (),
+            ));
+            coedges.push(Coedge {
+                edge: EdgeId(i),
+                reversed: i == 1,
+            });
+        }
+        coedges.rotate_left(3);
+        BodyParts {
+            vertices: vertices.clone(),
+            edges,
+            loops: vec![BoundaryLoop { coedges }],
+            faces: vec![Face {
+                surface: Surface::spline(net),
+                domain: ParameterDomain {
+                    u: ParameterRange::UNIT,
+                    v: ParameterRange::UNIT,
+                },
+                sense: if transpose {
+                    Sense::Reverse
+                } else {
+                    Sense::Forward
+                },
+                loops: vec![LoopId(0)],
+                role: (),
+            }],
+            ..BodyParts::default()
+        }
+    };
+    let policy = BoundaryValidationPolicy {
+        max_gap: 1e-4,
+        ..Default::default()
+    };
+    let check = |parts: &BodyParts<(), ()>| {
+        let Surface::Spline(net) = &parts.faces[0].surface else {
+            unreachable!()
+        };
+        validate_spline_boundary(
+            net,
+            parts.faces[0].sense,
+            &parts.vertices,
+            &parts.edges,
+            &parts.loops,
+            &policy,
+        )
+    };
+    for transpose in [false, true] {
+        let parts = make(transpose, [0.625, 0., 0.]);
+        let boundary = check(&parts).unwrap();
+        let low = if transpose { 3 } else { 0 };
+        let SplineSide::Graph(traces) = &boundary.sides[low] else {
+            panic!()
+        };
+        assert_eq!(traces.len(), 2);
+        assert_eq!(traces[0].coedge.edge, EdgeId(0));
+        assert!(traces[1].coedge.reversed);
+        let samples = &traces[1].samples;
+        assert!(samples.len() > 2);
+        assert_eq!(samples[0].uv, traces[0].samples.last().unwrap().uv);
+        assert_eq!(samples[0].fraction, 0.);
+        assert_eq!(samples.last().unwrap().fraction, 1.);
+        assert!(samples.windows(2).all(|s| s[0].fraction < s[1].fraction
+            && s[0].uv[usize::from(transpose)] < s[1].uv[usize::from(transpose)]));
+        let body = Body::try_from_parts(
+            parts,
+            &ValidationPolicy {
+                max_gap: policy.max_gap,
+            },
+        )
+        .unwrap();
+        let inspect = |chart_separation| {
+            body.inspect_boundary(&BoundaryValidationPolicy {
+                chart_separation,
+                ..policy
+            })
+            .unwrap()
+            .face_trims[0]
+        };
+        assert_eq!(
+            inspect(0.5),
+            Some(TrimValidation::Certified(TrimProof::SplineStrip))
+        );
+        assert_eq!(
+            inspect(0.61),
+            Some(TrimValidation::Unsupported(
+                UnsupportedTrim::SeparationUnresolved
+            ))
+        );
+        assert_eq!(
+            check(&make(transpose, [0.625, 0., 0.01])),
+            Err(Error::Correspondence(EdgeId(1)))
+        );
+        // Both ends are ordered, but this edge bulges through the opposite graph.
+        assert_eq!(
+            check(&make(transpose, [0.625, 1.7, 0.])),
+            Err(Error::Layout)
+        );
+    }
+}

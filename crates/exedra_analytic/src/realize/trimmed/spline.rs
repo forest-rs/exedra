@@ -91,6 +91,14 @@ pub(super) fn prepare(
         };
         match boundary {
             SplineSide::Edge(co) => request(co.edge, s.domain()[axis])?,
+            SplineSide::Graph(traces) => {
+                for t in traces {
+                    request(
+                        t.coedge.edge,
+                        [t.samples[0].uv[axis], t.samples.last().unwrap().uv[axis]],
+                    )?;
+                }
+            }
             SplineSide::Split(spans) => {
                 for span in spans {
                     request(span.coedge.edge, span.parameters)?;

@@ -536,7 +536,7 @@ impl<F, E> Body<F, E> {
         policy: &ValidationPolicy,
         source_budget: &mut crate::geometry::SourceBudget,
     ) -> Result<ValidationReport, BodyError> {
-        self.validate_collecting_splines(policy, source_budget, |_| {})
+        self.validate_collecting_splines(policy, source_budget, |_, _| {})
     }
 
     // Realization consumes the matched spans in face order. Other callers
@@ -545,7 +545,7 @@ impl<F, E> Body<F, E> {
         &self,
         policy: &ValidationPolicy,
         source_budget: &mut crate::geometry::SourceBudget,
-        mut collect: impl FnMut(crate::validation::SplineBoundary),
+        mut collect: impl FnMut(FaceId, crate::validation::SplineBoundary),
     ) -> Result<ValidationReport, BodyError> {
         if !policy.max_gap.is_finite() || policy.max_gap < 0.0 {
             return Err(BodyError::InvalidTolerance {
@@ -689,7 +689,7 @@ impl<F, E> Body<F, E> {
                     crate::validation::spline::admit(self, id, net, policy.max_gap, source_budget)?;
                 report.coedges += count;
                 report.max_gap = report.max_gap.max(matched.max_gap);
-                collect(matched);
+                collect(id, matched);
                 continue;
             }
             if let Surface::Sphere(_) = &face.surface
@@ -843,7 +843,7 @@ fn collapsed_gap(surface: &Surface, domain: ParameterDomain, point: [f64; 3]) ->
 /// A boundary-table, incidence or geometric-support violation.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum BodyError {
-    /// The face could not be identified with its natural spline rectangle.
+    /// The face could not be matched to a supported spline boundary.
     SplineBoundary {
         /// Offending face.
         face: FaceId,

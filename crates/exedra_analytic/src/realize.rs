@@ -761,7 +761,7 @@ impl<F, E> Body<F, E> {
                     max_gap: policy.geometry_gap,
                 },
                 &mut crate::geometry::SourceBudget::default(),
-                |s| splines.push(trimmed::SplinePlan::new(s)),
+                |_, s| splines.push(trimmed::SplinePlan::new(s)),
             )
             .map_err(RealizationError::Boundary)?;
         if self.faces().is_empty() {

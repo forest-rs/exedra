@@ -1232,7 +1232,8 @@ export type NativeTrimValidation =
         | "separatedHulls"
         | "cylindricalGraphs"
         | "planarBezier"
-        | "splineRectangle";
+        | "splineRectangle"
+        | "splineStrip";
     }
   | {
       readonly face: number;
