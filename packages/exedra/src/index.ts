@@ -1233,6 +1233,7 @@ export type NativeTrimValidation =
         | "cylindricalGraphs"
         | "periodicBand"
         | "planarBezier"
+        | "polarNesting"
         | "splineRectangle"
         | "splineStrip";
     }

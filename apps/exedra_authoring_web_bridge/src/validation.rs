@@ -75,6 +75,7 @@ pub(super) fn inspect(source: &NativeSource, gap: f64, options: Options) -> Resu
             TrimValidation::Certified(proof) => {
                 let proof = match proof {
                     TrimProof::PlanarBezier => "planarBezier",
+                    TrimProof::PolarNesting => "polarNesting",
                     TrimProof::SplineRectangle => "splineRectangle",
                     TrimProof::SplineStrip => "splineStrip",
                     TrimProof::Polygon => "polygon",
