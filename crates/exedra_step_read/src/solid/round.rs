@@ -516,39 +516,23 @@ pub(super) fn join_projected(
         }
     }
     let geometry = |i: usize| edges[uses[i].edge.index()].regular().unwrap().0;
+    let projected = |trim: &TrimCurve| {
+        matches!(
+            trim,
+            TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. }
+        )
+    };
+    let adjustable = |edge: &Curve| {
+        matches!(edge, Curve::Circle(_))
+            || matches!((edge, surface), (Curve::Line(_), Surface::Cylinder(_)))
+    };
     for i in 0..uses.len() {
         let j = (i + 1) % uses.len();
         let (line, rim) = match (geometry(i), geometry(j)) {
             (Curve::Line(_), Curve::Ellipse(_) | Curve::Nurbs(_)) if planar => (i, j),
             (Curve::Ellipse(_) | Curve::Nurbs(_), Curve::Line(_)) if planar => (j, i),
-            (Curve::Line(_), Curve::Nurbs(_))
-                if matches!(surface, Surface::Cylinder(_))
-                    && matches!(curves[j], TrimCurve::ProjectedSpline { .. }) =>
-            {
-                (i, j)
-            }
-            (Curve::Nurbs(_), Curve::Line(_))
-                if matches!(surface, Surface::Cylinder(_))
-                    && matches!(curves[i], TrimCurve::ProjectedSpline { .. }) =>
-            {
-                (j, i)
-            }
-            (Curve::Circle(_), Curve::Nurbs(_))
-                if matches!(
-                    curves[j],
-                    TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. }
-                ) =>
-            {
-                (i, j)
-            }
-            (Curve::Nurbs(_), Curve::Circle(_))
-                if matches!(
-                    curves[i],
-                    TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. }
-                ) =>
-            {
-                (j, i)
-            }
+            (edge, Curve::Nurbs(_)) if adjustable(edge) && projected(&curves[j]) => (i, j),
+            (Curve::Nurbs(_), edge) if adjustable(edge) && projected(&curves[i]) => (j, i),
             (Curve::Line(_), Curve::Circle(_)) => (i, j),
             (Curve::Circle(_), Curve::Line(_)) => (j, i),
             _ => continue,
@@ -558,10 +542,7 @@ pub(super) fn join_projected(
         let Some(p) = curves[rim].evaluate(if at_start(rim) { 0. } else { 1. }) else {
             continue;
         };
-        if matches!(
-            curves[rim],
-            TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. }
-        ) {
+        if projected(&curves[rim]) {
             // The projection follows the original spline throughout.
             // Match its endpoint only when the adjusted chart follows
             // the original generator or circle on the same turn.
@@ -612,6 +593,52 @@ pub(super) fn join_projected(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cylinder_line_joins_an_ordered_rim_only_within_the_gap() {
+        use alloc::vec;
+        use exedra_analytic::geometry::NurbsCurve;
+        let surface = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        let spline = Curve::nurbs(
+            NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![[1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+                Some(vec![1., core::f64::consts::FRAC_1_SQRT_2, 1.]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let rim =
+            TrimCurve::from_revolved_nurbs(&surface, &spline, ParameterRange::UNIT, 1e-8).unwrap();
+        let line = Curve::line([1., 0., 1.], [0., 0., -1.]).unwrap();
+        let edges = [
+            Edge::new(line, ParameterRange::UNIT, VertexId(0), VertexId(1), 1),
+            Edge::new(spline, ParameterRange::UNIT, VertexId(1), VertexId(2), 2),
+        ];
+        for reversed in [false, true] {
+            let uses = [0, 1].map(|id| Coedge {
+                edge: EdgeId(id),
+                reversed,
+            });
+            let segment = TrimCurve::Line {
+                start: [1e-10, 1.],
+                end: [1e-10, 0.],
+            };
+            let mut trims = [segment.clone(), rim.clone()];
+            join_projected(&surface, &edges, &uses, &mut trims, 1e-13);
+            assert_eq!(trims[0], segment);
+            join_projected(&surface, &edges, &uses, &mut trims, 1e-8);
+            assert_eq!(
+                trims[0],
+                TrimCurve::Line {
+                    start: [1e-10, 1.],
+                    end: [0., 0.]
+                }
+            );
+            assert_eq!(trims[1], rim);
+        }
+    }
 
     #[test]
     fn projected_cone_join_preserves_the_spline_and_checks_the_whole_circle() {
