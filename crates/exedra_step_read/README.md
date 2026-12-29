@@ -250,6 +250,14 @@ can introduce a small height change in the chart. The full segment
 must still agree with the original circle within the model gap. The
 reader preserves both source edges and the unwrapped angular branch.
 
+An inferred cylinder line can meet either kind of projected spline.
+Where two angularly ordered splines on a cylinder or cone disagree at
+a shared junction, the reader can project a clamped chart copy through
+the common vertex. The [rim projection](../exedra_analytic/README.md#projected-spline-rims)
+charges the displacement and the radial error together. Reprojection
+consumes the same spline work budget. Authored parameter curves and
+the original 3D edges are unchanged.
+
 A cylinder or truncated cone can also supply two independent bounds, each
 a single closed circle. When their vertices share a generator, the reader
 adds that generator once and traverses it in both directions. This costs
