@@ -30,6 +30,7 @@ pub struct ProjectedRim {
     centers: [f64; 2],
     height: [f64; 2],
     speed: [f64; 2],
+    pub(crate) pitch: Option<[f64; 2]>,
     gap: f64,
     target: f64,
 }
@@ -256,6 +257,11 @@ impl TrimCurve {
             }
             [start.midpoint(middle), middle.midpoint(end)]
         };
+        // Optional graph evidence consumes only leftover projection work.
+        let pitch = source
+            .axial_slope_bounds(frame, &mut scratch, || budget.enclosure())
+            .ok()
+            .flatten();
         let trim = Self::ProjectedRim {
             rim: Box::new(ProjectedRim {
                 original_ends: None,
@@ -265,6 +271,7 @@ impl TrimCurve {
                 radial: [radius, slope],
                 angles: [start, end],
                 centers,
+                pitch,
                 height,
                 speed,
                 gap,

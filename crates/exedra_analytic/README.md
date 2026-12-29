@@ -188,8 +188,10 @@ including Bézier spans. A single planar loop can now report
 ordered rim can qualify when its spatial controls bound the graph
 strictly between the endpoint heights. A local spline projection can
 also qualify when its tangent advances along a diagonal of the unrolled
-chart, even at tangencies to a generator or parallel. A full revolution
+chart, even at tangencies to a generator or parallel. A closed band
 requires opposite copies of the same seam with no other cut contacts.
+An open rising strip can span multiple turns when its entire chart
+stays strictly clear of its periodic copies.
 On a partial ring torus the proof uses strict meridian travel with
 bounded azimuth change. No trim is refitted.
 
@@ -318,7 +320,7 @@ hole boundaries. Generic chart triangles
 retain exact supporting-surface corner normals through the mesh's ordinary normal
 override layer; extraction selects them with `NormalsSource::CustomOrDerived`.
 The work report counts evaluated normal corners and peak temporary normal-table
-capacity bytes. Multi-period charts,
+capacity bytes. Unresolved multi-period charts,
 unsupported pole patches and exhausted sampling/storage budgets are typed
 refusals. Recognized patches keep their optimized path even when explicit trim
 records are present.
@@ -978,8 +980,10 @@ for edges running along a fixed angle.
 
 **Migration.** A successful projection can now span a full revolution
 or more when each half travels strictly less than one turn. Check the
-unwrapped bounds if a consumer requires a shorter sweep. Face validation
-still refuses to certify a domain covering more than one period.
+unwrapped bounds if a consumer requires a shorter sweep. Face validation and
+meshing can now admit a rising strip beyond one turn on a cylinder or
+cone. The proof encloses the whole loop in a strip narrower than the
+axial rise of one turn. Ordinary loop simplicity checks still apply.
 Unresolved winding, possible reversals and passage through the axis
 remain unsupported.
 

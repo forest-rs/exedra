@@ -486,7 +486,12 @@ pub(super) fn check<F, E>(
         }
         _ => false,
     };
-    if repeated {
+    if repeated
+        && !(matches!(f.surface, Surface::Cylinder(_) | Surface::Cone(_))
+            && f.loops.len() == 1
+            && trim_index[f.loops[0].index()]
+                .is_some_and(|t| hulls::separate_turns(&t.curves, policy.chart_separation)))
+    {
         return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));
     }
     let mut shapes = Vec::with_capacity(f.loops.len());
@@ -996,6 +1001,25 @@ fn rim_graphs(curves: &[TrimCurve], uses: &[Coedge]) -> Option<[Graph; 2]> {
     let rims = [rim()?, rim()?];
     edges.next().is_none().then_some(rims)
 }
+
+pub(crate) fn separate_turns<F, E>(body: &Body<F, E>, face: FaceId) -> bool {
+    let f = &body.faces()[face.index()];
+    let [ring] = f.loops.as_slice() else {
+        return false;
+    };
+    matches!(f.surface, Surface::Cylinder(_) | Surface::Cone(_))
+        && body
+            .trims()
+            .iter()
+            .find(|t| t.loop_id == *ring)
+            .is_some_and(|t| {
+                hulls::separate_turns(
+                    &t.curves,
+                    BoundaryValidationPolicy::default().chart_separation,
+                )
+            })
+}
+
 // A proven band has two monotone rims. The mesh planner can use
 // their angular spacing even when neither rim is horizontal.
 pub(crate) fn separated_cylinder_rims<F, E>(body: &Body<F, E>, face: FaceId) -> bool {

@@ -321,3 +321,15 @@ entire curve. Charge that displacement against the correspondence gap
 and recheck the projection, including angular order, on the new copy.
 Bind the proof to the original controls and include the replacement
 endpoints in native fingerprints and archive replay.
+
+### Rising strips on periodic supports
+
+A wide angular domain alone cannot distinguish a helical strip from
+repeated coverage. Bound axial rise per radian on monotone spline rims.
+Relative to the endpoint chord, the slope residual bounds departure
+from either end, yielding a convex enclosure. Test the range of
+`V - pitch * U` over all boundary enclosures against one turn of rise.
+This linear coordinate also bounds the interior and shifts by a fixed
+amount on each periodic copy. Validation and meshing share this test.
+It establishes clearance between copies only. Winding and separation
+within the unrolled chart remain independent checks.

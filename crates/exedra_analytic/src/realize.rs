@@ -11,7 +11,7 @@
 //! Natural spline rectangles with explicit edges use the validated side
 //! correspondence and bound each triangle against the original control net.
 //! Planar trims are checked in emitted coordinates. Unsupported correspondence,
-//! multi-period charts and invalid emitted arrangements are explicit refusals.
+//! unresolved multi-period charts and invalid emitted arrangements are explicit refusals.
 //! This path never heals geometry or certifies global solid validity.
 
 use crate::body::{Body, BodyError, Coedge, EdgeId, Face, FaceId, ValidationPolicy, VertexId};
@@ -320,7 +320,7 @@ pub enum RealizationError {
     /// No faces were supplied.
     EmptyBoundary,
     /// A curved trim lacks a recognized bounded patch or complete supported
-    /// explicit parameter correspondence, or its chart spans multiple periods.
+    /// explicit parameter correspondence, or repeated coverage cannot be excluded.
     UnsupportedSurfaceTrim {
         /// Offending native face.
         face: FaceId,
