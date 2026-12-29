@@ -9,6 +9,22 @@ use super::{
 };
 use exedra_math::Placement3;
 
+/// Transpose projection and the world error of mapping it back.
+pub(super) fn local_point(
+    rows: &[[I; 4]; 3],
+    point: [I; 3],
+) -> Result<([I; 3], f64), EnclosureError> {
+    let d = core::array::from_fn::<_, 3, _>(|k| point[k] - rows[k][3]);
+    let q = core::array::from_fn::<_, 3, _>(|k| {
+        rows[0][k] * d[0] + rows[1][k] * d[1] + rows[2][k] * d[2]
+    });
+    let residual = core::array::from_fn::<_, 3, _>(|k| {
+        let [a, b, c, _] = rows[k];
+        d[k] - (a * q[0] + b * q[1] + c * q[2])
+    });
+    Ok((q, checked(I::norm(residual))?.hi))
+}
+
 impl PreparedNurbsEnclosure<'_, 3> {
     /// Bounds the distance of every point of the bounded source to a cylinder
     /// or the positive-radius portion of a cone, in world units.
@@ -138,15 +154,8 @@ impl PreparedNurbsEnclosure<'_, 3> {
                 // Take A^T as a candidate inverse and pay for its entire
                 // reconstruction error. This affine residual on the controls
                 // bounds the residual on their rational convex hull too.
-                let d = core::array::from_fn::<_, 3, _>(|k| control.point[k] - rows[k][3]);
-                let q = core::array::from_fn::<_, 3, _>(|k| {
-                    rows[0][k] * d[0] + rows[1][k] * d[1] + rows[2][k] * d[2]
-                });
-                let residual = core::array::from_fn::<_, 3, _>(|k| {
-                    let [a, b, c, _] = rows[k];
-                    d[k] - (a * q[0] + b * q[1] + c * q[2])
-                });
-                error = error.max(checked(I::norm(residual))?.hi);
+                let (q, residual) = local_point(&rows, control.point)?;
+                error = error.max(residual);
                 let r = checked(I::p(radius) + I::p(slope) * q[2])?;
                 if r.lo <= 0. {
                     return Err(EnclosureError::NumericLimit);
