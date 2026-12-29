@@ -179,15 +179,11 @@ pub(super) fn prepare_counts<F, E>(
         let h = hessian(face);
         // A boundary interval with metric <= tolerance consumes at
         // most tolerance/8 in deviation(), half the refinement target.
-        // Cones restore interior diagonals after each split. Oversampling
+        // Cones and tori restore interior diagonals after each split. Oversampling
         // the fixed boundary forces slivers that propagate into the cover.
         let factor = match face.surface {
-            Surface::Cone(_) => 1.,
-            Surface::Cylinder(_) | Surface::Torus(_) | Surface::Sphere(_)
-                if rectangular_chart(body, face) =>
-            {
-                1.
-            }
+            Surface::Cone(_) | Surface::Torus(_) => 1.,
+            Surface::Cylinder(_) | Surface::Sphere(_) if rectangular_chart(body, face) => 1.,
             // A cylinder is affine in height. Walking two separated
             // monotone rims spans at most one angular step per triangle.
             Surface::Cylinder(_) if crate::validation::separated_cylinder_rims(body, id) => 1.,
@@ -228,15 +224,15 @@ pub(super) fn prepare_counts<F, E>(
     Ok(())
 }
 
-struct ConeMetric {
+struct ChartMetric {
     scale: f64,
     points: Vec<[f64; 2]>,
 }
 
-impl ConeMetric {
-    fn new(radius: f64, slope: f64) -> Self {
+impl ChartMetric {
+    fn new(radius: f64, meridian: f64) -> Self {
         // Binary scaling preserves the signs of all chart orientations.
-        let ratio = radius / libm::hypot(1., slope);
+        let ratio = radius / meridian;
         let scale = if ratio.is_normal() {
             libm::scalbn(1., libm::frexp(ratio).1 - 1)
         } else {
@@ -426,12 +422,14 @@ pub(super) fn emit_face<F, E>(
         // so every horizontal slice still covers the entire interval.
         h[1] = 0.;
     }
-    // In a cone chart one radian spans r model units and a unit of
-    // height spans hypot(1,slope) along a generator. Match those scales
-    // for diagonal choices only. Keep native parameters for evaluation
-    // and all error bounds. Rectangular strips already have a fixed walk.
+    // Match the physical scales of the two axes for diagonal choices
+    // only. The torus major radius sets the mean azimuth scale. Keep
+    // native parameters for evaluation and all error bounds.
     let mut metric = match &face.surface {
-        Surface::Cone(c) if !rectangle => Some(ConeMetric::new(h[0], c.slope())),
+        Surface::Cone(c) if !rectangle => Some(ChartMetric::new(h[0], libm::hypot(1., c.slope()))),
+        Surface::Torus(t) if !rectangle => {
+            Some(ChartMetric::new(t.major_radius(), t.minor_radius()))
+        }
         _ => None,
     };
     let mut refine_strip = false;
@@ -651,7 +649,7 @@ pub(super) fn emit_face<F, E>(
             }
         }
         // A split shared with a thin neighbor can leave a sliver that
-        // flips when lifted to the cone. Restore Delaunay diagonals before
+        // flips when lifted to the surface. Restore Delaunay diagonals before
         // testing the new cover. The next pass rechecks every error bound.
         if let Some(metric) = &mut metric {
             exedra_triangulate::legalize(metric.update(&points, id)?, &mut refined)
@@ -1173,17 +1171,32 @@ fn refined_cone_can_invert_a_positive_chart_triangle() {
         [0.06, 0.000281],
         [0.03, 0.00045],
     ];
+    check_diagonal(
+        cone,
+        points,
+        ChartMetric::new(0.0026, libm::hypot(1., 1.75)),
+    );
+}
+
+#[test]
+fn a_positive_chart_triangle_can_turn_inside_out_on_a_ring_torus() {
+    let surface = Surface::torus(Placement3::IDENTITY, 15., 1.).unwrap();
+    let points = [[0., -1.5], [0.03, -1.48], [0.06, -1.459], [0.03, -1.4]];
+    check_diagonal(surface, points, ChartMetric::new(15., 1.));
+}
+
+#[cfg(test)]
+fn check_diagonal(surface: Surface, points: [[f64; 2]; 4], mut metric: ChartMetric) {
     let mut cover = [[0, 1, 2], [0, 2, 3]];
     let outward = |t: [u32; 3]| {
-        let [a, b, c] = t.map(|i| cone.evaluate(points[i as usize]).unwrap().point);
+        let [a, b, c] = t.map(|i| surface.evaluate(points[i as usize]).unwrap().point);
         let uv = core::array::from_fn(|k| t.iter().map(|&i| points[i as usize][k] / 3.).sum());
         dot(
             cross(sub(b, a), sub(c, a)),
-            cone.evaluate(uv).unwrap().normal,
+            surface.evaluate(uv).unwrap().normal,
         ) > 0.
     };
     assert!(!outward(cover[0]));
-    let mut metric = ConeMetric::new(0.0026, 1.75);
     metric.update(&points[..3], FaceId(0)).unwrap();
     let scaled = metric.update(&points, FaceId(0)).unwrap();
     assert_eq!(exedra_triangulate::legalize(scaled, &mut cover), Ok(1));
