@@ -65,8 +65,11 @@ IDs along a shared edge. Opposite sides may have different sample counts.
 Both layouts connect an interior grid to those chains in parameter
 order. On a strip the grid follows the sampled transverse cuts. Their
 slopes contribute to the spacing estimate. Every transition triangle
-must preserve chart orientation. Sample counts and diagonals can change
-at a fixed tolerance. The original edge schedule remains shared across faces. A nonlinear
+must preserve chart orientation. If lifting a spline triangle to the
+surface reverses its orientation, up to four conforming refinement passes
+can split interior edges. The final triangles must face outward and pass
+the same enclosure checks. Sample counts and diagonals can change at a
+fixed tolerance. The original edge schedule remains shared across faces. A nonlinear
 edge parameterization can require a one-dimensional search along its side.
 A failed monotonicity check refuses the chart. Implicit spline seams and
 poles still return `UnsupportedSurfaceTrim`.

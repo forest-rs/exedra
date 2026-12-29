@@ -628,3 +628,65 @@ fn face_index_rounds_outward_after_including_an_offset_rational_edge() {
         assert!(p[2] <= hi[2], "sample {i} at {} exceeds {}", p[2], hi[2]);
     }
 }
+
+// S(u,v) = (u - 4v², v, 0) is regular everywhere. With one interior
+// point, the triangle from the last short rail interval to the grid
+// center turns inside out, even though it has positive chart area.
+#[test]
+fn a_short_rail_interval_can_require_an_interior_split() {
+    let rail = |u| [[u, 0., 0.], [u, 0.5, 0.], [u - 4., 1., 0.]];
+    let knots = vec![0., 0., 0., 1., 1., 1.];
+    let net = crate::geometry::NurbsSurface::new(
+        [2, 3],
+        [vec![0., 0., 1., 1.], knots.clone()],
+        rail(0.).into_iter().chain(rail(1.)).collect(),
+        None,
+    )
+    .unwrap();
+    let curve = |u| {
+        Curve::nurbs(NurbsCurve::new(3, knots.clone(), rail(u).to_vec(), None).unwrap()).unwrap()
+    };
+    let unit = ParameterRange::UNIT;
+    let parts = BodyParts {
+        vertices: vec![[0., 0., 0.], [1., 0., 0.], [-3., 1., 0.], [-4., 1., 0.]],
+        edges: vec![
+            edge(Curve::line([0.; 3], [1., 0., 0.]).unwrap(), unit, 0, 1),
+            edge(curve(1.), unit, 1, 2),
+            edge(
+                Curve::line([-3., 1., 0.], [-1., 0., 0.]).unwrap(),
+                unit,
+                2,
+                3,
+            ),
+            edge(curve(0.), unit, 0, 3),
+        ],
+        loops: vec![BoundaryLoop {
+            coedges: (0..4).map(|i| coedge(i, i == 3)).collect(),
+        }],
+        faces: vec![Face {
+            surface: Surface::spline(net),
+            domain: ParameterDomain { u: unit, v: unit },
+            sense: Sense::Forward,
+            loops: vec![LoopId(0)],
+            role: (),
+        }],
+        trims: vec![],
+    };
+    let body = Body::try_from_parts(parts, &POLICY).unwrap();
+    let out = body
+        .realize(
+            Placement3::IDENTITY,
+            &RealizationPolicy {
+                tolerance: 2.1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(out.report.work.trim_refinement_batches > 0);
+    let rail = out.edge_chains.get(EdgeId(3)).unwrap();
+    for &v in rail {
+        let [x, y, _] = *out.mesh.vertex_position(v).unwrap();
+        assert!((x + 4. * y * y).abs() < 1e-6);
+    }
+    assert!(out.report.within_tolerance());
+}
