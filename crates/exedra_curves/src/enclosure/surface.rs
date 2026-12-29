@@ -16,13 +16,13 @@ type Control = RationalControl<3>;
 
 /// One nonempty knot span restricted to the requested closed interval.
 #[derive(Clone, Copy)]
-struct Piece<'a> {
+pub(super) struct Piece<'a> {
     knots: &'a [f64],
     index: usize,
-    parameter: I,
+    pub(super) parameter: I,
 }
 
-fn pieces(
+pub(super) fn pieces(
     knots: &[f64],
     order: usize,
     [lo, hi]: [f64; 2],

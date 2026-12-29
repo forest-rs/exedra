@@ -3,6 +3,8 @@
 
 //! Pointwise distance between two independently defined spline traversals.
 
+mod trace;
+
 use super::{
     EnclosureError as Error, EnclosureScratch, I, PreparedNurbsEnclosure, RationalControl, alpha,
     checked, fractions, next_binomial, parameter,
@@ -29,7 +31,6 @@ fn stretch(range: [I; 2], query: I) -> Result<[I; 2], Error> {
 // hull would change the correspondence between the two curves.
 #[derive(Clone, Copy)]
 struct Span {
-    index: usize,
     start: I,
     end: I,
 }
@@ -114,8 +115,8 @@ impl<const N: usize> PreparedNurbsEnclosure<'_, N> {
                     continue;
                 }
                 let range = s.overlap(t);
-                self.restrict_span(s.index, stretch(range, x)?, a, &mut admit)?;
-                other.restrict_span(t.index, stretch(range, y)?, b, &mut admit)?;
+                self.restrict_span(i, stretch(range, x)?, a, &mut admit)?;
+                other.restrict_span(j, stretch(range, y)?, b, &mut admit)?;
                 let gap = difference(&a.row[..self.order()], &b.row[..other.order()], &mut admit)?;
                 maximum = Some(gap.max(maximum.unwrap_or(0.)));
             }
@@ -149,7 +150,7 @@ impl<const N: usize> PreparedNurbsEnclosure<'_, N> {
             [a, b]
         };
         if query.lo == 0. && query.hi == 1. {
-            return Ok(Span { index, start, end });
+            return Ok(Span { start, end });
         }
         // Express each knot in the shared parameter of this comparison.
         // A stationary traversal contributes for the entire interval.
@@ -168,7 +169,7 @@ impl<const N: usize> PreparedNurbsEnclosure<'_, N> {
         } else {
             (relative(start)?, relative(end)?)
         };
-        Ok(Span { index, start, end })
+        Ok(Span { start, end })
     }
 
     fn restrict_span(
@@ -291,7 +292,11 @@ mod tests {
     };
     use alloc::vec;
 
-    fn prepare(c: &NurbsCurve, parameters: [f64; 2], reversed: bool) -> PreparedNurbsEnclosure<'_> {
+    pub(super) fn prepare(
+        c: &NurbsCurve,
+        parameters: [f64; 2],
+        reversed: bool,
+    ) -> PreparedNurbsEnclosure<'_> {
         PreparedNurbsEnclosure::prepare(
             c.view(),
             SourceRange {
