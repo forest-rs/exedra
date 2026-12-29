@@ -488,6 +488,71 @@ pub(super) fn join_torus_circles(uses: &[Coedge], curves: &mut [TrimCurve]) {
     }
 }
 
+impl Reader {
+    // Two projected rims have no free line endpoint to move. Rebuild
+    // only their inferred charts at shared vertices, before unwrapping.
+    pub(super) fn join_rims(
+        &mut self,
+        surface: &Surface,
+        boundary: Entity<'_>,
+        uses: &[Coedge],
+        curves: &mut [TrimCurve],
+    ) -> Result<()> {
+        let n = uses.len();
+        for (i, co) in uses.iter().enumerate() {
+            if !matches!(curves[i], TrimCurve::ProjectedRim { .. }) {
+                continue;
+            }
+            let edge = &self.parts.edges[co.edge.index()];
+            let Some((source @ Curve::Nurbs(c), range)) = edge.regular() else {
+                continue;
+            };
+            let points = c.curve().points();
+            let ends = [points[0], points[points.len() - 1]];
+            let mut vertices = ends;
+            for (side, j) in [(0, (i + n - 1) % n), (1, (i + 1) % n)] {
+                if !matches!(curves[j], TrimCurve::ProjectedRim { .. }) {
+                    continue;
+                }
+                let other = &self.parts.edges[uses[j].edge.index()];
+                let Some((Curve::Nurbs(neighbor), _)) = other.regular() else {
+                    continue;
+                };
+                let k = side ^ usize::from(co.reversed);
+                let l = (1 - side) ^ usize::from(uses[j].reversed);
+                let shared = [edge.start, edge.end][k];
+                let adjacent = neighbor.curve().points();
+                // Leave agreeing sources alone, even if the shared vertex
+                // was stored at a slightly different precision.
+                if shared == [other.start, other.end][l]
+                    && ends[k] != adjacent[l * (adjacent.len() - 1)]
+                {
+                    vertices[k] = self.parts.vertices[shared.index()];
+                }
+            }
+            if vertices == ends {
+                continue;
+            }
+            spline::charge(
+                boundary,
+                &mut self.spline_work,
+                points.len(),
+                c.curve().order(),
+            )?;
+            if let Some(trim) = TrimCurve::from_revolved_nurbs_with_vertices(
+                surface,
+                source,
+                range,
+                vertices,
+                self.max_gap,
+            ) {
+                curves[i] = trim;
+            }
+        }
+        Ok(())
+    }
+}
+
 // A vertex and its incident curves may have independently rounded coordinates.
 // Derive a shared chart corner without changing either 3D curve. The body
 // checks the full correspondence of both trims, including their endpoints.
@@ -593,6 +658,63 @@ pub(super) fn join_projected(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reversed_projected_rims_share_only_the_mismatched_end() {
+        use alloc::vec;
+        use exedra_analytic::geometry::NurbsCurve;
+        let text = crate::tests::file("#1=EDGE_LOOP('',());");
+        let doc = crate::Document::parse(&text, &crate::Limits::default()).unwrap();
+        let surface = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        let mut reader = Reader {
+            max_gap: 1e-7,
+            spline_work: 100,
+            ..Reader::default()
+        };
+        reader.parts.vertices = vec![[1., 0., 1e-9], [0., 1., 0.]];
+        let mut trims = Vec::new();
+        for h in [-1., 1.] {
+            let edge = Curve::nurbs(
+                NurbsCurve::new(
+                    3,
+                    vec![0., 0., 0., 1., 1., 1.],
+                    vec![[1., 0., 0.], [1., 1., h], [0., 1., h * 1e-9]],
+                    Some(vec![1., core::f64::consts::FRAC_1_SQRT_2, 1.]),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            trims.push(
+                TrimCurve::from_revolved_nurbs(
+                    &surface,
+                    &edge,
+                    ParameterRange::UNIT,
+                    reader.max_gap,
+                )
+                .unwrap(),
+            );
+            reader.parts.edges.push(Edge::new(
+                edge,
+                ParameterRange::UNIT,
+                VertexId(0),
+                VertexId(1),
+                1,
+            ));
+        }
+        let uses = [0, 1].map(|i| Coedge {
+            edge: EdgeId(i),
+            reversed: i == 1,
+        });
+        assert_ne!(trims[0].evaluate(1.), trims[1].evaluate(1.));
+        let original = reader.parts.edges.clone();
+        reader
+            .join_rims(&surface, doc.entity(1).unwrap(), &uses, &mut trims)
+            .unwrap();
+        assert_eq!(trims[0].evaluate(1.), trims[1].evaluate(1.));
+        assert_eq!(trims[0].evaluate(0.), Some([0., 0.]));
+        assert_eq!(reader.parts.edges, original);
+        assert_eq!(reader.spline_work, 46);
+    }
 
     #[test]
     fn cylinder_line_joins_an_ordered_rim_only_within_the_gap() {

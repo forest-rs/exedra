@@ -968,6 +968,9 @@ impl Reader {
             coedges.reverse();
             curves.reverse();
         }
+        if projected_only {
+            self.join_rims(surface, boundary, &coedges, &mut curves)?;
+        }
         let loop_id = LoopId(index(boundary, self.parts.loops.len())?);
         for (axis, period) in surface.periods().iter().enumerate() {
             if period.is_some() {
