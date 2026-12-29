@@ -172,6 +172,7 @@ pub(super) fn prepare_counts<F, E>(
             .any(|(range, period)| {
                 period.is_some_and(|p| range.span() > p * (1.0 + 64.0 * f64::EPSILON))
             })
+            && !crate::validation::separate_turns(body, id)
         {
             return Err(RealizationError::UnsupportedSurfaceTrim { face: id });
         }

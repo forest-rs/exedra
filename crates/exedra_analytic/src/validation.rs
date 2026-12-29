@@ -24,7 +24,7 @@ pub use spline::{
     SplineBoundary, SplineBoundaryError, SplineSample, SplineSide, SplineSpan, SplineTrace,
     validate_spline_boundary,
 };
-pub(crate) use trims::{inferred_planar_trim, separated_cylinder_rims};
+pub(crate) use trims::{inferred_planar_trim, separate_turns, separated_cylinder_rims};
 
 use crate::body::{
     Body, BodyError, EdgeId, FaceId, LoopId, ValidationPolicy, ValidationReport, VertexId,

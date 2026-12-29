@@ -28,7 +28,8 @@ pub(super) fn applicable(
                     TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. }
                 )
             }) && (domain.u.span() < core::f64::consts::TAU - gap
-                || paired_cut(domain.u.bounds(), uses, curves, gap))
+                || paired_cut(domain.u.bounds(), uses, curves, gap)
+                || separate_turns(curves, gap))
         }
         super::Surface::Torus(_) => {
             [domain.u.span(), domain.v.span()]
@@ -88,6 +89,78 @@ fn paired_cut([lo, hi]: [f64; 2], uses: &[Coedge], curves: &[TrimCurve], gap: f6
     ends == [2, 2] && other == Some((edge, !reversed, a, b))
 }
 
+// The mean value theorem bounds the displacement from the endpoint
+// chord by the slope residual times the distance to the nearer end.
+// The two triangles meet at the middle angular section.
+fn axial_hull(c: &TrimCurve, gap: f64) -> Option<[[f64; 2]; 4]> {
+    let a = c.evaluate(0.)?;
+    let b = c.evaluate(1.)?;
+    if matches!(c, TrimCurve::Line { .. }) {
+        return Some([a, a, b, b]);
+    }
+    let TrimCurve::ProjectedRim { rim, .. } = c else {
+        return None;
+    };
+    let [lo, hi] = rim.pitch?;
+    let du = b[0] - a[0];
+    if du.abs() <= gap {
+        return None;
+    }
+    let dv = b[1] - a[1];
+    let u = a[0].midpoint(b[0]);
+    let v = a[1].midpoint(b[1]);
+    let pad = gap * (1. + lo.abs().max(hi.abs()));
+    let w = 0.5 * (du * lo - dv).abs().max((du * hi - dv).abs()) + pad;
+    if !w.is_finite() {
+        return None;
+    }
+    Some([a, [u, v - w], [u, v + w], b])
+}
+
+// Compare the whole chart with all its periodic translates. In
+// V - pitch*U, shifting by a turn translates every point by the same
+// amount. A linear functional has its extrema on the boundary.
+pub(in crate::validation) fn separate_turns(curves: &[TrimCurve], gap: f64) -> bool {
+    let mut pitch = 0.;
+    let mut longest = gap;
+    for c in curves {
+        if let TrimCurve::ProjectedRim { rim, .. } = c
+            && let Some([lo, hi]) = rim.pitch
+        {
+            let Some([[a, b], _]) = c.bounds() else {
+                return false;
+            };
+            if b - a > longest {
+                longest = b - a;
+                pitch = lo.midpoint(hi);
+            }
+        }
+    }
+    if pitch == 0. || !pitch.is_finite() {
+        return false;
+    }
+    let mut min = f64::INFINITY;
+    let mut max = f64::NEG_INFINITY;
+    let mut scale = 1_f64;
+    for c in curves {
+        let Some(points) = axial_hull(c, gap) else {
+            return false;
+        };
+        for [u, v] in points {
+            let h = v - pitch * u;
+            if !h.is_finite() {
+                return false;
+            }
+            min = min.min(h);
+            max = max.max(h);
+            scale = scale.max(v.abs()).max((pitch * u).abs());
+        }
+    }
+    let guard = gap * (1. + pitch.abs()) + 4096. * f64::EPSILON * scale;
+    let period = core::f64::consts::TAU * pitch.abs();
+    period.is_finite() && max - min + guard < period
+}
+
 fn enclosure(c: &TrimCurve, gap: f64) -> Option<BezierEnclosure> {
     match c {
         TrimCurve::Line { start, end } if start != end => {
@@ -98,6 +171,9 @@ fn enclosure(c: &TrimCurve, gap: f64) -> Option<BezierEnclosure> {
             BezierEnclosure::new(&points, None).ok()
         }
         TrimCurve::ProjectedRim { rim, .. } => {
+            if let Some(points) = axial_hull(c, gap) {
+                return BezierEnclosure::new(&points, None).ok();
+            }
             // U is strictly monotone by construction. Trim the two
             // opposite corners off the UV box using the height bounds.
             let [a, b] = [c.evaluate(0.)?, c.evaluate(1.)?];
@@ -360,5 +436,72 @@ mod tests {
         assert_eq!(check(&curves, true), Some(-1.));
         assert_eq!(check(&outline(1.2), false), None);
         assert_eq!(check(&outline(1.), false), None);
+    }
+}
+
+#[cfg(test)]
+mod turns {
+    use super::*;
+    use crate::{
+        body::EdgeId,
+        geometry::{Curve, NurbsCurve, ParameterRange, Surface},
+    };
+    use alloc::vec;
+    use core::f64::consts::TAU;
+    use exedra_math::Placement3;
+
+    // Two rising polygonal helices travel farther than a complete turn.
+    // The native edges are inscribed chords, projected onto the cylinder.
+    fn helical_band(width: f64) -> Vec<TrimCurve> {
+        let surface = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        let rim = |h| {
+            let mut knots = vec![0.];
+            knots.extend((0..=33).map(f64::from));
+            knots.push(33.);
+            let points = (0..=33)
+                .map(|i| {
+                    let u = f64::from(i) * TAU / 32.;
+                    [libm::cos(u), libm::sin(u), h + u]
+                })
+                .collect();
+            let c = Curve::nurbs(NurbsCurve::new(2, knots, points, None).unwrap()).unwrap();
+            TrimCurve::from_revolved_nurbs(
+                &surface,
+                &c,
+                ParameterRange::new(0., 33.).unwrap(),
+                0.01,
+            )
+            .unwrap()
+        };
+        let (a, b) = (rim(0.), rim(width));
+        let end = TrimCurve::Line {
+            start: a.evaluate(1.).unwrap(),
+            end: b.evaluate(1.).unwrap(),
+        };
+        let start = TrimCurve::Line {
+            start: b.evaluate(0.).unwrap(),
+            end: a.evaluate(0.).unwrap(),
+        };
+        vec![a, end, b, start]
+    }
+    #[test]
+    fn a_rising_strip_can_cross_the_cut_but_must_clear_its_translate() {
+        let mut uses = [0, 1, 2, 3].map(|i| Coedge {
+            edge: EdgeId(i),
+            reversed: i == 2,
+        });
+        let mut band = helical_band(0.5);
+        assert!(separate_turns(&band, 1e-8));
+        assert_eq!(winding(&band, &uses, 1e-8), Some(1.));
+        uses.reverse();
+        for co in &mut uses {
+            co.reversed = !co.reversed;
+        }
+        band.reverse();
+        assert_eq!(winding(&band, &uses, 1e-8), Some(-1.));
+        assert!(separate_turns(&band, 1e-8));
+        for width in [TAU, TAU + 0.1] {
+            assert!(!separate_turns(&helical_band(width), 1e-8));
+        }
     }
 }
