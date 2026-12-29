@@ -965,7 +965,13 @@ impl Identity {
                         // The validated source edge, interval and owning surface
                         // are already part of the body fingerprint. The proof
                         // bound depends on the requested refinement threshold.
-                        self.word(3);
+                        if let Some([a, b]) = rim.chart_vertices() {
+                            self.word(5);
+                            self.values(a);
+                            self.values(b);
+                        } else {
+                            self.word(3);
+                        }
                         self.values([f64::from(*turns), rim.target()]);
                     }
                     exedra_analytic::body::TrimCurve::ProjectedSpline { projection, turns } => {
