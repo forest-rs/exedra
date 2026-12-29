@@ -1,6 +1,7 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+mod band;
 mod bezier;
 mod hulls;
 mod outlines;
@@ -486,14 +487,6 @@ pub(super) fn check<F, E>(
         }
         _ => false,
     };
-    if repeated
-        && !(matches!(f.surface, Surface::Cylinder(_) | Surface::Cone(_))
-            && f.loops.len() == 1
-            && trim_index[f.loops[0].index()]
-                .is_some_and(|t| hulls::separate_turns(&t.curves, policy.chart_separation)))
-    {
-        return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));
-    }
     let mut shapes = Vec::with_capacity(f.loops.len());
     let planar = matches!(f.surface, Surface::Plane(_));
     let mut charts: Vec<Cow<'_, [TrimCurve]>> = Vec::with_capacity(f.loops.len());
@@ -585,6 +578,30 @@ pub(super) fn check<F, E>(
         || 4096.0 * f64::EPSILON * coefficient_scale > 0.25 * policy.chart_separation
     {
         return Ok(TrimValidation::Unsupported(UnsupportedTrim::NumericLimit));
+    }
+    if let [ring] = f.loops.as_slice()
+        && (repeated || !matches!(f.surface, Surface::Cylinder(_)))
+        && let Some(winding) = band::winding(
+            &f.surface,
+            &charts[0],
+            &body.loops()[ring.index()].coedges,
+            policy.chart_separation,
+        )
+    {
+        if winding != f.sense.sign() {
+            return Err(Error::Winding {
+                face,
+                loop_id: *ring,
+            });
+        }
+        return Ok(TrimValidation::Certified(TrimProof::PeriodicBand));
+    }
+    if repeated
+        && !(matches!(f.surface, Surface::Cylinder(_) | Surface::Cone(_))
+            && charts.len() == 1
+            && hulls::separate_turns(&charts[0], policy.chart_separation))
+    {
+        return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));
     }
     if f.loops.len() == 1
         && matches!(f.surface, Surface::Cylinder(_) | Surface::Cone(_))
@@ -1007,17 +1024,18 @@ pub(crate) fn separate_turns<F, E>(body: &Body<F, E>, face: FaceId) -> bool {
     let [ring] = f.loops.as_slice() else {
         return false;
     };
-    matches!(f.surface, Surface::Cylinder(_) | Surface::Cone(_))
-        && body
-            .trims()
-            .iter()
-            .find(|t| t.loop_id == *ring)
-            .is_some_and(|t| {
-                hulls::separate_turns(
-                    &t.curves,
-                    BoundaryValidationPolicy::default().chart_separation,
-                )
-            })
+    let Some(record) = body.trims().iter().find(|t| t.loop_id == *ring) else {
+        return false;
+    };
+    let gap = BoundaryValidationPolicy::default().chart_separation;
+    (matches!(f.surface, Surface::Cylinder(_) | Surface::Cone(_))
+        && hulls::separate_turns(&record.curves, gap))
+        || band::winding(
+            &f.surface,
+            &record.curves,
+            &body.loops()[ring.index()].coedges,
+            gap,
+        ) == Some(f.sense.sign())
 }
 
 // A proven band has two monotone rims. The mesh planner can use

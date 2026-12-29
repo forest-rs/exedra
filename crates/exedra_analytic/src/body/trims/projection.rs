@@ -21,6 +21,7 @@ pub struct ProjectedSpline {
     extent: [[f64; 2]; 2],
     pub(super) speed: [f64; 2],
     graph: Option<Graph>,
+    pub(crate) ordered_u: bool,
     gap: f64,
     target: f64,
 }
@@ -152,9 +153,14 @@ impl TrimCurve {
             .fold(radius, f64::max)
             * f64::from(n.curve().order());
         let mut admit = || budget.enclosure();
+        let width = if matches!(surface, Surface::Torus(_)) {
+            order.checked_mul(2)? - 1
+        } else {
+            order
+        };
+        let mut scratch = EnclosureScratch::new(width).ok()?;
         let graph;
         let (extent, divisors, gap) = if let Surface::Torus(t) = surface {
-            let mut scratch = EnclosureScratch::new(order.checked_mul(2)? - 1).ok()?;
             let mut lifts = Some(start.map(Lift::new));
             let mut gap = 0_f64;
             let mut ordered = true;
@@ -189,7 +195,6 @@ impl TrimCurve {
             let axes = lifts?;
             (axes.map(|a| a.bounds), axes.map(|a| a.minimum), gap)
         } else {
-            let mut scratch = EnclosureScratch::new(order).ok()?;
             let slope = if let Surface::Cone(c) = surface {
                 c.slope()
             } else {
@@ -234,6 +239,14 @@ impl TrimCurve {
         if !speed.into_iter().all(f64::is_finite) {
             return None;
         }
+        // The lift fixes a unique branch. A separate angular order proof
+        // allows endpoints to locate the extrema even at the periodic cut.
+        let ordered_u = matches!(surface, Surface::Torus(_))
+            && source
+                .angular_traversal(frame, &mut scratch, || budget.enclosure())
+                .ok()
+                .flatten()
+                .is_some();
         let trim = Self::ProjectedSpline {
             projection: Box::new(ProjectedSpline {
                 source: n.clone(),
@@ -241,6 +254,7 @@ impl TrimCurve {
                 surface: surface.clone(),
                 extent,
                 graph,
+                ordered_u,
                 speed,
                 gap,
                 target: max_gap,
