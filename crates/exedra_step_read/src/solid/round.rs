@@ -129,10 +129,11 @@ pub(super) fn angles(curve: &TrimCurve, axis: usize) -> [f64; 2] {
             range,
             ..
         } => range.bounds().map(|t| origin[axis] + linear[axis] * t),
-        TrimCurve::ProjectedRim { .. } => {
+        TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. } => {
             [0., 1.].map(|t| curve.evaluate(t).expect("checked rim endpoint")[axis])
         }
-        _ => unreachable!("generator splines are unwrapped as lines"),
+        // Only fixed-angle generators reach unwrapping as chart splines.
+        TrimCurve::Nurbs { curve, .. } => [curve.points()[0][axis]; 2],
     }
 }
 
@@ -170,7 +171,22 @@ pub(super) fn unwrap_loop(
                 }
                 TrimCurve::Harmonic { origin, .. } => origin[axis] += shift,
                 TrimCurve::ProjectedRim { turns, .. } => *turns = copy,
-                _ => unreachable!(),
+                TrimCurve::ProjectedSpline { turns, .. } => turns[axis] = copy,
+                TrimCurve::Nurbs { curve, .. } => {
+                    if copy != 0 {
+                        let mut points = curve.points().to_vec();
+                        for p in &mut points {
+                            p[axis] += shift;
+                        }
+                        *curve = exedra_analytic::geometry::NurbsCurve::new(
+                            curve.order(),
+                            curve.knots().to_vec(),
+                            points,
+                            curve.weights().map(<[f64]>::to_vec),
+                        )
+                        .map_err(|_| source.problem(Problem::NonFinite))?;
+                    }
+                }
             }
             b += shift;
             if (a + shift - u).abs() > PI {
@@ -435,6 +451,43 @@ fn fit_arc_end(curve: &mut TrimCurve, reversed: bool, target: [f64; 2]) {
     adjust(sine, [0.; 2]);
 }
 
+// Resolve circle pairs before fitting a circle to an adjacent
+// projected spline, which may change both endpoint coordinates.
+pub(super) fn join_torus_circles(uses: &[Coedge], curves: &mut [TrimCurve]) {
+    for i in 0..uses.len() {
+        let j = (i + 1) % uses.len();
+
+        // At a corner, one circle fixes U and the other fixes V.
+        // Do not change the branch or close a missing turn.
+        let TrimCurve::Line { start: a, end: b } = curves[i] else {
+            continue;
+        };
+        let TrimCurve::Line { start: c, end: d } = curves[j] else {
+            continue;
+        };
+        let end_i = if uses[i].reversed { a } else { b };
+        let start_j = if uses[j].reversed { d } else { c };
+        for axis in 0..2 {
+            if (end_i[axis] - start_j[axis]).abs() >= PI {
+                continue;
+            }
+            let (k, fixed) = match (a[axis] == b[axis], c[axis] == d[axis]) {
+                (true, false) => (j, a[axis]),
+                (false, true) => (i, c[axis]),
+                _ => continue,
+            };
+            if let TrimCurve::Line { start, end } = &mut curves[k] {
+                let corner = if (k == j) != uses[k].reversed {
+                    start
+                } else {
+                    end
+                };
+                corner[axis] = fixed;
+            }
+        }
+    }
+}
+
 // A vertex and its incident curves may have independently rounded coordinates.
 // Derive a shared chart corner without changing either 3D curve. The body
 // checks the full correspondence of both trims, including their endpoints.
@@ -465,47 +518,22 @@ pub(super) fn join_projected(
     let geometry = |i: usize| edges[uses[i].edge.index()].regular().unwrap().0;
     for i in 0..uses.len() {
         let j = (i + 1) % uses.len();
-        if matches!(surface, Surface::Torus(_)) {
-            // At a corner, one circle fixes U and the other fixes V.
-            // Do not change the branch or close a missing turn.
-            let TrimCurve::Line { start: a, end: b } = curves[i] else {
-                continue;
-            };
-            let TrimCurve::Line { start: c, end: d } = curves[j] else {
-                continue;
-            };
-            let end_i = if uses[i].reversed { a } else { b };
-            let start_j = if uses[j].reversed { d } else { c };
-            for axis in 0..2 {
-                if (end_i[axis] - start_j[axis]).abs() >= PI {
-                    continue;
-                }
-                let (k, fixed) = match (a[axis] == b[axis], c[axis] == d[axis]) {
-                    (true, false) => (j, a[axis]),
-                    (false, true) => (i, c[axis]),
-                    _ => continue,
-                };
-                if let TrimCurve::Line { start, end } = &mut curves[k] {
-                    let corner = if (k == j) != uses[k].reversed {
-                        start
-                    } else {
-                        end
-                    };
-                    corner[axis] = fixed;
-                }
-            }
-            continue;
-        }
         let (line, rim) = match (geometry(i), geometry(j)) {
             (Curve::Line(_), Curve::Ellipse(_) | Curve::Nurbs(_)) if planar => (i, j),
             (Curve::Ellipse(_) | Curve::Nurbs(_), Curve::Line(_)) if planar => (j, i),
             (Curve::Circle(_), Curve::Nurbs(_))
-                if matches!(curves[j], TrimCurve::ProjectedRim { .. }) =>
+                if matches!(
+                    curves[j],
+                    TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. }
+                ) =>
             {
                 (i, j)
             }
             (Curve::Nurbs(_), Curve::Circle(_))
-                if matches!(curves[i], TrimCurve::ProjectedRim { .. }) =>
+                if matches!(
+                    curves[i],
+                    TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. }
+                ) =>
             {
                 (j, i)
             }
@@ -518,22 +546,27 @@ pub(super) fn join_projected(
         let Some(p) = curves[rim].evaluate(if at_start(rim) { 0. } else { 1. }) else {
             continue;
         };
-        if matches!(curves[rim], TrimCurve::ProjectedRim { .. }) {
+        if matches!(
+            curves[rim],
+            TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. }
+        ) {
             // The projection follows the original spline throughout.
             // Match its endpoint on the circular use only if the whole
             // adjusted chart still follows that circle on the same turn.
             let TrimCurve::Line { mut start, mut end } = curves[line] else {
                 continue;
             };
-            let sweep = end[0] - start[0];
+            let torus = matches!(surface, Surface::Torus(_));
+            let axis = usize::from(torus && (end[1] - start[1]).abs() > (end[0] - start[0]).abs());
+            let sweep = end[axis] - start[axis];
             let corner = if at_start(line) { &mut start } else { &mut end };
-            if (corner[0] - p[0]).abs() >= PI {
+            if (corner[0] - p[0]).abs() >= PI || (torus && (corner[1] - p[1]).abs() >= PI) {
                 continue;
             }
             *corner = p;
             let adjusted = TrimCurve::Line { start, end };
             let (edge, range) = edges[uses[line].edge.index()].regular().unwrap();
-            if (end[0] - start[0]) * sweep > 0.
+            if (end[axis] - start[axis]) * sweep > 0.
                 && adjusted
                     .correspondence_bound(surface, edge, range)
                     .is_some_and(|gap| gap <= max_gap)

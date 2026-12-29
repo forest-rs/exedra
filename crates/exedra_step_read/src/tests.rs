@@ -1271,6 +1271,31 @@ fn ring_torus_checks_both_periods_and_keeps_the_seam_edges() {
 #52=EDGE_CURVE('',#51,#19,#27,.T.);
 #53=ORIENTED_EDGE('',*,*,#52,.T.); #54=ORIENTED_EDGE('',*,*,#52,.F.);",
         );
+    // A rational spline on both copies of the parallel must retain the
+    // same canonical parameter, even on the reversed seam occurrence.
+    let spline = split.replace("#19,#51,#27,.T.);", "#19,#51,#56,.T.);
+#55=CARTESIAN_POINT('',(8.,8.,0.));
+#56=(BOUNDED_CURVE() B_SPLINE_CURVE(2,(#18,#55,#50),.UNSPECIFIED.,.F.,.U.)
+ B_SPLINE_CURVE_WITH_KNOTS((3,3),(2.,5.),.UNSPECIFIED.) CURVE()
+ GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((1.,0.7071067811865476,1.)) REPRESENTATION_ITEM(''));");
+    let b = read(&spline).unwrap();
+    let copies = b.body.trims()[0]
+        .curves
+        .iter()
+        .filter_map(|curve| {
+            if let exedra_analytic::body::TrimCurve::ProjectedSpline { turns, .. } = curve {
+                Some(*turns)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(copies, [[0, 0], [0, 1]]);
+    assert!(!b.report.all_trims_checked());
+    assert!(matches!(
+        read(&spline.replace("(8.,8.,0.)", "(8.,8.,1.)")),
+        Err(solid::SolidError::Data(DataError { source: 25, .. }))
+    ));
     for (src, vertices, edges) in [
         (&text, &[19][..], &[25, 26][..]),
         (&direct, &[19][..], &[25, 26][..]),

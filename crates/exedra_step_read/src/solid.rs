@@ -227,9 +227,10 @@ impl Entity<'_> {
     /// A generated seam consumes two coedges and a pole
     /// consumes one. Generated seams and poles carry the face number.
     ///
-    /// Direct splines on cylinders and cones can follow a generator or
-    /// project monotonically through less than a full revolution.
-    /// Toroidal faces accept circles of constant U or V. Explicit parameter
+    /// Direct splines can follow a generator, an ordered cylinder or cone
+    /// rim, or a continuous local projection on a cylinder, cone or ring
+    /// torus. Both torus angles can reverse along a single spline.
+    /// Toroidal faces also accept circles of constant U or V. Explicit parameter
     /// lines on either periodic axis require a radian context.
     ///
     /// A B-spline edge uses its full knot domain. Each 3D spline
@@ -901,11 +902,13 @@ impl Reader {
                     )?);
                     continue;
                 }
-                if !matches!(surface, Surface::Cylinder(_) | Surface::Cone(_))
-                    || !matches!(chart, Chart::Projected)
+                if !matches!(
+                    surface,
+                    Surface::Cylinder(_) | Surface::Cone(_) | Surface::Torus(_)
+                ) || !matches!(chart, Chart::Projected)
                 {
                     return Err(curve.problem(Problem::Expected(
-                        "planar spline or projected cylinder or cone trim",
+                        "planar spline or projected cylinder, cone or torus trim",
                     )));
                 }
                 spline::charge(
@@ -923,8 +926,26 @@ impl Reader {
                     curves.push(rim);
                     continue;
                 }
-                // A generator has no angular direction. Unwrap its
-                // provisional line first and check the full curve below.
+                // Preserve exact generators as chart splines. An edge
+                // tangent to a generator can still move in both coordinates.
+                if !matches!(surface, Surface::Torus(_))
+                    && let Some(uv) = surface.parameters(self.parts.vertices[e.start.index()])
+                    && let Some(generator) =
+                        TrimCurve::from_generator_nurbs(surface, uv[0], n, range)
+                    && generator
+                        .correspondence_bound(surface, source, range)
+                        .is_some_and(|gap| gap <= self.max_gap)
+                {
+                    curves.push(generator);
+                    continue;
+                }
+                let trim = TrimCurve::from_projected_nurbs(surface, source, range, self.max_gap)
+                    .ok_or(DataError {
+                        source: e.role,
+                        problem: Problem::Expected("continuous spline projection within tolerance"),
+                    })?;
+                curves.push(trim);
+                continue;
             }
             let projected = self.project(support, surface, e)?;
             if matches!(chart, Chart::Seam(..)) {
@@ -953,7 +974,10 @@ impl Reader {
                 round::unwrap_loop(&mut curves, &coedges, boundary, axis)?;
             }
         }
-        if projected_only || matches!(surface, Surface::Torus(_)) {
+        if matches!(surface, Surface::Torus(_)) {
+            round::join_torus_circles(&coedges, &mut curves);
+        }
+        if projected_only {
             round::join_projected(
                 surface,
                 &self.parts.edges,
@@ -962,26 +986,7 @@ impl Reader {
                 self.max_gap,
             );
         }
-        for (curve, coedge) in curves.iter_mut().zip(&coedges) {
-            let edge = &self.parts.edges[coedge.edge.index()];
-            if let TrimCurve::Line { start, .. } = *curve
-                && let Some((source @ Curve::Nurbs(n), range)) = edge.regular()
-            {
-                // Only the angle of the provisional line is meaningful.
-                // Retain the spline basis for the entire axial traversal.
-                *curve = TrimCurve::from_generator_nurbs(surface, start[0], n, range)
-                    .filter(|candidate| {
-                        candidate
-                            .correspondence_bound(surface, source, range)
-                            .is_some_and(|gap| gap <= self.max_gap)
-                    })
-                    .ok_or(DataError {
-                        source: edge.role,
-                        problem: Problem::Expected(
-                            "spline generator or monotone projected rim within tolerance",
-                        ),
-                    })?;
-            }
+        for curve in &curves {
             let mut bounds = curve
                 .bounds()
                 .ok_or_else(|| boundary.problem(Problem::NonFinite))?;

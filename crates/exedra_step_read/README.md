@@ -309,8 +309,11 @@ The stricter `convex_solid` still requires a convex planar certificate.
 ### Toroidal faces
 
 A ring torus requires finite radii with `major > minor > 0`. The reader
-accepts a single boundary loop of parallels and meridians, including
-split arcs. Both chart coordinates are periodic in radians. The reader
+accepts a single loop of parallels, meridians and direct 3D splines.
+Spline projections can reverse in either angle. Both direction ranges
+must fit in continuous charts narrower than one turn. At a projected
+join the reader can adjust a circle's chart endpoint only after checking
+the entire arc against the requested model-space tolerance. Both chart coordinates are periodic in radians. The reader
 unwraps each along loop traversal. A full torus can repeat two different
 seam edges in the same face, once per direction. The repeated uses share
 the original edge and vertices.
@@ -446,7 +449,10 @@ geometry tolerance. Shared seams keep their original traversal speed and
 two distinct parameter copies.
 
 A direct spline that travels around the support can also use a projected
-rim. The angle must be provably monotone over the full source interval.
+rim when its angle is provably monotone over the full source interval.
+If that proof fails, a local cylinder or cone projection can still
+preserve a reversal or tangency when the XY bounds exclude the axis.
+This alone gives no assurance that the loop is simple.
 A spline can return to its starting ray at another height if both
 parameter halves admit unambiguous sweeps shorter than a revolution.
 The [projection contract](../exedra_analytic/README.md#projected-spline-rims)
