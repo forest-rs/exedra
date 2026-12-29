@@ -272,3 +272,11 @@ a simple loop. Body validation still charges its own source budget.
 The native archive records turn counts and requested tolerance. Rebuild
 the projection from the edge and support on restore and check it against
 the caller's policy. Never accept a persisted gap as evidence.
+
+For a partial torus chart, an optional derivative bound proves strict
+meridian order and limits azimuth change per meridian radian. All adjacent
+control differences must satisfy the same signed inequality over a span,
+and successive spans must agree in direction. Use the resulting two
+endpoint cones only to enclose the graph for hull separation. Crossing
+a branch cut does not change the differential. Reject a repeated chart,
+a reversal or an unresolved neighbor before inferring winding.
