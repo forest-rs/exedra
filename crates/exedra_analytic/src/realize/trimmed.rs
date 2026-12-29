@@ -432,16 +432,20 @@ pub(super) fn emit_face<F, E>(
         }
         _ => None,
     };
-    let mut refine_strip = false;
-    let mut cover = if (spline.is_some()
-        || matches!(face.surface, Surface::Torus(_))
-        || (rectangle && matches!(face.surface, Surface::Sphere(_))))
-        && holes.is_empty()
-        && let Some(corners) = rectangle::corners(&points)
+    let layout = if let Some(s) = &spline {
+        Some(s.layout)
+    } else if holes.is_empty()
+        && (matches!(face.surface, Surface::Torus(_))
+            || (rectangle && matches!(face.surface, Surface::Sphere(_))))
     {
+        rectangle::corners(&points)
+    } else {
+        None
+    };
+    let mut cover = if let Some(layout) = layout {
         rectangle::fill(
             &mut points,
-            corners,
+            layout,
             h,
             policy,
             id,
@@ -465,7 +469,6 @@ pub(super) fn emit_face<F, E>(
     } else if let Some(triangles) = strip {
         triangles
     } else {
-        refine_strip = spline.is_some();
         let points = match &mut metric {
             Some(metric) => metric.update(&points, id)?,
             None => points.as_slice(),
@@ -488,31 +491,12 @@ pub(super) fn emit_face<F, E>(
     // This preserves shared native chains, seam copies and hole boundaries.
     let mut bad = Vec::new();
     let mut bound;
-    let mut first_cover = true;
     loop {
         bound = 0.0_f64;
         work.triangle_tests += cover.len();
         bad.clear();
         if let Some(s) = &spline {
-            // A nonrectangular chart starts with a boundary triangulation.
-            // Use spacing only to choose interior splits. A long boundary
-            // chord belongs to the shared edge schedule and cannot shrink
-            // through interior refinement. Measure the final cover once.
-            if refine_strip {
-                for (i, t) in cover.iter().enumerate() {
-                    if (0..3).any(|k| {
-                        let (a, b) = (t[k], t[(k + 1) % 3]);
-                        let rim = (a.max(b) as usize) < boundary
-                            && (a.abs_diff(b) == 1 || a.abs_diff(b) as usize == boundary - 1);
-                        !rim && (first_cover || deviation(&points, [a, b, b], h) > target)
-                    }) {
-                        bad.push(i);
-                    }
-                }
-            }
-            if bad.is_empty() {
-                bound = s.measure(&points, &cover, &mut work.spline_proof_work)?;
-            }
+            bound = s.measure(&points, &cover, &mut work.spline_proof_work)?;
         } else {
             for (i, &t) in cover.iter().enumerate() {
                 let gap = deviation(&points, t, h);
@@ -534,17 +518,6 @@ pub(super) fn emit_face<F, E>(
         }
         let mut split = BTreeSet::new();
         let mut centers = BTreeSet::new();
-        // Two patches can share a complete outline. A diagonal joining
-        // two rim vertices on both sides would have four incident faces.
-        // Give every initial strip diagonal its own interior vertex.
-        if refine_strip && first_cover {
-            split.extend(
-                incidence
-                    .iter()
-                    .filter_map(|(&edge, &uses)| (uses == 2).then_some(edge)),
-            );
-        }
-        first_cover = false;
         for &i in &bad {
             let t = cover[i];
             let candidate = (0..3)
@@ -579,7 +552,7 @@ pub(super) fn emit_face<F, E>(
                 displacement,
                 &mut points,
                 &mut indices,
-                spline.as_mut().map(|s| &mut s.xyz),
+                None,
             )?;
             midpoint.insert((a, b), index);
         }
@@ -639,7 +612,7 @@ pub(super) fn emit_face<F, E>(
                     displacement,
                     &mut points,
                     &mut indices,
-                    spline.as_mut().map(|s| &mut s.xyz),
+                    None,
                 )?;
                 refined.extend([
                     [t[0], t[1], center],
