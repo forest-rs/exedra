@@ -230,6 +230,38 @@ pub(super) struct Outline {
     pub(super) winding: f64,
 }
 
+// Curved loops are stored in loop order. Walk them alongside the chord
+// shapes without allocating a second index for straight loops.
+pub(super) fn clear(curved: &[(usize, Outline)], shapes: &[super::Shape], gap: f64) -> bool {
+    curved.iter().all(|(i, outline)| {
+        let mut arcs = curved.iter().peekable();
+        shapes.iter().enumerate().all(|(j, shape)| {
+            if let Some((_, other)) = arcs.next_if(|(k, _)| *k == j) {
+                return j <= *i
+                    || outline
+                        .hulls
+                        .iter()
+                        .all(|a| other.hulls.iter().all(|b| a.separated(b, 2. * gap)));
+            }
+            match shape {
+                super::Shape::Polygon(points) => outline.clears_polygon(points, gap),
+                super::Shape::Ellipse {
+                    center,
+                    cosine,
+                    sine,
+                    ..
+                } if j == 0 => outline.inside_ellipse(*center, *cosine, *sine, gap),
+                super::Shape::Ellipse {
+                    center,
+                    cosine,
+                    sine,
+                    ..
+                } => outline.clears_ellipse(*center, *cosine, *sine, gap),
+            }
+        })
+    })
+}
+
 impl Outline {
     pub(super) fn chords(&self) -> Vec<Point> {
         self.hulls.iter().map(|h| h.start).collect()
@@ -249,6 +281,18 @@ impl Outline {
                 };
                 self.hulls.iter().all(|h| h.separated(&segment, 2. * gap))
             })
+    }
+
+    // In normalized coordinates the filled ellipse is a convex disk.
+    // A rational quadratic arc and its chord stay within the control
+    // triangle. Require clearance for every vertex of that triangle.
+    fn inside_ellipse(&self, center: Point, cosine: Point, sine: Point, gap: f64) -> bool {
+        let limit = 1. - 2. * gap / minimum_scale(cosine, sine) - 2048. * f64::EPSILON;
+        self.hulls.iter().all(|h| {
+            [h.start, h.control, h.end].into_iter().all(|p| {
+                super::inverse(cosine, sine, sub(p, center)).is_some_and(|q| norm(q) < limit)
+            })
+        })
     }
 
     // Require the entire filled ellipse to clear each swept region.

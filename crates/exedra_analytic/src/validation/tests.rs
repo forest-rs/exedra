@@ -364,6 +364,38 @@ fn polygon_holes_must_clear_the_arc_as_well_as_its_chord() {
 }
 
 #[test]
+fn a_composite_hole_must_clear_the_outer_loop_during_straightening() {
+    let arc = Curve::circle(
+        Placement3::from_axes([0., 1., 0.], [1., 0., 0.], [0., 0., -1.], [0.; 3]),
+        2.,
+    )
+    .unwrap();
+    let end = arc.evaluate(2.).unwrap().point;
+    let sector = |cut: f64| {
+        let mut body = double_face(
+            vec![[-2., -2.], [cut + 2., -2.], [-2., cut + 2.]],
+            vec![vec![[end[0], end[1]], [0., 0.], [0., 2.]]],
+        );
+        let (curve, range) = body.parts.edges[5].regular_mut().unwrap();
+        *curve = arc.clone();
+        *range = ParameterRange::new(0., 2.).unwrap();
+        body
+    };
+    let policy = BoundaryValidationPolicy::default();
+    let clear = sector(4.);
+    assert_eq!(
+        clear.validate_boundary(&policy).unwrap().face_trims,
+        [TrimValidation::Certified(TrimProof::PlanarEllipses); 2]
+    );
+    // The two-radian hole arc needs two hulls. Even when both endpoints
+    // clear x+y=2.5, the arc crosses that line twice.
+    assert_eq!(
+        sector(2.5).validate_boundary(&policy).unwrap().face_trims,
+        [TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved); 2]
+    );
+}
+
+#[test]
 fn self_crossing_polygon_is_rejected_independently_of_incidence() {
     let body = double_face(vec![[0.0, 0.0], [5.0, 0.0], [0.0, 4.0], [4.0, 4.0]], vec![]);
     assert!(body.is_closed());
