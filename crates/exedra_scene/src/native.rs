@@ -149,7 +149,7 @@ impl core::error::Error for ArchiveError {}
 /// face-local trim records in table order; no display data is present.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeArchive {
-    /// Encoding version. Bodies with projected spline rims require `2`.
+    /// Encoding version. Monotone projected rims require `2`, general projections `3`.
     pub version: u32,
     /// Integer table lengths, IDs, senses, feature tags and support discriminants.
     pub topology: Vec<u32>,
@@ -248,7 +248,7 @@ pub fn read_native_body(
     let Value::UInt(version) = read(FORMAT)? else {
         return Err(ArchiveError::Attribute(FORMAT));
     };
-    if !matches!(version, 1 | 2) {
+    if !matches!(version, 1..=3) {
         return Err(ArchiveError::Version(version));
     }
     let Value::TypedArray(topology) = read(TOPOLOGY)? else {
@@ -478,9 +478,18 @@ mod recovery_tests {
     }
     #[test]
     fn projected_rims_restore_from_edges_and_cannot_overrule_the_gap_policy() {
+        check_projected_archive(false);
+        check_projected_archive(true);
+    }
+    fn check_projected_archive(toroidal: bool) {
         use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, TAU};
         use exedra_analytic::geometry::NurbsCurve;
-        let surface = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+
+        let surface = if toroidal {
+            Surface::torus(Placement3::IDENTITY, 0.75, 0.25).unwrap()
+        } else {
+            Surface::cylinder(Placement3::IDENTITY, 1.).unwrap()
+        };
         let mut curves = Vec::new();
         let mut edges = Vec::new();
         for height in [-1., 1.] {
@@ -488,15 +497,26 @@ mod recovery_tests {
                 NurbsCurve::new(
                     3,
                     vec![0., 0., 0., 1., 1., 1.],
-                    vec![[1., 0., 0.], [1., 1., height], [0., 1., 0.]],
+                    vec![
+                        [1., 0., 0.],
+                        [1., 1., if toroidal { 0. } else { height }],
+                        [0., 1., 0.],
+                    ],
                     Some(vec![1., FRAC_1_SQRT_2, 1.]),
                 )
                 .unwrap(),
             )
             .unwrap();
-            let mut trim =
+            let mut trim = if toroidal {
+                TrimCurve::from_projected_nurbs(&surface, &curve, ParameterRange::UNIT, 1e-7)
+                    .unwrap()
+            } else {
                 TrimCurve::from_revolved_nurbs(&surface, &curve, ParameterRange::UNIT, 1e-7)
-                    .unwrap();
+                    .unwrap()
+            };
+            if let TrimCurve::ProjectedSpline { turns, .. } = &mut trim {
+                *turns = [-1, 1];
+            }
             if let TrimCurve::ProjectedRim { turns, .. } = &mut trim {
                 *turns = -1;
             }
@@ -529,8 +549,12 @@ mod recovery_tests {
                 faces: vec![Face {
                     surface,
                     domain: ParameterDomain {
-                        u: ParameterRange::new(-TAU, FRAC_PI_2 - TAU).unwrap(),
-                        v: ParameterRange::new(-1., 1.).unwrap(),
+                        u: ParameterRange::new(-TAU - 0.1, FRAC_PI_2 - TAU + 0.1).unwrap(),
+                        v: if toroidal {
+                            ParameterRange::new(TAU - 1., TAU + 1.).unwrap()
+                        } else {
+                            ParameterRange::new(-1., 1.).unwrap()
+                        },
                     },
                     sense: Sense::Forward,
                     loops: vec![LoopId(0)],
@@ -547,7 +571,7 @@ mod recovery_tests {
         let source = NativeSource::from_body(body, Placement3::IDENTITY).unwrap();
         let limits = ArchiveLimits::default();
         let mut archive = NativeArchive::capture(&source, &limits).unwrap();
-        assert_eq!(archive.version, 2);
+        assert_eq!(archive.version, if toroidal { 3 } else { 2 });
         let restored = archive.restore(&policy, &limits).unwrap();
         assert_eq!(restored.fingerprint(), source.fingerprint());
         assert_eq!(restored.to_body(), source.to_body());
@@ -568,12 +592,13 @@ mod recovery_tests {
             NativeArchive::capture(&source, &limited),
             Err(ArchiveError::Budget("boundary checks"))
         ));
-        archive.version = 1;
+        archive.version -= 1;
         assert!(archive.restore(&policy, &limits).is_err());
-        archive.version = 2;
+        archive.version += 1;
         *archive.geometry.last_mut().unwrap() = -1.;
         assert!(archive.restore(&policy, &limits).is_err());
     }
+
     #[test]
     fn explicit_trim_archive_preserves_bits_and_all_truncations_refuse() {
         let source = source();

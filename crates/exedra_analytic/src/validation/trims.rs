@@ -558,9 +558,11 @@ pub(super) fn check<F, E>(
                     })
                     .fold(t, f64::max)
             }
-            TrimCurve::ProjectedRim { .. } => curve.bounds().map_or(f64::INFINITY, |b| {
-                b.into_iter().flatten().map(f64::abs).fold(1., f64::max)
-            }),
+            TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. } => {
+                curve.bounds().map_or(f64::INFINITY, |b| {
+                    b.into_iter().flatten().map(f64::abs).fold(1., f64::max)
+                })
+            }
             TrimCurve::Nurbs { ref curve, .. } => curve
                 .points()
                 .iter()

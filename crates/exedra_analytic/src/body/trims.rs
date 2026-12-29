@@ -3,7 +3,9 @@
 
 //! Explicit parameter correspondence, independent of construction provenance.
 
+mod projection;
 mod rim;
+pub use projection::ProjectedSpline;
 pub use rim::ProjectedRim;
 
 use super::{Body, BodyError, FaceId, LoopId, ValidationPolicy, ValidationReport};
@@ -49,6 +51,13 @@ pub enum TrimCurve {
         rim: alloc::boxed::Box<ProjectedRim>,
         /// Whole revolutions added to the angle of this chart copy.
         turns: i32,
+    },
+    /// A projected spatial spline with no assumption of angular order.
+    ProjectedSpline {
+        /// Original source and its checked projection.
+        projection: alloc::boxed::Box<ProjectedSpline>,
+        /// Whole revolutions added to U and V. Use zero for nonperiodic V.
+        turns: [i32; 2],
     },
     /// A rational B-spline in the chart over the increasing `range` of its
     /// parameter, which edge fractions map onto. It must not jump inside
@@ -280,8 +289,8 @@ impl TrimCurve {
     /// copy for a periodic seam. Returns `None` for an unsupported pairing,
     /// invalid interval or unrepresentable bound. Domain containment, vertex
     /// gaps and loop closure remain checks for [`Body::try_from_parts`].
-    /// When a circular edge uses a sloping segment in a cone chart, the
-    /// bound includes the maximum travel along a cone generator.
+    /// When a circular edge uses a sloping segment on a cone or torus,
+    /// the bound includes its travel away from a constant-coordinate arc.
     #[must_use]
     pub fn correspondence_bound(
         &self,
@@ -305,8 +314,32 @@ impl TrimCurve {
                 }
                 nurbs_gap(surface, trim, *interval, curve, range)
             }
+            (_, Self::ProjectedSpline { projection, turns }, Curve::Nurbs(n)) => {
+                projection.gap(surface, n, range, *turns)?
+            }
             (_, Self::ProjectedRim { rim, .. }, Curve::Nurbs(n)) => rim.gap(surface, n, range)?,
             (_, _, Curve::Nurbs(_)) => return None,
+            (Surface::Torus(t), Self::Line { start, end }, Curve::Circle(_))
+                if start[0] != end[0] && start[1] != end[1] =>
+            {
+                // Freeze one coordinate to get an exact harmonic reference.
+                // The two partial speeds are bounded by R+r and r. Pay
+                // for the entire drift from that reference at every fraction.
+                let speeds = [
+                    (t.major_radius() + t.minor_radius()).next_up(),
+                    t.minor_radius(),
+                ];
+                let mut end_ref = *end;
+                let axis = usize::from((end[1] - start[1]).abs() < (end[0] - start[0]).abs());
+                end_ref[axis] = start[axis];
+                let reference = Self::Line {
+                    start: *start,
+                    end: end_ref,
+                };
+                let motion = (end[axis] - start[axis]).abs().next_up() * speeds[axis];
+                composed(surface, &reference)?.gap(&curve_coefficients(curve, range))
+                    + motion * (1. + 8. * crate::geometry::FRAME_TOLERANCE)
+            }
             (Surface::Cone(cone), Self::Line { start, end }, Curve::Circle(_))
                 if start[1] != end[1] && start[0] != end[0] =>
             {
@@ -335,6 +368,10 @@ impl TrimCurve {
             return None;
         }
         let p = match *self {
+            Self::ProjectedSpline {
+                ref projection,
+                turns,
+            } => projection.evaluate(fraction, turns)?,
             Self::ProjectedRim { ref rim, turns } => rim.evaluate(fraction, turns)?,
             Self::Line { start, end } => core::array::from_fn(|i| {
                 if fraction == 0.0 || start[i] == end[i] {
@@ -375,6 +412,10 @@ impl TrimCurve {
     #[must_use]
     pub fn bounds(&self) -> Option<[[f64; 2]; 2]> {
         let result = match *self {
+            Self::ProjectedSpline {
+                ref projection,
+                turns,
+            } => projection.bounds(turns)?,
             Self::ProjectedRim { ref rim, turns } => rim.bounds(turns),
             Self::Line { start, end } => {
                 core::array::from_fn(|i| [start[i].min(end[i]), start[i].max(end[i])])
@@ -473,6 +514,7 @@ impl TrimCurve {
     #[must_use]
     pub fn derivative_bounds(&self) -> [f64; 2] {
         match *self {
+            Self::ProjectedSpline { ref projection, .. } => projection.speed,
             Self::ProjectedRim { ref rim, .. } => rim.speed(),
             Self::Line { start, end } => core::array::from_fn(|i| (end[i] - start[i]).abs()),
             Self::Harmonic {
@@ -510,7 +552,9 @@ impl TrimCurve {
         let (curve, range) = match self {
             Self::Line { start, end } => return Some([*start, *end]),
             Self::Nurbs { curve, range } => (curve, range),
-            Self::Harmonic { .. } | Self::ProjectedRim { .. } => return None,
+            Self::Harmonic { .. } | Self::ProjectedRim { .. } | Self::ProjectedSpline { .. } => {
+                return None;
+            }
         };
         let knots = curve.knots();
         let [lo, hi] = range.bounds();
@@ -536,7 +580,7 @@ impl TrimCurve {
 
     fn coefficients(&self) -> Option<Harmonic<2>> {
         match *self {
-            Self::Nurbs { .. } | Self::ProjectedRim { .. } => None,
+            Self::Nurbs { .. } | Self::ProjectedRim { .. } | Self::ProjectedSpline { .. } => None,
             Self::Line { start, end } => Some(Harmonic {
                 origin: start,
                 linear: core::array::from_fn(|i| end[i] - start[i]),
@@ -706,8 +750,9 @@ fn correspondence_roundoff(
     edge: Option<(&Curve, ParameterRange)>,
 ) -> f64 {
     let uv_scale = match *trim {
-        TrimCurve::ProjectedRim { ref rim, turns } => rim
-            .bounds(turns)
+        TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. } => trim
+            .bounds()
+            .unwrap_or([[f64::INFINITY; 2]; 2])
             .into_iter()
             .flatten()
             .map(f64::abs)
@@ -1014,6 +1059,29 @@ pub(crate) mod tests {
     use crate::body::{BodyParts, EdgeId};
     use alloc::vec;
     use core::f64::consts::TAU;
+    #[test]
+    fn sloping_torus_lines_pay_for_the_entire_angular_drift() {
+        let surface = Surface::torus(Placement3::IDENTITY, 3., 1.).unwrap();
+        let parallel = Curve::circle(Placement3::IDENTITY, 4.).unwrap();
+        let meridian = Curve::circle(
+            Placement3::from_axes([1., 0., 0.], [0., 0., 1.], [0., -1., 0.], [3., 0., 0.]),
+            1.,
+        )
+        .unwrap();
+        for (curve, end, expected) in [
+            (parallel, [1., 0.001], 0.001),
+            (meridian, [0.001, 1.], 0.004),
+        ] {
+            let trim = TrimCurve::Line {
+                start: [0., 0.],
+                end,
+            };
+            let gap = trim
+                .correspondence_bound(&surface, &curve, ParameterRange::UNIT)
+                .unwrap();
+            assert!(expected <= gap && gap < expected + 1e-9);
+        }
+    }
     #[test]
     fn sloping_cone_chord_pays_for_both_radial_and_axial_motion() {
         let frame = Placement3::translate(1., 2., 3.);

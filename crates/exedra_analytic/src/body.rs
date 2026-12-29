@@ -17,7 +17,7 @@ pub(crate) mod ruled;
 pub(crate) mod trims;
 pub use band::CircularBandError;
 pub use cylindrical::{CylindricalBand, CylindricalBandError};
-pub use trims::{LoopTrims, ProjectedRim, TrimCurve};
+pub use trims::{LoopTrims, ProjectedRim, ProjectedSpline, TrimCurve};
 
 use crate::geometry::{Curve, ParameterDomain, ParameterRange, Surface, SurfaceEvaluation};
 use alloc::vec::Vec;
@@ -1098,7 +1098,7 @@ fn support_gap_in(
             Surface::Cone(c) => Some((c.radius(), c.slope())),
             _ => None,
         };
-        if let Some((radius, slope)) = radial {
+        if radial.is_some() || matches!(surface, Surface::Torus(_)) {
             let Some(limits) = source_budget.source(curve) else {
                 return f64::INFINITY;
             };
@@ -1108,6 +1108,20 @@ fn support_gap_in(
             };
             return PreparedNurbsEnclosure::prepare(n.curve().view(), traversal, limits)
                 .and_then(|source| {
+                    if let Surface::Torus(t) = surface {
+                        let mut scratch = EnclosureScratch::new(2 * source.order() - 1)?;
+                        let mut gap = 0_f64;
+                        source.torus_spans(
+                            t.frame(),
+                            [t.major_radius(), t.minor_radius()],
+                            max_gap,
+                            &mut scratch,
+                            || source_budget.enclosure(),
+                            |span| gap = gap.max(span.gap_upper),
+                        )?;
+                        return Ok(gap);
+                    }
+                    let (radius, slope) = radial.expect("radial surface");
                     let mut scratch = EnclosureScratch::new(source.order())?;
                     source.refined_radial_gap_upper(
                         surface.frame(),
