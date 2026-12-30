@@ -843,9 +843,11 @@ then add vertex and ruling displacement. Use `max_deviation` for the result.
 
 When measured chords fit the target but adding both measured native gap
 terms exceeds it, even perfect surface interpolation would miss the target.
-If the gaps and boundary displacement leave half the target for chords,
-planning tries a tighter curve schedule before emitting faces. If it fails
-or misses, the original schedule still supplies the fallback.
+Planning can try a tighter curve schedule before emitting faces. When the
+gaps and boundary displacement leave less than half the target for chords,
+a spline body can also tighten its correspondence proof at this stage.
+If the new schedule fails or misses, the original schedule and original
+validation allowance still supply the fallback.
 
 **Migration.** A successful selection during boundary planning reports one
 mesh attempt and no `curve_refinement`. Use `within_tolerance()` to test
