@@ -1533,3 +1533,74 @@ fn inspection_preserves_source_edges_when_a_washer_loses_its_base() {
         Err(solid::SolidError::Boundary { source: 27, .. })
     ));
 }
+
+#[cfg(feature = "analytic")]
+#[test]
+fn a_spherical_octant_can_be_cut_obliquely_to_both_chart_axes() {
+    use exedra_analytic::{realize::RealizationPolicy, validation::BoundaryValidationPolicy};
+    // The three coordinate planes cut out a spherical triangle. Orient the
+    // polar axis away from its interior so none of the arcs is a parallel.
+    let source = file(
+        "
+#1=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#2),#3);
+#2=MANIFOLD_SOLID_BREP('',#6);
+#3=(GLOBAL_UNIT_ASSIGNED_CONTEXT((#4,#5)) REPRESENTATION_CONTEXT('',''));
+#4=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+#5=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
+#6=CLOSED_SHELL('',(#7,#8,#9,#10));
+#7=ADVANCED_FACE('',(#11),#15,.T.);
+#8=ADVANCED_FACE('',(#12),#16,.F.);
+#9=ADVANCED_FACE('',(#13),#17,.F.);
+#10=ADVANCED_FACE('',(#14),#18,.F.);
+#11=FACE_OUTER_BOUND('',#21,.T.); #12=FACE_OUTER_BOUND('',#22,.T.);
+#13=FACE_OUTER_BOUND('',#23,.T.); #14=FACE_OUTER_BOUND('',#24,.T.);
+#15=SPHERICAL_SURFACE('',#25,1.); #16=PLANE('',#26); #17=PLANE('',#27); #18=PLANE('',#28);
+#21=EDGE_LOOP('',(#31,#32,#33)); #22=EDGE_LOOP('',(#34,#37,#41));
+#23=EDGE_LOOP('',(#35,#38,#42)); #24=EDGE_LOOP('',(#36,#39,#40));
+#25=AXIS2_PLACEMENT_3D('',#70,#74,#75);
+#26=AXIS2_PLACEMENT_3D('',#70,#73,#71);
+#27=AXIS2_PLACEMENT_3D('',#70,#71,#72);
+#28=AXIS2_PLACEMENT_3D('',#70,#72,#73);
+#31=ORIENTED_EDGE('',*,*,#51,.T.); #32=ORIENTED_EDGE('',*,*,#52,.T.);
+#33=ORIENTED_EDGE('',*,*,#53,.T.); #34=ORIENTED_EDGE('',*,*,#51,.F.);
+#35=ORIENTED_EDGE('',*,*,#52,.F.); #36=ORIENTED_EDGE('',*,*,#53,.F.);
+#37=ORIENTED_EDGE('',*,*,#54,.F.); #38=ORIENTED_EDGE('',*,*,#55,.F.);
+#39=ORIENTED_EDGE('',*,*,#56,.F.); #40=ORIENTED_EDGE('',*,*,#54,.T.);
+#41=ORIENTED_EDGE('',*,*,#55,.T.); #42=ORIENTED_EDGE('',*,*,#56,.T.);
+#51=EDGE_CURVE('',#61,#62,#81,.T.); #52=EDGE_CURVE('',#62,#63,#82,.T.);
+#53=EDGE_CURVE('',#63,#61,#83,.T.); #54=EDGE_CURVE('',#60,#61,#84,.T.);
+#55=EDGE_CURVE('',#60,#62,#85,.T.); #56=EDGE_CURVE('',#60,#63,#86,.T.);
+#60=VERTEX_POINT('',#70); #61=VERTEX_POINT('',#76);
+#62=VERTEX_POINT('',#77); #63=VERTEX_POINT('',#78);
+#70=CARTESIAN_POINT('',(0.,0.,0.)); #71=DIRECTION('',(1.,0.,0.));
+#72=DIRECTION('',(0.,1.,0.)); #73=DIRECTION('',(0.,0.,1.));
+#74=DIRECTION('',(1.,-1.,0.)); #75=DIRECTION('',(1.,1.,1.));
+#76=CARTESIAN_POINT('',(1.,0.,0.)); #77=CARTESIAN_POINT('',(0.,1.,0.));
+#78=CARTESIAN_POINT('',(0.,0.,1.));
+#81=CIRCLE('',#26,1.); #82=CIRCLE('',#27,1.); #83=CIRCLE('',#28,1.);
+#84=LINE('',#70,#87); #85=LINE('',#70,#88); #86=LINE('',#70,#89);
+#87=VECTOR('',#71,1.); #88=VECTOR('',#72,1.); #89=VECTOR('',#73,1.);
+",
+    );
+    let doc = Document::parse(&source, &Limits::default()).unwrap();
+    let policy = BoundaryValidationPolicy {
+        max_gap: 1e-6,
+        ..Default::default()
+    };
+    let b = doc.entity(1).unwrap().boundary(2, &policy).unwrap();
+    assert!(b.report.all_trims_checked());
+    assert_eq!(b.body.edges().len(), 6);
+    let result = b
+        .body
+        .realize(
+            exedra_math::Placement3::IDENTITY,
+            &RealizationPolicy {
+                geometry_gap: policy.max_gap,
+                tolerance: 1e-5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(result.report.within_tolerance());
+    assert!(result.mesh.boundary_loops().unwrap().is_empty());
+}

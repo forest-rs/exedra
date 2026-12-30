@@ -120,6 +120,46 @@ impl Entity<'_> {
     }
 }
 
+pub(super) fn section(
+    source: Entity<'_>,
+    surface: &Surface,
+    edge: &Curve,
+    range: ParameterRange,
+    endpoints: [[f64; 3]; 2],
+    max_gap: f64,
+    remaining: &mut usize,
+) -> Result<TrimCurve> {
+    if let Some(exact) = TrimCurve::from_conic(surface, edge, range)
+        && exact
+            .correspondence_bound(surface, edge, range)
+            .is_some_and(|gap| gap <= max_gap)
+    {
+        return Ok(exact);
+    }
+    // Charge four units per control, as for authored linear splines.
+    // Aim below the limit because realization adds the native gap twice.
+    let limit = (*remaining / 4).saturating_sub(1).min(4096);
+    let fit = |gap| {
+        TrimCurve::from_projected_conic(
+            surface,
+            edge,
+            range,
+            endpoints,
+            gap,
+            u32::try_from(limit).unwrap(),
+        )
+    };
+    let trim = fit(max_gap / 4.).or_else(|| fit(max_gap)).ok_or_else(|| {
+        source.problem(Problem::Expected(
+            "conic projection within tolerance and work budget",
+        ))
+    })?;
+    if let TrimCurve::Nurbs { curve, .. } = &trim {
+        spline::charge(source, remaining, curve.points().len(), curve.order())?;
+    }
+    Ok(trim)
+}
+
 pub(super) fn angles(curve: &TrimCurve, axis: usize) -> [f64; 2] {
     match curve {
         TrimCurve::Line { start, end } => [start[axis], end[axis]],
@@ -129,11 +169,11 @@ pub(super) fn angles(curve: &TrimCurve, axis: usize) -> [f64; 2] {
             range,
             ..
         } => range.bounds().map(|t| origin[axis] + linear[axis] * t),
-        TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. } => {
+        TrimCurve::ProjectedRim { .. }
+        | TrimCurve::ProjectedSpline { .. }
+        | TrimCurve::Nurbs { .. } => {
             [0., 1.].map(|t| curve.evaluate(t).expect("checked rim endpoint")[axis])
         }
-        // Only fixed-angle generators reach unwrapping as chart splines.
-        TrimCurve::Nurbs { curve, .. } => [curve.points()[0][axis]; 2],
     }
 }
 
