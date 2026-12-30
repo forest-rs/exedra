@@ -607,3 +607,61 @@ fn transverse_graphs_retain_each_use_and_check_between_vertices() {
         );
     }
 }
+
+#[test]
+fn transverse_conics_pay_for_the_whole_arc_in_both_directions() {
+    let net = NurbsSurface::new(
+        [2, 2],
+        [vec![0., 0., 1., 1.], vec![0., 0., 1., 1.]],
+        vec![[0., 0., 0.], [0., 1., 0.], [2., 0., 0.], [2., 1., 0.]],
+        None,
+    )
+    .unwrap();
+    let vertices = [[2., 0., 0.], [0., 1., 0.]];
+    let check = |reversed, end, work| {
+        let edge = Edge::new(
+            Curve::ellipse(Placement3::IDENTITY, 2., 1.).unwrap(),
+            ParameterRange::new(0., end).unwrap(),
+            VertexId(0),
+            VertexId(1),
+            (),
+        );
+        let mut uv = [[1., 0.], [0., 1.]];
+        if reversed {
+            uv.reverse();
+        }
+        strip::trace(
+            &net,
+            Coedge {
+                edge: EdgeId(0),
+                reversed,
+            },
+            &edge,
+            &vertices,
+            uv,
+            0,
+            0.001,
+            &mut Work::new(&mut SourceBudget::new(4096, work)),
+        )
+    };
+    for reversed in [true, false] {
+        let (trace, bound) = check(reversed, FRAC_PI_2, 1_000_000).unwrap();
+        assert!(bound <= 0.001);
+        assert!(trace.samples.len() > 8);
+        for w in trace.samples.windows(2) {
+            let t = w[0].fraction.midpoint(w[1].fraction);
+            let angle = if reversed { 1. - t } else { t } * FRAC_PI_2;
+            let uv = core::array::from_fn(|k| w[0].uv[k].midpoint(w[1].uv[k]));
+            assert!(
+                distance(
+                    net.evaluation(uv).unwrap().point,
+                    [2. * libm::cos(angle), libm::sin(angle), 0.]
+                )
+                .unwrap()
+                    <= bound
+            );
+        }
+        assert!(check(reversed, FRAC_PI_2 + TAU, 1_000_000).is_err());
+        assert_eq!(check(reversed, FRAC_PI_2, 100), Err(Error::Limit));
+    }
+}
