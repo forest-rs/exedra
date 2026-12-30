@@ -1,7 +1,7 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Full-turn spherical patches and pointed conical fans. Collapsed boundaries
+//! Spherical bands ending at poles and pointed conical fans. Collapsed boundaries
 //! keep one physical vertex; angular schedules belong to the face, not the edge.
 
 use super::{Chains, RealizationError, RealizationPolicy, VertexSource, distance, emit};
@@ -146,7 +146,10 @@ impl PolePatch {
         if !spherical && !matches!(face.surface, Surface::Cone(_)) {
             return Err(refuse());
         }
-        if face.loops.len() != 1 || face.domain.u.span() != core::f64::consts::TAU {
+        let full = face.domain.u.span() == core::f64::consts::TAU;
+        if face.loops.len() != 1
+            || (!full && (!spherical || face.domain.u.span() > core::f64::consts::TAU))
+        {
             return Err(refuse());
         }
         let coedges = &body
@@ -190,7 +193,11 @@ impl PolePatch {
                 };
                 coedges[index]
             });
-            if ordered[1].edge != ordered[3].edge || ordered[1].reversed == ordered[3].reversed {
+            // A lune has two distinct meridians whose canonical edge
+            // directions are independent. A full turn repeats one seam.
+            if (ordered[1].edge == ordered[3].edge) != full
+                || (full && ordered[1].reversed == ordered[3].reversed)
+            {
                 continue;
             }
             let mut sides = [None; 4];
@@ -283,7 +290,9 @@ impl PolePatch {
             }
             if valid {
                 let sides = sides.map(|s| s.expect("four matched boundary slots"));
-                if !sides[0].pole && !sides[2].pole {
+                if (!sides[0].pole && !sides[2].pole)
+                    || (!full && !(sides[0].pole && sides[2].pole))
+                {
                     continue;
                 }
                 found = Some((sides, alignment));
@@ -333,6 +342,11 @@ impl PolePatch {
         }
         Ok(patch)
     }
+    // Connect opposite meridians before edge refinement. A neighbor
+    // can raise either count after the pole patch chooses its minimum.
+    pub(super) fn join(self, groups: &mut super::Groups) {
+        groups.join(self.sides[1].edge.index(), self.sides[3].edge.index());
+    }
     pub(super) fn synchronize(self, counts: &mut [u32]) {
         let n = self.intervals(counts);
         for (slot, side) in self.sides.into_iter().enumerate() {
@@ -378,6 +392,7 @@ impl PolePatch {
         self.radial = None;
         let n = self.intervals(counts);
         if !self.spherical
+            || self.sides[1].edge != self.sides[3].edge
             || !self.sides[0].pole
             || !self.sides[2].pole
             || n[0] < 4

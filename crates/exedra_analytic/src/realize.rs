@@ -924,7 +924,8 @@ impl<F, E> Body<F, E> {
                         return Err(RealizationError::InvalidPolicy);
                     }
                 }
-                Patch::Planar | Patch::Pole(_) => {}
+                Patch::Pole(p) => p.join(&mut groups),
+                Patch::Planar => {}
             }
             patches.push(patch);
         }
