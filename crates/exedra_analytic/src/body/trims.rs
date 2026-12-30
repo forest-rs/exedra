@@ -65,7 +65,7 @@ pub enum TrimCurve {
     /// parameter, which edge fractions map onto. It must not jump inside
     /// the range.
     ///
-    /// Planar charts and constant-angle cylinder or cone generators can
+    /// Planar and cylindrical charts and constant-angle cone generators can
     /// be checked control by control when both splines share a basis.
     Nurbs {
         /// The chart curve.
@@ -335,6 +335,8 @@ impl TrimCurve {
     /// copy for a periodic seam. Returns `None` for an unsupported pairing,
     /// invalid interval or unrepresentable bound. Domain containment, vertex
     /// gaps and loop closure remain checks for [`Body::try_from_parts`].
+    /// For matching spline bases on a cylinder the bound includes the
+    /// curvature error over the full unwrapped span of control angles.
     /// When a circular edge uses a sloping segment on a cone or torus,
     /// the bound includes its travel away from a constant-coordinate arc.
     /// A linear spline on a cone or sphere can follow a conic. Its
@@ -943,8 +945,8 @@ fn correspondence_roundoff(
 
 // A plane is affine in the chart. At constant U, cylinders and cones
 // are affine in height as well. With identical bases the difference is
-// a rational convex combination of control residuals. Constant angle
-// must hold on the whole net, even when the endpoints agree modulo a turn.
+// a rational convex combination of control residuals. For varying U on
+// a cylinder also bound the error of blending lifted controls.
 fn nurbs_gap(
     surface: &Surface,
     trim: &NurbsCurve<2>,
@@ -955,11 +957,30 @@ fn nurbs_gap(
     let Curve::Nurbs(edge) = curve else {
         return f64::INFINITY;
     };
-    match surface {
-        Surface::Plane(_) => {}
-        Surface::Cylinder(_) | Surface::Cone(_) if fixed_coordinate(trim, 0).is_some() => {}
+    let bending = match surface {
+        Surface::Plane(_) => 0.,
+        Surface::Cone(_) if fixed_coordinate(trim, 0).is_some() => 0.,
+        Surface::Cylinder(c) => {
+            // Taylor expansion around the weighted mean angle cancels
+            // the linear term. The remainder is at most half the maximum
+            // second derivative times the variance, which is bounded by
+            // one quarter of the squared unwrapped control span.
+            let [lo, hi] = trim
+                .points()
+                .iter()
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], p| {
+                    [lo.min(p[0]), hi.max(p[0])]
+                });
+            if lo == hi {
+                0.
+            } else {
+                let width = (hi - lo).next_up();
+                let radius = (c.radius() * (1. + 4. * crate::geometry::FRAME_TOLERANCE)).next_up();
+                (((radius * width).next_up() * width).next_up() / 8.).next_up()
+            }
+        }
         _ => return f64::INFINITY,
-    }
+    };
     let edge = edge.curve();
     if trim_range != range
         || trim.order() != edge.order()
@@ -968,7 +989,8 @@ fn nurbs_gap(
     {
         return f64::INFINITY;
     }
-    trim.points()
+    let residual = trim
+        .points()
         .iter()
         .zip(edge.points())
         .map(|(&uv, &p)| {
@@ -976,7 +998,12 @@ fn nurbs_gap(
                 .evaluate(uv)
                 .map_or(f64::INFINITY, |mapped| norm(sub(mapped.point, p)))
         })
-        .fold(0.0, f64::max)
+        .fold(0.0, f64::max);
+    if bending == 0. {
+        residual
+    } else {
+        (residual + bending).next_up()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1498,6 +1525,31 @@ pub(crate) mod tests {
             .correspondence_bound(&plane, &edge, n.domain())
             .unwrap();
         assert!((1e-8..1.01e-8).contains(&gap));
+    }
+
+    #[test]
+    fn cylindrical_spline_lift_pays_for_bending_between_exact_controls() {
+        let cylinder = Surface::cylinder(Placement3::IDENTITY, 2.).unwrap();
+        let knots = vec![0., 0., 1., 1.];
+        let weights = Some(vec![1., 3.]);
+        let uv = [[-0.05, 0.], [0.05, 1.]];
+        let points = uv.map(|p| cylinder.evaluate(p).unwrap().point);
+        let edge = Curve::nurbs(
+            NurbsCurve::new(2, knots.clone(), points.to_vec(), weights.clone()).unwrap(),
+        )
+        .unwrap();
+        let bound = |end, weights| {
+            TrimCurve::Nurbs {
+                curve: NurbsCurve::new(2, knots.clone(), vec![uv[0], [end, 1.]], weights).unwrap(),
+                range: ParameterRange::UNIT,
+            }
+            .correspondence_bound(&cylinder, &edge, ParameterRange::UNIT)
+        };
+        // At t=1/4 the two rational coefficients are equal.
+        let gap = bound(0.05, weights.clone()).unwrap();
+        assert!(gap >= 2. * (1. - libm::cos(0.05)) && gap < 0.002501);
+        assert!(bound(0.05 + TAU, weights).unwrap() > 2.);
+        assert_eq!(bound(0.05, None), None);
     }
 
     #[test]
