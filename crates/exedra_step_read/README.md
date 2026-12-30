@@ -258,6 +258,11 @@ for other errors and can retry with the full source allowance. The
 [kernel checks each span](../exedra_analytic/docs/adr-0001-analytic-head-scope.md#oblique-sections-in-angular-charts)
 and counts the retained segments toward the arrangement budget.
 
+For a run of circular arcs on a cone or cylinder, or oblique elliptical
+sections on a cylinder, adjacent inferred trims can share a corner by
+translation in the unwrapped chart. Each translation must pass the
+full edge correspondence check. Authored trims are left alone.
+
 Where a projected spline meets a circular arc on a cone or cylinder,
 the inferred chart segment can follow the projected endpoints. This
 can introduce a small height change in the chart. The full segment
