@@ -639,6 +639,81 @@ pub(super) fn join_torus_circles(uses: &[Coedge], curves: &mut [TrimCurve]) {
 }
 
 impl Reader {
+    // Fitting a short arc to a spline can amplify a small endpoint
+    // displacement. If that fit failed, try the converse on clamped
+    // spline ends. Keep the whole basis and all interior controls.
+    pub(super) fn join_planar_splines(
+        &mut self,
+        surface: &Surface,
+        boundary: Entity<'_>,
+        uses: &[Coedge],
+        curves: &mut [TrimCurve],
+    ) -> Result<()> {
+        let n = uses.len();
+        for (i, co) in uses.iter().enumerate() {
+            let TrimCurve::Nurbs { curve, range } = &curves[i] else {
+                continue;
+            };
+            let edge = &self.parts.edges[co.edge.index()];
+            let Some((source @ Curve::Nurbs(_), domain)) = edge.regular() else {
+                continue;
+            };
+            let knots = curve.knots();
+            if range.bounds() != curve.domain()
+                || [knots[0], knots[knots.len() - 1]] != curve.domain()
+            {
+                continue;
+            }
+            let points = curve.points();
+            let ends = [points[0], points[points.len() - 1]];
+            let mut targets = ends;
+            for (side, j) in [(0, (i + n - 1) % n), (1, (i + 1) % n)] {
+                if !matches!(curves[j], TrimCurve::Harmonic { .. }) {
+                    continue;
+                }
+                let k = side ^ usize::from(co.reversed);
+                let t = if (side == 0) != uses[j].reversed {
+                    1.
+                } else {
+                    0.
+                };
+                if let Some(q) = curves[j].evaluate(t)
+                    && (0..2).any(|a| {
+                        (q[a] - ends[k][a]).abs() > 32. * f64::EPSILON * q[a].abs().max(1.)
+                    })
+                {
+                    targets[k] = q;
+                }
+            }
+            if targets == ends {
+                continue;
+            }
+            spline::charge(boundary, &mut self.spline_work, points.len(), curve.order())?;
+            let mut controls = points.to_vec();
+            controls[0] = targets[0];
+            controls[points.len() - 1] = targets[1];
+            let Ok(curve) = exedra_analytic::geometry::NurbsCurve::new(
+                curve.order(),
+                knots.to_vec(),
+                controls,
+                curve.weights().map(<[_]>::to_vec),
+            ) else {
+                continue;
+            };
+            let candidate = TrimCurve::Nurbs {
+                curve,
+                range: *range,
+            };
+            if candidate
+                .correspondence_bound(surface, source, domain)
+                .is_some_and(|g| g <= self.max_gap)
+            {
+                curves[i] = candidate;
+            }
+        }
+        Ok(())
+    }
+
     // Two projected rims have no free line endpoint to move. Rebuild
     // only their inferred charts at shared vertices, before unwrapping.
     pub(super) fn join_rims(
@@ -1402,11 +1477,34 @@ mod tests {
             Edge::new(circle, range, VertexId(0), VertexId(1), 1),
             Edge::new(spline, ParameterRange::UNIT, VertexId(0), VertexId(1), 2),
         ];
+        let text = crate::tests::file("#1=EDGE_LOOP('',());");
+        let doc = crate::Document::parse(&text, &crate::Limits::default()).unwrap();
+        let boundary = doc.entity(1).unwrap();
+        let mut reader = Reader::default();
+        reader.parts.edges = edges.to_vec();
         for reverse in [false, true] {
             let uses = [0, 1].map(|i| Coedge {
                 edge: EdgeId(i),
                 reversed: (i == 1) != reverse,
             });
+            // If the arc must stay fixed, try the clamped spline instead.
+            let mut fixed = trims.clone();
+            reader.spline_work = 16;
+            reader.max_gap = 1e-9;
+            reader
+                .join_planar_splines(&surface, boundary, &uses, &mut fixed)
+                .unwrap();
+            assert_eq!(fixed, trims);
+            reader.max_gap = 1e-6;
+            reader
+                .join_planar_splines(&surface, boundary, &uses, &mut fixed)
+                .unwrap();
+            assert_eq!(fixed[0], trims[0]);
+            assert_eq!(fixed[0].evaluate(0.), fixed[1].evaluate(0.));
+            assert_eq!(fixed[1].evaluate(1.), trims[1].evaluate(1.));
+            assert_eq!(reader.spline_work, 0);
+            assert_eq!(reader.parts.edges, edges);
+
             let mut curves = trims.clone();
             join_projected(&surface, &edges, &uses, &mut curves, 1e-9);
             assert_ne!(curves[0].evaluate(0.), curves[1].evaluate(0.));
