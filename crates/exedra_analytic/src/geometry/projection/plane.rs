@@ -25,6 +25,19 @@ impl PlaneProjection {
         self.origin.add(self.vector(uv)).lo
     }
 
+    fn arc_range(
+        &self,
+        center: [f64; 2],
+        cosine: [f64; 2],
+        sine: [f64; 2],
+        range: ParameterRange,
+    ) -> Range {
+        let [a, b] = range.bounds();
+        self.origin
+            .add(self.vector(center))
+            .add(Arc::new(Range::checked(a, b)).project(self.vector(cosine), self.vector(sine)))
+    }
+
     pub(crate) fn arc(
         &self,
         center: [f64; 2],
@@ -32,11 +45,7 @@ impl PlaneProjection {
         sine: [f64; 2],
         range: ParameterRange,
     ) -> f64 {
-        let [a, b] = range.bounds();
-        self.origin
-            .add(self.vector(center))
-            .add(Arc::new(Range::checked(a, b)).project(self.vector(cosine), self.vector(sine)))
-            .lo
+        self.arc_range(center, cosine, sine, range).lo
     }
 
     /// Signed clearance beyond a supporting plane of a bounded wall.
@@ -184,6 +193,60 @@ pub(crate) fn angular_slack(
     Some(slack)
 }
 
+// The section lies on height = 0. At either end we must prove that
+// the along-line margin is nonnegative there. Its minimum on a closed
+// planar region cut by the line occurs on the outer boundary.
+pub(crate) struct SectionLimit {
+    margin: PlaneProjection,
+    height: PlaneProjection,
+}
+
+impl SectionLimit {
+    // Find a common slope k such that margin + k * height >= 0
+    // throughout this control hull. On the line the added term vanishes.
+    // Each trim may use a different slope. This works even when part of
+    // the trim projects beyond the segment off the line.
+    pub(crate) fn covers_hull(&self, points: &[[f64; 2]]) -> bool {
+        let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+        for &p in points {
+            let margin = self.margin.point(p);
+            let height = self.height.origin.add(self.height.vector(p));
+            if !margin.is_finite() || !height.finite() {
+                return false;
+            }
+            // Enforce both extremes of the height enclosure. Round
+            // inwards so every surviving slope satisfies all constraints.
+            for h in [height.lo, height.hi] {
+                if h > 0. {
+                    lo = lo.max((-margin / h).next_up());
+                } else if h < 0. {
+                    hi = hi.min((-margin / h).next_down());
+                } else if margin < 0. {
+                    return false;
+                }
+            }
+            if lo > hi {
+                return false;
+            }
+        }
+        lo < f64::INFINITY && hi > f64::NEG_INFINITY
+    }
+
+    pub(crate) fn covers_arc(
+        &self,
+        origin: [f64; 2],
+        cosine: [f64; 2],
+        sine: [f64; 2],
+        range: ParameterRange,
+    ) -> bool {
+        if self.margin.arc(origin, cosine, sine, range) >= 0. {
+            return true;
+        }
+        let height = self.height.arc_range(origin, cosine, sine, range);
+        height.lo > 0. || height.hi < 0.
+    }
+}
+
 /// Check the entire possible section against a known native segment.
 /// For plane normals n, m and d = n × m, any displacement e satisfies
 /// |d| |e| <= |d·e| + |m| |n·e| + |n| |m·e|. Bound the last two
@@ -194,7 +257,7 @@ pub(crate) fn covers_section(
     line: &crate::geometry::Line,
     range: ParameterRange,
     gap: f64,
-    minimum: impl Fn(usize, &PlaneProjection) -> Option<f64>,
+    covers: impl Fn(usize, &SectionLimit) -> bool,
 ) -> Option<()> {
     let column = |i: usize| planes.map(|(p, _)| p.frame().rows.map(|r| Range::exact(r[i])));
     let [x, u] = column(0);
@@ -246,9 +309,25 @@ pub(crate) fn covers_section(
                 u: dot(0),
                 v: dot(1),
             };
-            if projection.domain_minimum(*domain) >= -budget
-                || minimum(i, &projection).is_some_and(|lo| lo >= -budget)
-            {
+            if projection.domain_minimum(*domain) >= -budget {
+                covered = true;
+                break;
+            }
+            let (normal, origin) = if i == 0 { (m, b) } else { (n, a) };
+            let height =
+                |j: usize| enclosure_dot(normal, plane.frame().rows.map(|r| Range::exact(r[j])));
+            let limit = SectionLimit {
+                margin: PlaneProjection {
+                    origin: projection.origin.add(Range::exact(budget)),
+                    ..projection
+                },
+                height: PlaneProjection {
+                    origin: height(3).sub(enclosure_dot(normal, origin)),
+                    u: height(0),
+                    v: height(1),
+                },
+            };
+            if covers(i, &limit) {
                 covered = true;
                 break;
             }
@@ -287,9 +366,67 @@ mod tests {
             else {
                 unreachable!()
             };
-            let covered = covers_section(planes, &line, ParameterRange::UNIT, 1e-9, |_, _| None);
+            let covered = covers_section(planes, &line, ParameterRange::UNIT, 1e-9, |_, _| false);
             assert_eq!(covered.is_some(), (end - start).abs() == 1.);
         }
+    }
+
+    #[test]
+    fn a_slanted_outline_may_overhang_the_edge_away_from_the_section() {
+        let Surface::Plane(a) = Surface::plane(Placement3::IDENTITY).unwrap() else {
+            unreachable!()
+        };
+        let Surface::Plane(b) =
+            Surface::plane(Placement3::rotate_x_then_translate(FRAC_PI_2, 0., 0., 0.)).unwrap()
+        else {
+            unreachable!()
+        };
+        let range = ParameterRange::new(-2., 3.).unwrap();
+        let domain = ParameterDomain { u: range, v: range };
+        // The planes meet on the x-axis. A trapezoid on the first plane
+        // flares past both ends. Only its bottom edge lies on the axis.
+        for (start, end) in [(0., 1.), (1., 0.), (0.1, 1.), (0., 0.9)] {
+            let crate::geometry::Curve::Line(line) =
+                crate::geometry::Curve::line([start, 0., 0.], [end - start, 0., 0.]).unwrap()
+            else {
+                unreachable!()
+            };
+            let covered = covers_section(
+                [(&a, domain), (&b, domain)],
+                &line,
+                ParameterRange::UNIT,
+                1e-9,
+                |i, limit| i == 0 && limit.covers_hull(&[[0., 0.], [1., 0.], [2., 1.], [-1., 1.]]),
+            );
+            assert_eq!(covered.is_some(), (end - start).abs() == 1.);
+        }
+    }
+
+    #[test]
+    fn a_trim_can_return_to_the_section_between_safe_ends() {
+        let axis = |u, v| PlaneProjection {
+            origin: Range::exact(0.),
+            u: Range::exact(u),
+            v: Range::exact(v),
+        };
+        let limit = SectionLimit {
+            margin: axis(1., 0.),
+            height: axis(0., 1.),
+        };
+        // Opposite height signs require a common slope for the whole hull.
+        assert!(limit.covers_hull(&[[-1., 1.], [2., -1.]]));
+        assert!(!limit.covers_hull(&[[-1., 1.], [0.5, -1.]]));
+        assert!(!limit.covers_hull(&[[1., 1.], [-2., 0.], [1., -1.]]));
+        let arc = |y| {
+            limit.covers_arc(
+                [0., y],
+                [1., 0.],
+                [0., 1.],
+                ParameterRange::new(0., TAU).unwrap(),
+            )
+        };
+        assert!(arc(2.) && arc(-2.));
+        assert!(!arc(0.) && !arc(1.));
     }
 
     #[test]

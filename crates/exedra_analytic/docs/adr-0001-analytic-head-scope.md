@@ -210,6 +210,11 @@ the complete contact without ordering the section events. Project both
 faces along the intersection direction. Either face may limit either end.
 Account for the segment's residual against both planes and the angle
 between them before spending any remaining gap on endpoint overrun.
+A trim can project past the end away from the other plane. Restrict the
+bound to the section by adding a multiple of signed height above the
+other plane. Choose one multiplier per control hull that satisfies all
+its controls. This leaves every point on the section unchanged. The
+extremes of a bounded planar face along that line occur on its outline.
 Use this only after an inconclusive sweep. A completed sweep retains
 precedence, and only the sweep can supply construction spans.
 
