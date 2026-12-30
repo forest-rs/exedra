@@ -243,6 +243,45 @@ pub(crate) fn hull_excludes_point(hull: &[[f64; 3]], p: [f64; 3], tolerance: f64
 }
 
 impl super::Curve {
+    // Reject a conic before preparing a cubic chain when even a box
+    // around one point cannot reach the cylinder. The dual axes map
+    // that box to radial coordinates scaled by the frame determinant.
+    // Overlap is inconclusive and never establishes correspondence.
+    pub(crate) fn misses_cylinder(
+        &self,
+        range: super::ParameterRange,
+        cylinder: &super::Cylinder,
+        tolerance: f64,
+    ) -> bool {
+        let Some((frame, radii)) = self.harmonic() else {
+            return false;
+        };
+        let wall = cylinder.frame();
+        let axis = |i| wall.rows.map(|r| Enclosure::exact(r[i]));
+        let u = enclosure_cross(axis(1), axis(2));
+        let v = enclosure_cross(axis(2), axis(0));
+        let r = enclosure_dot(axis(0), u).scale(cylinder.radius());
+        let target = r.mul(r);
+        let [lo, hi] = range.bounds();
+        [lo, hi, lo.midpoint(hi)].into_iter().any(|t| {
+            let Some([c, s]) = unit_angle(t) else {
+                return false;
+            };
+            let p = core::array::from_fn(|i| {
+                let row = frame.rows[i];
+                Enclosure::exact(row[3])
+                    .sub(Enclosure::exact(wall.rows[i][3]))
+                    .add(c.scale(radii[0]).scale(row[0]))
+                    .add(s.scale(radii[1]).scale(row[1]))
+                    .add(Enclosure::checked(-tolerance, tolerance))
+            });
+            let x = enclosure_dot(p, u);
+            let y = enclosure_dot(p, v);
+            let squared = x.mul(x).add(y.mul(y));
+            squared.lo > target.hi || squared.hi < target.lo
+        })
+    }
+
     // A temporary cubic Hermite reference in edge fractions. For any
     // unit direction the fourth derivative of the projected conic is
     // bounded by the sum of the lengths of the two scaled axes. The
@@ -420,6 +459,25 @@ pub(super) fn harmonic_gap(
 mod tests {
     use super::*;
     use core::f64::consts::FRAC_PI_2;
+
+    #[test]
+    fn a_radial_mismatch_can_rule_out_a_conic_before_subdivision() {
+        use super::super::{Curve, ParameterRange, Surface};
+        use exedra_math::Placement3;
+        let frame = Placement3::translate(1e8, -1e8, 0.);
+        let Surface::Cylinder(wall) = Surface::cylinder(frame, 1.).unwrap() else {
+            unreachable!()
+        };
+        let shifted = Placement3::translate(1e8 + 0.5, -1e8, 0.);
+        let arc = Curve::circle(shifted, 0.5).unwrap();
+        let small = ParameterRange::new(-1e-5, 1e-5).unwrap();
+        assert!(!arc.misses_cylinder(small, &wall, 1e-8));
+        // Both ends touch the wall. Halfway around the circle the
+        // curve runs through the axis.
+        let full = ParameterRange::new(0., core::f64::consts::TAU).unwrap();
+        assert!(arc.misses_cylinder(full, &wall, 1e-8));
+        assert!(!arc.misses_cylinder(full, &wall, 1.));
+    }
 
     #[test]
     fn cubic_reference_bounds_the_same_fraction_of_a_translated_ellipse() {
