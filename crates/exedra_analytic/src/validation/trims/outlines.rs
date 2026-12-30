@@ -119,10 +119,20 @@ impl Hull<'_> {
         let hi = x.max(z);
         match self.control {
             Interior::Quadratic(p) => {
-                // The middle coefficient is at most 1/2 because
-                // 2 w t (1-t) <= t² + (1-t)² for w <= 1.
+                // At any t the rational point is between the chord
+                // and the ordinary quadratic (raise w <= 1 to 1).
+                // When y lies outside the endpoint interval the
+                // ordinary extremum extends past the nearer endpoint
+                // by d²/(d+e), with d and e the distances to y.
                 let y = value(p);
-                [lo.min(lo.midpoint(y)), hi.max(hi.midpoint(y))]
+                let excess = |d: f64, e: f64| d * (d / (d + e));
+                if y < lo {
+                    [lo - excess(lo - y, hi - y), hi]
+                } else if y > hi {
+                    [lo, hi + excess(y - hi, y - lo)]
+                } else {
+                    [lo, hi]
+                }
             }
             Interior::Spline(ps) => ps.iter().fold([lo, hi], |[a, b], &p| {
                 let v = value(p);
@@ -579,6 +589,32 @@ mod tests {
         )
         .ok()
         .map(|o| o.winding)
+    }
+
+    #[test]
+    fn a_quadrant_with_an_off_center_extremum_clears_a_nearby_line() {
+        use core::f64::consts::{FRAC_PI_3, FRAC_PI_6};
+        let arc = TrimCurve::Harmonic {
+            origin: [0.; 2],
+            linear: [0.; 2],
+            cosine: [1., 0.],
+            sine: [0., 1.],
+            range: ParameterRange::new(-FRAC_PI_6, FRAC_PI_3).unwrap(),
+        };
+        // The endpoint tangents meet at x = 1.366..., so a uniform
+        // half-weight bound reaches x = 1.116... even though max x = 1.
+        for reversed in [false, true] {
+            let h = Hull::new(&arc, reversed, 1e-8).unwrap();
+            for (x, clear) in [(1.06, true), (1., false), (0.99, false)] {
+                let line = TrimCurve::Line {
+                    start: [x, -1.],
+                    end: [x, 1.],
+                };
+                let l = Hull::new(&line, false, 1e-8).unwrap();
+                assert_eq!(h.separated(&l, 1e-8), clear);
+                assert_eq!(l.separated(&h, 1e-8), clear);
+            }
+        }
     }
 
     #[test]
