@@ -459,7 +459,7 @@ pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> boo
     let [Some(a), Some(b)] = pair.map(|(s, d)| Chart::new(s, d)) else {
         return false;
     };
-    a.axes.into_iter().chain(b.axes).any(|axis| {
+    if a.axes.into_iter().chain(b.axes).any(|axis| {
         let Some(margin) = clearance(axis, gap) else {
             return false;
         };
@@ -467,6 +467,28 @@ pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> boo
         let x = a.project(direction);
         let y = b.project(direction);
         x.sub(y).lo > margin.hi || y.sub(x).lo > margin.hi
+    }) {
+        return true;
+    }
+    // The inside of an infinite cylinder is convex. Expanding each
+    // control by the same clearance box covers the expanded hull too.
+    // The outside is not convex and gives no such test.
+    let (net, wall) = match pair.map(|(s, _)| s) {
+        [Surface::Spline(n), Surface::Cylinder(w)] | [Surface::Cylinder(w), Surface::Spline(n)] => {
+            (n, w)
+        }
+        _ => return false,
+    };
+    let residual = super::enclosure::cylinder_residual(wall);
+    let origin = wall.frame().rows.map(|row| Range::exact(row[3]));
+    let margin = (5. * gap).next_up();
+    net.points().iter().all(|p| {
+        let delta = core::array::from_fn(|i| {
+            Range::exact(p[i])
+                .sub(origin[i])
+                .add(Range::checked(-margin, margin))
+        });
+        residual(delta).hi < 0.
     })
 }
 
@@ -509,6 +531,44 @@ mod tests {
         let bowed = patch(-1.);
         assert!(bowed.evaluate([0.5; 2]).unwrap().point[2] < 0.);
         assert!(!clear(&bowed));
+    }
+
+    #[test]
+    fn a_net_can_clear_the_inside_of_a_wall_without_a_separating_plane() {
+        use crate::geometry::NurbsSurface;
+        let wall = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        let band = ParameterDomain {
+            u: ParameterRange::new(0., core::f64::consts::TAU).unwrap(),
+            v: ParameterRange::UNIT,
+        };
+        let domain = ParameterDomain {
+            u: ParameterRange::UNIT,
+            v: ParameterRange::UNIT,
+        };
+        let clear = |middle| {
+            let mut points = alloc::vec::Vec::new();
+            for x in [-0.5, 0., 0.5] {
+                for y in [-0.5, 0., 0.5] {
+                    points.push([if x == 0. && y == 0. { middle } else { x }, y, 0.5]);
+                }
+            }
+            let patch = Surface::spline(
+                NurbsSurface::new(
+                    [3, 3],
+                    core::array::from_fn(|_| alloc::vec![0., 0., 0., 1., 1., 1.]),
+                    points,
+                    None,
+                )
+                .unwrap(),
+            );
+            let pair = [(&wall, band), (&patch, domain)];
+            let result = separated(pair, 1e-6);
+            assert_eq!(result, separated([pair[1], pair[0]], 1e-6));
+            result
+        };
+        assert!(clear(0.));
+        assert!(!clear(1. - 4e-6));
+        assert!(!clear(5.));
     }
 
     #[test]

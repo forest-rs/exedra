@@ -242,6 +242,25 @@ pub(crate) fn hull_excludes_point(hull: &[[f64; 3]], p: [f64; 3], tolerance: f64
     })
 }
 
+// Signed difference of squared radial distances for a displacement
+// from the frame origin. Scale both terms by the squared determinant
+// to avoid inverting the stored frame or assuming exact orthonormality.
+pub(super) fn cylinder_residual(
+    cylinder: &super::Cylinder,
+) -> impl Fn([Enclosure; 3]) -> Enclosure {
+    let wall = cylinder.frame();
+    let axis = |i| wall.rows.map(|r| Enclosure::exact(r[i]));
+    let u = enclosure_cross(axis(1), axis(2));
+    let v = enclosure_cross(axis(2), axis(0));
+    let r = enclosure_dot(axis(0), u).scale(cylinder.radius());
+    let target = r.mul(r);
+    move |p| {
+        let x = enclosure_dot(p, u);
+        let y = enclosure_dot(p, v);
+        x.mul(x).add(y.mul(y)).sub(target)
+    }
+}
+
 impl super::Curve {
     // Reject a conic before preparing a cubic chain when even a box
     // around one point cannot reach the cylinder. The dual axes map
@@ -257,11 +276,7 @@ impl super::Curve {
             return false;
         };
         let wall = cylinder.frame();
-        let axis = |i| wall.rows.map(|r| Enclosure::exact(r[i]));
-        let u = enclosure_cross(axis(1), axis(2));
-        let v = enclosure_cross(axis(2), axis(0));
-        let r = enclosure_dot(axis(0), u).scale(cylinder.radius());
-        let target = r.mul(r);
+        let residual = cylinder_residual(cylinder);
         let [lo, hi] = range.bounds();
         [lo, hi, lo.midpoint(hi)].into_iter().any(|t| {
             let Some([c, s]) = unit_angle(t) else {
@@ -275,10 +290,8 @@ impl super::Curve {
                     .add(s.scale(radii[1]).scale(row[1]))
                     .add(Enclosure::checked(-tolerance, tolerance))
             });
-            let x = enclosure_dot(p, u);
-            let y = enclosure_dot(p, v);
-            let squared = x.mul(x).add(y.mul(y));
-            squared.lo > target.hi || squared.hi < target.lo
+            let delta = residual(p);
+            delta.lo > 0. || delta.hi < 0.
         })
     }
 
