@@ -557,6 +557,61 @@ pub(super) fn check<'a>(
     prove(curves, uses, gap, count, 1).ok_or(UnsupportedTrim::SeparationUnresolved)
 }
 
+// A line can turn back along an elliptic arc. The tangent triangle
+// constructed in chart coordinates then loses the departure angle to
+// cancellation. Work in the translated frame of the join instead.
+// For a piece shorter than half a turn the middle rational control
+// lies a positive multiple of the endpoint derivative from the join.
+// If it and the far endpoint are strictly on the same side of the
+// line, the entire open arc and its straightening stay on that side.
+fn line_supports_arc(
+    [a, b]: [&TrimCurve; 2],
+    [left, right]: [&Hull<'_>; 2],
+    [rev_a, rev_b]: [bool; 2],
+    gap: f64,
+) -> bool {
+    if left.end != right.start {
+        return false;
+    }
+    let (arc, at_start, line, end) = match (a, b) {
+        (TrimCurve::Line { .. }, arc) => (arc, !rev_b, left.start, right.end),
+        (arc, TrimCurve::Line { .. }) => (arc, rev_a, right.end, left.start),
+        _ => return false,
+    };
+    let TrimCurve::Harmonic {
+        cosine,
+        sine,
+        range,
+        ..
+    } = *arc
+    else {
+        return false;
+    };
+    let d = sub(line, left.end);
+    let length = norm(d);
+    let side = cross(d, sub(end, left.end));
+    // Keep a full margin on both sides at the far end. Only
+    // the common endpoint is exempt from strict clearance.
+    if !(length > 2. * gap && side.abs() > 2. * gap * length) {
+        return false;
+    }
+    let t = range.bounds()[usize::from(!at_start)];
+    let (s, c) = (libm::sin(t), libm::cos(t));
+    let derivative = core::array::from_fn(|i| sine[i] * c - cosine[i] * s);
+    let ray = if at_start {
+        derivative
+    } else {
+        derivative.map(|x| -x)
+    };
+    // The line and the derivative use only differences, basis vectors
+    // and unit trig factors. Bound cancellation by the original basis
+    // lengths, never by the potentially tiny cross product.
+    let error = 128. * f64::EPSILON * length * (norm(cosine) + norm(sine));
+    // Reserve this proof for returns. A transverse join still
+    // has to pass the usual separating bisector test.
+    error.is_normal() && dot(d, ray) > error && cross(d, ray) * side.signum() > error
+}
+
 fn prove<'a>(
     curves: &'a [TrimCurve],
     uses: &[Coedge],
@@ -568,6 +623,7 @@ fn prove<'a>(
     // gap/4. Leave an extra gap at each nonincident hull pair.
     let mut hulls = Vec::with_capacity(count);
     for (i, (curve, coedge)) in curves.iter().zip(uses).enumerate() {
+        let first = hulls.len();
         append(
             &mut hulls,
             curve,
@@ -586,12 +642,29 @@ fn prove<'a>(
             }
             *end = start;
         }
+        if !hulls[first..]
+            .windows(2)
+            .all(|w| w[0].meets_only_at_end(&w[1], gap))
+        {
+            return None;
+        }
+        let meets = |a: usize, b: usize, l: usize, r: usize| {
+            hulls[l].meets_only_at_end(&hulls[r], gap)
+                || line_supports_arc(
+                    [&curves[a], &curves[b]],
+                    [&hulls[l], &hulls[r]],
+                    [uses[a].reversed, uses[b].reversed],
+                    gap,
+                )
+        };
+        if (i > 0 && !meets(i - 1, i, first - 1, first))
+            || (j == 0 && !meets(i, j, hulls.len() - 1, 0))
+        {
+            return None;
+        }
     }
     let n = hulls.len();
     for (i, h) in hulls.iter().enumerate() {
-        if !h.meets_only_at_end(&hulls[(i + 1) % n], gap) {
-            return None;
-        }
         for (j, k) in hulls.iter().enumerate().skip(i + 2) {
             if !(i == 0 && j == n - 1) && !h.separated(k, 2. * gap) {
                 return None;
@@ -661,6 +734,22 @@ mod tests {
         )
         .ok()
         .map(|o| o.winding)
+    }
+
+    #[test]
+    fn a_returning_line_must_leave_on_the_outside_of_the_arc() {
+        // Both lines turn back almost along the endpoint tangent.
+        // A negative offset cuts the ellipse a second time. A zero
+        // or numerically ambiguous angle needs a different proof.
+        for delta in [1e-10, 0., 1e-15, -1e-10] {
+            for corner in [[2. + delta, 1. + 1e-10], [2. + 1e-10, 1. + delta]] {
+                let mut curves = outline(&[corner]);
+                let expected = (delta == 1e-10).then_some(-1.);
+                assert_eq!(check(&curves, false), expected);
+                curves.reverse();
+                assert_eq!(check(&curves, true), expected.map(|w| -w));
+            }
+        }
     }
 
     #[test]
