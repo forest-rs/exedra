@@ -121,6 +121,42 @@ impl Entity<'_> {
 }
 
 impl Reader {
+    // A vertex loop fixes a point but leaves the seam free. Choose
+    // the polar axis through it and the better conditioned transverse
+    // frame axis. The kernel still checks the actual point at the pole.
+    pub(super) fn vertex_sphere(
+        &mut self,
+        source: Entity<'_>,
+        sphere: &exedra_analytic::geometry::Sphere,
+        sense: Sense,
+        point: Entity<'_>,
+    ) -> Result<()> {
+        self.remaining = self
+            .remaining
+            .checked_sub(2)
+            .ok_or_else(|| source.problem(Problem::Expected("coedge budget")))?;
+        let id = self.vertex(point)?;
+        let frame = sphere.frame();
+        let center = column(frame, 3);
+        let z = normalize(sub(center, self.parts.vertices[id.index()]))
+            .ok_or_else(|| point.problem(Problem::Expected("point on sphere")))?;
+        let [a, b] = [0, 1].map(|i| column(frame, i));
+        let reference = if dot(z, a).abs() <= dot(z, b).abs() {
+            a
+        } else {
+            b
+        };
+        let y = normalize(cross(z, reference)).ok_or_else(|| source.problem(Problem::Axes))?;
+        let axes = Placement3::from_axes(cross(y, z), y, z, center);
+        let surface =
+            Surface::sphere(axes, sphere.radius()).map_err(|_| source.problem(Problem::Axes))?;
+        let opposite = axes.transform_point([0., 0., sphere.radius()]);
+        let lower = self.collapsed_rim(source, id, sense == Sense::Reverse)?;
+        let other = self.pole_vertex(source, opposite)?;
+        let upper = self.collapsed_rim(source, other, sense == Sense::Forward)?;
+        self.finish_band(surface, sense, [lower, upper], source.number(), false)
+    }
+
     // The longitude at a polar corner cannot serve both incident arcs.
     // With no authored chart, center the loop on the equator instead.
     // The proposal still has to pass the usual projection, winding and
