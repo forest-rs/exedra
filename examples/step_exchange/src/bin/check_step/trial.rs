@@ -9,9 +9,28 @@ use exedra_analytic::{
     geometry::Surface,
 };
 
-// Ray leaving a common corner, and the chord length for an editable
+#[derive(Clone, Copy)]
+pub(super) enum Mode {
+    Inset(f64),
+    Offset(f64),
+}
+
+impl Mode {
+    fn fraction(self) -> f64 {
+        match self {
+            Self::Inset(f) | Self::Offset(f) => f,
+        }
+    }
+}
+
+struct Bend {
+    chord: f64,
+    curvature: f64,
+}
+
+// Ray leaving a common corner, and the local bend of an editable
 // arc. A straight edge can establish a return but never moves.
-fn ray(curve: &TrimCurve, at_end: bool) -> Option<([f64; 2], Option<f64>)> {
+fn ray(curve: &TrimCurve, at_end: bool) -> Option<([f64; 2], Option<Bend>)> {
     if let TrimCurve::Line { start, end } = *curve {
         let (a, b) = if at_end { (end, start) } else { (start, end) };
         let [x, y] = [b[0] - a[0], b[1] - a[1]];
@@ -41,11 +60,14 @@ fn ray(curve: &TrimCurve, at_end: bool) -> Option<([f64; 2], Option<f64>)> {
     }
     let [a, b] = [curve.evaluate(0.)?, curve.evaluate(1.)?];
     let chord = (b[0] - a[0]).hypot(b[1] - a[1]);
-    Some(([x / length, y / length], Some(chord)))
+    // Signed curvature in the direction *away* from this endpoint.
+    let curvature = sign * (cosine[0] * sine[1] - cosine[1] * sine[0]) / length.powi(3);
+    Some(([x / length, y / length], Some(Bend { chord, curvature })))
 }
 
-fn select(curves: &[TrimCurve], uses: &[Coedge], fraction: f64) -> Vec<bool> {
-    let mut selected = vec![false; curves.len()];
+fn select(curves: &[TrimCurve], uses: &[Coedge], mode: Mode) -> Option<Vec<f64>> {
+    let fraction = mode.fraction();
+    let mut selected = vec![0.; curves.len()];
     for i in 0..curves.len() {
         let j = (i + 1) % curves.len();
         let end = curves[i].evaluate(if uses[i].reversed { 0. } else { 1. });
@@ -56,22 +78,38 @@ fn select(curves: &[TrimCurve], uses: &[Coedge], fraction: f64) -> Vec<bool> {
             && let Some(([u, v], b)) = ray(&curves[j], uses[j].reversed)
             && (x - u).hypot(y - v) < fraction
         {
-            match (a, b) {
-                (Some(_), None) => selected[i] = true,
-                (None, Some(_)) => selected[j] = true,
-                (Some(a), Some(b)) if a != b => selected[if a < b { i } else { j }] = true,
-                _ => {}
+            let (index, amount) = match (a, b) {
+                (Some(_), None) => (i, fraction),
+                (None, Some(_)) => (j, fraction),
+                (Some(a), Some(b)) if a.chord != b.chord => {
+                    let (index, short, long) = if a.chord < b.chord {
+                        (i, a, b)
+                    } else {
+                        (j, b, a)
+                    };
+                    // For nested bends, insetting the flatter arc would
+                    // rotate its departure toward the tighter neighbor.
+                    let outward = matches!(mode, Mode::Offset(_))
+                        && short.curvature.signum() == long.curvature.signum()
+                        && short.curvature.abs() < long.curvature.abs();
+                    (index, if outward { -fraction } else { fraction })
+                }
+                _ => continue,
+            };
+            if selected[index] != 0. && selected[index] != amount {
+                return None;
             }
+            selected[index] = amount;
         }
     }
-    selected
+    Some(selected)
 }
 
-// Reduce the radial coefficient in the mid-angle basis. In the
+// Adjust the radial coefficient in the mid-angle basis. In the
 // original parameter t the correction is proportional to
 // cos(half span) - cos(t - middle), zero at both endpoints.
 // Require exact endpoint reproduction after rounding as well.
-fn inset(curve: &TrimCurve, fraction: f64) -> Option<(TrimCurve, f64)> {
+fn offset(curve: &TrimCurve, fraction: f64) -> Option<(TrimCurve, f64)> {
     let TrimCurve::Harmonic {
         origin,
         cosine,
@@ -90,9 +128,14 @@ fn inset(curve: &TrimCurve, fraction: f64) -> Option<(TrimCurve, f64)> {
     // First preserve the midpoint sum. If rounding moves an end,
     // try adding the displacement directly at the requested fraction,
     // then at most 64 smaller steps at coefficient precision.
-    let direct = (0..=64).map(|step| (fraction - f64::from(step) * f64::EPSILON, false));
+    let direct = (0..=64).map(|step| {
+        (
+            fraction.signum() * (fraction.abs() - f64::from(step) * f64::EPSILON),
+            false,
+        )
+    });
     for (f, preserve_mid) in std::iter::once((fraction, true)).chain(direct) {
-        if f <= 0. {
+        if f == 0. || f.signum() != fraction.signum() {
             break;
         }
         let adjust = |v: [f64; 2], k: f64| {
@@ -124,9 +167,10 @@ fn inset(curve: &TrimCurve, fraction: f64) -> Option<(TrimCurve, f64)> {
 pub(super) fn run(
     source: InspectedBoundary,
     policy: &BoundaryValidationPolicy,
-    fraction: f64,
+    mode: Mode,
     check: impl FnOnce(&InspectedBoundary) -> Value,
 ) -> Value {
+    let fraction = mode.fraction();
     let mut parts = source.body.into_parts();
     let mut owners = vec![None; parts.loops.len()];
     for (face, trim) in parts.faces.iter().zip(&source.report.face_trims) {
@@ -148,13 +192,15 @@ pub(super) fn run(
             continue;
         };
         let uses = &parts.loops[chart.loop_id.index()].coedges;
-        let selected = select(&chart.curves, uses, fraction);
+        let Some(selected) = select(&chart.curves, uses, mode) else {
+            return json!({"fraction":fraction,"status":"refused","code":"conflicting_offsets","face":face.role});
+        };
         for (i, curve) in chart.curves.iter_mut().enumerate() {
-            if !selected[i] {
+            if selected[i] == 0. {
                 continue;
             }
             let edge = &parts.edges[uses[i].edge.index()];
-            let Some((candidate, applied)) = inset(curve, fraction) else {
+            let Some((candidate, applied)) = offset(curve, selected[i]) else {
                 return json!({"fraction":fraction,"status":"refused","code":"endpoint","face":face.role,"edge":edge.role});
             };
             let bound = edge
@@ -229,15 +275,24 @@ mod tests {
                 edge: EdgeId(i),
                 reversed: false,
             });
-            assert_eq!(select(&curves, &uses, 0.001), [true, false]);
+            assert_eq!(
+                select(&curves, &uses, Mode::Inset(0.001)).unwrap(),
+                [0.001, 0.]
+            );
             curves[1] = line(-length);
-            assert_eq!(select(&curves, &uses, 0.001), [false, false]);
+            assert_eq!(
+                select(&curves, &uses, Mode::Inset(0.001)).unwrap(),
+                [0., 0.]
+            );
             curves[1] = line(length);
             curves.reverse();
             for co in &mut uses {
                 co.reversed = true;
             }
-            assert_eq!(select(&curves, &uses, 0.001), [false, true]);
+            assert_eq!(
+                select(&curves, &uses, Mode::Inset(0.001)).unwrap(),
+                [0., 0.001]
+            );
         }
         let stationary = TrimCurve::Line {
             start: [x, y],
@@ -256,7 +311,7 @@ mod tests {
             sine: [0., 1.],
             range,
         };
-        let (candidate, f) = inset(&arc, 0.001).unwrap();
+        let (candidate, f) = offset(&arc, 0.001).unwrap();
         assert!((0.001 - f).abs() <= 64. * f64::EPSILON);
         assert!(matches!(candidate, TrimCurve::Harmonic{range:r,..} if r == range));
         let [a, b] = [0., 1.].map(|t| arc.evaluate(t).unwrap());
@@ -268,6 +323,37 @@ mod tests {
             let expected = mid[i] + f * (a[i].midpoint(b[i]) - mid[i]);
             assert!((moved[i] - expected).abs() < 1e-14);
         }
+    }
+
+    #[test]
+    fn the_flatter_arc_can_need_more_bulge_even_with_a_shorter_chord() {
+        let arc = |r: f64, span| TrimCurve::Harmonic {
+            origin: [3., 4. + r],
+            linear: [0.; 2],
+            cosine: [0., -r],
+            sine: [r, 0.],
+            range: ParameterRange::new(0., span).unwrap(),
+        };
+        let mut curves = [arc(2., 0.2), arc(1., 1.2)];
+        let uses = [true, false].map(|reversed| Coedge {
+            edge: EdgeId(0),
+            reversed,
+        });
+        let choose = Mode::Offset(0.001);
+        assert_eq!(select(&curves, &uses, choose).unwrap(), [-0.001, 0.]);
+        let flat = &curves[0];
+        let (candidate, f) = offset(flat, -0.001).unwrap();
+        assert!(f < 0.);
+        for t in [0., 1.] {
+            assert_eq!(flat.evaluate(t), candidate.evaluate(t));
+        }
+        assert!(candidate.evaluate(0.5).unwrap()[1] < flat.evaluate(0.5).unwrap()[1]);
+        curves.reverse();
+        assert_eq!(select(&curves, &uses, choose).unwrap(), [0., -0.001]);
+        assert_eq!(
+            select(&curves, &uses, Mode::Inset(0.001)).unwrap(),
+            [0., 0.001]
+        );
     }
 
     #[test]
@@ -294,9 +380,12 @@ mod tests {
             edge: EdgeId(i),
             reversed: i == 0,
         });
-        assert_eq!(select(&curves, &uses, 0.001), [false, true]);
+        assert_eq!(
+            select(&curves, &uses, Mode::Inset(0.001)).unwrap(),
+            [0., 0.001]
+        );
         let short = &curves[1];
-        let (candidate, _) = inset(short, 0.001).unwrap();
+        let (candidate, _) = offset(short, 0.001).unwrap();
         for t in [0., 1.] {
             assert_eq!(candidate.evaluate(t), short.evaluate(t));
         }
@@ -307,8 +396,14 @@ mod tests {
         assert!((movement - 0.001 * (1. - c)).abs() < 1e-14);
         assert!(movement < bound && bound < 0.003);
         curves.reverse();
-        assert_eq!(select(&curves, &uses, 0.001), [true, false]);
+        assert_eq!(
+            select(&curves, &uses, Mode::Inset(0.001)).unwrap(),
+            [0.001, 0.]
+        );
         uses[0].reversed = false;
-        assert_eq!(select(&curves, &uses, 0.001), [false, false]);
+        assert_eq!(
+            select(&curves, &uses, Mode::Inset(0.001)).unwrap(),
+            [0., 0.]
+        );
     }
 }

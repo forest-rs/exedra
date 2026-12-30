@@ -231,10 +231,17 @@ selected arc's bulge toward its chord by the fraction F (0.001 means
 0.1%). This is a selection heuristic. Only a fresh boundary inspection
 can establish a local result.
 
+Alternatively, `--trial-arc-offset F` chooses the direction at a nested
+return. When both arcs turn to the same side as they leave the corner
+and the shorter chord belongs to the flatter arc, it increases that
+arc's bulge. A negative `applied_fraction` records this outward change.
+The trial refuses conflicting proposals at opposite ends of one arc.
+Use only one trial mode at a time.
+
 Each edit must preserve both evaluated endpoints exactly and stay within
 `--gap` of the unchanged 3D edge over the entire curve. The trial records
 the face, edge, zero-based outer loop occurrence and bound in metres.
-If rounding would move an endpoint, the trial can reduce F by up to
+If rounding would move an endpoint, the trial can reduce the magnitude by up to
 64 times machine epsilon. It records the adjusted value in
 `applied_fraction` on that edit.
 
