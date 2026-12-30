@@ -314,6 +314,25 @@ the deformation and charge its work alongside any elliptic pieces. The tighter q
 apply only to lines and elliptic pieces. Only then reuse straight-loop
 nesting and containment.
 
+### Openings on a cylindrical band
+
+Identify corresponding vertical cuts by opposite uses of the same edge
+one turn apart. Two cuts may end on the same opening. Lift its pieces
+into one sector and prove that neither cut enters it. The remaining
+holes must lie strictly between the horizontal rims in disjoint sectors
+clear of the cuts and the opening. Every opening runs clockwise after
+normalizing the face orientation. Gluing the cut copies leaves one
+cylindrical band with disjoint holes.
+
+For a hole spanning less than half a turn, compare the rays of the two
+height graphs on each pair of Bézier spans. At equal height the sign of
+the transverse determinant gives angular order. Add a multiple of the
+height difference to find a strict separator over all pairs of controls
+apart from the shared tips. Positive rational basis functions carry that
+inequality to the entire pair of curves. Charge control pairs against the
+remaining arrangement budget before extraction. A failed separator leaves
+the check unresolved.
+
 ### Transverse cuts on spline patches
 
 An omitted rail must be constant over its full clamped control polygon.

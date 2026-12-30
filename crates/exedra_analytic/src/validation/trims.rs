@@ -1,6 +1,7 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+mod apertures;
 mod band;
 mod bezier;
 mod hulls;
@@ -696,6 +697,9 @@ pub(super) fn check<F, E>(
             });
         }
         return Ok(TrimValidation::Certified(TrimProof::SeparatedHulls));
+    }
+    if apertures::check(body, face, &charts, policy, &mut checks.pair_test_bound).is_some() {
+        return Ok(TrimValidation::Certified(TrimProof::PeriodicBand));
     }
     if repeated {
         return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));

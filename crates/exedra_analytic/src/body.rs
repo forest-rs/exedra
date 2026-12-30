@@ -1092,7 +1092,7 @@ fn exact_line_endpoint(
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn coordinates(frame: Placement3, p: [f64; 3]) -> [f64; 3] {
+pub(crate) fn coordinates(frame: Placement3, p: [f64; 3]) -> [f64; 3] {
     let delta = sub(p, frame.rows.map(|r| r[3]));
     core::array::from_fn(|i| dot(delta, frame.rows.map(|r| r[i])))
 }

@@ -83,7 +83,8 @@ pub enum TrimProof {
     /// One cylinder chart bounded by two separated height graphs and two seams.
     /// The graphs may combine harmonic segments and monotone spline projections.
     CylindricalGraphs,
-    /// Two ordered rims separated in V with opposite copies of one seam a turn apart.
+    /// Two ordered rims separated in V with paired seam uses a turn apart.
+    /// A cylinder may also have axial openings, including one through the cut.
     PeriodicBand,
     /// A projected spline rim and its straight chord in a cylinder or cone chart.
     /// A constant-height chord can close several consecutive rim edges.
@@ -138,8 +139,8 @@ pub struct BoundaryValidationReport {
     pub face_trims: Vec<TrimValidation>,
     /// Actual used regular and collapsed edge occurrences.
     pub coedges: usize,
-    /// Conservative trim-pair count, including admitted arc refinements
-    /// and exact Bezier spans.
+    /// Conservative trim-pair count, including arc refinements, aperture
+    /// control pairs and exact Bezier spans.
     pub pair_test_bound: usize,
 }
 impl BoundaryValidationReport {
@@ -273,7 +274,7 @@ pub struct BoundaryInspection {
     pub face_trims: Vec<Option<TrimValidation>>,
     /// Topology findings followed by at most one arrangement error per face.
     pub violations: Vec<BoundaryValidationError>,
-    /// Conservative trim-pair work, including admitted arc refinements.
+    /// Conservative trim-pair work, including arc refinements and aperture checks.
     pub pair_test_bound: usize,
 }
 
