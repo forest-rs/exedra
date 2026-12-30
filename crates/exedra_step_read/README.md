@@ -209,7 +209,7 @@ the caller's limits.
 
 With `analytic`, use `representation.boundary(item_id, &policy)` for a
 single closed shell that can include cylinders, cones, spherical caps,
-ring tori, [full spline patches](#b-spline-surfaces) and planar holes. Check
+ring tori, [full spline patches](#b-spline-surfaces) and holes on planes or cylindrical walls. Check
 `report.all_trims_checked()` before relying on face arrangements. For each
 unsupported entry in `report.face_trims`, the face at the same index carries
 the STEP number in its role. A rounded outer outline can have full elliptic holes when the whole-curve
@@ -312,6 +312,15 @@ number. The generated seam endpoint also uses that number in
 A generated seam, collapsed edge or implicit pole carries the number of
 the owning `ADVANCED_FACE`. Use `Boundary::inferred_seams()` to identify
 generated seams and `Edge::is_collapsed()` to identify a pole.
+
+A cylindrical wall with holes needs an explicit multi-edge
+`FACE_OUTER_BOUND`. Each hole must fit strictly inside the outer angular
+interval on a unique copy. The reader moves its entire chart by whole
+turns and retains the source curves, orientation and loop IDs. Two
+single-circle bounds still describe a band. Inspect the [kernel's
+arrangement checks](../exedra_analytic/README.md)
+before using the face. A reconstructed chart can still have unresolved
+seam contacts, separation or nesting.
 
 Planar faces with holes require one explicit outer bound, except when all
 loops are polygons or single full circles and winding identifies exactly one

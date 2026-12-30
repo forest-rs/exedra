@@ -49,7 +49,12 @@ pub(super) fn applicable(
 // may touch the cut. The other border may have additional contacts:
 // winding() proves that they clear the same seam in the open chart.
 // After wrapping there is nothing else on the opposite side to meet.
-fn paired_cut([lo, hi]: [f64; 2], uses: &[Coedge], curves: &[TrimCurve], gap: f64) -> bool {
+pub(super) fn paired_cut(
+    [lo, hi]: [f64; 2],
+    uses: &[Coedge],
+    curves: &[TrimCurve],
+    gap: f64,
+) -> bool {
     use super::band::close;
     if !close(lo + core::f64::consts::TAU, hi) {
         return false;

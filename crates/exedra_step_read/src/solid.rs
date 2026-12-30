@@ -217,6 +217,10 @@ impl Entity<'_> {
     /// explicit exterior of at least three edges. Coordinates
     /// are local metres. Cone semi-angles require a radian context.
     ///
+    /// A cylindrical face can have holes when a multi-edge
+    /// `FACE_OUTER_BOUND` supplies the chart and each inner loop fits
+    /// on one unique angular copy. Arrangement checks remain independent.
+    ///
     /// Two full circular rims can bound a cylinder, cone or sphere. When
     /// both charts are inferred and their starts need distinct meridians,
     /// split the upper rim at the lower meridian on both incident faces.
@@ -582,8 +586,22 @@ impl Reader {
                 .bound_loop()?;
             boundary.arg("EDGE_LOOP", 1)?.children().len() == 1
         };
+        // Two single-circle bounds denote a band. An explicitly cut
+        // cylinder can instead have an outer wire and one or more holes.
+        let mut perforated = false;
+        if n > 1 && matches!(surface, Surface::Cylinder(_)) {
+            for value in bounds.children() {
+                let bound = source.resolve(value)?;
+                if bound.find("FACE_OUTER_BOUND")?.is_some() {
+                    let (_, ring) = bound.bound_loop()?;
+                    perforated = ring.arg("EDGE_LOOP", 1)?.children().len() > 1;
+                    break;
+                }
+            }
+        }
         if cap
             || (n == 2
+                && !perforated
                 && matches!(
                     surface,
                     Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
@@ -591,7 +609,7 @@ impl Reader {
         {
             return self.circular_band(source, support, surface, sense, bounds);
         }
-        if n > 1 && !matches!(surface, Surface::Plane(_)) {
+        if n > 1 && !perforated && !matches!(surface, Surface::Plane(_)) {
             return Err(source.problem(Problem::Expected("one periodic boundary loop")));
         }
         let mut surface = surface;
@@ -624,6 +642,9 @@ impl Reader {
             let i = outer
                 .or_else(|| self.infer_outer(&self.parts.trims[trim_start..], sense))
                 .ok_or_else(|| source.problem(Problem::Expected("unambiguous outer bound")))?;
+            if perforated {
+                extent[0] = round::lift_holes(&mut self.parts.trims[trim_start..], i, source)?;
+            }
             loops[..=i].rotate_right(1);
         }
         let interval = |[lo, hi]: [f64; 2]| {

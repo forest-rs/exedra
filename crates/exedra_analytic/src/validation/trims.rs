@@ -710,6 +710,26 @@ pub(super) fn check<F, E>(
     if repeated {
         return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));
     }
+    // Planar nesting alone cannot exclude contacts across a full
+    // turn. Only the exterior may use the two copies of the cut.
+    if charts.len() > 1
+        && matches!(f.surface, Surface::Cylinder(_))
+        && f.domain.u.span() >= core::f64::consts::TAU - policy.chart_separation
+    {
+        let [lo, hi] = f.domain.u.bounds();
+        let gap = policy.chart_separation;
+        let uses = &body.loops()[f.loops[0].index()].coedges;
+        if !hulls::paired_cut([lo, hi], uses, &charts[0], gap)
+            || !charts[1..].iter().flat_map(|cs| cs.iter()).all(|c| {
+                c.bounds()
+                    .is_some_and(|[[a, b], _]| lo + gap < a && b < hi - gap)
+            })
+        {
+            return Ok(TrimValidation::Unsupported(
+                UnsupportedTrim::SeparationUnresolved,
+            ));
+        }
+    }
     if planar
         && charts.len() == 2
         && charts
