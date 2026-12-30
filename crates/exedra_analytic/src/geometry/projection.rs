@@ -459,7 +459,7 @@ pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> boo
     let [Some(a), Some(b)] = pair.map(|(s, d)| Chart::new(s, d)) else {
         return false;
     };
-    if a.axes.into_iter().chain(b.axes).any(|axis| {
+    let apart = |axis| {
         let Some(margin) = clearance(axis, gap) else {
             return false;
         };
@@ -467,7 +467,20 @@ pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> boo
         let x = a.project(direction);
         let y = b.project(direction);
         x.sub(y).lo > margin.hi || y.sub(x).lo > margin.hi
-    }) {
+    };
+    if a.axes.into_iter().chain(b.axes).any(apart) {
+        return true;
+    }
+    // Two skew, narrow patches can overlap on every individual frame
+    // axis. Cross their span directions to test the common normals.
+    // The full charts, including all spline controls, still decide.
+    if (matches!(a.patch, Patch::Spline(_)) || matches!(b.patch, Patch::Spline(_)))
+        && a.axes[1..3].iter().any(|x| {
+            b.axes[1..3]
+                .iter()
+                .any(|y| apart(exedra_math::cross(*x, *y)))
+        })
+    {
         return true;
     }
     // The inside of an infinite cylinder is convex. Expanding each
@@ -496,6 +509,39 @@ pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> boo
 mod tests {
     use super::*;
     use exedra_math::{Placement3, dot};
+
+    #[test]
+    fn skew_strips_can_separate_only_along_a_common_normal() {
+        use crate::geometry::NurbsSurface;
+        let domain = ParameterDomain {
+            u: ParameterRange::UNIT,
+            v: ParameterRange::UNIT,
+        };
+        let patch = |point: fn(f64, f64) -> Axis| {
+            Surface::spline(
+                NurbsSurface::new(
+                    [2, 2],
+                    core::array::from_fn(|_| alloc::vec![0., 0., 1., 1.]),
+                    alloc::vec![
+                        point(-1., -0.01),
+                        point(-1., 0.01),
+                        point(1., -0.01),
+                        point(1., 0.01)
+                    ],
+                    None,
+                )
+                .unwrap(),
+            )
+        };
+        let a = patch(|u, v| [u, v, 0.]);
+        let b = patch(|u, v| [u + v, u - v + 0.1, u - 0.1]);
+        let crossing = patch(|u, v| [u + v, u - v, u]);
+        let pair = [(&a, domain), (&b, domain)];
+        assert!(separated(pair, 1e-6));
+        assert!(separated([pair[1], pair[0]], 1e-6));
+        assert!(!separated(pair, 0.1));
+        assert!(!separated([pair[0], (&crossing, domain)], 1e-6));
+    }
 
     #[test]
     fn an_interior_spline_control_can_hide_a_crossing_from_the_outline() {
