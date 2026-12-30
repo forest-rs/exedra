@@ -1,0 +1,206 @@
+// Copyright 2026 the Exedra Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Bounded parameter curves for oblique sections of surfaces of revolution.
+
+use super::{Curve, NurbsCurve, ParameterRange, Surface, TrimCurve, norm, sub};
+use alloc::vec::Vec;
+use core::f64::consts::TAU;
+
+impl TrimCurve {
+    /// Fit a circular section of a sphere or an elliptic section of a cone
+    /// in the surface chart. Prefer [`Self::from_conic`] for exact charts.
+    ///
+    /// The spatial edge stays analytic. The returned degree-one spline uses
+    /// the original edge fraction and the projections of the supplied start
+    /// and end vertices. Each knot interval has a whole-interval deviation
+    /// bound in model units. The azimuth is unwrapped from the
+    /// first point. A neighboring trim may need a whole-turn translation.
+    ///
+    /// Returns `None` for unsupported inputs, singular projections or when
+    /// doubling the number of segments up to `max_segments` cannot meet
+    /// `max_gap`. This does not check the arrangement of an entire loop.
+    #[must_use]
+    pub fn from_projected_conic(
+        surface: &Surface,
+        edge: &Curve,
+        range: ParameterRange,
+        vertices: [[f64; 3]; 2],
+        max_gap: f64,
+        max_segments: u32,
+    ) -> Option<Self> {
+        if !matches!(
+            (surface, edge),
+            (Surface::Sphere(_), Curve::Circle(_)) | (Surface::Cone(_), Curve::Ellipse(_))
+        ) || !max_gap.is_finite()
+            || max_gap <= 0.
+        {
+            return None;
+        }
+        let [a, b] = vertices.map(|p| surface.parameters(p));
+        let (a, b) = (a?, b?);
+        let mut n = 1_u32;
+        while n <= max_segments {
+            let mut points = Vec::new();
+            points.try_reserve_exact(n as usize + 1).ok()?;
+            let mut knots = Vec::new();
+            knots.try_reserve_exact(n as usize + 3).ok()?;
+            knots.push(0.);
+            let mut angle = a[0];
+            for i in 0..=n {
+                let t = f64::from(i) / f64::from(n);
+                let mut uv = if i == 0 {
+                    a
+                } else if i == n {
+                    b
+                } else {
+                    surface.parameters(edge.evaluate(range.at(t)?)?.point)?
+                };
+                uv[0] += TAU * libm::round((angle - uv[0]) / TAU);
+                angle = uv[0];
+                points.push(uv);
+                knots.push(t);
+            }
+            knots.push(1.);
+            let trim = Self::Nurbs {
+                curve: NurbsCurve::new(2, knots, points, None).ok()?,
+                range: ParameterRange::UNIT,
+            };
+            if trim
+                .correspondence_bound(surface, edge, range)
+                .is_some_and(|gap| gap <= max_gap)
+            {
+                return Some(trim);
+            }
+            n = n.checked_mul(2)?;
+        }
+        None
+    }
+}
+
+// On each nonempty linear span, interpolate the residual at its two
+// endpoints. The remaining difference is bounded by max |residual''|/8
+// in local span fractions. Bound the edge and the lifted UV line separately.
+pub(super) fn gap(
+    surface: &Surface,
+    trim: &NurbsCurve<2>,
+    interval: ParameterRange,
+    edge: &Curve,
+    range: ParameterRange,
+) -> Option<f64> {
+    if trim.order() != 2
+        || trim.weights().is_some()
+        || interval != ParameterRange::UNIT
+        || trim.domain() != interval.bounds()
+    {
+        return None;
+    }
+    let knots = trim.knots();
+    if knots[0] != 0. || knots[knots.len() - 1] != 1. {
+        return None;
+    }
+    let mut worst = 0_f64;
+    let radius = edge.sampling_radius()?;
+    let residual = |uv, t| {
+        let r = norm(sub(
+            surface.evaluate(uv)?.point,
+            edge.evaluate(range.at(t)?)?.point,
+        ));
+        r.is_finite().then_some(r)
+    };
+    let mut previous = 0.;
+    for (i, &uv) in trim.points().iter().enumerate() {
+        let t = knots[i + 1];
+        let end = residual(uv, t)?;
+        if i > 0 {
+            let dt = t - knots[i];
+            if dt <= 0. {
+                return None;
+            }
+            let [u, v] = trim.points()[i - 1];
+            let du = (uv[0] - u).abs();
+            let dv = (uv[1] - v).abs();
+            let lift = match surface {
+                Surface::Sphere(s) => s.radius() * (du + dv) * (du + dv),
+                Surface::Cone(c) => {
+                    c.radius_at(v)?.max(c.radius_at(uv[1])?) * du * du
+                        + 2. * c.slope().abs() * du * dv
+                }
+                _ => return None,
+            };
+            let angle = range.span() * dt;
+            // The two curves often bend together. Subdivide only the
+            // proof so their common curvature costs fewer retained knots.
+            let mut error = end.max(previous);
+            for f in [0.25, 0.5, 0.75] {
+                let point = [u + (uv[0] - u) * f, v + (uv[1] - v) * f];
+                error = error.max(residual(point, knots[i] + dt * f)?);
+            }
+            let bound = error
+                + (lift + radius * angle * angle) * (1. + 8. * crate::geometry::FRAME_TOLERANCE)
+                    / (8. * 16.);
+            if !bound.is_finite() {
+                return None;
+            }
+            worst = worst.max(bound);
+        }
+        previous = end;
+    }
+    Some(worst)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exedra_math::Placement3;
+
+    #[test]
+    fn projected_sections_bound_the_entire_edge_across_the_azimuth_cut() {
+        // On r = 1 + z, the plane z = x / 2 cuts an ellipse centered
+        // at (2/3, 0, 1/3) with its major axis along (2, 0, 1).
+        let cone = Surface::cone(Placement3::IDENTITY, 1., 1.).unwrap();
+        let ellipse = Curve::ellipse(
+            Placement3::rotate_y_then_translate(-libm::atan(0.5), 2. / 3., 0., 1. / 3.),
+            2. * libm::sqrt(5.) / 3.,
+            2. / libm::sqrt(3.),
+        )
+        .unwrap();
+        let sphere = Surface::sphere(Placement3::IDENTITY, 1.).unwrap();
+        let circle =
+            Curve::circle(Placement3::rotate_x_then_translate(0.6, 0., 0., 0.), 1.).unwrap();
+        let range = ParameterRange::new(2.5, 4.).unwrap();
+        for (surface, curve) in [(sphere, circle), (cone, ellipse)] {
+            let ends = range.bounds().map(|t| curve.evaluate(t).unwrap().point);
+            let fit = |vertices, limit| {
+                TrimCurve::from_projected_conic(&surface, &curve, range, vertices, 1e-4, limit)
+            };
+            assert!(fit(ends, 1).is_none());
+            let trim = fit(ends, 256).unwrap();
+            let bound = trim.correspondence_bound(&surface, &curve, range).unwrap();
+            assert!(bound <= 1e-4);
+            assert!(trim.evaluate(1.).unwrap()[0] > core::f64::consts::PI);
+            for i in 0..=513 {
+                let t = f64::from(i) / 513.;
+                let p = curve.evaluate(range.at(t).unwrap()).unwrap().point;
+                let q = surface.evaluate(trim.evaluate(t).unwrap()).unwrap().point;
+                assert!(norm(sub(p, q)) <= bound);
+            }
+            let mut displaced = ends;
+            displaced[0][1] += 0.1;
+            assert!(fit(displaced, 256).is_none());
+        }
+    }
+
+    #[test]
+    fn matching_endpoints_do_not_prove_an_angular_chord() {
+        let sphere = Surface::sphere(Placement3::IDENTITY, 1.).unwrap();
+        let circle = Curve::circle(Placement3::IDENTITY, 1.).unwrap();
+        let range = ParameterRange::new(0., TAU).unwrap();
+        let line = TrimCurve::Nurbs {
+            curve: NurbsCurve::new(2, alloc::vec![0., 0., 1., 1.], alloc::vec![[0.,0.];2], None)
+                .unwrap(),
+            range: ParameterRange::UNIT,
+        };
+        assert!(line.correspondence_bound(&sphere, &circle, range).unwrap() >= 2.);
+    }
+}

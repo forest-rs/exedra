@@ -391,3 +391,21 @@ Only return early if the tighter output meets the target. On failure
 or a miss, reconstruct the original schedule and apply the ordinary
 comparison and fallback rules. Fixed schedules cannot request another
 plan. Count mesh attempts separately from preliminary boundary work.
+
+### Oblique sections in angular charts
+
+A circle on a sphere or an ellipse on a cone can have a non-affine
+parameter curve. Keep the original spatial edge and its fraction.
+When an exact chart is unavailable, a clamped linear spline can follow
+the same fraction between the projected shared endpoints. For each knot
+span the kernel checks the distance between the spatial conic and the
+lifted parameter segment. The residual between evaluation sites is
+bounded by the second derivatives of both paths. A fit that exceeds its
+work or distance allowance is unavailable.
+
+Arrangement checks use the complete linear chain in traversal order
+and charge its spans to the pair budget. A certificate applies to the
+stored chart within the stated correspondence contract. It does not
+establish separation between distant faces or justify changing source
+topology. Refinement can change interior diagonals of a spherical chart
+while keeping shared boundary samples fixed.
