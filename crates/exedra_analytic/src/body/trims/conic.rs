@@ -8,8 +8,9 @@ use alloc::vec::Vec;
 use core::f64::consts::TAU;
 
 impl TrimCurve {
-    /// Fit a circular section of a sphere or an elliptic section of a cone
-    /// in the surface chart. Prefer [`Self::from_conic`] for exact charts.
+    /// Fit a circular section of a sphere, an elliptic section of a cone
+    /// or a circular or elliptic arc on a cylinder in the surface chart.
+    /// Prefer [`Self::from_conic`] for exact charts.
     ///
     /// The spatial edge stays analytic. The returned degree-one spline uses
     /// the original edge fraction and the projections of the supplied start
@@ -31,7 +32,9 @@ impl TrimCurve {
     ) -> Option<Self> {
         if !matches!(
             (surface, edge),
-            (Surface::Sphere(_), Curve::Circle(_)) | (Surface::Cone(_), Curve::Ellipse(_))
+            (Surface::Sphere(_), Curve::Circle(_))
+                | (Surface::Cone(_), Curve::Ellipse(_))
+                | (Surface::Cylinder(_), Curve::Circle(_) | Curve::Ellipse(_))
         ) || !max_gap.is_finite()
             || max_gap <= 0.
         {
@@ -121,6 +124,7 @@ pub(super) fn gap(
             let du = (uv[0] - u).abs();
             let dv = (uv[1] - v).abs();
             let lift = match surface {
+                Surface::Cylinder(c) => c.radius() * du * du,
                 Surface::Sphere(s) => s.radius() * (du + dv) * (du + dv),
                 Surface::Cone(c) => {
                     c.radius_at(v)?.max(c.radius_at(uv[1])?) * du * du
@@ -195,6 +199,49 @@ mod tests {
             displaced[0][1] += 0.1;
             assert!(fit(displaced, 256).is_none());
         }
+    }
+
+    #[test]
+    fn only_the_bounded_arc_needs_to_follow_the_cylinder() {
+        use crate::geometry::{ParameterDomain, SourceBudget};
+        let cylinder = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        let circle = Curve::circle(
+            Placement3::rotate_x_then_translate(core::f64::consts::FRAC_PI_2, 0., 0., 0.),
+            1.,
+        )
+        .unwrap();
+        let domain = ParameterDomain {
+            u: ParameterRange::UNIT,
+            v: ParameterRange::UNIT,
+        };
+        let gap = |range| {
+            crate::body::support_gap_in(
+                &circle,
+                range,
+                &cylinder,
+                domain,
+                None,
+                0.002,
+                &mut SourceBudget::default(),
+            )
+        };
+        let fit = |range: ParameterRange| {
+            TrimCurve::from_projected_conic(
+                &cylinder,
+                &circle,
+                range,
+                range.bounds().map(|t| circle.evaluate(t).unwrap().point),
+                0.002,
+                256,
+            )
+        };
+        let short = ParameterRange::new(-0.05, 0.05).unwrap();
+        let long = ParameterRange::new(0.05, TAU - 0.05).unwrap();
+        let short_bound = gap(short);
+        assert!(short_bound >= 1. - libm::cos(0.05) && short_bound <= 0.002);
+        assert!(fit(short).is_some());
+        assert!(gap(long) > 0.002);
+        assert!(fit(long).is_none());
     }
 
     #[test]

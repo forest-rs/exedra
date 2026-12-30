@@ -1082,6 +1082,59 @@ fn plane_distance(frame: Placement3) -> impl Fn([f64; 3]) -> f64 {
     let origin = frame.rows.map(|r| r[3]);
     move |p| normal.map_or(f64::INFINITY, |n| dot(sub(p, origin), n).abs())
 }
+
+fn spline_support_gap(
+    curve: &Curve,
+    range: ParameterRange,
+    surface: &Surface,
+    max_gap: f64,
+    source_budget: &mut crate::geometry::SourceBudget,
+) -> f64 {
+    let Curve::Nurbs(n) = curve else {
+        unreachable!()
+    };
+    use exedra_curves::enclosure::{EnclosureScratch, PreparedNurbsEnclosure, SourceRange};
+
+    let Some(limits) = source_budget.source(curve) else {
+        return f64::INFINITY;
+    };
+    let traversal = SourceRange {
+        parameters: range.bounds(),
+        reversed: false,
+    };
+    PreparedNurbsEnclosure::prepare(n.curve().view(), traversal, limits)
+        .and_then(|source| {
+            if let Surface::Torus(t) = surface {
+                let mut scratch = EnclosureScratch::new(2 * source.order() - 1)?;
+                let mut gap = 0_f64;
+                source.torus_spans(
+                    t.frame(),
+                    [t.major_radius(), t.minor_radius()],
+                    max_gap,
+                    &mut scratch,
+                    || source_budget.enclosure(),
+                    |span| gap = gap.max(span.gap_upper),
+                )?;
+                return Ok(gap);
+            }
+            let (radius, slope) = match surface {
+                Surface::Cylinder(c) => (c.radius(), 0.),
+                Surface::Cone(c) => (c.radius(), c.slope()),
+                _ => unreachable!(),
+            };
+            let mut scratch = EnclosureScratch::new(source.order())?;
+            source.refined_radial_gap_upper(
+                surface.frame(),
+                radius,
+                slope,
+                max_gap,
+                &mut scratch,
+                || source_budget.enclosure(),
+            )
+        })
+        .unwrap_or(f64::INFINITY)
+}
+
 fn support_gap_in(
     curve: &Curve,
     range: ParameterRange,
@@ -1091,50 +1144,36 @@ fn support_gap_in(
     max_gap: f64,
     source_budget: &mut crate::geometry::SourceBudget,
 ) -> f64 {
-    if let Curve::Nurbs(n) = curve {
-        use exedra_curves::enclosure::{EnclosureScratch, PreparedNurbsEnclosure, SourceRange};
-
-        let radial = match surface {
-            Surface::Cylinder(c) => Some((c.radius(), 0.)),
-            Surface::Cone(c) => Some((c.radius(), c.slope())),
-            _ => None,
-        };
-        if radial.is_some() || matches!(surface, Surface::Torus(_)) {
-            let Some(limits) = source_budget.source(curve) else {
-                return f64::INFINITY;
-            };
-            let traversal = SourceRange {
-                parameters: range.bounds(),
-                reversed: false,
-            };
-            return PreparedNurbsEnclosure::prepare(n.curve().view(), traversal, limits)
-                .and_then(|source| {
-                    if let Surface::Torus(t) = surface {
-                        let mut scratch = EnclosureScratch::new(2 * source.order() - 1)?;
-                        let mut gap = 0_f64;
-                        source.torus_spans(
-                            t.frame(),
-                            [t.major_radius(), t.minor_radius()],
-                            max_gap,
-                            &mut scratch,
-                            || source_budget.enclosure(),
-                            |span| gap = gap.max(span.gap_upper),
-                        )?;
-                        return Ok(gap);
-                    }
-                    let (radius, slope) = radial.expect("radial surface");
-                    let mut scratch = EnclosureScratch::new(source.order())?;
-                    source.refined_radial_gap_upper(
-                        surface.frame(),
-                        radius,
-                        slope,
-                        max_gap,
-                        &mut scratch,
-                        || source_budget.enclosure(),
-                    )
-                })
-                .unwrap_or(f64::INFINITY);
+    // The spatial support check is independent of any chart supplied by
+    // the reader. A short arc can follow a cylinder even when the rest of
+    // its circle leaves it. The radial distance is 1-Lipschitz, so add
+    // the chord error to the whole-chain radial bound.
+    if matches!(surface, Surface::Cylinder(_))
+        && matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+    {
+        let full = support_gap(curve, range, surface);
+        if full > max_gap
+            && let Some((chain, error)) = curve.conic_chords(range, max_gap, source_budget)
+            && error < max_gap
+        {
+            let bound = spline_support_gap(
+                &chain,
+                ParameterRange::UNIT,
+                surface,
+                max_gap - error,
+                source_budget,
+            );
+            return full.min((error + bound).next_up());
         }
+        return full;
+    }
+    if matches!(curve, Curve::Nurbs(_))
+        && matches!(
+            surface,
+            Surface::Cylinder(_) | Surface::Cone(_) | Surface::Torus(_)
+        )
+    {
+        return spline_support_gap(curve, range, surface, max_gap, source_budget);
     }
     let Surface::Ruled(ruled) = surface else {
         return support_gap(curve, range, surface);
