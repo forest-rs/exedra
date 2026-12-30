@@ -714,8 +714,8 @@ impl Reader {
         Ok(())
     }
 
-    // Two projected rims have no free line endpoint to move. Rebuild
-    // only their inferred charts at shared vertices, before unwrapping.
+    // Adjacent projections have no free line endpoint to move. Rebuild
+    // the inferred rim at shared vertices before unwrapping.
     pub(super) fn join_rims(
         &mut self,
         surface: &Surface,
@@ -736,23 +736,36 @@ impl Reader {
             let ends = [points[0], points[points.len() - 1]];
             let mut vertices = ends;
             for (side, j) in [(0, (i + n - 1) % n), (1, (i + 1) % n)] {
-                if !matches!(curves[j], TrimCurve::ProjectedRim { .. }) {
-                    continue;
-                }
+                let fixed = match curves[j] {
+                    TrimCurve::ProjectedRim { .. } => false,
+                    TrimCurve::ProjectedSpline { .. } => true,
+                    _ => continue,
+                };
                 let other = &self.parts.edges[uses[j].edge.index()];
-                let Some((Curve::Nurbs(neighbor), _)) = other.regular() else {
+                let Some((Curve::Nurbs(neighbor), adjacent_range)) = other.regular() else {
                     continue;
                 };
                 let k = side ^ usize::from(co.reversed);
                 let l = (1 - side) ^ usize::from(uses[j].reversed);
                 let shared = [edge.start, edge.end][k];
-                let adjacent = neighbor.curve().points();
+                let c = neighbor.curve();
+                let knots = c.knots();
+                if adjacent_range.bounds() != [knots[0], knots[knots.len() - 1]] {
+                    continue;
+                }
+                let adjacent = c.points();
                 // Leave agreeing sources alone, even if the shared vertex
                 // was stored at a slightly different precision.
                 if shared == [other.start, other.end][l]
                     && ends[k] != adjacent[l * (adjacent.len() - 1)]
                 {
-                    vertices[k] = self.parts.vertices[shared.index()];
+                    // A general projection follows its source exactly.
+                    // Only the ordered rim can adopt the other endpoint.
+                    vertices[k] = if fixed {
+                        adjacent[l * (adjacent.len() - 1)]
+                    } else {
+                        self.parts.vertices[shared.index()]
+                    };
                 }
             }
             if vertices == ends {
@@ -1242,15 +1255,15 @@ mod tests {
             spline_work: 100,
             ..Reader::default()
         };
-        reader.parts.vertices = vec![[1., 0., 1e-9], [0., 1., 0.]];
+        reader.parts.vertices = vec![[1., 0., 1e-9], [0.6, 0.8, 0.]];
         let mut trims = Vec::new();
         for h in [-1., 1.] {
             let edge = Curve::nurbs(
                 NurbsCurve::new(
                     3,
                     vec![0., 0., 0., 1., 1., 1.],
-                    vec![[1., 0., 0.], [1., 1., h], [0., 1., h * 1e-9]],
-                    Some(vec![1., core::f64::consts::FRAC_1_SQRT_2, 1.]),
+                    vec![[1., 0., 0.], [1., 0.5, h], [0.6, 0.8, h * 1e-9]],
+                    Some(vec![1., exedra_math::Real::sqrt(0.8_f64), 1.]),
                 )
                 .unwrap(),
             )
@@ -1285,6 +1298,18 @@ mod tests {
         assert_eq!(trims[0].evaluate(0.), Some([0., 0.]));
         assert_eq!(reader.parts.edges, original);
         assert_eq!(reader.spline_work, 46);
+
+        let (source, range) = reader.parts.edges[1].regular().unwrap();
+        let projection =
+            TrimCurve::from_projected_nurbs(&surface, source, range, reader.max_gap).unwrap();
+        trims[1] = projection.clone();
+        reader
+            .join_rims(&surface, doc.entity(1).unwrap(), &uses, &mut trims)
+            .unwrap();
+        assert_eq!(trims[0].evaluate(1.), trims[1].evaluate(1.));
+        assert_eq!(trims[1], projection);
+        assert_eq!(reader.parts.edges, original);
+        assert_eq!(reader.spline_work, 19);
     }
 
     #[test]
