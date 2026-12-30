@@ -20,17 +20,33 @@ impl Piece<'_> {
         Ok([alpha(I::p(lo), a, b)?, alpha(I::p(hi), a, b)?])
     }
 
-    // The ith Bezier control on [a,b] is the blossom evaluated with
-    // degree-i copies of a followed by i copies of b.
-    fn bezier(
+    // The ith Bezier control on [a,b] uses degree-i copies of a followed
+    // by i copies of b in the blossom. Visit the controls backwards so
+    // each new prefix needs just one more de Boor level at a. Finish at
+    // b in scratch to keep the same order of outward-rounded operations.
+    fn bezier_row(
         self,
-        row: &mut [Control],
-        i: usize,
-        ends: [I; 2],
+        prefix: &mut [Control],
+        work: &mut [Control],
+        [a, b]: [I; 2],
+        mut emit: impl FnMut(usize, Control),
         admit: &mut impl FnMut() -> bool,
-    ) -> Result<Control, Error> {
-        let switch = row.len() - i;
-        self.reduce_with(row, |r| ends[usize::from(r >= switch)], admit)
+    ) -> Result<(), Error> {
+        let n = prefix.len();
+        let work = &mut work[..n];
+        for r in 1..n {
+            for j in r - 1..n {
+                charge(admit)?;
+                work[j] = prefix[j];
+            }
+            for level in r..n {
+                self.reduce_level(work, level, b, admit)?;
+            }
+            emit(n - r, work[n - 1]);
+            self.reduce_level(prefix, r, a, admit)?;
+        }
+        emit(0, prefix[n - 1]);
+        Ok(())
     }
 }
 
@@ -227,27 +243,34 @@ impl NurbsSurface {
         let patch = &mut scratch.right;
         // Restrict each V curve, then each resulting U curve. The
         // positive homogeneous weights travel with the new controls.
+        // Both orders are at least two, so the nu * nv scratch holds
+        // two V rows. Reuse each intermediate U row in place.
+        let (prefix, work) = row.split_at_mut(nv);
         for i in 0..nu {
             let start = (u.index + 1 - nu + i) * stride + (v.index + 1 - nv);
-            for j in 0..nv {
-                for (k, slot) in row[..nv].iter_mut().enumerate() {
-                    charge(admit)?;
-                    *slot = Control {
-                        point: self.points()[start + k].map(I::p),
-                        weight: I::p(self.weights().map_or(1., |w| w[start + k])),
-                    };
-                }
-                columns[j * nu + i] = v.bezier(&mut row[..nv], j, vs, admit)?;
+            for (k, slot) in prefix.iter_mut().enumerate() {
+                charge(admit)?;
+                *slot = Control {
+                    point: self.points()[start + k].map(I::p),
+                    weight: I::p(self.weights().map_or(1., |w| w[start + k])),
+                };
             }
+            v.bezier_row(
+                prefix,
+                work,
+                vs,
+                |j, control| columns[j * nu + i] = control,
+                admit,
+            )?;
         }
-        for j in 0..nv {
-            for i in 0..nu {
-                for k in 0..nu {
-                    charge(admit)?;
-                    row[k] = columns[j * nu + k];
-                }
-                patch[i * nv + j] = u.bezier(&mut row[..nu], i, us, admit)?;
-            }
+        for (j, column) in columns[..nu * nv].chunks_exact_mut(nu).enumerate() {
+            u.bezier_row(
+                column,
+                row,
+                us,
+                |i, control| patch[i * nv + j] = control,
+                admit,
+            )?;
         }
         Ok(())
     }
@@ -297,6 +320,49 @@ fn bilinear_gap(
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn shared_cubic_blossoms_match_independent_outward_evaluations() {
+        let knots = [0., 0., 0., 0., 0.4, 0.8, 1., 1., 1., 1.];
+        let span = pieces(&knots, 4, [0.5, 0.7]).next().unwrap();
+        let ends = [I::p(0.5), I { lo: 0.69, hi: 0.7 }];
+        let row = [0.75, 1., 1.5, 2.].map(|w| Control {
+            point: [w, 1. - w, w * w].map(I::p),
+            weight: I::p(w),
+        });
+        let mut controls = [Control::ZERO; 4];
+        let mut shared = row.len();
+        let mut prefix = row;
+        span.bezier_row(
+            &mut prefix,
+            &mut [Control::ZERO; 4],
+            ends,
+            |i, p| controls[i] = p,
+            &mut || {
+                shared += 1;
+                true
+            },
+        )
+        .unwrap();
+        let bounds = |c: Control| {
+            [c.point[0], c.point[1], c.point[2], c.weight].map(|x| [x.lo.to_bits(), x.hi.to_bits()])
+        };
+        let mut separate = 0;
+        for (i, control) in controls.into_iter().enumerate() {
+            let mut reference = row;
+            separate += row.len();
+            for r in 1..row.len() {
+                let parameter = ends[usize::from(r >= row.len() - i)];
+                span.reduce_level(&mut reference, r, parameter, &mut || {
+                    separate += 1;
+                    true
+                })
+                .unwrap();
+            }
+            assert_eq!(bounds(control), bounds(reference[3]));
+        }
+        assert!(shared < separate);
+    }
 
     #[test]
     fn a_twisted_bilinear_patch_needs_the_diagonal_term() {

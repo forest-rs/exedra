@@ -44,47 +44,49 @@ pub(super) fn pieces(
 
 impl Piece<'_> {
     fn reduce(self, d: &mut [Control], admit: &mut impl FnMut() -> bool) -> Result<Control, Error> {
-        self.reduce_with(d, |_| self.parameter, admit)
+        for r in 1..d.len() {
+            self.reduce_level(d, r, self.parameter, admit)?;
+        }
+        Ok(d[d.len() - 1])
     }
 
-    fn reduce_with(
+    fn reduce_level(
         self,
         d: &mut [Control],
-        parameter: impl Fn(usize) -> I,
+        r: usize,
+        parameter: I,
         admit: &mut impl FnMut() -> bool,
-    ) -> Result<Control, Error> {
+    ) -> Result<(), Error> {
         let n = d.len();
-        for r in 1..n {
-            for j in (r..n).rev() {
-                let (a, b) = (d[j - 1], d[j]);
-                let t = alpha(
-                    parameter(r),
-                    self.knots[j + self.index + 1 - n],
-                    self.knots[j + self.index + 1 - r],
-                )?;
-                let weights = a.weight.union(b.weight);
-                let mut blend = |u| {
-                    if !admit() {
-                        return Err(Error::WorkLimit);
-                    }
-                    rational_blend(a, b, u, weights)
-                };
-                // Equal weights reduce to a linear blend, which already
-                // bounds both endpoints in one pass.
-                if weights.lo == weights.hi || t.lo == t.hi {
-                    d[j] = blend(t)?;
-                    continue;
+        for j in (r..n).rev() {
+            let (a, b) = (d[j - 1], d[j]);
+            let t = alpha(
+                parameter,
+                self.knots[j + self.index + 1 - n],
+                self.knots[j + self.index + 1 - r],
+            )?;
+            let weights = a.weight.union(b.weight);
+            let mut blend = |u| {
+                if !admit() {
+                    return Err(Error::WorkLimit);
                 }
-                // For any fixed positive weights each coordinate is monotone
-                // in t. Bound the two endpoint ratios independently.
-                let mut c = blend(I::p(t.lo))?;
-                let other = blend(I::p(t.hi))?;
-                c.weight = c.weight.union(other.weight);
-                c.point = core::array::from_fn(|i| c.point[i].union(other.point[i]));
-                d[j] = c;
+                rational_blend(a, b, u, weights)
+            };
+            // Equal weights reduce to a linear blend, which already
+            // bounds both endpoints in one pass.
+            if weights.lo == weights.hi || t.lo == t.hi {
+                d[j] = blend(t)?;
+                continue;
             }
+            // For any fixed positive weights each coordinate is monotone
+            // in t. Bound the two endpoint ratios independently.
+            let mut c = blend(I::p(t.lo))?;
+            let other = blend(I::p(t.hi))?;
+            c.weight = c.weight.union(other.weight);
+            c.point = core::array::from_fn(|i| c.point[i].union(other.point[i]));
+            d[j] = c;
         }
-        Ok(d[n - 1])
+        Ok(())
     }
 }
 
