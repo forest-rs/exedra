@@ -96,8 +96,35 @@ impl PreparedNurbsEnclosure<'_, 3> {
         interval: [f64; 2],
         uv: [[f64; 2]; 2],
         scratch: [&mut EnclosureScratch; 2],
-        mut admit: impl FnMut() -> bool,
+        admit: impl FnMut() -> bool,
     ) -> Result<f64, Error> {
+        self.surface_segment_gap_within(surface, interval, uv, f64::INFINITY, scratch, admit)?
+            .ok_or(Error::NumericLimit)
+    }
+
+    /// Try to bound the whole traversal as in [`Self::surface_segment_gap_upper`],
+    /// stopping when a single span makes the requested bound unattainable.
+    ///
+    /// A successful `Some` contains the same upper bound as the full check.
+    /// `None` is inconclusive. It gives no distance estimate for the path or
+    /// evidence of a mismatch. A caller can subdivide and check both halves.
+    /// A nonnegative infinite limit requests the full check.
+    ///
+    /// # Errors
+    /// Rejects negative and NaN limits. Other errors are as for
+    /// [`Self::surface_segment_gap_upper`] on the work actually visited.
+    pub fn surface_segment_gap_within(
+        &self,
+        surface: &NurbsSurface,
+        interval: [f64; 2],
+        uv: [[f64; 2]; 2],
+        limit: f64,
+        scratch: [&mut EnclosureScratch; 2],
+        mut admit: impl FnMut() -> bool,
+    ) -> Result<Option<f64>, Error> {
+        if limit.is_nan() || limit < 0. {
+            return Err(Error::InvalidInput);
+        }
         let query = fractions(interval)?;
         for p in uv {
             for (x, [a, b]) in p.into_iter().zip(surface.domain()) {
@@ -142,11 +169,14 @@ impl PreparedNurbsEnclosure<'_, 3> {
                     let n = diagonal(patch, surface.orders(), &mut admit)?;
                     self.restrict_span(index, stretch(range, query)?, curve, &mut admit)?;
                     let gap = difference(&curve.row[..self.order()], &patch.left[..n], &mut admit)?;
+                    if gap > limit {
+                        return Ok(None);
+                    }
                     maximum = Some(gap.max(maximum.unwrap_or(0.)));
                 }
             }
         }
-        maximum.ok_or(Error::NumericLimit)
+        Ok(Some(maximum.ok_or(Error::NumericLimit)?))
     }
 }
 
@@ -184,6 +214,57 @@ mod tests {
         assert!(check(&curve, [[1.; 2], [0.; 2]]) < 1e-12);
         assert!(check(&curve, [[0.; 2], [1.; 2]]) >= 1.);
         assert!(check(&chord, [[1.; 2], [0.; 2]]) >= 0.125);
+    }
+
+    #[test]
+    fn an_inconclusive_first_span_can_stop_the_gap_check() {
+        let knots = vec![0., 0., 1., 1.];
+        let surface = NurbsSurface::new(
+            [2, 2],
+            [knots.clone(), knots],
+            vec![[0.; 3], [0., 1., 0.], [1., 0., 0.], [1., 1., 0.]],
+            None,
+        )
+        .unwrap();
+        // The maximum is on the last span. Returning the first span's
+        // upper bound as a bound on the entire edge would be unsound.
+        let curve = NurbsCurve::new(
+            2,
+            vec![0., 0., 0.5, 1., 1.],
+            vec![[0., 0., 1.], [0.5, 0., 1.], [1., 0., 3.]],
+            None,
+        )
+        .unwrap();
+        let edge = prepare(&curve, curve.domain(), false);
+        let mut a = EnclosureScratch::new(2).unwrap();
+        let mut b = EnclosureScratch::new(4).unwrap();
+        let mut check = |limit, budget| {
+            let mut work = 0;
+            let outcome = edge.surface_segment_gap_within(
+                &surface,
+                [0., 1.],
+                [[0., 0.], [1., 0.]],
+                limit,
+                [&mut a, &mut b],
+                || {
+                    work += 1;
+                    work <= budget
+                },
+            );
+            (outcome, work)
+        };
+        let (full, total) = check(f64::INFINITY, 10000);
+        let gap = full.unwrap().unwrap();
+        assert!(gap >= 3.);
+        assert_eq!(check(gap, total).0, Ok(Some(gap)));
+        let (early, used) = check(0.5, total);
+        assert_eq!(early, Ok(None));
+        assert!(used < total);
+        assert_eq!(check(2., used).0, Err(Error::WorkLimit));
+        assert_eq!(check(2., total).0, Ok(None));
+        for bad in [-1., f64::NAN] {
+            assert_eq!(check(bad, 0), (Err(Error::InvalidInput), 0));
+        }
     }
 
     #[test]

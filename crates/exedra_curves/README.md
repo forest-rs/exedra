@@ -39,6 +39,12 @@ A bound above tolerance leaves the match undecided. Retry on smaller
 fraction intervals to tighten the bound without preparing new curves.
 Agreement alone cannot establish that a loop bounds a valid face.
 
+For a spatial edge following a straight path through a spline chart,
+`surface_segment_gap_upper` covers the whole path. If a failed check will
+trigger subdivision, `surface_segment_gap_within` can stop as soon as one
+span exceeds the requested bound. Only `Some` gives a bound for the whole
+path. On `None`, check both children before accepting the path.
+
 For a proposed tessellation use `surface.triangle_pair_gap_upper` on a
 rectangle in the knot domain. Pass the four actual vertex positions
 around its perimeter, starting at minimum U and V and moving along U.
