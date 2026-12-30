@@ -630,7 +630,7 @@ fn transverse_conics_pay_for_the_whole_arc_in_both_directions() {
         if reversed {
             uv.reverse();
         }
-        strip::trace(
+        trace::trace(
             &net,
             Coedge {
                 edge: EdgeId(0),
@@ -639,7 +639,7 @@ fn transverse_conics_pay_for_the_whole_arc_in_both_directions() {
             &edge,
             &vertices,
             uv,
-            0,
+            Some(0),
             0.001,
             &mut Work::new(&mut SourceBudget::new(4096, work)),
         )
@@ -663,5 +663,105 @@ fn transverse_conics_pay_for_the_whole_arc_in_both_directions() {
         }
         assert!(check(reversed, FRAC_PI_2 + TAU, 1_000_000).is_err());
         assert_eq!(check(reversed, FRAC_PI_2, 100), Err(Error::Limit));
+    }
+}
+
+// On z = xy each straight chart segment lifts to a quadratic.
+// Neither loop follows the rectangle or a pair of natural rails.
+#[test]
+fn interior_loops_on_a_saddle_keep_their_shared_chains_and_winding() {
+    use crate::{
+        body::{Body, BodyParts, Face, LoopId, ValidationPolicy},
+        geometry::{ParameterDomain, Surface},
+        validation::{BoundaryValidationError, TrimProof, TrimValidation},
+    };
+    let mut parts = BodyParts::default();
+    for (index, ring) in [
+        [[0.1, 0.1], [0.9, 0.2], [0.8, 0.9], [0.2, 0.8]],
+        [[0.4, 0.4], [0.4, 0.6], [0.6, 0.6], [0.6, 0.4]],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut coedges = vec![];
+        for i in 0..4 {
+            let id = |j| crate::usize_to_u32(4 * index + j);
+            let j = (i + 1) % 4;
+            let [x, y] = ring[i];
+            let [u, v] = ring[j];
+            let p = [x, y, x * y];
+            let q = [u, v, u * v];
+            parts.vertices.push(p);
+            let mid = [(x + u) * 0.5, (y + v) * 0.5, (x * v + y * u) * 0.5];
+            let curve =
+                NurbsCurve::new(3, vec![0., 0., 0., 1., 1., 1.], vec![p, mid, q], None).unwrap();
+            parts.edges.push(Edge::new(
+                Curve::nurbs(curve).unwrap(),
+                ParameterRange::UNIT,
+                VertexId(id(i)),
+                VertexId(id(j)),
+                (),
+            ));
+            coedges.push(Coedge {
+                edge: EdgeId(id(i)),
+                reversed: false,
+            });
+        }
+        parts.loops.push(BoundaryLoop { coedges });
+    }
+    parts.faces.push(Face {
+        surface: Surface::spline(
+            NurbsSurface::new(
+                [2, 2],
+                [vec![0., 0., 1., 1.], vec![0., 0., 1., 1.]],
+                vec![[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 1., 1.]],
+                None,
+            )
+            .unwrap(),
+        ),
+        domain: ParameterDomain {
+            u: ParameterRange::UNIT,
+            v: ParameterRange::UNIT,
+        },
+        sense: Sense::Forward,
+        loops: vec![LoopId(0), LoopId(1)],
+        role: (),
+    });
+    let policy = ValidationPolicy { max_gap: 1e-9 };
+    let reverse = |ring: &mut BoundaryLoop| {
+        ring.coedges.reverse();
+        for co in &mut ring.coedges {
+            co.reversed = !co.reversed;
+        }
+    };
+    for sense in [Sense::Forward, Sense::Reverse] {
+        parts.faces[0].sense = sense;
+        let body = Body::try_from_parts(parts.clone(), &policy).unwrap();
+        let inspect = |max_pair_tests| {
+            body.inspect_boundary(&BoundaryValidationPolicy {
+                max_pair_tests,
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            inspect(64).unwrap().face_trims,
+            [Some(TrimValidation::Certified(TrimProof::Polygon))]
+        );
+        assert!(matches!(
+            inspect(63),
+            Err(BoundaryValidationError::WorkLimit { .. })
+        ));
+        let out = body
+            .realize(
+                Placement3::IDENTITY,
+                &crate::realize::RealizationPolicy::default(),
+            )
+            .unwrap();
+        assert!(out.report.within_tolerance(), "{:?}", out.report);
+        assert_eq!(out.mesh.boundary_loops().unwrap().len(), 2);
+        assert_eq!(out.edge_chains.len(), 8);
+        reverse(&mut parts.loops[1]);
+        assert!(Body::try_from_parts(parts.clone(), &policy).is_err());
+        reverse(&mut parts.loops[0]);
     }
 }

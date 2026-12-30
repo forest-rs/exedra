@@ -1,12 +1,12 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Spline rectangles and strips with independently sampled, possibly split sides.
+//! Spline charts with independently sampled, shared boundary chains.
 
 use super::{Body, Chains, FaceId, RealizationError as Error, RealizationPolicy, Sense};
 use crate::{
     geometry::NurbsSurface,
-    validation::{SplineBoundary, SplineSample, SplineSide, SplineSpan},
+    validation::{SplineSample, SplineSide, SplineSpan, spline::Patch},
 };
 use alloc::vec::Vec;
 use exedra_curves::enclosure::{EnclosureError, EnclosureScratch};
@@ -15,12 +15,12 @@ use exedra_math::{dot, norm, sub};
 type Point = [f64; 3];
 
 pub(in crate::realize) struct Plan {
-    boundary: SplineBoundary,
+    boundary: Patch,
     spacing: [f64; 3],
 }
 
 impl Plan {
-    pub(in crate::realize) fn new(boundary: SplineBoundary) -> Self {
+    pub(in crate::realize) fn new(boundary: Patch) -> Self {
         Self {
             boundary,
             spacing: [0.; 3],
@@ -76,8 +76,38 @@ pub(super) fn prepare(
     // with (a+b)^2 <= 2a^2 + 2b^2. As with rectangles these estimates
     // only choose samples. The net independently bounds every triangle.
     let base = spacing(s, id)?;
+    let natural = match &plan.boundary {
+        Patch::Natural(b) => b,
+        Patch::Trimmed(rings) => {
+            // Bound each UV coordinate's speed in edge fractions. This guides
+            // the shared edge schedule even for a closed, non-monotone path.
+            plan.spacing = base;
+            for trace in rings.iter().flatten() {
+                let mut steps = 1_f64;
+                for w in trace.samples.windows(2) {
+                    let [du, dv] = core::array::from_fn(|k| {
+                        (w[1].uv[k] - w[0].uv[k]) / (w[1].fraction - w[0].fraction)
+                    });
+                    let n = libm::ceil(libm::sqrt(
+                        (base[0] * du * du + base[2] * dv * dv) / policy.tolerance,
+                    ));
+                    if !n.is_finite() || n > f64::from(policy.max_edge_segments) {
+                        return Err(Error::SurfaceSampling {
+                            face: id,
+                            intervals: [n as u32; 2],
+                            maximum: policy.max_edge_segments,
+                        });
+                    }
+                    steps = steps.max(n);
+                }
+                let count = &mut counts[trace.coedge.edge.index()];
+                *count = (*count).max(steps as u32);
+            }
+            return Ok(());
+        }
+    };
     let mut h = base;
-    for (side, boundary) in plan.boundary.sides.iter().enumerate() {
+    for (side, boundary) in natural.sides.iter().enumerate() {
         if let SplineSide::Graph(traces) = boundary {
             let k = side % 2;
             for pair in traces.iter().flat_map(|t| t.samples.windows(2)) {
@@ -92,7 +122,7 @@ pub(super) fn prepare(
         return Err(Error::UnsupportedSurfaceTrim { face: id });
     }
     plan.spacing = h;
-    for (side, boundary) in plan.boundary.sides.iter().enumerate() {
+    for (side, boundary) in natural.sides.iter().enumerate() {
         let axis = side % 2;
         let mut request = |edge: crate::body::EdgeId, [a, b]: [f64; 2]| {
             let n = libm::ceil((b - a).abs() * libm::sqrt(h[2 * axis] / policy.tolerance)).max(1.);
@@ -148,7 +178,7 @@ pub(super) struct Chart<'a> {
     net: &'a NurbsSurface,
     face: FaceId,
     pub(super) xyz: Vec<Point>,
-    pub(super) layout: super::rectangle::Layout,
+    pub(super) layout: Option<super::rectangle::Layout>,
     pub(super) spacing: [f64; 3],
 }
 
@@ -161,6 +191,7 @@ impl<'a> Chart<'a> {
         chains: &Chains,
         points: &mut Vec<[f64; 2]>,
         indices: &mut Vec<u32>,
+        holes: &mut Vec<core::ops::Range<usize>>,
     ) -> Result<Self, Error> {
         super::super::check_table_capacity::<Point>(
             "spline triangle positions",
@@ -171,9 +202,46 @@ impl<'a> Chart<'a> {
         let mut across = None;
         let reverse = body.faces()[id.index()].sense == Sense::Reverse;
         let refuse = || Error::UnsupportedSurfaceTrim { face: id };
+        let natural = match &plan.boundary {
+            Patch::Natural(b) => b,
+            Patch::Trimmed(rings) => {
+                for ring in rings {
+                    let start = points.len();
+                    for trace in ring {
+                        let co = trace.coedge;
+                        let chain = chains.get(co.edge);
+                        let n = chain.len() - 1;
+                        for k in 0..n {
+                            let j = if co.reversed { n - k } else { k };
+                            let p = body
+                                .edge_point(co.edge, j as f64 / n as f64)
+                                .ok_or_else(refuse)?;
+                            points.push(interpolate(&trace.samples, k as f64 / n as f64));
+                            indices.push(chain[j]);
+                            xyz.push(p);
+                        }
+                    }
+                    if reverse {
+                        points[start..].reverse();
+                        indices[start..].reverse();
+                        xyz[start..].reverse();
+                    }
+                    if start > 0 {
+                        holes.push(start..points.len());
+                    }
+                }
+                return Ok(Self {
+                    net,
+                    face: id,
+                    xyz,
+                    layout: None,
+                    spacing: plan.spacing,
+                });
+            }
+        };
         // Walk counterclockwise in parameter space. Source edge direction
         // and chart traversal direction are independent.
-        for (side, boundary) in plan.boundary.sides.iter().enumerate() {
+        for (side, boundary) in natural.sides.iter().enumerate() {
             corners[side] = points.len();
             let axis = side % 2;
             let fixed = net.domain()[1 - axis][usize::from(side == 1 || side == 2)];
@@ -268,11 +336,11 @@ impl<'a> Chart<'a> {
             net,
             face: id,
             xyz,
-            layout: if across.is_some() {
+            layout: Some(if across.is_some() {
                 super::rectangle::Layout { corners, across }
             } else {
                 super::rectangle::corners(points).ok_or_else(refuse)?
-            },
+            }),
             spacing: plan.spacing,
         })
     }

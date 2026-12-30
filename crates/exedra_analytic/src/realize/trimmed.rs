@@ -377,6 +377,7 @@ pub(super) fn emit_face<F, E>(
             chains,
             &mut points,
             &mut indices,
+            &mut holes,
         )?)
     } else {
         for &loop_id in &face.loops {
@@ -445,7 +446,7 @@ pub(super) fn emit_face<F, E>(
         _ => None,
     };
     let layout = if let Some(s) = &spline {
-        Some(s.layout)
+        s.layout
     } else if holes.is_empty()
         && (matches!(face.surface, Surface::Torus(_))
             || (rectangle && matches!(face.surface, Surface::Sphere(_))))
@@ -534,17 +535,21 @@ pub(super) fn emit_face<F, E>(
         work.triangle_tests += cover.len();
         bad.clear();
         if let Some(s) = &spline {
+            let mut inverted = false;
             for (i, &t) in cover.iter().enumerate() {
                 if !outward(t, &points, &indices, emitted)? {
                     if lift_refinements >= MAX_LIFT_REFINEMENTS {
                         return Err(RealizationError::DegenerateFace { face: id });
                     }
+                    inverted = true;
+                    bad.push(i);
+                } else if layout.is_none() && deviation(&points, t, h) > target {
                     bad.push(i);
                 }
             }
             if bad.is_empty() {
                 bound = s.measure(&points, &cover, &mut work.spline_proof_work)?;
-            } else {
+            } else if inverted {
                 lift_refinements += 1;
             }
         } else {
@@ -676,7 +681,10 @@ pub(super) fn emit_face<F, E>(
         // A split shared with a thin neighbor can leave a sliver that
         // flips when lifted to the surface. Restore Delaunay diagonals before
         // testing the new cover. The next pass rechecks every error bound.
-        if metric.is_some() || (matches!(face.surface, Surface::Sphere(_)) && !rectangle) {
+        if metric.is_some()
+            || (spline.is_some() && layout.is_none())
+            || (matches!(face.surface, Surface::Sphere(_)) && !rectangle)
+        {
             let chart = match &mut metric {
                 Some(m) => m.update(&points, id)?,
                 None => points.as_slice(),

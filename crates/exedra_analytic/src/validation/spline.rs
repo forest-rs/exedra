@@ -8,6 +8,7 @@ use crate::{
     body::{BoundaryLoop, Coedge, Edge, EdgeId, Sense, VertexId},
     geometry::{Curve, NurbsSurface, SourceBudget},
 };
+use alloc::vec::Vec;
 use exedra_curves::enclosure::{EnclosureError, PointEnclosure};
 mod gap;
 use gap::Work;
@@ -15,6 +16,7 @@ mod split;
 mod strip;
 #[cfg(test)]
 mod tests;
+mod trace;
 
 type Point = [f64; 3];
 
@@ -413,6 +415,11 @@ fn check<E>(
     Ok(SplineBoundary { sides, max_gap })
 }
 
+pub(crate) enum Patch {
+    Natural(SplineBoundary),
+    Trimmed(Vec<Vec<SplineTrace>>),
+}
+
 /// Body admission also requires local regularity and exact pole collapse.
 /// The shared budget spans all faces, including ruled sources.
 pub(crate) fn admit<F, E>(
@@ -421,7 +428,7 @@ pub(crate) fn admit<F, E>(
     net: &NurbsSurface,
     max_gap: f64,
     budget: &mut SourceBudget,
-) -> Result<(usize, SplineBoundary), super::BodyError> {
+) -> Result<(usize, f64, Patch), super::BodyError> {
     use super::BodyError;
     use exedra_curves::enclosure::{EnclosureScratch, SurfaceRegularity};
     let face = &body.faces()[id.index()];
@@ -433,10 +440,23 @@ pub(crate) fn admit<F, E>(
         body.boundary_loop(loop_id)
             .ok_or(BodyError::MissingLoop { face: id, loop_id })
     };
+    let many;
     let loops: &[&BoundaryLoop] = match *face.loops.as_slice() {
         [a] => &[ring(a)?],
         [a, b] => &[ring(a)?, ring(b)?],
-        _ => return Err(fail(Error::Layout)),
+        [] => return Err(fail(Error::Layout)),
+        _ => {
+            if !budget.enclosures(face.loops.len() as u64) {
+                return Err(fail(Error::Limit));
+            }
+            many = face
+                .loops
+                .iter()
+                .copied()
+                .map(ring)
+                .collect::<Result<Vec<_>, _>>()?;
+            &many
+        }
     };
     budget
         .admit_controls(net.points().len())
@@ -445,16 +465,41 @@ pub(crate) fn admit<F, E>(
         max_gap,
         ..Default::default()
     };
-    let matched = check(
+    let mut work = Work::new(budget);
+    let (gap, matched) = match check(
         net,
         face.sense,
         body.vertices(),
         body.edges(),
         loops,
         &policy,
-        &mut Work::new(budget),
-    )
-    .map_err(fail)?;
+        &mut work,
+    ) {
+        Ok(boundary) => (boundary.max_gap, Patch::Natural(boundary)),
+        Err(reason @ (Error::Layout | Error::Corners(_))) if loops[0].coedges.len() >= 3 => {
+            // A collapsed side needs a pole correspondence. Projecting its
+            // vertex cannot select a unique pair of incident UV endpoints.
+            if side_endpoints(net)
+                .map_err(fail)?
+                .iter()
+                .any(|[a, b]| a == b)
+            {
+                return Err(fail(reason));
+            }
+            let (rings, gap) = trace::rings(
+                net,
+                face.sense,
+                body.vertices(),
+                body.edges(),
+                loops,
+                max_gap,
+                &mut work,
+            )
+            .map_err(fail)?;
+            (gap, Patch::Trimmed(rings))
+        }
+        Err(e) => return Err(fail(e)),
+    };
     let [u, v] = net.orders();
     let mut scratch = EnclosureScratch::new(u.max(v) as usize).map_err(|e| fail(e.into()))?;
     let SurfaceRegularity::Regular { collapsed: [u, v] } = net
@@ -463,10 +508,12 @@ pub(crate) fn admit<F, E>(
     else {
         return Err(BodyError::NonRegularSurface { face: id });
     };
-    for (side, collapsed) in matched.sides.iter().zip([v[0], u[1], v[1], u[0]]) {
-        if collapsed != matches!(side, SplineSide::Pole) {
+    for (i, collapsed) in [v[0], u[1], v[1], u[0]].into_iter().enumerate() {
+        if collapsed
+            != matches!(&matched, Patch::Natural(b) if matches!(b.sides[i], SplineSide::Pole))
+        {
             return Err(fail(Error::Closure));
         }
     }
-    Ok((loops.iter().map(|l| l.coedges.len()).sum(), matched))
+    Ok((loops.iter().map(|l| l.coedges.len()).sum(), gap, matched))
 }
