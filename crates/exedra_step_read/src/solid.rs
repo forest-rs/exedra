@@ -227,6 +227,11 @@ impl Entity<'_> {
     /// A generated seam consumes two coedges and a pole
     /// consumes one. Generated seams and poles carry the face number.
     ///
+    /// For oblique circular cuts on spheres and elliptical cuts on cones,
+    /// a projected degree-one parameter spline can retain the original 3D
+    /// conic. Each inferred spline uses at most 4096 segments, charges the
+    /// spline budget below, and must pass whole-interval correspondence.
+    ///
     /// Direct splines can follow a generator, an ordered cylinder or cone
     /// rim, or a continuous local projection on a cylinder, cone or ring
     /// torus. Both torus angles can reverse along a single spline.
@@ -947,7 +952,24 @@ impl Reader {
                 curves.push(trim);
                 continue;
             }
-            let projected = self.project(support, surface, e)?;
+            let projected = if matches!(chart, Chart::Projected)
+                && let Some((conic, range)) = e.regular()
+                && matches!(
+                    (surface, conic),
+                    (Surface::Sphere(_), Curve::Circle(_)) | (Surface::Cone(_), Curve::Ellipse(_))
+                ) {
+                round::section(
+                    support,
+                    surface,
+                    conic,
+                    range,
+                    [e.start, e.end].map(|v| self.parts.vertices[v.index()]),
+                    self.max_gap,
+                    &mut self.spline_work,
+                )?
+            } else {
+                self.project(support, surface, e)?
+            };
             if matches!(chart, Chart::Seam(..)) {
                 let axis = match projected {
                     TrimCurve::Line { start, end } if start[0] != end[0] => 1,

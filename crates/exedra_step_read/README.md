@@ -244,6 +244,13 @@ map to angle and axial height. Explicit cone pcurves remain unsupported because
 their second parameter can measure slant distance.
 A periodic wall can use one seam edge twice at distinct chart positions.
 
+For an oblique circle on a sphere or an ellipse on a cone, the reader can
+infer a piecewise linear trim with up to 4096 segments. The edge stays
+analytic. The reader first reserves three quarters of the gap allowance
+for other errors and can retry with the full source allowance. The
+[kernel checks each span](../exedra_analytic/docs/adr-0001-analytic-head-scope.md#oblique-sections-in-angular-charts)
+and counts the retained segments toward the arrangement budget.
+
 Where a projected spline meets a circular arc on a cone or cylinder,
 the inferred chart segment can follow the projected endpoints. This
 can introduce a small height change in the chart. The full segment
