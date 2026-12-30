@@ -1582,25 +1582,30 @@ fn a_spherical_octant_can_be_cut_obliquely_to_both_chart_axes() {
 #87=VECTOR('',#71,1.); #88=VECTOR('',#72,1.); #89=VECTOR('',#73,1.);
 ",
     );
-    let doc = Document::parse(&source, &Limits::default()).unwrap();
-    let policy = BoundaryValidationPolicy {
-        max_gap: 1e-6,
-        ..Default::default()
-    };
-    let b = doc.entity(1).unwrap().boundary(2, &policy).unwrap();
-    assert!(b.report.all_trims_checked());
-    assert_eq!(b.body.edges().len(), 6);
-    let result = b
-        .body
-        .realize(
-            exedra_math::Placement3::IDENTITY,
-            &RealizationPolicy {
-                geometry_gap: policy.max_gap,
-                tolerance: 1e-5,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert!(result.report.within_tolerance());
-    assert!(result.mesh.boundary_loops().unwrap().is_empty());
+    // The ordinary XYZ frame puts a corner exactly on the north pole.
+    // Its two incident edges have no common longitude in that chart.
+    let polar = source.replace("#70,#74,#75", "#70,#73,#71");
+    for source in [&source, &polar] {
+        let doc = Document::parse(source, &Limits::default()).unwrap();
+        let policy = BoundaryValidationPolicy {
+            max_gap: 1e-6,
+            ..Default::default()
+        };
+        let b = doc.entity(1).unwrap().boundary(2, &policy).unwrap();
+        assert!(b.report.all_trims_checked());
+        assert_eq!(b.body.edges().len(), 6);
+        let result = b
+            .body
+            .realize(
+                exedra_math::Placement3::IDENTITY,
+                &RealizationPolicy {
+                    geometry_gap: policy.max_gap,
+                    tolerance: 1e-5,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(result.report.within_tolerance());
+        assert!(result.mesh.boundary_loops().unwrap().is_empty());
+    }
 }

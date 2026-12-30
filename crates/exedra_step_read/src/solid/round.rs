@@ -120,6 +120,67 @@ impl Entity<'_> {
     }
 }
 
+impl Reader {
+    // The longitude at a polar corner cannot serve both incident arcs.
+    // With no authored chart, center the loop on the equator instead.
+    // The proposal still has to pass the usual projection, winding and
+    // whole-interval checks. Preserve every explicit parameter curve.
+    pub(super) fn sphere_chart(
+        &self,
+        support: Entity<'_>,
+        ring: Entity<'_>,
+        sphere: &exedra_analytic::geometry::Sphere,
+    ) -> Result<Option<Surface>> {
+        let list = ring.arg("EDGE_LOOP", 1)?;
+        if list.kind() != Kind::List || list.children().len() > self.remaining {
+            return Ok(None);
+        }
+        let frame = sphere.frame();
+        let center = column(frame, 3);
+        let axis = column(frame, 2);
+        let mut sum = [0.; 3];
+        let mut polar = false;
+        let threshold = self.max_gap.max(128. * f64::EPSILON * sphere.radius());
+        for value in list.children() {
+            let oriented = ring.resolve(value)?;
+            let edge = oriented.follow("ORIENTED_EDGE", 3)?;
+            // A closed rim with a doubled meridian needs the original
+            // seam and pole layout. Rotating it would fold the seam back
+            // onto itself in the new chart.
+            if edge.follow("EDGE_CURVE", 1)?.number() == edge.follow("EDGE_CURVE", 2)?.number() {
+                return Ok(None);
+            }
+            let (curve, chart) = edge.follow("EDGE_CURVE", 3)?.edge_geometry(support)?;
+            if !matches!(chart, Chart::Projected) || curve.find("CIRCLE")?.is_none() {
+                return Ok(None);
+            }
+            let start = if oriented.flag("ORIENTED_EDGE", 4)? {
+                1
+            } else {
+                2
+            };
+            let p = edge
+                .follow("EDGE_CURVE", start)?
+                .follow("VERTEX_POINT", 1)?
+                .coordinates("CARTESIAN_POINT")?;
+            let v = sub(scale(p, self.unit), center);
+            polar |= exedra_math::norm(cross(axis, v)) <= threshold;
+            sum = add(sum, v);
+        }
+        if !polar {
+            return Ok(None);
+        }
+        let Some(x) = normalize(sum) else {
+            return Ok(None);
+        };
+        let Some(y) = normalize(cross(axis, x)) else {
+            return Ok(None);
+        };
+        let frame = Placement3::from_axes(x, y, cross(x, y), center);
+        Ok(Surface::sphere(frame, sphere.radius()).ok())
+    }
+}
+
 pub(super) fn section(
     source: Entity<'_>,
     surface: &Surface,
