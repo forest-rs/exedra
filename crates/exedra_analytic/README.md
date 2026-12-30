@@ -163,7 +163,9 @@ the seam within the gap allowance.
 
 For a cone tip or spherical cap, use a collapsed edge at the pole in
 place of one circle. Its trim runs from smaller to larger angles before
-applying the coedge reversal. Existing explicitly seamed bodies need no changes.
+applying the coedge reversal. Two opposite poles now also define a complete
+sphere. Without a circular rim the seam follows longitude zero. Existing
+explicitly seamed bodies need no changes.
 
 **Compatibility.** Bodies with spline edges on cylinders or cones that
 previously returned `BodyError::SurfaceGap` can now pass support validation
@@ -371,7 +373,8 @@ its construction record. Legacy constructors may omit explicit trim records;
 that means support-only validation, never an inferred UV correspondence.
 
 `TrimCurve::from_conic` now also proposes charts for ring-torus parallels
-and meridians. Callers that previously treated `None` as a surface filter
+and meridians and for spherical meridians ending at or before a pole.
+Callers that previously treated `None` as a surface filter
 should match the surface explicitly. Use `TrimCurve::correspondence_bound`
 to check a candidate against the full regular edge before choosing between
 seam copies. The method is additive and returns a distance in model units.

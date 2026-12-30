@@ -191,8 +191,9 @@ impl TrimCurve {
     }
 
     /// Construct a candidate chart for a circle or ellipse on a plane or
-    /// cylinder, a circular parallel of a cone or sphere, or a parallel or
-    /// meridian of a ring torus. The chart follows the curve's canonical
+    /// cylinder, a circular parallel of a cone, or a parallel or meridian
+    /// of a sphere or ring torus. A spherical meridian may end at either
+    /// pole but must stay on a single longitude. The chart follows the curve's canonical
     /// angular interval. Each periodic coordinate can be shifted by whole
     /// periods to join adjacent trims.
     ///
@@ -248,6 +249,35 @@ impl TrimCurve {
                 Some(Self::Line { start, end })
             }
             Surface::Cone(_) | Surface::Sphere(_) if !matches!(curve, Curve::Circle(_)) => None,
+            Surface::Sphere(_) if libm::hypot(x[2], y[2]) > 0.5 * a => {
+                // Longitude is undefined at either pole. The midpoint of a
+                // nonempty single-meridian arc lies strictly between them,
+                // even when both endpoints are poles. The axial derivative
+                // there gives the sign of latitude travel.
+                use core::f64::consts::FRAC_PI_2;
+                let (s, c) = libm::sincos(range.at(0.5)?);
+                let at = |i: usize| x[i] * c + y[i] * s;
+                let r = libm::hypot(at(0), at(1));
+                let rise = y[2] * c - x[2] * s;
+                if r == 0. || rise == 0. || !r.is_finite() || !rise.is_finite() {
+                    return None;
+                }
+                let u = libm::atan2(at(1), at(0));
+                let v = libm::atan2(at(2), r);
+                let half = rise.signum() * (0.5 * range.span());
+                let point = |v: f64| {
+                    let latitude = if (v.abs() - FRAC_PI_2).abs() <= 64. * f64::EPSILON {
+                        v.signum() * FRAC_PI_2
+                    } else {
+                        v
+                    };
+                    (latitude.abs() <= FRAC_PI_2).then_some([u, latitude])
+                };
+                Some(Self::Line {
+                    start: point(v - half)?,
+                    end: point(v + half)?,
+                })
+            }
             Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) => {
                 // An oblique section has circular radial projection. Its
                 // unwrapped angle advances at unit speed while height varies.
@@ -1139,6 +1169,28 @@ pub(crate) mod tests {
                 let dy = libm::sin(0.01 * t) - libm::sin(speed * t);
                 assert!(libm::hypot(dx, dy) <= gap);
             }
+        }
+    }
+
+    #[test]
+    fn spherical_meridians_follow_the_arc_even_at_two_poles() {
+        use core::f64::consts::{FRAC_PI_2, PI};
+        let sphere = Surface::sphere(Placement3::IDENTITY, 2.).unwrap();
+        for sign in [1., -1.] {
+            let frame =
+                Placement3::from_axes([0., 1., 0.], [0., 0., sign], [sign, 0., 0.], [0.; 3]);
+            let edge = Curve::circle(frame, 2.).unwrap();
+            for (offset, longitude) in [(0., FRAC_PI_2), (PI, -FRAC_PI_2)] {
+                let range = ParameterRange::new(offset - FRAC_PI_2, offset + FRAC_PI_2).unwrap();
+                let trim = TrimCurve::from_conic(&sphere, &edge, range).unwrap();
+                let direction = if offset == 0. { sign } else { -sign };
+                assert_eq!(trim.evaluate(0.).unwrap()[1], -direction * FRAC_PI_2);
+                assert_eq!(trim.evaluate(1.).unwrap()[1], direction * FRAC_PI_2);
+                assert!((trim.evaluate(0.5).unwrap()[0] - longitude).abs() < 1e-14);
+                assert!(trim.correspondence_bound(&sphere, &edge, range).unwrap() < 1e-11);
+            }
+            let crossing = ParameterRange::new(0., FRAC_PI_2 + 1e-6).unwrap();
+            assert!(TrimCurve::from_conic(&sphere, &edge, crossing).is_none());
         }
     }
 

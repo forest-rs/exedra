@@ -48,6 +48,8 @@ impl<F, E> BodyParts<F, E> {
     /// at the pole. Its canonical trim runs in increasing angular order. As
     /// for a circle in that direction, reverse its use on the upper rim
     /// of a forward face or the lower rim of a reverse face.
+    /// A complete sphere takes two collapsed edges at opposite poles.
+    /// With no circular rim to set the seam, it uses longitude zero.
     ///
     /// Supply the two oriented rim uses in either order. Their existing vertices
     /// must lie on a common meridian. The new edge runs from lower to upper
@@ -144,7 +146,7 @@ impl<F, E> BodyParts<F, E> {
         }
         // Straddle zero so that adding a turn does not round the chart
         // width up past the periodic validation limit.
-        let phase = libm::fmod(lo.angle.or(hi.angle).ok_or(Error::Height)?, TAU);
+        let phase = libm::fmod(lo.angle.or(hi.angle).unwrap_or(0.), TAU);
         let left = if phase > 0. { phase - TAU } else { phase };
         let right = left + TAU;
         let u = ParameterRange::new(left, right).map_err(|_| Error::Height)?;
@@ -299,6 +301,46 @@ mod tests {
                 )
                 .unwrap();
             assert!(mesh.mesh.boundary_loops().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn opposite_poles_bound_a_complete_sphere_in_either_sense() {
+        for sense in [Sense::Forward, Sense::Reverse] {
+            let mut parts = BodyParts {
+                vertices: vec![[0., 0., -2.], [0., 0., 2.]],
+                edges: vec![
+                    Edge::collapsed(VertexId(0), ()),
+                    Edge::collapsed(VertexId(1), ()),
+                ],
+                ..Default::default()
+            };
+            let mut uses = rings();
+            if sense == Sense::Reverse {
+                for co in &mut uses {
+                    co.reversed = !co.reversed;
+                }
+            }
+            let policy = ValidationPolicy { max_gap: 1e-9 };
+            let surface = Surface::sphere(Placement3::IDENTITY, 2.).unwrap();
+            let mut wrong = uses;
+            wrong[0].reversed = !wrong[0].reversed;
+            assert!(
+                parts
+                    .push_circular_band(surface.clone(), sense, wrong, (), (), &policy)
+                    .is_err()
+            );
+            assert_eq!(parts.edges.len(), 2);
+            let (face, seam) = parts
+                .push_circular_band(surface, sense, uses, (), (), &policy)
+                .unwrap();
+            let body = Body::try_from_parts(parts, &policy).unwrap();
+            assert!(body.is_closed());
+            assert_eq!(body.face(face).unwrap().domain.u.bounds(), [0., TAU]);
+            assert_eq!(body.edge(seam).unwrap().start, VertexId(0));
+            assert_eq!(body.edge(seam).unwrap().end, VertexId(1));
+            body.validate_boundary(&crate::validation::BoundaryValidationPolicy::default())
+                .unwrap();
         }
     }
 
