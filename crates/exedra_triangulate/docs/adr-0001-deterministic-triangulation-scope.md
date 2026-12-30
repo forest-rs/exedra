@@ -134,9 +134,13 @@ quadrilateral flips when the exact `incircle` determinant says the opposite
 vertex is inside the circumcircle. Exact cocircular cases choose the
 lexicographically smaller normalized diagonal.
 
-Adjacency is maintained incrementally in an ordered map, and affected edges
-are revisited through an ordered set. This makes both the result and the
-`edge_flips` work count independent of allocation addresses or hash order.
+Build flat adjacency in edge order. Only the diagonal just visited can
+change its key, so the unvisited suffix stays sorted across flips. Merge
+that scan with a minimum heap of revisits. Each visited interior slot can
+be queued at most once at a time and a flip preserves the interior edge
+count. Reserve that many entries up front. This preserves the ordered
+set's next edge and deterministic `edge_flips` count without allocating
+during flips or running the initial scan through the heap.
 After legalization, every triangle is rotated to its lowest vertex and the
 ordered result is sorted, giving one stable representation. The operation
 does not add vertices and cannot alter a constrained boundary. `EarClip`

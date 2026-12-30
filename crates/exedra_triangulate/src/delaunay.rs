@@ -4,7 +4,8 @@
 //! Deterministic constrained-Delaunay edge legalization.
 
 use crate::TriError;
-use alloc::vec::Vec;
+use alloc::{collections::BinaryHeap, vec::Vec};
+use core::cmp::Reverse;
 
 use exedra_math::predicates::{InCircle, Orientation, incircle, orient2d};
 
@@ -23,46 +24,46 @@ impl Edge {
     }
 }
 
-/// A checked cover has at most two triangles incident to an edge. Keeping
-/// these inline avoids allocating a tiny vector for every edge and flip.
-#[derive(Default)]
-struct Incident {
+/// A checked cover has at most two triangles incident to an edge.
+/// Keep the count and queue flag next to the two inline slots.
+struct EdgeRecord {
+    key: Edge,
     triangles: [usize; 2],
-    len: usize,
+    count: u8,
+    queued: bool,
 }
 
-impl Incident {
-    fn as_slice(&self) -> &[usize] {
-        &self.triangles[..self.len]
+impl EdgeRecord {
+    fn new(key: Edge) -> Self {
+        Self {
+            key,
+            triangles: [0; 2],
+            count: 0,
+            queued: false,
+        }
     }
 
-    fn len(&self) -> usize {
-        self.len
+    fn incident(&self) -> &[usize] {
+        &self.triangles[..usize::from(self.count)]
     }
 
     fn insert(&mut self, triangle: usize) {
-        if let Err(position) = self.as_slice().binary_search(&triangle) {
-            assert!(self.len < 2, "legalization requires a manifold cover");
-            self.triangles.copy_within(position..self.len, position + 1);
+        if let Err(position) = self.incident().binary_search(&triangle) {
+            assert!(self.count < 2, "legalization requires a manifold cover");
+            self.triangles
+                .copy_within(position..usize::from(self.count), position + 1);
             self.triangles[position] = triangle;
-            self.len += 1;
+            self.count += 1;
         }
     }
 
     fn remove(&mut self, triangle: usize) {
-        if let Ok(position) = self.as_slice().binary_search(&triangle) {
-            self.triangles.copy_within(position + 1..self.len, position);
-            self.len -= 1;
+        if let Ok(position) = self.incident().binary_search(&triangle) {
+            self.triangles
+                .copy_within(position + 1..usize::from(self.count), position);
+            self.count -= 1;
         }
     }
-}
-
-const NOT_QUEUED: usize = usize::MAX;
-
-struct EdgeRecord {
-    key: Edge,
-    incident: Incident,
-    queued_at: usize,
 }
 
 /// Flat adjacency is prepared once. Flips reuse the old diagonal's slot;
@@ -81,15 +82,19 @@ impl Adjacency {
         let mut entries = Vec::with_capacity(triangles.len() * 3);
         for (triangle, &vertices) in triangles.iter().enumerate() {
             for (slot, [a, b]) in triangle_edges(vertices).into_iter().enumerate() {
-                entries.push((Edge::new(a, b), triangle, slot));
+                // One corner offset preserves (triangle, slot) sort order.
+                entries.push((Edge::new(a, b), 3 * triangle + slot));
             }
         }
         entries.sort_unstable();
         if CHECK {
             for pair in entries.windows(2) {
-                let [(a, i, k), (b, j, l)] = [pair[0], pair[1]];
-                if a == b && triangle_edges(triangles[i])[k] == triangle_edges(triangles[j])[l] {
-                    return Err(TriError::InvalidTriangle { triangle: j });
+                let [(a, i), (b, j)] = [pair[0], pair[1]];
+                if a == b
+                    && triangle_edges(triangles[i / 3])[i % 3]
+                        == triangle_edges(triangles[j / 3])[j % 3]
+                {
+                    return Err(TriError::InvalidTriangle { triangle: j / 3 });
                 }
             }
         }
@@ -100,19 +105,16 @@ impl Adjacency {
                 .count();
         let mut edges: Vec<EdgeRecord> = Vec::with_capacity(edge_count);
         let mut triangle_edges = alloc::vec![[0; 3]; triangles.len()];
-        for (key, triangle, slot) in entries {
+        for (key, corner) in entries {
+            let (triangle, slot) = (corner / 3, corner % 3);
             if edges.last().is_none_or(|record| record.key != key) {
-                edges.push(EdgeRecord {
-                    key,
-                    incident: Incident::default(),
-                    queued_at: NOT_QUEUED,
-                });
+                edges.push(EdgeRecord::new(key));
             }
             let edge = edges.len() - 1;
-            if CHECK && edges[edge].incident.len() == 2 {
+            if CHECK && edges[edge].count == 2 {
                 return Err(TriError::InvalidTriangle { triangle });
             }
-            edges[edge].incident.insert(triangle);
+            edges[edge].insert(triangle);
             triangle_edges[triangle][slot] = edge;
         }
         Ok(Self {
@@ -122,93 +124,51 @@ impl Adjacency {
     }
 }
 
-/// Indexed minimum heap. Each edge has at most one queued occurrence, so
-/// storage is bounded by the original edge count and flips never allocate.
+/// Merge the initial sorted scan with a minimum heap of revisits.
+/// Only a popped diagonal can change its key. All slots at or after
+/// `next` therefore still have their original keys in sorted order.
+/// Each earlier slot can be queued once, so flips never allocate.
 struct Worklist {
-    heap: Vec<usize>,
+    next: usize,
+    heap: BinaryHeap<Reverse<(Edge, usize)>>,
 }
 
 impl Worklist {
-    fn new(adjacency: &mut Adjacency) -> Self {
-        let mut work = Self {
-            heap: Vec::with_capacity(adjacency.edges.len()),
-        };
-        for edge in 0..adjacency.edges.len() {
-            if adjacency.edges[edge].incident.len() == 2 {
-                work.insert(edge, &mut adjacency.edges);
-            }
-        }
-        work
-    }
-
-    fn swap(&mut self, a: usize, b: usize, edges: &mut [EdgeRecord]) {
-        self.heap.swap(a, b);
-        edges[self.heap[a]].queued_at = a;
-        edges[self.heap[b]].queued_at = b;
-    }
-
-    fn up(&mut self, mut at: usize, edges: &mut [EdgeRecord]) -> usize {
-        while at > 0 {
-            let parent = (at - 1) / 2;
-            if edges[self.heap[parent]].key <= edges[self.heap[at]].key {
-                break;
-            }
-            self.swap(parent, at, edges);
-            at = parent;
-        }
-        at
-    }
-
-    fn down(&mut self, mut at: usize, edges: &mut [EdgeRecord]) {
-        loop {
-            let left = 2 * at + 1;
-            if left >= self.heap.len() {
-                break;
-            }
-            let right = left + 1;
-            let child = if right < self.heap.len()
-                && edges[self.heap[right]].key < edges[self.heap[left]].key
-            {
-                right
-            } else {
-                left
-            };
-            if edges[self.heap[at]].key <= edges[self.heap[child]].key {
-                break;
-            }
-            self.swap(at, child, edges);
-            at = child;
+    fn new(edges: &[EdgeRecord]) -> Self {
+        let interior = edges.iter().filter(|e| e.count == 2).count();
+        Self {
+            next: 0,
+            heap: BinaryHeap::with_capacity(interior),
         }
     }
 
     fn insert(&mut self, edge: usize, edges: &mut [EdgeRecord]) {
-        if edges[edge].queued_at != NOT_QUEUED {
+        if edge >= self.next || edges[edge].queued || edges[edge].count != 2 {
             return;
         }
-        edges[edge].queued_at = self.heap.len();
-        self.heap.push(edge);
-        self.up(self.heap.len() - 1, edges);
-    }
-
-    fn remove(&mut self, edge: usize, edges: &mut [EdgeRecord]) {
-        let at = edges[edge].queued_at;
-        if at == NOT_QUEUED {
-            return;
-        }
-        edges[edge].queued_at = NOT_QUEUED;
-        let last = self.heap.pop().expect("queued edge has a heap entry");
-        if at < self.heap.len() {
-            self.heap[at] = last;
-            edges[last].queued_at = at;
-            if self.up(at, edges) == at {
-                self.down(at, edges);
-            }
-        }
+        edges[edge].queued = true;
+        self.heap.push(Reverse((edges[edge].key, edge)));
     }
 
     fn pop(&mut self, edges: &mut [EdgeRecord]) -> Option<usize> {
-        let edge = *self.heap.first()?;
-        self.remove(edge, edges);
+        while self.next < edges.len() && edges[self.next].count != 2 {
+            self.next += 1;
+        }
+        if self.next < edges.len()
+            && self
+                .heap
+                .peek()
+                .is_none_or(|&Reverse((key, _))| edges[self.next].key < key)
+        {
+            self.next += 1;
+            return Some(self.next - 1);
+        }
+        let Reverse((key, edge)) = self.heap.pop()?;
+        debug_assert_eq!(
+            key, edges[edge].key,
+            "queued diagonal changed before its visit"
+        );
+        edges[edge].queued = false;
         Some(edge)
     }
 }
@@ -270,7 +230,7 @@ pub fn legalize(points: &[[f64; 2]], triangles: &mut [[u32; 3]]) -> Result<usize
 }
 
 fn flip_edges(points: &[[f64; 2]], triangles: &mut [[u32; 3]], mut adjacency: Adjacency) -> usize {
-    let mut worklist = Worklist::new(&mut adjacency);
+    let mut worklist = Worklist::new(&adjacency.edges);
 
     let mut flips = 0;
     while let Some(edge) = worklist.pop(&mut adjacency.edges) {
@@ -286,7 +246,7 @@ fn flip_edges(points: &[[f64; 2]], triangles: &mut [[u32; 3]], mut adjacency: Ad
     for triangle in &mut *triangles {
         *triangle = canonical_triangle(*triangle);
     }
-    triangles.sort_unstable_by_key(|triangle| canonical_triangle(*triangle));
+    triangles.sort_unstable();
     flips
 }
 
@@ -301,8 +261,7 @@ struct Flip {
 
 fn flip_candidate(adjacency: &Adjacency, triangles: &[[u32; 3]], edge: usize) -> Option<Flip> {
     let record = &adjacency.edges[edge];
-    let incident = &record.incident;
-    let [first_triangle, second_triangle] = *incident.as_slice() else {
+    let [first_triangle, second_triangle] = *record.incident() else {
         return None;
     };
     Some(Flip {
@@ -381,18 +340,18 @@ fn replace_edge(
         old_second[2],
     ];
 
-    // Only the diagonal changes its queue key. Perimeter edges retain their
-    // keys and can stay queued while their incident triangles are updated.
-    // The insertion below schedules those already popped without disturbing
-    // the remaining heap entries. Reusing the diagonal's slot keeps storage
-    // bounded by the original edge count.
-    worklist.remove(candidate.edge, &mut adjacency.edges);
+    // Only the popped diagonal changes key. Perimeter edges still
+    // awaiting their first visit keep their place in the sorted scan.
+    debug_assert!(
+        candidate.edge < worklist.next && !adjacency.edges[candidate.edge].queued,
+        "only the popped diagonal may change key"
+    );
     for (triangle, edges) in [
         (candidate.first_triangle, old_first),
         (candidate.second_triangle, old_second),
     ] {
         for edge in edges {
-            adjacency.edges[edge].incident.remove(triangle);
+            adjacency.edges[edge].remove(triangle);
         }
     }
     adjacency.edges[candidate.edge].key = Edge::new(a, b);
@@ -407,14 +366,12 @@ fn replace_edge(
                 .iter()
                 .find(|&&edge| adjacency.edges[edge].key == key)
                 .expect("flipped triangle uses only its diagonal and perimeter");
-            adjacency.edges[edge].incident.insert(index);
+            adjacency.edges[edge].insert(index);
             adjacency.triangle_edges[index][slot] = edge;
         }
     }
     for edge in affected {
-        if adjacency.edges[edge].incident.len() == 2 {
-            worklist.insert(edge, &mut adjacency.edges);
-        }
+        worklist.insert(edge, &mut adjacency.edges);
     }
 }
 
@@ -484,48 +441,43 @@ mod tests {
     use alloc::collections::BTreeSet;
 
     #[test]
-    fn worklist_matches_ordered_set_through_removal_and_key_changes() {
+    fn worklist_merges_rekeyed_diagonals_with_the_unvisited_edges_in_order() {
         let mut edges: Vec<_> = (0..32)
-            .map(|i| EdgeRecord {
-                key: Edge::new(i, 100 + i),
-                incident: Incident::default(),
-                queued_at: NOT_QUEUED,
+            .map(|i| {
+                let mut edge = EdgeRecord::new(Edge::new(i * 32, 100_000 + i));
+                edge.insert(0);
+                if i % 5 != 0 {
+                    edge.insert(1);
+                }
+                edge
             })
             .collect();
-        let mut queue = Worklist {
-            heap: Vec::with_capacity(edges.len()),
-        };
+        let mut queue = Worklist::new(&edges);
         let capacity = queue.heap.capacity();
-        let mut expected = BTreeSet::new();
+        let mut expected: BTreeSet<_> = edges
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.count == 2)
+            .map(|(i, e)| (e.key, i))
+            .collect();
         let mut random = 0x8b1c_8d4f_29a1_7f03_u64;
         for _ in 0..4096 {
             random ^= random << 13;
             random ^= random >> 7;
             random ^= random << 17;
-            let index = (random % 32) as usize;
-            if random & 3 == 0 {
-                let wanted = expected.pop_first().map(|(_, index)| index);
-                assert_eq!(queue.pop(&mut edges), wanted);
-            } else {
-                queue.remove(index, &mut edges);
-                expected.remove(&(edges[index].key, index));
-                edges[index].key = Edge::new(
-                    (random % 1000) as u32 * 32 + u32::try_from(index).expect("small queue index"),
-                    100_000 + u32::try_from(index).expect("small queue index"),
-                );
-                if random & 3 != 1 {
-                    queue.insert(index, &mut edges);
-                    expected.insert((edges[index].key, index));
+            let (_, diagonal) = expected.pop_first().unwrap();
+            assert_eq!(queue.pop(&mut edges), Some(diagonal));
+            edges[diagonal].key.vertices[0] = (random % 1024) as u32;
+            for edge in [diagonal, (random % 32) as usize, diagonal] {
+                queue.insert(edge, &mut edges);
+                if edges[edge].count == 2 {
+                    expected.insert((edges[edge].key, edge));
                 }
             }
-            assert_eq!(queue.heap.len(), expected.len());
-            assert_eq!(
-                queue.heap.capacity(),
-                capacity,
-                "updates never grow the queue"
-            );
-            for (position, &edge) in queue.heap.iter().enumerate() {
-                assert_eq!(edges[edge].queued_at, position);
+            assert_eq!(queue.heap.capacity(), capacity);
+            for &Reverse((key, edge)) in &queue.heap {
+                assert_eq!(key, edges[edge].key);
+                assert!(edge < queue.next && edges[edge].queued);
                 assert!(expected.contains(&(edges[edge].key, edge)));
             }
         }
@@ -534,6 +486,7 @@ mod tests {
         }
         assert_eq!(queue.pop(&mut edges), None);
     }
+
     use crate::TriError;
     use alloc::vec::Vec;
 
