@@ -150,6 +150,11 @@ caller's gap policy regardless of the file's declaration.
 
 ## Linked geometry
 
+**Migration.** Direct solid items in a plain `SHAPE_REPRESENTATION` now use
+the same context and membership checks as those in an advanced B-rep.
+Callers filtering by representation type can use `Entity::shape_items`
+on both kinds. A frame alone does not imply an attached solid.
+
 Some writers keep attachment frames on `SHAPE_REPRESENTATION` and put
 the solids in a separate advanced B-rep. Build `let links = doc.shape_links()?;`
 once. For each placed part, use

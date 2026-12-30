@@ -63,7 +63,7 @@ impl fmt::Display for PlacementError {
 impl core::error::Error for PlacementError {}
 use PlacementProblem as Problem;
 impl<'a> Entity<'a> {
-    pub(super) fn shape_kind(self) -> Result<&'static str> {
+    pub(crate) fn shape_kind(self) -> Result<&'static str> {
         if self.find("ADVANCED_BREP_SHAPE_REPRESENTATION")?.is_some() {
             Ok("ADVANCED_BREP_SHAPE_REPRESENTATION")
         } else {
