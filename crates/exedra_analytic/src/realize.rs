@@ -23,6 +23,7 @@ use exedra_math::{Placement3, narrow};
 use exedra_mesh::{BuildParams, Mesh};
 use exedra_triangulate::{PolygonInput, TriError, TriParams, triangulate_preserving_boundary};
 
+mod cusp;
 mod grid;
 mod poles;
 mod quality;
@@ -961,6 +962,7 @@ impl<F, E> Body<F, E> {
             };
             counts[i] = counts[i].max(n);
         }
+        cusp::prepare(self, &mut counts, policy);
         let quality_rows = if QUALITY {
             quality::prepare(self, &patches, &mut counts, &mut groups, policy)?
         } else {
