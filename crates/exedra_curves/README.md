@@ -44,7 +44,9 @@ whose bounds are too large. Check face orientation and connectivity separately.
 For an individual triangle, including one joining unequal boundary samples
 to an interior row, pass three knot coordinates and three spatial vertices
 to `surface.triangle_gap_upper`. It includes displacement of each supplied
-vertex and uses the same scratch. Existing rectangle calls are unchanged.
+vertex and uses the same scratch. When a shared diagonal spans both
+triangles' parameter boxes, `surface.quadrilateral_gap_upper` gives the
+same maximum in one pass over the knots. Existing calls are unchanged.
 
 For conservative position bounds use `surface.enclose(rect, scratch, admit)`.
 It visits all touched nonempty knot spans using outward arithmetic on the

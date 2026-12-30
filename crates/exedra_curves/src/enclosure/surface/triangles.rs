@@ -60,6 +60,42 @@ impl NurbsSurface {
         uv: [[f64; 2]; 3],
         vertices: [[f64; 3]; 3],
         scratch: &mut EnclosureScratch,
+        admit: impl FnMut() -> bool,
+    ) -> Result<f64, Error> {
+        self.vertex_gap_upper(uv, vertices, scratch, admit)
+    }
+
+    /// Bound position error on either triangulation of four parameter points.
+    ///
+    /// Supply knot coordinates and corresponding spatial vertices in the
+    /// same order. The points need not form an axis-aligned rectangle.
+    /// This bounds every triangle using three of the supplied vertices.
+    /// Winding, connectivity and coverage are separate checks.
+    ///
+    /// When both triangles have the same bounding box, this gives the
+    /// same bound as the maximum of two [individual checks](Self::triangle_gap_upper)
+    /// while visiting the knot cells once. Otherwise the larger box can
+    /// loosen the bound. For an axis-aligned cell prefer
+    /// [the rectangle proof](Self::triangle_pair_gap_upper).
+    ///
+    /// # Errors
+    /// Uses the same scratch and failure conditions as [an individual
+    /// triangle](Self::triangle_gap_upper), applied to the combined box.
+    pub fn quadrilateral_gap_upper(
+        &self,
+        uv: [[f64; 2]; 4],
+        vertices: [[f64; 3]; 4],
+        scratch: &mut EnclosureScratch,
+        admit: impl FnMut() -> bool,
+    ) -> Result<f64, Error> {
+        self.vertex_gap_upper(uv, vertices, scratch, admit)
+    }
+
+    fn vertex_gap_upper<const N: usize>(
+        &self,
+        uv: [[f64; 2]; N],
+        vertices: [[f64; 3]; N],
+        scratch: &mut EnclosureScratch,
         mut admit: impl FnMut() -> bool,
     ) -> Result<f64, Error> {
         if !uv
@@ -71,8 +107,9 @@ impl NurbsSurface {
             return Err(Error::InvalidInput);
         }
         let range = from_fn(|axis| {
-            let [a, b, c] = uv.map(|p| p[axis]);
-            [a.min(b).min(c), a.max(b).max(c)]
+            uv[1..].iter().fold([uv[0][axis]; 2], |[a, b], p| {
+                [a.min(p[axis]), b.max(p[axis])]
+            })
         });
         let [[u, v], [s, t]] = range;
         let mut corners = [[0.; 3]; 4];
@@ -324,9 +361,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn clipped_rational_cells_cover_both_diagonals_and_shared_vertices() {
-        let s = NurbsSurface::new(
+    fn rational_net() -> NurbsSurface {
+        NurbsSurface::new(
             [3, 2],
             [vec![2., 2., 2., 3., 6., 6., 6.], vec![-3., -3., 1., 1.]],
             vec![
@@ -341,7 +377,48 @@ mod tests {
             ],
             Some(vec![1., 0.9, 0.75, 1.25, 1., 2., 1.5, 1.]),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn skew_pair_crossing_a_knot_pays_for_one_box_and_keeps_both_residuals() {
+        let s = rational_net();
+        let mut scratch = EnclosureScratch::new(6).unwrap();
+        let uv = [[2.9, -2.3], [3.1, -2.2], [3.1, -1.9], [2.9, -2.]];
+        for displaced in [1, 3] {
+            let mut xyz = uv.map(|p| s.evaluate(p).unwrap());
+            xyz[displaced][2] += 0.5;
+            let mut separate = 0;
+            let [a, b] = [[0, 1, 2], [0, 2, 3]].map(|t| {
+                s.triangle_gap_upper(t.map(|i| uv[i]), t.map(|i| xyz[i]), &mut scratch, || {
+                    separate += 1;
+                    true
+                })
+                .unwrap()
+            });
+            assert_eq!(a > b, displaced == 1);
+            let mut shared = 0;
+            let gap = s
+                .quadrilateral_gap_upper(uv, xyz, &mut scratch, || {
+                    shared += 1;
+                    true
+                })
+                .unwrap();
+            assert_eq!(gap, a.max(b));
+            assert_eq!(2 * shared, separate);
+            assert_eq!(
+                s.quadrilateral_gap_upper(uv, xyz, &mut scratch, || {
+                    shared -= 1;
+                    shared > 0
+                }),
+                Err(Error::WorkLimit)
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_rational_cells_cover_both_diagonals_and_shared_vertices() {
+        let s = rational_net();
         let mut scratch = EnclosureScratch::new(6).unwrap();
         for [a, b] in [[2., 3.], [3., 6.], [3.1, 3.4], [2.9, 3.1]] {
             let [c, d] = [-2.3, -1.9];

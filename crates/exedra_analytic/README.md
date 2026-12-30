@@ -76,7 +76,8 @@ poles still return `UnsupportedSurfaceTrim`.
 
 Sampled second derivatives guide grid spacing. The error report uses
 outward bounds over the original control net, including shared vertex
-offsets and knot crossings. The spline triangle proofs share a limit of
+offsets and knot crossings. Adjacent triangles with identical parameter
+boxes can share this computation even on skew grids. The proofs share a limit of
 100 million enclosure work units per realization attempt. As with other
 faces, check `report.within_tolerance()` separately from mesh closure.
 Local error bounds do not establish absence of global self-intersections.
