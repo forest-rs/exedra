@@ -75,7 +75,8 @@ pub(super) struct OutlineQuery {
 impl OutlineQuery {
     // A plane, cylinder or cone is ruled. Every interior point lies
     // between two boundary points along a ruling, so a convex bound
-    // on the lifted outlines covers the entire trimmed face.
+    // on the lifted outlines covers the entire trimmed face. A spline
+    // needs its complete control net instead.
     pub(super) fn classify<F, E>(
         &mut self,
         body: &Body<F, E>,
@@ -133,6 +134,10 @@ impl OutlineQuery {
         };
         for (slot, face_id) in faces.into_iter().enumerate() {
             let face = &body.faces()[face_id.index()];
+            if let crate::geometry::Surface::Spline(net) = &face.surface {
+                self.bound.push_net(net, slot == 1)?;
+                continue;
+            }
             for &ring in &face.loops {
                 visit(body, face_id, ring, trims, |edge, trim| {
                     if let Feature::Vertex(id) = feature

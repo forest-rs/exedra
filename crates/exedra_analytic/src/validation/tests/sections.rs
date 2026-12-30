@@ -1330,8 +1330,7 @@ fn a_spherical_chart_includes_its_interior_and_both_poles() {
     }
 }
 
-#[test]
-fn opposite_spline_faces_charge_both_nets_even_on_a_cache_hit() {
+fn spline_caps() -> (Body, [FaceId; 2]) {
     use crate::geometry::NurbsSurface;
 
     let mut body = cube([0.; 3], 2.);
@@ -1351,14 +1350,44 @@ fn opposite_spline_faces_charge_both_nets_even_on_a_cache_hit() {
         face.surface = Surface::spline(NurbsSurface::new([2, 2], knots, points, None).unwrap());
         caps.push(FaceId(u32::try_from(i).unwrap()));
     }
-    let [a, b] = caps[..] else {
-        panic!("expected two caps")
-    };
+    (body, caps.try_into().unwrap())
+}
+
+#[test]
+fn opposite_spline_faces_charge_both_nets_even_on_a_cache_hit() {
+    let (body, [a, b]) = spline_caps();
     let policy = BoundaryValidationPolicy::default();
-    let mut q = SectionContacts::prepare(&body, &policy, 26).unwrap();
+    // Each cap has four controls and four boundary uses.
+    let mut q = SectionContacts::prepare(&body, &policy, 50).unwrap();
     assert_eq!(q.classify([a, b]), Ok(Contact::Separated));
     assert_eq!(q.classify([b, a]), Ok(Contact::Separated));
-    assert_eq!(q.remaining(), 8);
+    assert_eq!(q.remaining(), 16);
     assert_eq!(q.classify([a, b]), Err(Error::WorkLimit));
-    assert_eq!(q.remaining(), 8);
+    assert_eq!(q.remaining(), 16);
+}
+
+#[test]
+fn the_control_net_and_a_side_plane_meet_only_at_the_shared_edge() {
+    let (body, caps) = spline_caps();
+    let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 512).unwrap();
+    for cap in caps {
+        for (i, face) in body.faces().iter().enumerate() {
+            let side = FaceId(u32::try_from(i).unwrap());
+            if caps.contains(&side) {
+                continue;
+            }
+            let coedges = |f: &Face| &body.loops()[f.loops[0].index()].coedges;
+            let shared = coedges(face)
+                .iter()
+                .find(|a| {
+                    coedges(&body.faces()[cap.index()])
+                        .iter()
+                        .any(|b| b.edge == a.edge)
+                })
+                .unwrap();
+            for pair in [[side, cap], [cap, side]] {
+                assert_eq!(q.classify(pair), Ok(Contact::SharedEdge(shared.edge)));
+            }
+        }
+    }
 }
