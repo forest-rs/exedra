@@ -69,7 +69,11 @@ realization attempt. It never changes the geometric tolerance.
 
 **Migration.** Explicit `BoundaryValidationPolicy` and `RealizationPolicy`
 literals can add `max_source_work: 1_000_000` or use `..Default::default()`
-to keep the previous limit.
+to keep the previous limit. Exhaustive matches on `BodyError` must
+handle `SourceBudget { face, edge, resource, required, maximum }`.
+This identifies the first denied charge. A larger allowance may still
+be needed to finish the check. A budget refusal says nothing about
+the size of a geometric gap.
 
 The control hull supplies a conservative bound. Evaluation returns no
 normal at a singular point. General inverse queries, STEP writing and analytic

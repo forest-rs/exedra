@@ -445,7 +445,9 @@ and reports `TrimProof::Polygon` for a checked arrangement.
 `BoundaryValidationPolicy::max_source_work` applies independently to
 initial body construction and subsequent boundary checks. For existing
 explicit policy literals add `max_source_work: 1_000_000` to retain the
-default. The standalone four-side query uses `max_pair_tests` as before.
+default. A cumulative limit produces `SolidError::Geometry` with the
+STEP face ID and `BodyError::SourceBudget`. The standalone four-side
+query uses `max_pair_tests` as before.
 The reader charges the control count times the sum of squared orders
 against the same spline decoding budget as the edges.
 

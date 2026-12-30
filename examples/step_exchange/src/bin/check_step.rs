@@ -134,6 +134,19 @@ fn inspect(
             eprintln!("solid #{solid} {error}");
             let (source, code) = match error {
                 SolidError::Data(e) => (e.source, "data"),
+                SolidError::Geometry {
+                    source,
+                    error:
+                        exedra_analytic::body::BodyError::SourceBudget {
+                            resource,
+                            required,
+                            maximum,
+                            ..
+                        },
+                } => {
+                    return json!({"status":"refused", "source":source, "code":"source_budget",
+                    "resource":resource, "required":required, "maximum":maximum});
+                }
                 SolidError::Geometry { source, .. } => (source, "geometry"),
                 SolidError::Boundary { source, error } => (source, issue_code(&error)),
                 SolidError::Validation { source, .. } => (source, "convex"),

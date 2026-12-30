@@ -400,6 +400,7 @@ impl Entity<'_> {
                     ..
                 } => edge_source(id),
                 BodyError::SplineBoundary { face, .. }
+                | BodyError::SourceBudget { face, .. }
                 | BodyError::SurfaceGap { face, .. }
                 | BodyError::TrimCorrespondence { face, .. }
                 | BodyError::TrimDomain { face, .. }

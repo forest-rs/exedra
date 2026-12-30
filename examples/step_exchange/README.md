@@ -169,7 +169,10 @@ assembly instances. Meshing is opt-in.
 For shells with many spline faces, `--source-work 16000000` gives each
 geometry check up to sixteen million work units. The default is one
 million. Nondefault limits appear in `source_work_limit` on each replay
-row. The control limit, geometry gap and contact budgets stay unchanged.
+row. A refused row with code `source_budget` gives the STEP face in
+`source`, the `resource`, the first denied cumulative amount in `required`
+and its `maximum`. Raising the work limit does not raise the control limit,
+geometry gap or contact budgets.
 Mesh checks still require a verified boundary.
 
 ```sh

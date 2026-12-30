@@ -554,6 +554,23 @@ mod tests {
 
     #[test]
     fn spline_body_refusals_keep_source_ids() {
+        let text = shell();
+        let doc = Document::parse(&text, &Limits::default()).unwrap();
+        let no_work = BoundaryValidationPolicy {
+            max_source_work: 0,
+            ..Default::default()
+        };
+        assert!(matches!(
+            doc.entity(74).unwrap().boundary(71, &no_work),
+            Err(SolidError::Geometry {
+                source: 53,
+                error: BodyError::SourceBudget {
+                    resource: "source proof work",
+                    maximum: 0,
+                    ..
+                },
+            })
+        ));
         let text = shell().replace("#7,.T.", "#7,.F.");
         let doc = Document::parse(&text, &Limits::default()).unwrap();
         assert!(matches!(
