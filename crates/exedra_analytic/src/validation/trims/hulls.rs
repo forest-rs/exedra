@@ -233,13 +233,20 @@ fn enclosure(c: &TrimCurve, gap: f64) -> Option<BezierEnclosure> {
             BezierEnclosure::new(&points, None).ok()
         }
         TrimCurve::ProjectedRim { rim, .. } => {
-            if let Some(points) = axial_hull(c, gap) {
-                return BezierEnclosure::new(&points, None).ok();
+            // A short, steep span can make a global slope bound extend
+            // far past either end. If the controls prove the endpoints
+            // are height extrema, use their tighter range instead.
+            let axial = axial_hull(c, gap);
+            if let Some([a, lo, hi, b]) = axial
+                && hi[1] - lo[1] <= (b[1] - a[1]).abs()
+            {
+                return BezierEnclosure::new(&[a, lo, hi, b], None).ok();
             }
-            // U is strictly monotone by construction. Trim the two
-            // opposite corners off the UV box using the height bounds.
+            let Some(inset) = rim.height_inset(gap) else {
+                return BezierEnclosure::new(&axial?, None).ok();
+            };
             let [a, b] = [c.evaluate(0.)?, c.evaluate(1.)?];
-            let inset = rim.height_inset(gap)?.copysign(b[1] - a[1]);
+            let inset = inset.copysign(b[1] - a[1]);
             BezierEnclosure::new(&[a, [a[0], b[1] - inset], [b[0], a[1] + inset], b], None).ok()
         }
         TrimCurve::Nurbs { curve, range } => {
@@ -524,6 +531,38 @@ mod tests {
         let reversal = outline([4., 0., 0.02], [4., 0., 0.01], 0.2);
         assert!(reversal[0].evaluate(0.5).unwrap()[1] > reversal[0].evaluate(1.).unwrap()[1]);
         assert_eq!(check(&reversal, false), None);
+    }
+
+    #[test]
+    fn a_short_steep_span_does_not_set_the_height_of_the_whole_rim() {
+        let cylinder = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        let project = |z| {
+            let curve = Curve::nurbs(
+                NurbsCurve::new(
+                    2,
+                    vec![0., 0., 0.5, 1., 1.],
+                    vec![[1., 0., 0.], [1., 1e-5, z], [1., 0.002, 1.]],
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            TrimCurve::from_revolved_nurbs(&cylinder, &curve, ParameterRange::UNIT, 1e-5).unwrap()
+        };
+        let outline = |z| {
+            let rim = project(z);
+            assert!(axial_hull(&rim, 1e-8).unwrap()[2][1] > 2.);
+            let mut curves = closed(rim, 2.);
+            if let TrimCurve::Line { end, .. } = &mut curves[2] {
+                end[0] = -0.01;
+            }
+            if let TrimCurve::Line { start, .. } = &mut curves[3] {
+                start[0] = -0.01;
+            }
+            curves
+        };
+        assert_eq!(check(&outline(0.7), false), Some(1.));
+        assert_eq!(check(&outline(2.5), false), None);
     }
 
     #[test]
