@@ -757,7 +757,6 @@ impl<F, E> Body<F, E> {
                         allowed: policy.max_gap,
                     });
                 }
-                report.max_gap = report.max_gap.max(bound);
                 report.max_trim_gap = report.max_trim_gap.max(bound);
                 report.trimmed_coedges += 1;
                 let next = (i + 1) % ring.coedges.len();

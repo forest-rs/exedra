@@ -571,11 +571,15 @@ fn spline_realization_respects_shared_sampling_and_storage_budgets() {
 fn loose_spline_correspondence_can_be_tightened_for_display() {
     use crate::realize::CurveRefinementOutcome;
     let policy = RealizationPolicy {
-        tolerance: 0.01,
+        tolerance: 0.005,
         geometry_gap: 0.01,
         ..Default::default()
     };
-    let realize = |offset| {
+    let realize = |offset, tolerance| {
+        let policy = RealizationPolicy {
+            tolerance,
+            ..policy
+        };
         let mut parts = split_spline_prism().into_parts();
         let curve = NurbsCurve::new(
             3,
@@ -597,10 +601,10 @@ fn loose_spline_correspondence_can_be_tightened_for_display() {
     // The straight edge and the side have exactly the same image but
     // traverse it at different speeds. A loose correspondence check
     // stops before it establishes enough accuracy for the display mesh.
-    let out = realize(0.);
+    let out = realize(0., policy.tolerance);
     assert!(out.report.within_tolerance(), "{:?}", out.report);
     assert_eq!(out.report.work.attempts, 2);
-    assert!(out.report.geometry_gap <= policy.tolerance / 8.);
+    assert!(out.report.max_support_gap <= policy.tolerance / 2.);
     assert!(out.mesh.boundary_loops().unwrap().is_empty());
     let retry = out.report.curve_refinement.unwrap();
     assert!(retry.initial_deviation > policy.tolerance);
@@ -608,14 +612,29 @@ fn loose_spline_correspondence_can_be_tightened_for_display() {
 
     // A real midpoint offset above one eighth of the target can
     // still leave half the budget for interpolation.
-    let out = realize(0.004);
+    let out = realize(0.002, policy.tolerance);
     assert!(out.report.within_tolerance(), "{:?}", out.report);
-    assert!(out.report.geometry_gap >= 0.002);
+    assert!(out.report.max_support_gap >= 0.001);
     assert!(out.mesh.boundary_loops().unwrap().is_empty());
+
+    // The spline measures its triangle against the actual edge samples.
+    // That residual stays in the surface bound, without a second charge
+    // for the support offset. Chords still pay both native gaps.
+    let r = realize(0.01, policy.tolerance).report;
+    assert!(r.max_surface_deviation > r.max_curve_deviation);
+    assert!(r.max_surface_deviation >= 0.005);
+    assert_eq!(
+        r.max_deviation,
+        (r.max_curve_deviation + (r.max_endpoint_gap + r.max_support_gap))
+            .max(r.max_surface_deviation)
+            + r.max_vertex_displacement
+            + r.max_ruling_displacement
+    );
+    assert!(!r.within_tolerance());
 
     // A real deviation of 0.005 at the midpoint exceeds the new allowance.
     // Preserve the first output with its original bound.
-    let out = realize(0.01);
+    let out = realize(0.01, 0.01);
     assert!(!out.report.within_tolerance());
     let retry = out.report.curve_refinement.unwrap();
     assert_eq!(retry.initial_deviation, out.report.max_deviation);
