@@ -1112,6 +1112,29 @@ impl Mesh {
             .expect("mesh revision overflowed u64");
     }
 
+    // The builders know the number of distinct vertex slots before
+    // insertion. Size the dense layer once, alongside the topology.
+    fn from_positions(positions: impl ExactSizeIterator<Item = [f32; 3]>) -> (Self, Vec<VertexId>) {
+        let mut mesh = Self::new();
+        mesh.vertices.reserve_slots(positions.len());
+        mesh.attrs.sync_capacities(positions.len(), 0, 0);
+        let layer = mesh
+            .attrs
+            .dense_mut(attr::VERTEX_POSITION)
+            .expect("builtin position layer must exist");
+        let ids = positions
+            .map(|point| {
+                let id = mesh.vertices.insert(Vertex {
+                    out: HalfEdgeId::INVALID,
+                });
+                let set = layer.set(id, point);
+                debug_assert!(set, "position layer sized for all input vertices");
+                VertexId::from(id)
+            })
+            .collect();
+        (mesh, ids)
+    }
+
     /// Adds a new vertex with a required position value.
     ///
     /// The vertex position is written into the required dense
@@ -2028,9 +2051,6 @@ impl Mesh {
         let welded = params
             .weld_tolerance
             .map(|tol| crate::weld::weld_validated(positions, tol));
-        let vertex_count = welded
-            .as_ref()
-            .map_or(positions.len(), |w| w.representatives().len());
         let remap_index = |index: u32, triangle: usize| {
             if index as usize >= positions.len() {
                 return Err(BuildError::IndexOutOfBounds { triangle, index });
@@ -2038,15 +2058,13 @@ impl Mesh {
             Ok(welded.as_ref().map_or(index, |w| w.remap()[index as usize]))
         };
 
-        let mut mesh = Self::new();
-        mesh.vertices.reserve_slots(vertex_count);
+        let (mut mesh, vertex_ids) = if let Some(weld) = &welded {
+            Self::from_positions(weld.positions())
+        } else {
+            Self::from_positions(positions.iter().copied())
+        };
         mesh.faces.reserve_slots(indices.len());
         mesh.half_edges.reserve_slots(indices.len() * 3);
-        let vertex_ids: Vec<_> = if let Some(weld) = &welded {
-            weld.positions().map(|p| mesh.add_vertex(p)).collect()
-        } else {
-            positions.iter().map(|&p| mesh.add_vertex(p)).collect()
-        };
 
         // Build the sortable incidence table directly. Keeping an intermediate
         // directed-edge table duplicates every edge until the mesh is complete.
@@ -2536,15 +2554,9 @@ impl MeshBuilder {
     }
 
     fn build_inner(&self, retain_edges: bool) -> Result<MeshBuildResult, BuildError> {
-        let mut mesh = Mesh::new();
-        mesh.vertices.reserve_slots(self.vertices.len());
+        let (mut mesh, vertex_ids) = Mesh::from_positions(self.vertices.iter().copied());
         mesh.faces.reserve_slots(self.face_starts.len());
         mesh.half_edges.reserve_slots(self.face_corners.len());
-        let mut vertex_ids = Vec::with_capacity(self.vertices.len());
-        for position in &self.vertices {
-            vertex_ids.push(mesh.add_vertex(*position));
-        }
-
         let mut face_ids = Vec::with_capacity(self.face_starts.len());
         let mut face_edge_ids = if retain_edges {
             Vec::with_capacity(self.face_starts.len())
