@@ -346,6 +346,16 @@ fn one_turn(curves: &[TrimCurve], uses: &[Coedge]) -> bool {
     wrapped
 }
 
+// A chart polygon can contain more segments than the native edge loop.
+pub(super) fn chart_work(record: &LoopTrims) -> Option<usize> {
+    record.curves.iter().try_fold(0_usize, |n, trim| {
+        n.checked_add(match trim {
+            TrimCurve::Nurbs { curve, .. } if curve.order() == 2 => curve.points().len() - 1,
+            _ => 1,
+        })
+    })
+}
+
 fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape> {
     if curves.iter().all(|c| c.straight_endpoints().is_some()) {
         if curves.len() < 3 {
@@ -363,7 +373,30 @@ fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape
                 .collect(),
         ));
     }
-    if !planar || curves.is_empty() {
+    if !planar {
+        // A clamped linear spline is the exact polygonal chain of its
+        // controls. Keep every knot, including on reversed coedges.
+        let mut polygon = Vec::new();
+        for (curve, co) in curves.iter().zip(coedges) {
+            match curve {
+                TrimCurve::Line { start, end } => {
+                    polygon.push(if co.reversed { *end } else { *start });
+                }
+                TrimCurve::Nurbs { curve, range } if curve.order() == 2 => {
+                    let n = bezier::pieces(curve, *range)?;
+                    let points = curve.points();
+                    if co.reversed {
+                        polygon.extend(points[1..].iter().rev().copied());
+                    } else {
+                        polygon.extend_from_slice(&points[..n]);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        return (polygon.len() >= 3).then_some(Shape::Polygon(polygon));
+    }
+    if curves.is_empty() {
         return None;
     }
     let TrimCurve::Harmonic {
@@ -1477,4 +1510,40 @@ fn straight_spline_proof_requires_monotone_controls_and_the_whole_clamped_interv
             .straight_endpoints()
             .is_none()
     );
+}
+
+#[test]
+fn angular_polygon_keeps_and_charges_interior_knots_on_reversed_edges() {
+    use crate::{
+        body::EdgeId,
+        geometry::{NurbsCurve, ParameterRange},
+    };
+    let a = [0., 0.];
+    let b = [1., 0.];
+    let c = [0.5, 1.];
+    let chart = LoopTrims {
+        loop_id: LoopId(0),
+        curves: vec![
+            TrimCurve::Line { start: a, end: b },
+            TrimCurve::Nurbs {
+                curve: NurbsCurve::new(2, vec![0., 0., 0.25, 1., 1.], vec![a, c, b], None).unwrap(),
+                range: ParameterRange::UNIT,
+            },
+        ],
+    };
+    let uses = [
+        Coedge {
+            edge: EdgeId(0),
+            reversed: false,
+        },
+        Coedge {
+            edge: EdgeId(1),
+            reversed: true,
+        },
+    ];
+    assert_eq!(chart_work(&chart), Some(3));
+    let Some(Shape::Polygon(points)) = shape(&chart.curves, &uses, false) else {
+        panic!("expected a triangle")
+    };
+    assert_eq!(points, [a, b, c]);
 }

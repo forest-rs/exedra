@@ -44,7 +44,8 @@ pub struct BoundaryValidationPolicy {
     /// this value, including detached entries that retain historic identities.
     pub max_coedges: usize,
     /// Maximum pair work per phase, admitted before arrangement checks or the
-    /// convex certificate's vertex-pair/halfspace checks.
+    /// convex certificate's vertex-pair/halfspace checks. Linear chart
+    /// splines charge one segment per consecutive control pair.
     pub max_pair_tests: usize,
 }
 impl Default for BoundaryValidationPolicy {
@@ -504,6 +505,8 @@ impl<F, E> Body<F, E> {
             let n = face.loops.iter().try_fold(0_usize, |n, &id| {
                 let count = if matches!(face.surface, crate::geometry::Surface::Plane(_)) {
                     trims::planar_work(self, id, trim_index[id.index()])?
+                } else if let Some(record) = trim_index[id.index()] {
+                    trims::chart_work(record)?
                 } else {
                     self.loops()[id.index()].coedges.len()
                 };

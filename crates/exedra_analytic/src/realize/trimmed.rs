@@ -176,11 +176,11 @@ pub(super) fn prepare_counts<F, E>(
         let h = hessian(face);
         // A boundary interval with metric <= tolerance consumes at
         // most tolerance/8 in deviation(), half the refinement target.
-        // Cones and tori restore interior diagonals after each split. Oversampling
+        // Cones, spheres and tori restore interior diagonals after each split. Oversampling
         // the fixed boundary forces slivers that propagate into the cover.
         let factor = match face.surface {
-            Surface::Cone(_) | Surface::Torus(_) => 1.,
-            Surface::Cylinder(_) | Surface::Sphere(_) if rectangular_chart(body, face) => 1.,
+            Surface::Cone(_) | Surface::Torus(_) | Surface::Sphere(_) => 1.,
+            Surface::Cylinder(_) if rectangular_chart(body, face) => 1.,
             // A cylinder is affine in height. Walking two separated
             // monotone rims spans at most one angular step per triangle.
             Surface::Cylinder(_) if crate::validation::separated_cylinder_rims(body, id) => 1.,
@@ -676,8 +676,12 @@ pub(super) fn emit_face<F, E>(
         // A split shared with a thin neighbor can leave a sliver that
         // flips when lifted to the surface. Restore Delaunay diagonals before
         // testing the new cover. The next pass rechecks every error bound.
-        if let Some(metric) = &mut metric {
-            exedra_triangulate::legalize(metric.update(&points, id)?, &mut refined)
+        if metric.is_some() || (matches!(face.surface, Surface::Sphere(_)) && !rectangle) {
+            let chart = match &mut metric {
+                Some(m) => m.update(&points, id)?,
+                None => points.as_slice(),
+            };
+            exedra_triangulate::legalize(chart, &mut refined)
                 .map_err(|error| RealizationError::Arrangement { face: id, error })?;
         }
         cover = refined;
