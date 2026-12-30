@@ -72,8 +72,8 @@ pub enum TrimProof {
     PolarNesting,
     /// Straight chart loops checked for winding, crossings, separation and nesting.
     Polygon,
-    /// Planar polygons, full ellipses and outlines of elliptic arcs and
-    /// lines, including holes checked using whole-curve bounds.
+    /// Planar polygons, full ellipses and outlines combining elliptic arcs,
+    /// lines and monotone splines, including holes checked by whole-curve bounds.
     PlanarEllipses,
     /// One cylinder chart bounded by two separated height graphs and two seams.
     /// The graphs may combine harmonic segments and monotone spline projections.
