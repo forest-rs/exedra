@@ -165,6 +165,12 @@ mod tests {
             2. / libm::sqrt(3.),
         )
         .unwrap();
+        let Curve::Ellipse(section) = &ellipse else {
+            unreachable!()
+        };
+        assert!(crate::geometry::ellipse_support_gap(section, &cone) < 1e-10);
+        let displaced = Surface::cone(Placement3::IDENTITY, 1.1, 1.).unwrap();
+        assert!(crate::geometry::ellipse_support_gap(section, &displaced) > 0.05);
         let sphere = Surface::sphere(Placement3::IDENTITY, 1.).unwrap();
         let circle =
             Curve::circle(Placement3::rotate_x_then_translate(0.6, 0., 0., 0.), 1.).unwrap();
@@ -189,6 +195,18 @@ mod tests {
             displaced[0][1] += 0.1;
             assert!(fit(displaced, 256).is_none());
         }
+    }
+
+    #[test]
+    fn an_ellipse_on_the_opposite_cone_nappe_is_not_a_section() {
+        let cone = Surface::cone(Placement3::IDENTITY, 1., 1.).unwrap();
+        // r²=(1+z)² holds on both branches, but r must be positive.
+        let Curve::Ellipse(back) =
+            Curve::ellipse(Placement3::translate(0., 0., -2.), 1., 1.).unwrap()
+        else {
+            unreachable!()
+        };
+        assert!(!crate::geometry::ellipse_support_gap(&back, &cone).is_finite());
     }
 
     #[test]
