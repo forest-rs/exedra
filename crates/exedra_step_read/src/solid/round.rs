@@ -761,6 +761,92 @@ impl Reader {
         Ok(())
     }
 
+    // When two splines meet opposite copies of a meridian, fitting
+    // each copy independently can tilt the seam in different directions.
+    // Anchor both chart copies to the same spatial circle endpoint.
+    fn join_meridian(
+        &mut self,
+        surface: &Surface,
+        boundary: Entity<'_>,
+        uses: &[Coedge],
+        curves: &mut [TrimCurve],
+    ) -> Result<()> {
+        let mut cuts = curves.iter().enumerate().filter_map(|(i, c)| match c {
+            TrimCurve::Line { start, end } if start[0] == end[0] => Some(i),
+            _ => None,
+        });
+        let (Some(a), Some(b), None) = (cuts.next(), cuts.next(), cuts.next()) else {
+            return Ok(());
+        };
+        if uses[a].edge != uses[b].edge || uses[a].reversed == uses[b].reversed {
+            return Ok(());
+        }
+        let seam = &self.parts.edges[uses[a].edge.index()];
+        let Some((circle @ Curve::Circle(_), range)) = seam.regular() else {
+            return Ok(());
+        };
+        let n = uses.len();
+        'endpoint: for (end, t) in range.bounds().into_iter().enumerate() {
+            let [i, j] = [a, b].map(|k| {
+                if (end == 1) != uses[k].reversed {
+                    (k + 1) % n
+                } else {
+                    (k + n - 1) % n
+                }
+            });
+            if i == j
+                || ![i, j]
+                    .into_iter()
+                    .all(|k| matches!(curves[k], TrimCurve::ProjectedSpline { .. }))
+            {
+                continue;
+            }
+            let Some(point) = circle.evaluate(t) else {
+                continue;
+            };
+            let vertex = [seam.start, seam.end][end];
+            let mut replacements = [None, None];
+            for (k, slot) in [i, j].into_iter().zip(&mut replacements) {
+                let edge = &self.parts.edges[uses[k].edge.index()];
+                let Some((source @ Curve::Nurbs(c), range)) = edge.regular() else {
+                    continue 'endpoint;
+                };
+                if edge.start == edge.end || ![edge.start, edge.end].contains(&vertex) {
+                    continue 'endpoint;
+                }
+                let controls = c.curve().points();
+                let mut ends = [controls[0], controls[controls.len() - 1]];
+                let anchor = &mut ends[usize::from(edge.end == vertex)];
+                if *anchor == point.point {
+                    continue;
+                }
+                *anchor = point.point;
+                spline::charge(
+                    boundary,
+                    &mut self.spline_work,
+                    controls.len(),
+                    c.curve().order(),
+                )?;
+                let Some(trim) = TrimCurve::from_projected_nurbs_with_vertices(
+                    surface,
+                    source,
+                    range,
+                    ends,
+                    self.max_gap,
+                ) else {
+                    continue 'endpoint;
+                };
+                *slot = Some(trim);
+            }
+            for (k, trim) in [i, j].into_iter().zip(replacements) {
+                if let Some(trim) = trim {
+                    curves[k] = trim;
+                }
+            }
+        }
+        Ok(())
+    }
+
     // Adjacent projections have no free line endpoint to move. Rebuild
     // the inferred rim at shared vertices before unwrapping.
     pub(super) fn join_rims(
@@ -770,6 +856,9 @@ impl Reader {
         uses: &[Coedge],
         curves: &mut [TrimCurve],
     ) -> Result<()> {
+        if matches!(surface, Surface::Torus(_)) {
+            return self.join_meridian(surface, boundary, uses, curves);
+        }
         let n = uses.len();
         for (i, co) in uses.iter().enumerate() {
             if !matches!(curves[i], TrimCurve::ProjectedRim { .. }) {
@@ -1437,6 +1526,91 @@ mod tests {
                     line([b + delta, 0.], [b + delta, 1.]),
                 ]
             );
+        }
+    }
+
+    #[test]
+    fn a_torus_cut_anchors_both_projected_neighbors_or_neither() {
+        use alloc::vec;
+        use exedra_analytic::geometry::NurbsCurve;
+        let text = crate::tests::file("#1=EDGE_LOOP('',());");
+        let doc = crate::Document::parse(&text, &crate::Limits::default()).unwrap();
+        let boundary = doc.entity(1).unwrap();
+        let surface = Surface::torus(Placement3::IDENTITY, 3., 1.).unwrap();
+        let frame = Placement3::from_axes([1., 0., 0.], [0., 0., 1.], [0., -1., 0.], [3., 0., 0.]);
+        let seam = Curve::circle(frame, 1.).unwrap();
+        let cut = TrimCurve::from_conic(&surface, &seam, ParameterRange::UNIT).unwrap();
+        let mut reader = Reader {
+            max_gap: 1e-6,
+            ..Reader::default()
+        };
+        reader.parts.edges.push(Edge::new(
+            seam,
+            ParameterRange::UNIT,
+            VertexId(0),
+            VertexId(1),
+            1,
+        ));
+        // Two quarters of the outer equator, both starting near the cut.
+        let mut curves = vec![cut.clone()];
+        for (id, y, drift) in [(2, 4., 1e-8), (3, -4., -2e-7)] {
+            let edge = Curve::nurbs(
+                NurbsCurve::new(
+                    3,
+                    vec![0., 0., 0., 1., 1., 1.],
+                    vec![[4., drift, 0.], [4., y, 0.], [0., y, 0.]],
+                    Some(vec![1., core::f64::consts::FRAC_1_SQRT_2, 1.]),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            curves.push(
+                TrimCurve::from_projected_nurbs(
+                    &surface,
+                    &edge,
+                    ParameterRange::UNIT,
+                    reader.max_gap,
+                )
+                .unwrap(),
+            );
+            reader.parts.edges.push(Edge::new(
+                edge,
+                ParameterRange::UNIT,
+                VertexId(0),
+                VertexId(id),
+                u64::from(id),
+            ));
+        }
+        curves.push(cut);
+        let original = reader.parts.edges.clone();
+        let mut uses =
+            [(0, true), (1, false), (2, true), (0, false)].map(|(id, reversed)| Coedge {
+                edge: EdgeId(id),
+                reversed,
+            });
+        for _ in 0..2 {
+            for gap in [1e-7, 1e-6] {
+                let mut trial = curves.clone();
+                reader.spline_work = 54;
+                reader.max_gap = gap;
+                reader
+                    .join_rims(&surface, boundary, &uses, &mut trial)
+                    .unwrap();
+                if gap == 1e-7 {
+                    assert_eq!(trial, curves);
+                } else {
+                    assert_eq!(reader.spline_work, 0);
+                    for c in &trial[1..3] {
+                        assert_eq!(c.evaluate(0.), Some([0., 0.]));
+                    }
+                    assert_eq!(reader.parts.edges, original);
+                }
+            }
+            curves.reverse();
+            uses.reverse();
+            for co in &mut uses {
+                co.reversed = !co.reversed;
+            }
         }
     }
 
