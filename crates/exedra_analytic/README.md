@@ -831,7 +831,7 @@ instance transforms can still limit accuracy.
 
 When measured chords fit the target but adding both measured native gap
 terms exceeds it, even perfect surface interpolation would miss the target.
-If the gaps and boundary displacement fit within a quarter of the target,
+If the gaps and boundary displacement leave half the target for chords,
 planning tries a tighter curve schedule before emitting faces. If it fails
 or misses, the original schedule still supplies the fallback.
 
@@ -840,12 +840,14 @@ mesh attempt and no `curve_refinement`. Use `within_tolerance()` to test
 accuracy. Completed-output counters exclude discarded boundary plans.
 
 A completed display result that misses its target can make one bounded
-retry when curve error is at least as large as surface error. Other error
-must be below one quarter of the target. A body with spline faces can also
-retry when displacement alone fits this quarter but the native gap bound
-consumes too much of the target. The retry then caps the allowed gap at
-one eighth of the target, because the bound counts it twice. This can
-tighten a conservative whole-edge proof on an already accurate patch.
+retry when curve error is at least as large as surface error. Displacement
+must fit within a quarter of the target. Keep the validation allowance
+when measured gaps and displacement leave half the target for chords.
+Otherwise a body with spline faces can retry with tighter correspondence
+bounds. Reserve the larger of the measured surface error and half the
+target for interpolation and subtract displacement. Share the remainder
+between the two gaps, reserving at least a quarter of the target in total
+in case the surface bound also improves. Never exceed the input gap limit.
 A real gap above the new allowance prevents that retry from succeeding.
 
 The retry normally halves the curve budget. When that would

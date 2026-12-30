@@ -606,6 +606,13 @@ fn loose_spline_correspondence_can_be_tightened_for_display() {
     assert!(retry.initial_deviation > policy.tolerance);
     assert_eq!(retry.outcome, CurveRefinementOutcome::Improved);
 
+    // A real midpoint offset above one eighth of the target can
+    // still leave half the budget for interpolation.
+    let out = realize(0.004);
+    assert!(out.report.within_tolerance(), "{:?}", out.report);
+    assert!(out.report.geometry_gap >= 0.002);
+    assert!(out.mesh.boundary_loops().unwrap().is_empty());
+
     // A real deviation of 0.005 at the midpoint exceeds the new allowance.
     // Preserve the first output with its original bound.
     let out = realize(0.01);

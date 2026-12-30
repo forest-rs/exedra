@@ -388,8 +388,10 @@ is inconclusive.
 After sampling the boundary, the measured chord bound plus twice the
 validated native gap is a lower bound on the final reported deviation.
 If the gap terms push otherwise acceptable chords over the target, try
-the tighter chord budget before allocating face buffers. Retain the
-same quarter-target allowance for gaps and boundary displacement.
+the tighter chord budget before allocating face buffers. Keep the
+measured agreement when gaps and boundary displacement leave half the
+target for chords. An arbitrary tighter source limit can reject an
+otherwise feasible mesh. Always remeasure the final deviation.
 Release the initial boundary plan and reuse the caller's region values.
 Only return early if the tighter output meets the target. On failure
 or a miss, reconstruct the original schedule and apply the ordinary
