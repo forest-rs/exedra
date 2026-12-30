@@ -105,6 +105,14 @@ pub(super) fn project(
         }) {
             continue;
         }
+        // A diagonal rail can pass the axis-aligned box test even when
+        // the entire span is far from the vertex.
+        if !work.budget.enclosures(order + 1) {
+            return Err(Error::Limit);
+        }
+        if crate::geometry::hull_excludes_point(hull, point, tol) {
+            continue;
+        }
         if !work.budget.enclosures(5_u64.saturating_mul(sample)) {
             return Err(Error::Limit);
         }

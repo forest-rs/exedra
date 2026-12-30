@@ -21,7 +21,7 @@ pub use exedra_curves::{NurbsSurface, NurbsSurfaceError, SurfacePartials};
 use exedra_math::{FrameError, Placement3};
 
 mod enclosure;
-pub(crate) use enclosure::unit_arc_bounds;
+pub(crate) use enclosure::{hull_excludes_point, unit_arc_bounds};
 pub mod intersection;
 mod projection;
 pub(crate) use projection::{
