@@ -1095,6 +1095,7 @@ mod tests {
             max_vertices: u32::MAX,
             max_boundary_samples: u32::MAX,
             geometry_gap: 1e-9,
+            ..Default::default()
         };
         let error = full.realize(&huge).unwrap_err();
         #[cfg(target_pointer_width = "64")]

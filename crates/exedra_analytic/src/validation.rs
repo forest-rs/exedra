@@ -36,6 +36,9 @@ use alloc::vec::Vec;
 pub struct BoundaryValidationPolicy {
     /// Maximum local 3D support/correspondence gap, in model units.
     pub max_gap: f64,
+    /// Cumulative source proof work for geometry admission per boundary check.
+    /// Defaults to one million units. Independent of the 65,536-control limit.
+    pub max_source_work: u64,
     /// Strict minimum separation in native chart units for checked arrangements.
     /// Cylinder U is radians and V is a model length; no texture UVs are involved.
     pub chart_separation: f64,
@@ -52,6 +55,7 @@ impl Default for BoundaryValidationPolicy {
     fn default() -> Self {
         Self {
             max_gap: 1e-9,
+            max_source_work: crate::geometry::SourceBudget::DEFAULT_WORK,
             chart_separation: 1e-8,
             max_coedges: 1_000_000,
             max_pair_tests: 10_000_000,
@@ -327,16 +331,15 @@ impl<F, E> Body<F, E> {
     ///
     /// # Errors
     /// Returns a demonstrated topology/arrangement violation or a work refusal.
-    /// Geometry admission retains [`Self::validate`]'s independent bounded
-    /// original-source proof limits for partial ruled domains and NURBS edges
-    /// on cylinders and cones.
+    /// Geometry admission uses [`BoundaryValidationPolicy::max_source_work`]
+    /// independently of the arrangement budget.
     pub fn validate_boundary(
         &self,
         policy: &BoundaryValidationPolicy,
     ) -> Result<BoundaryValidationReport, BoundaryValidationError> {
         self.validate_boundary_with_source_budget(
             policy,
-            &mut crate::geometry::SourceBudget::default(),
+            &mut crate::geometry::SourceBudget::with_work(policy.max_source_work),
         )
     }
     pub(crate) fn validate_boundary_with_source_budget(
@@ -364,7 +367,10 @@ impl<F, E> Body<F, E> {
     ) -> Result<BoundaryInspection, BoundaryValidationError> {
         let Admission {
             geometry, patches, ..
-        } = self.admit_boundary(policy, &mut crate::geometry::SourceBudget::default())?;
+        } = self.admit_boundary(
+            policy,
+            &mut crate::geometry::SourceBudget::with_work(policy.max_source_work),
+        )?;
         let mut violations = Vec::new();
         let shells = topology::check(self, |issue| {
             violations.push(issue);

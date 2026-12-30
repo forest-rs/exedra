@@ -431,6 +431,10 @@ multiple bounds with a multi-edge exterior, supply a `FACE_OUTER_BOUND`.
 The reader orders it before the holes and retains the full support.
 The [kernel](../exedra_analytic/README.md) checks the projected paths
 and reports `TrimProof::Polygon` for a checked arrangement.
+`BoundaryValidationPolicy::max_source_work` applies independently to
+initial body construction and subsequent boundary checks. For existing
+explicit policy literals add `max_source_work: 1_000_000` to retain the
+default. The standalone four-side query uses `max_pair_tests` as before.
 The reader charges the control count times the sum of squared orders
 against the same spline decoding budget as the edges.
 

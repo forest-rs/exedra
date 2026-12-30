@@ -442,7 +442,11 @@ The kernel bounds every interval against the source edge. For conics this
 includes the cubic Hermite interpolation remainder and the error of
 constructing its Bézier controls. A dyadic partition retains the edge
 fraction. The same reference supports radial checks on cylinders.
-The full paths share the same source work limits as a strip.
+The full paths share the same source work limits as a strip. A shell can
+exhaust the work allowance even when each patch is inexpensive. Keep the
+cumulative limit explicit per geometry admission, independent of retained
+controls, pair tests and tolerances. A body never grants later callers the
+work allowance of its creator.
 
 On a singly closed patch, require identical clamped control rows and
 weights. Either copy can seed a shared vertex. Check all loops against

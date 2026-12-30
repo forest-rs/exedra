@@ -77,6 +77,9 @@ pub struct RealizationPolicy {
     pub tolerance: f64,
     /// Allowed native endpoint/support agreement, separate from tessellation accuracy.
     pub geometry_gap: f64,
+    /// Cumulative source proof work for geometry admission per attempt.
+    /// Defaults to one million units. Independent of the 65,536-control limit.
+    pub max_source_work: u64,
     /// Minimum segments for a circle, ellipse or NURBS edge; at least four.
     pub min_arc_segments: u32,
     /// Maximum segments for any native edge in each attempt, including lines
@@ -95,6 +98,7 @@ impl Default for RealizationPolicy {
         Self {
             tolerance: 0.01,
             geometry_gap: 1e-9,
+            max_source_work: crate::geometry::SourceBudget::DEFAULT_WORK,
             min_arc_segments: 4,
             max_edge_segments: 4096,
             max_vertices: 1 << 20,
@@ -854,7 +858,7 @@ impl<F, E> Body<F, E> {
                 &ValidationPolicy {
                     max_gap: policy.geometry_gap,
                 },
-                &mut crate::geometry::SourceBudget::default(),
+                &mut crate::geometry::SourceBudget::with_work(policy.max_source_work),
                 |_, s| splines.push(trimmed::SplinePlan::new(s)),
             )
             .map_err(RealizationError::Boundary)?;

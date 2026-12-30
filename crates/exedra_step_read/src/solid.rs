@@ -375,11 +375,12 @@ impl Entity<'_> {
                 })
                 .unwrap_or(solid)
         };
-        let body = Body::try_from_parts(
+        let body = Body::try_from_parts_with_source_work(
             reader.parts,
             &ValidationPolicy {
                 max_gap: policy.max_gap,
             },
+            policy.max_source_work,
         )
         .map_err(|error| {
             let source = match error {

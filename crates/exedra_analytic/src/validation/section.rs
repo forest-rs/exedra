@@ -264,8 +264,10 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         policy: &BoundaryValidationPolicy,
         max_tests: usize,
     ) -> Result<Self, BoundaryValidationError> {
-        let boundary =
-            body.indexed_boundary(policy, &mut crate::geometry::SourceBudget::default())?;
+        let boundary = body.indexed_boundary(
+            policy,
+            &mut crate::geometry::SourceBudget::with_work(policy.max_source_work),
+        )?;
         let regions: Vec<_> = body
             .faces()
             .iter()
