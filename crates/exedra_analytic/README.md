@@ -256,9 +256,11 @@ only, bisect arcs until each piece spans at most a quarter turn. This gives
 at most four positive-weight rational quadratics per arc. Each piece counts
 toward the pair budget. Arcs just over a quarter or half turn may need more
 pair tests than in earlier versions. Source edges and sample intervals
-remain unchanged. For nonadjacent arcs, only the region within half the
-control triangle's altitude from its chord needs to clear the other piece.
-The middle control's contribution never exceeds one half. At a shared end,
+remain unchanged. For nonadjacent arcs, bound the projection on each
+candidate axis by the endpoints and the extremum of the ordinary quadratic.
+Increasing the middle weight to one moves the curve away from its chord
+toward the middle control. This encloses the whole deformation and accounts
+for extrema away from the midpoint. At a shared end,
 a line through the corner usually separates the two control triangles.
 For nested bends with overlapping triangles, a parabola through the corner
 can separate the curves while the shorter chord straightens first. That
