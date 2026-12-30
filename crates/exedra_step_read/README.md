@@ -387,7 +387,7 @@ report without adding an edge or a vertex to the source tables.
 For two closed rims the opposite seam curves must agree. For one closed
 rim the remaining side must also collapse to a pole. The reader checks
 direct 3D B-splines, lines and sub-turn circular or elliptical arcs.
-Explicit parameter curves and arbitrary interior trims are unsupported.
+This four-side inspection excludes explicit parameter curves and interior loops.
 
 `face.boundary.sides` lists the four sides starting at V minimum, then
 U maximum, V maximum and U minimum. For an edge use `co`, look up
@@ -412,6 +412,11 @@ For a closed shell, call `representation.boundary(item_id, &policy)`
 with the gap in **metres**. This scales the controls and shared edges
 once, preserving knot units, weights and source IDs. It checks both the
 spline boundary and local regularity and requires exact pole collapse.
+A regular patch can also have projected interior cuts and holes. For
+multiple bounds with a multi-edge exterior, supply a `FACE_OUTER_BOUND`.
+The reader orders it before the holes and retains the full support.
+The [kernel](../exedra_analytic/README.md) checks the projected paths
+and reports `TrimProof::Polygon` for a checked arrangement.
 The reader charges the control count times the sum of squared orders
 against the same spline decoding budget as the edges.
 

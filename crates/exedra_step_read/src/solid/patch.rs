@@ -66,31 +66,36 @@ impl Reader {
     ) -> core::result::Result<NurbsSurface, SplineFaceError> {
         use SplineBoundaryError as Error;
         let bounds = source.arg("ADVANCED_FACE", 1)?;
-        if bounds.kind() != Kind::List || !(1..=2).contains(&bounds.children().len()) {
+        if bounds.kind() != Kind::List
+            || bounds.children().len() == 0
+            || bounds.children().len() > self.remaining
+        {
             return Err(source
-                .problem(Problem::Expected("one or two spline face bounds"))
+                .problem(Problem::Expected(
+                    "spline face bounds within the coedge budget",
+                ))
                 .into());
         }
-        let mut outer = false;
+        let start = self.parts.loops.len();
+        let mut outer = None;
         let mut patch = None;
         for v in bounds.children() {
             let bound = source.resolve(v)?;
-            if bound.find("FACE_OUTER_BOUND")?.is_some() {
-                if outer {
-                    return Err(bound.problem(Problem::Ambiguous("outer bound")).into());
-                }
-                outer = true;
+            if bound.find("FACE_OUTER_BOUND")?.is_some()
+                && outer.replace(self.parts.loops.len()).is_some()
+            {
+                return Err(bound.problem(Problem::Ambiguous("outer bound")).into());
             }
             let (forward, chain) = bound.bound_loop()?;
             let list = self.edge_list(chain)?;
             let n = list.children().len();
-            if n != 1 && !(n >= 3 && bounds.children().len() == 1) {
+            if n == 2 && bounds.children().len() == 1 {
                 return Err(SplineFaceError::Boundary {
                     source: chain.number(),
                     error: Error::Layout,
                 });
             }
-            if n >= 4 {
+            if n >= 4 && bounds.children().len() == 1 {
                 if n > self.spline_work / 4 {
                     return Err(SplineFaceError::Boundary {
                         source: chain.number(),
@@ -120,6 +125,17 @@ impl Reader {
             }
             self.loop_sources.push(source.number());
             self.parts.loops.push(BoundaryLoop { coedges });
+        }
+        // STEP lists bounds as a set. The kernel takes the exterior first.
+        // Keep the original order of two single-edge rims on a closed strip.
+        if bounds.children().len() > 1
+            && self.parts.loops[start..]
+                .iter()
+                .any(|l| l.coedges.len() != 1)
+        {
+            let first = outer
+                .ok_or_else(|| source.problem(Problem::Expected("explicit outer spline bound")))?;
+            self.parts.loops[start..=first].rotate_right(1);
         }
         match patch {
             Some(net) => Ok(net),
@@ -179,7 +195,8 @@ impl Entity<'_> {
     /// against the full edge geometry. Ambiguous or distant corners can
     /// prevent recovery. When a rectangle does not fit, the original support
     /// can still admit a strip with transverse cuts. Its directed paths
-    /// reference the original edges. General trimming curves are unsupported.
+    /// reference the original edges. For projected interior loops and holes
+    /// use [solid reconstruction](Self::boundary) instead.
     ///
     /// A three-edge loop
     /// requires an exactly collapsed side. Only direct 3D edge geometry is
@@ -293,6 +310,69 @@ mod tests {
             });
             assert_eq!(sides, [(31, false), (32, false), (33, false), (34, true)]);
         }
+    }
+
+    #[test]
+    fn spline_hole_listed_first_retains_the_closed_source_edge() {
+        use exedra_analytic::validation::{TrimProof, TrimValidation};
+        let data = DATA.replace("(#52),#7", "(#69,#52),#7")
+            + "
+#60=CARTESIAN_POINT('',(1.,0.5,0.)); #61=CARTESIAN_POINT('',(1.25,0.5,0.));
+#62=DIRECTION('',(0.,0.,1.)); #63=DIRECTION('',(1.,0.,0.));
+#64=AXIS2_PLACEMENT_3D('',#60,#62,#63); #65=CIRCLE('',#64,0.25);
+#66=VERTEX_POINT('',#61); #67=EDGE_CURVE('',#66,#66,#65,.T.);
+#68=ORIENTED_EDGE('',*,*,#67,.F.); #69=FACE_BOUND('',#70,.T.);
+#70=EDGE_LOOP('',(#68));";
+        let text = file(&data);
+        let doc = Document::parse(&text, &Limits::default()).unwrap();
+        let policy = BoundaryValidationPolicy {
+            max_gap: 0.001,
+            ..Default::default()
+        };
+        let mut reader = Reader {
+            unit: 1.,
+            max_gap: policy.max_gap,
+            remaining: policy.max_coedges,
+            spline_work: policy.max_pair_tests,
+            ..Reader::default()
+        };
+        reader.face(doc.entity(53).unwrap()).unwrap();
+        let body = Body::try_from_parts(
+            reader.parts,
+            &ValidationPolicy {
+                max_gap: policy.max_gap,
+            },
+        )
+        .unwrap();
+        assert_eq!(body.loops()[0].coedges.len(), 4);
+        let hole = &body.loops()[1].coedges;
+        assert_eq!(hole.len(), 1);
+        assert_eq!(body.edges()[hole[0].edge.index()].role, 67);
+        assert!(hole[0].reversed);
+        let report = body.inspect_boundary(&policy).unwrap();
+        assert_eq!(
+            report.face_trims,
+            [Some(TrimValidation::Certified(TrimProof::Polygon))]
+        );
+        assert!(report.pair_test_bound > 64);
+        assert!(matches!(
+            body.inspect_boundary(&BoundaryValidationPolicy {
+                max_pair_tests: 64,
+                ..policy
+            }),
+            Err(BoundaryValidationError::WorkLimit { .. })
+        ));
+        let mesh = body
+            .realize(
+                exedra_math::Placement3::IDENTITY,
+                &exedra_analytic::realize::RealizationPolicy {
+                    geometry_gap: policy.max_gap,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(mesh.mesh.boundary_loops().unwrap().len(), 2);
+        assert!(mesh.report.within_tolerance());
     }
 
     // A bowed patch and its flat back use the same four edges.
