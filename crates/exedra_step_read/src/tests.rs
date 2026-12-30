@@ -1149,6 +1149,62 @@ fn a_single_vertex_selects_the_polar_axis_of_a_full_sphere() {
 
 #[cfg(feature = "analytic")]
 #[test]
+fn a_seamed_cap_restores_only_the_missing_pole_side() {
+    use exedra_analytic::{realize::RealizationPolicy, validation::BoundaryValidationPolicy};
+    let cone = cap_file()
+        .replace("#11,#12", "#12")
+        .replace("EDGE_LOOP('',(#20))", "EDGE_LOOP('',(#20,#30,#31))")
+        .replace(
+            "#15=AXIS2_PLACEMENT_3D",
+            "
+        #30=ORIENTED_EDGE('',*,*,#32,.T.);
+        #31=ORIENTED_EDGE('',*,*,#32,.F.);
+        #32=EDGE_CURVE('',#22,#19,#33,.T.);
+        #33=LINE('',#24,#34); #34=VECTOR('',#35,1.);
+        #35=DIRECTION('',(-1.,0.,-1.));
+        #15=AXIS2_PLACEMENT_3D",
+        );
+    let cap = cone.replace("CONICAL_SURFACE('',#15,4.,0.7853981633974483)", "SPHERICAL_SURFACE('',#15,4.)")
+        .replace("LINE('',#24,#34)", "CIRCLE('',#36,4.); #36=AXIS2_PLACEMENT_3D('',#26,#37,#28); #37=DIRECTION('',(0.,1.,0.))");
+    let read = |s: &str, max_coedges| {
+        let doc = Document::parse(s, &Limits::default()).unwrap();
+        doc.entity(1).unwrap().boundary(
+            2,
+            &BoundaryValidationPolicy {
+                max_coedges,
+                ..Default::default()
+            },
+        )
+    };
+    for text in [&cone, &cap] {
+        for order in ["#20,#30,#31", "#31,#20,#30", "#30,#31,#20"] {
+            let text = text.replace("#20,#30,#31", order);
+            let b = read(&text, 5).unwrap();
+            assert_eq!(b.inferred_seams().count(), 0);
+            assert_eq!(b.vertex_sources, [22, 19]);
+            assert_eq!(b.body.edges().len(), 3);
+            assert_eq!(b.body.edges()[1].role, 32);
+            assert!(b.body.edges()[2].is_collapsed());
+            assert_eq!(b.body.edges()[2].role, 8);
+            assert!(b.report.all_trims_checked());
+            let mesh = b
+                .body
+                .realize(
+                    exedra_math::Placement3::IDENTITY,
+                    &RealizationPolicy::default(),
+                )
+                .unwrap();
+            assert!(mesh.mesh.boundary_loops().unwrap().is_empty());
+            assert!(mesh.report.within_tolerance());
+            assert!(read(&text, 4).is_err());
+        }
+        assert!(read(&text.replace("-4.", "-3.9"), 5).is_err());
+        assert!(read(&text.replace("#32,.F.", "#32,.T."), 5).is_err());
+    }
+}
+
+#[cfg(feature = "analytic")]
+#[test]
 fn cone_tips_preserve_vertex_loops_and_identify_generated_geometry() {
     use exedra_analytic::validation::BoundaryValidationPolicy;
     // Radius and height are both 4 mm. The reference axis points

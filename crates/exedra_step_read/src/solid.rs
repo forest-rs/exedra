@@ -1085,26 +1085,31 @@ impl Reader {
             self.join_rims(surface, boundary, &coedges, &mut curves)?;
         }
         let loop_id = LoopId(index(boundary, self.parts.loops.len())?);
-        for (axis, period) in surface.periods().iter().enumerate() {
-            if period.is_some() {
-                round::unwrap_loop(&mut curves, &coedges, boundary, axis)?;
+        // A pole changes longitude without moving the vertex. Establish
+        // both chart copies before ordinary periodic unwrapping can join them.
+        let cap = projected_only && self.polar_cap(face, surface, &mut coedges, &mut curves)?;
+        if !cap {
+            for (axis, period) in surface.periods().iter().enumerate() {
+                if period.is_some() {
+                    round::unwrap_loop(&mut curves, &coedges, boundary, axis)?;
+                }
             }
-        }
-        if matches!(surface, Surface::Torus(_)) {
-            round::join_torus_circles(&coedges, &mut curves);
-        }
-        if projected_only {
-            round::join_projected(
-                surface,
-                &self.parts.edges,
-                &coedges,
-                &mut curves,
-                self.max_gap,
-            );
-            if matches!(surface, Surface::Plane(_)) {
-                self.join_planar_splines(surface, boundary, &coedges, &mut curves)?;
-            } else if matches!(surface, Surface::Sphere(_)) {
-                self.polar_pair(face, sense, &mut coedges, &mut curves)?;
+            if matches!(surface, Surface::Torus(_)) {
+                round::join_torus_circles(&coedges, &mut curves);
+            }
+            if projected_only {
+                round::join_projected(
+                    surface,
+                    &self.parts.edges,
+                    &coedges,
+                    &mut curves,
+                    self.max_gap,
+                );
+                if matches!(surface, Surface::Plane(_)) {
+                    self.join_planar_splines(surface, boundary, &coedges, &mut curves)?;
+                } else if matches!(surface, Surface::Sphere(_)) {
+                    self.polar_pair(face, sense, &mut coedges, &mut curves)?;
+                }
             }
         }
         for curve in &curves {
@@ -1131,13 +1136,25 @@ impl Reader {
         if matches!(surface, Surface::Torus(_)) {
             return Err(support.problem(Problem::Expected("circular torus section")));
         }
-        let project = |v: VertexId| {
-            surface
-                .parameters(self.parts.vertices[v.index()])
-                .ok_or_else(|| support.problem(Problem::NonFinite))
+        let points = [e.start, e.end].map(|id| self.parts.vertices[id.index()]);
+        let [a, b] = points.map(|p| surface.parameters(p));
+        let invalid = || support.problem(Problem::NonFinite);
+        let (start, mut end) = match (surface, a, b) {
+            (_, Some(a), Some(b)) => (a, b),
+            (Surface::Cone(cone), Some(p), None) | (Surface::Cone(cone), None, Some(p)) => {
+                // Only the regular end supplies longitude at a cone tip.
+                let apex = cone.apex_point().ok_or_else(invalid)?;
+                let point = points[usize::from(b.is_none())];
+                if exedra_math::norm(sub(point, apex)) > self.max_gap {
+                    return Err(
+                        support.problem(Problem::Expected("generator endpoint at cone apex"))
+                    );
+                }
+                let tip = [p[0], cone.apex_parameter().ok_or_else(invalid)?];
+                if a.is_none() { (tip, p) } else { (p, tip) }
+            }
+            _ => return Err(invalid()),
         };
-        let start = project(e.start)?;
-        let mut end = project(e.end)?;
         if matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) {
             // A straight generator is constant in the angular coordinate. Body
             // validation checks the entire segment against the support.

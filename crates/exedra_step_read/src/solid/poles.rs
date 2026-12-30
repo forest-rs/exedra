@@ -62,6 +62,65 @@ impl Reader {
         Ok(())
     }
 
+    // A complete parallel followed by the two uses of one
+    // meridian is an explicitly seamed cap with its pole omitted.
+    pub(super) fn polar_cap(
+        &mut self,
+        face: Entity<'_>,
+        surface: &Surface,
+        uses: &mut Vec<Coedge>,
+        curves: &mut Vec<TrimCurve>,
+    ) -> Result<bool> {
+        if uses.len() != 3 || !matches!(surface, Surface::Sphere(_) | Surface::Cone(_)) {
+            return Ok(false);
+        }
+        let Some(rim) = (0..3).find(|&k| uses[(k + 1) % 3].edge == uses[(k + 2) % 3].edge) else {
+            return Ok(false);
+        };
+        let (i, j) = ((rim + 1) % 3, (rim + 2) % 3);
+        let ring = &self.parts.edges[uses[rim].edge.index()];
+        if ring.start != ring.end || uses[i].reversed == uses[j].reversed {
+            return Ok(false);
+        }
+        let TrimCurve::Line { mut start, mut end } = curves[rim] else {
+            return Ok(false);
+        };
+        if start[1] != end[1] || ((start[0] - end[0]).abs() - TAU).abs() > 64. * f64::EPSILON * TAU
+        {
+            return Ok(false);
+        }
+        if uses[rim].reversed {
+            core::mem::swap(&mut start, &mut end);
+        }
+        let TrimCurve::Line { start: p, end: q } = curves[i] else {
+            return Ok(false);
+        };
+        if p[0] != q[0] {
+            return Ok(false);
+        }
+        let tip = if uses[i].reversed { p[1] } else { q[1] };
+        let v = match surface {
+            Surface::Sphere(_) if tip.abs() == FRAC_PI_2 => tip,
+            Surface::Cone(c) => c
+                .apex_parameter()
+                .ok_or_else(|| face.problem(Problem::Expected("finite cone apex")))?,
+            _ => return Ok(false),
+        };
+        // Both copies must follow the same original edge in canonical
+        // order. Body admission checks the complete trim on each copy.
+        for (k, corner) in [(i, end), (j, start)] {
+            let tip = [corner[0], v];
+            let [start, end] = if uses[k].reversed == (k == i) {
+                [tip, corner]
+            } else {
+                [corner, tip]
+            };
+            curves[k] = TrimCurve::Line { start, end };
+        }
+        self.insert_pole(face, uses, curves, i, [end[0], start[0]], v)?;
+        Ok(true)
+    }
+
     fn insert_pole(
         &mut self,
         face: Entity<'_>,
