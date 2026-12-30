@@ -584,8 +584,11 @@ preserves the original edge and checks the face domain separately.
 The reader selects a continuous chart copy before joining neighboring
 trims. Check `report.face_trims` separately for the arrangement result.
 Cylindrical bands can include such rims when their full height bounds
-establish separation. Explicit spline pcurves on these surfaces remain
-unsupported. Callers matching native trims must handle the new
+establish separation. Cylinders also accept explicit spline pcurves
+with the same knots, weights and parameter interval as the spatial spline.
+Only the axial coordinate is scaled to metres. A finite affine segment can
+also select part of a generator or a circular rim. Explicit spline pcurves
+on cones remain unsupported. Callers matching native trims must handle the new
 `TrimCurve::ProjectedRim` variant.
 
 The reader budgets spline work separately against `max_pair_tests`, charging

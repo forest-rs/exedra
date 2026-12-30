@@ -101,7 +101,7 @@ impl<'a> Entity<'a> {
     /// control dimensions other than `N = 2` or `3`, unresolved points or
     /// numbers outside the native curve's representable range.
     pub fn spline_curve<const N: usize>(self) -> Result<NurbsCurve<N>> {
-        self.read_spline(1., true, None)
+        self.read_spline([1.; N], true, None)
     }
 
     // Simple entities flatten inherited fields. Complex entities store
@@ -140,7 +140,7 @@ impl<'a> Entity<'a> {
 
     pub(super) fn read_spline<const N: usize>(
         self,
-        unit: f64,
+        unit: [f64; N],
         forward: bool,
         work: Option<&mut usize>,
     ) -> Result<NurbsCurve<N>> {
@@ -202,7 +202,7 @@ impl<'a> Entity<'a> {
         let mut points = Vec::with_capacity(count);
         for p in controls.children() {
             let value = self.resolve(p)?.coordinates::<N>("CARTESIAN_POINT")?;
-            points.push(value.map(|x| x * unit));
+            points.push(core::array::from_fn(|i| value[i] * unit[i]));
         }
         if !forward {
             // t -> -t is exact even when the knot vector has a large offset.
@@ -305,6 +305,21 @@ pub(super) fn charge(
     Ok(())
 }
 
+impl Entity<'_> {
+    pub(super) fn spline_pcurve(
+        self,
+        units: [f64; 2],
+        same: bool,
+        work: &mut usize,
+    ) -> Result<TrimCurve> {
+        let curve = self.read_spline(units, same, Some(work))?;
+        let [lo, hi] = curve.domain();
+        let range = ParameterRange::new(lo, hi)
+            .map_err(|_| self.problem(Problem::Expected("spline pcurve interval")))?;
+        Ok(TrimCurve::Nurbs { curve, range })
+    }
+}
+
 impl Chart<'_> {
     pub(super) fn spline_trim(
         self,
@@ -321,13 +336,7 @@ impl Chart<'_> {
                 charge(source, work, c.points().len(), c.order())?;
                 project()?
             }
-            Self::Explicit(p) => {
-                let curve = p.read_spline::<2>(unit, same, Some(work))?;
-                let [lo, hi] = curve.domain();
-                let range = ParameterRange::new(lo, hi)
-                    .map_err(|_| p.problem(Problem::Expected("spline pcurve interval")))?;
-                TrimCurve::Nurbs { curve, range }
-            }
+            Self::Explicit(p) => p.spline_pcurve([unit; 2], same, work)?,
             Self::Seam(..) => {
                 return Err(source.problem(Problem::Expected("non-seam planar pcurve")));
             }
@@ -358,8 +367,11 @@ fn explicit_parameter_curve_matches_a_reversed_nonuniform_edge_in_metres() {
         let doc = Document::parse(&s, &Limits::default()).unwrap();
         let src = doc.entity(9).unwrap();
         let mut budget = 72;
-        let curve =
-            Curve::nurbs(src.read_spline(0.001, false, Some(&mut budget)).unwrap()).unwrap();
+        let curve = Curve::nurbs(
+            src.read_spline([0.001; 3], false, Some(&mut budget))
+                .unwrap(),
+        )
+        .unwrap();
         let Curve::Nurbs(n) = &curve else {
             unreachable!()
         };

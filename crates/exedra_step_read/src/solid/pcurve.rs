@@ -34,6 +34,51 @@ impl<'a> Entity<'a> {
         Ok(())
     }
 
+    fn segment(self, units: [f64; 2], same: bool, work: &mut usize) -> Result<[[f64; 2]; 2]> {
+        let c = self.read_spline(units, same, Some(work))?;
+        if c.weights().is_some_and(|w| w[0] != w[1]) {
+            return Err(self.problem(Problem::Expected("affine pcurve")));
+        }
+        c.points()
+            .try_into()
+            .map_err(|_| self.problem(Problem::Expected("two linear pcurve controls")))
+    }
+
+    fn cylinder_segment(
+        self,
+        unit: f64,
+        same: bool,
+        mut ends: [[f64; 2]; 2],
+        fixed: usize,
+        work: &mut usize,
+    ) -> Result<TrimCurve> {
+        let [a, b] = self.segment([1., unit], same, work)?;
+        let moving = 1 - fixed;
+        let [lo, hi] = ends.map(|p| p[moving]);
+        let (x, y) = (a[moving], b[moving]);
+        let shift = if moving == 0 {
+            let delta = x.midpoint(y) - lo.midpoint(hi);
+            f64::from(round::nearest_copy(delta)) * TAU
+        } else {
+            0.
+        };
+        let invalid = || self.problem(Problem::Expected("directed cylinder segment"));
+        if a[fixed] != b[fixed] || (hi - lo) * (y - x) <= 0. {
+            return Err(invalid());
+        }
+        for p in &mut ends {
+            p[fixed] = a[fixed];
+            p[moving] = (p[moving] + shift).clamp(x.min(y), x.max(y));
+        }
+        if ends[0] == ends[1] {
+            return Err(invalid());
+        }
+        Ok(TrimCurve::Line {
+            start: ends[0],
+            end: ends[1],
+        })
+    }
+
     // A finite linear pcurve can extend beyond either edge vertex.
     // Keep the authored offset and direction and restrict the projection
     // to the curve domain. Body validation checks the whole 3D correspondence.
@@ -45,13 +90,7 @@ impl<'a> Entity<'a> {
         work: &mut usize,
     ) -> Result<TrimCurve> {
         let (origin, dir, extent) = if self.find(spline::KNOTS)?.is_some() {
-            let c = self.read_spline::<2>(unit, same, Some(work))?;
-            let &[[x, y], [u, v]] = c.points() else {
-                return Err(self.problem(Problem::Expected("two linear pcurve controls")));
-            };
-            if c.weights().is_some_and(|w| w[0] != w[1]) {
-                return Err(self.problem(Problem::Expected("affine pcurve")));
-            }
+            let [[x, y], [u, v]] = self.segment([unit; 2], same, work)?;
             let delta = [u - x, v - y, 0.];
             let dir = normalize(delta).ok_or_else(|| self.problem(Problem::Axes))?;
             ([x, y, 0.], dir, Some(exedra_math::norm(delta)))
@@ -199,7 +238,7 @@ impl Chart<'_> {
             ) => {
                 if chart.find(spline::KNOTS)?.is_some() {
                     let spline =
-                        chart.read_spline::<2>(reader.unit, same, Some(&mut reader.spline_work))?;
+                        chart.read_spline([reader.unit; 2], same, Some(&mut reader.spline_work))?;
                     circular_chart(&spline, origin, cosine, sine, reader.max_gap)
                         .ok_or_else(invalid)?;
                     return Ok(projected);
@@ -233,6 +272,18 @@ impl Chart<'_> {
                     range,
                 })
             }
+            (
+                Self::Explicit(_),
+                Surface::Cylinder(_),
+                Curve::Circle(_) | Curve::Line(_),
+                TrimCurve::Line { start, end },
+            ) if chart.find(spline::KNOTS)?.is_some() => chart.cylinder_segment(
+                reader.unit,
+                same,
+                [start, end],
+                usize::from(matches!(curve, Curve::Circle(_))),
+                &mut reader.spline_work,
+            ),
             (
                 Self::Explicit(_),
                 Surface::Cylinder(_),
@@ -326,7 +377,7 @@ fn finite_planar_pcurves_keep_their_extent_offset_and_direction() {
 #5=CARTESIAN_POINT('',(3.,4.));
 ",
     );
-    let doc = crate::Document::parse(&text, &Default::default()).unwrap();
+    let doc = crate::Document::parse(&text, &crate::Limits::default()).unwrap();
     let curve = doc.entity(1).unwrap();
     let ends = [[0.9, 1.], [0.9, 2.]];
     let mut work = 8;
@@ -376,4 +427,32 @@ fn circular_pcurves_require_a_full_turn_in_the_edge_direction() {
     assert!(!matches(-2., 0.5, 1.));
     assert!(!matches(-1.99, 0.5, -1.));
     assert!(!matches(-2., 0.51, -1.));
+}
+
+#[test]
+fn axial_segments_and_arc_charts_use_radians_and_local_lengths() {
+    let text = crate::tests::file(
+        "
+#1=B_SPLINE_CURVE_WITH_KNOTS('',1,(#2,#3),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#2=CARTESIAN_POINT('',(4.,2.)); #3=CARTESIAN_POINT('',(4.,6.));
+#4=B_SPLINE_CURVE_WITH_KNOTS('',1,(#2,#5),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#5=CARTESIAN_POINT('',(6.,2.));",
+    );
+    let doc = crate::Document::parse(&text, &crate::Limits::default()).unwrap();
+    let axial = doc.entity(1).unwrap();
+    let arc = doc.entity(4).unwrap();
+    let height = [[4. - TAU, 0.005], [4. - TAU, 0.003]];
+    let trim = axial
+        .cylinder_segment(0.001, false, height, 0, &mut 8)
+        .unwrap();
+    assert_eq!(trim.evaluate(0.), Some([4., 0.005]));
+    assert!(
+        arc.cylinder_segment(0.001, false, height, 0, &mut 8)
+            .is_err()
+    );
+    let ends = [[4.5 - TAU, 0.002], [5.5 - TAU, 0.002]];
+    let trim = arc.cylinder_segment(0.001, true, ends, 1, &mut 8).unwrap();
+    assert_eq!(trim.evaluate(0.5), Some([5., 0.002]));
+    let spline = arc.spline_pcurve([1., 0.001], true, &mut 8).unwrap();
+    assert_eq!(spline.evaluate(0.5), Some([5., 0.002]));
 }
