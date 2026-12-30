@@ -223,16 +223,21 @@ verdict still determines the exit status and `--expect` compares both.
 No edits are saved.
 
 The experiment considers unresolved planar outer loops and inferred arcs
-with symmetric angle ranges. At equal evaluated corners the two departing
-unit tangents must differ by less than F in Euclidean distance. For two
-arcs it selects the shorter chord. For a line and an arc it selects only
-the arc. It reduces that arc's bulge toward its chord by
-the fraction F (0.001 means 0.1%). This is a selection heuristic. Only a
-fresh boundary inspection can establish a local result.
+shorter than a full turn. It keeps the original angular parameters.
+At equal evaluated corners the two departing unit tangents must differ
+by less than F in Euclidean distance. For two arcs it selects the shorter
+chord. For a line and an arc it selects only the arc. It reduces the
+selected arc's bulge toward its chord by the fraction F (0.001 means
+0.1%). This is a selection heuristic. Only a fresh boundary inspection
+can establish a local result.
 
 Each edit must preserve both evaluated endpoints exactly and stay within
 `--gap` of the unchanged 3D edge over the entire curve. The trial records
 the face, edge, zero-based outer loop occurrence and bound in metres.
+If rounding would move an endpoint, the trial can reduce F by up to
+64 times machine epsilon. It records the adjusted value in
+`applied_fraction` on that edit.
+
 It skips solids without eligible joins and refuses the trial if any edit
 fails. Requested pair and mesh checks use the same limits again on the
 candidate. A locally verified candidate can still have unresolved contacts.
