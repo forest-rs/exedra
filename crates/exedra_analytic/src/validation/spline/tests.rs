@@ -494,14 +494,17 @@ fn body_requires_a_regular_interior_and_the_full_domain() {
     assert_eq!(e.normal, [0., 0., 1.]);
     assert_eq!(e.point, [0.25, 0.75, 0.]);
     assert_eq!(body.validate(&policy).unwrap().coedges, 4);
-    let limit = BodyError::SplineBoundary {
-        face: FaceId(0),
-        error: Error::Limit,
-    };
-    assert_eq!(
-        Body::try_from_parts_with_source_work(parts.clone(), &policy, 0).unwrap_err(),
-        limit
-    );
+    let limit = Body::try_from_parts_with_source_work(parts.clone(), &policy, 0).unwrap_err();
+    assert!(matches!(
+        limit,
+        BodyError::SourceBudget {
+            face: FaceId(0),
+            edge: None,
+            resource: "source proof work",
+            required: 1..,
+            maximum: 0,
+        }
+    ));
     let limited = BoundaryValidationPolicy {
         max_source_work: 0,
         ..Default::default()
@@ -524,8 +527,11 @@ fn body_requires_a_regular_interior_and_the_full_domain() {
     let mut budget = SourceBudget::new(8, 1_000_000);
     assert!(matches!(
         body.validate_with_source_budget(&policy, &mut budget),
-        Err(BodyError::SplineBoundary {
-            error: Error::Limit,
+        Err(BodyError::SourceBudget {
+            face: FaceId(0),
+            edge: None,
+            resource: "source controls",
+            maximum: 8,
             ..
         })
     ));

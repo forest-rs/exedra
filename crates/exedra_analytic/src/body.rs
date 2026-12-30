@@ -714,8 +714,10 @@ impl<F, E> Body<F, E> {
                 return Err(BodyError::EmptyFace { face: id });
             }
             if let Surface::Spline(net) = &face.surface {
-                let (count, gap, matched) =
-                    crate::validation::spline::admit(self, id, net, policy.max_gap, source_budget)?;
+                let admission =
+                    crate::validation::spline::admit(self, id, net, policy.max_gap, source_budget);
+                check_source_budget(source_budget, id, None)?;
+                let (count, gap, matched) = admission?;
                 report.coedges += count;
                 report.max_support_gap = report.max_support_gap.max(gap);
                 collect(id, matched);
@@ -779,7 +781,10 @@ impl<F, E> Body<F, E> {
                     if face.domain.u != ParameterRange::UNIT
                         && face.domain.v == ParameterRange::UNIT =>
                 {
-                    ruled.domain_boundaries_with_budget(face.domain, source_budget)
+                    let boundaries =
+                        ruled.domain_boundaries_with_budget(face.domain, source_budget);
+                    check_source_budget(source_budget, id, None)?;
+                    boundaries
                 }
                 _ => None,
             };
@@ -835,6 +840,7 @@ impl<F, E> Body<F, E> {
                             },
                         )?
                     };
+                    check_source_budget(source_budget, id, Some(coedge.edge))?;
                     if !bound.is_finite() || bound > policy.max_gap {
                         return Err(BodyError::SurfaceGap {
                             face: id,
@@ -871,9 +877,42 @@ fn collapsed_gap(surface: &Surface, domain: ParameterDomain, point: [f64; 3]) ->
         .reduce(f64::min)
 }
 
+// A failed enclosure can have an infinite bound. Preserve the first
+// denied charge before interpreting the result as a geometric error.
+fn check_source_budget(
+    budget: &crate::geometry::SourceBudget,
+    face: FaceId,
+    edge: Option<EdgeId>,
+) -> Result<(), BodyError> {
+    if let Some(r) = budget.refusal {
+        return Err(BodyError::SourceBudget {
+            face,
+            edge,
+            resource: r.resource,
+            required: r.required,
+            maximum: r.maximum,
+        });
+    }
+    Ok(())
+}
+
 /// A boundary-table, incidence or geometric-support violation.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum BodyError {
+    /// The cumulative source allowance ran out before a geometric conclusion.
+    SourceBudget {
+        /// Face under inspection.
+        face: FaceId,
+        /// Edge for an individual support check, absent for whole-face work.
+        edge: Option<EdgeId>,
+        /// Limited resource, either source controls or source proof work.
+        resource: &'static str,
+        /// Cumulative amount at the first denied charge, saturated on overflow.
+        /// Completing the check may require more.
+        required: u64,
+        /// Configured limit for this resource.
+        maximum: u64,
+    },
     /// The face could not be matched to a supported spline boundary.
     SplineBoundary {
         /// Offending face.
@@ -1994,13 +2033,14 @@ pub(crate) mod tests {
         let mut budget = crate::geometry::SourceBudget::new(5, 1000);
         assert!(matches!(
             body.validate_with_source_budget(&POLICY, &mut budget),
-            Err(BodyError::SurfaceGap {
+            Err(BodyError::SourceBudget {
                 face: FaceId(0),
-                edge: EdgeId(2),
-                ..
+                edge: Some(EdgeId(2)),
+                resource: "source controls",
+                required: 6,
+                maximum: 5,
             })
         ));
-        assert_eq!(budget.refusal.unwrap().required, 6);
         assert!(matches!(
             Body::try_from_parts(parts(2.01), &POLICY),
             Err(BodyError::SurfaceGap { face: FaceId(0), edge: EdgeId(2), bound, .. }) if bound.is_finite() && bound >= 0.005

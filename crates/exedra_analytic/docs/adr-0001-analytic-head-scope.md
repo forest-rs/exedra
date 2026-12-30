@@ -489,7 +489,11 @@ The full paths share the same source work limits as a strip. A shell can
 exhaust the work allowance even when each patch is inexpensive. Keep the
 cumulative limit explicit per geometry admission, independent of retained
 controls, pair tests and tolerances. A body never grants later callers the
-work allowance of its creator.
+work allowance of its creator. Report the first denied source charge
+at its face and, for individual edge proofs, its edge. Otherwise an
+incomplete support check can look like an infinite distance or an
+unexplained spline limit. Preserve independent geometric failures when
+a point enclosure already proves the edge cannot meet the tolerance.
 
 On a singly closed patch, require identical clamped control rows and
 weights. Either copy can seed a shared vertex. Check all loops against
