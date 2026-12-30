@@ -31,7 +31,7 @@ intervals in the original knot domain. Each interval and its source edge
 must agree along their entire length. A failed search leaves the match
 unresolved and never changes the source geometry.
 
-A strip follows parts of two opposite natural sides. Lines and spline
+A strip follows parts of two opposite natural sides. Lines, conics and spline
 edges can cross the interior between them. Each junction must be on a
 natural side. The cuts must advance strictly across the chart and their
 ranges along the rails must be disjoint. The search can miss valid cuts.
@@ -60,10 +60,22 @@ It requires exact collapse at any implicit pole. Implicit seams and poles
 add no edges to the body. Body validation shares a source budget across
 faces (65,536 controls and one million work units, including edge proofs).
 The control hull supplies a conservative bound. Evaluation returns no
-normal at a singular point. Inverse projection, STEP writing and analytic
+normal at a singular point. General inverse queries, STEP writing and analytic
 mass properties remain unsupported for these faces.
 
-`Body::realize` accepts a spline rectangle or strip with four explicit sides,
+For a regular patch without collapsed sides, body admission can also
+project an outer loop of three or more edges and holes into the full
+knot domain. Supply the exterior first. Shared vertices have one chart
+location per loop. Each edge follows a piecewise linear path whose lift
+is bounded against its original traversal. The search can miss valid
+projections. `Body::validate_boundary` checks every segment for winding,
+simplicity, separation and nesting under the pair budget. Look for
+`TrimProof::Polygon` on success. The four-side inspection function stays
+specific to rectangles and strips.
+
+`Body::realize` triangulates these projected loops with holes, refines
+interior edges and checks the lifted triangles against the original net.
+It also accepts a spline rectangle or strip with four explicit sides,
 including sides split across several edges. Both faces use the same vertex
 IDs along a shared edge. Opposite sides may have different sample counts.
 Both layouts connect an interior grid to those chains in parameter

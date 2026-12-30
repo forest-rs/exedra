@@ -560,7 +560,8 @@ impl<F, E> Body<F, E> {
     /// Realizes supported faces under an explicit rigid placement and policy.
     /// Regions are native face indices; source metadata is never interpreted.
     ///
-    /// A full spline rectangle may have multiple edges per side. Each shared
+    /// Spline faces can use projected polygonal loops with holes or a
+    /// rectangle with multiple edges per side. Each shared
     /// chain uses the same vertex IDs on both faces. Implicit seams and poles
     /// on spline surfaces are unsupported. Check [`RealizationReport::within_tolerance`]
     /// on the result, including for a closed mesh. The requested tolerance

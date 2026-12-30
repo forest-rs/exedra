@@ -197,13 +197,13 @@ pub(super) fn validate<E>(
                     for l in 0..counts[k] {
                         let co = chain[(i + l) % n];
                         let pair = [layout.uv[(i + l) % n], layout.uv[(i + l + 1) % n]];
-                        let (trace, gap) = strip::trace(
+                        let (trace, gap) = trace::trace(
                             surface,
                             co,
                             &edges[co.edge.index()],
                             vertices,
                             pair,
-                            axis,
+                            Some(axis),
                             tol,
                             work,
                         )?;

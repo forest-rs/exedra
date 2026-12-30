@@ -521,7 +521,8 @@ impl<F, E> Body<F, E> {
     /// NURBS edges on cylinders and cones use a whole-span radial bound.
     /// Each span whose finite bound exceeds the allowed gap is bisected
     /// once. This supplies no trim parameters or seam correspondence. These proofs
-    /// and partial-U/full-V ruled rectangles share an original-source budget
+    /// share an original-source budget with spline surface correspondence,
+    /// local regularity and partial-U/full-V ruled rectangles,
     /// admitting at most 65,536 cumulative source control records and 1,000,000
     /// preparation/metadata/enclosure work units in this validation call.
     /// These limits do not bound retained geometry size or caller metadata.
@@ -545,7 +546,7 @@ impl<F, E> Body<F, E> {
         &self,
         policy: &ValidationPolicy,
         source_budget: &mut crate::geometry::SourceBudget,
-        mut collect: impl FnMut(FaceId, crate::validation::SplineBoundary),
+        mut collect: impl FnMut(FaceId, crate::validation::spline::Patch),
     ) -> Result<ValidationReport, BodyError> {
         if !policy.max_gap.is_finite() || policy.max_gap < 0.0 {
             return Err(BodyError::InvalidTolerance {
@@ -685,10 +686,10 @@ impl<F, E> Body<F, E> {
                 return Err(BodyError::EmptyFace { face: id });
             }
             if let Surface::Spline(net) = &face.surface {
-                let (count, matched) =
+                let (count, gap, matched) =
                     crate::validation::spline::admit(self, id, net, policy.max_gap, source_budget)?;
                 report.coedges += count;
-                report.max_gap = report.max_gap.max(matched.max_gap);
+                report.max_gap = report.max_gap.max(gap);
                 collect(id, matched);
                 continue;
             }

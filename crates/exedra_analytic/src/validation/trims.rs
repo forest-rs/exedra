@@ -233,16 +233,33 @@ fn polygon_loop(
     points: &[[f64; 2]],
     reverse: bool,
 ) -> Result<Loop, exedra_curves::profile::LoopError> {
-    let mut segments = points
-        .iter()
-        .copied()
-        .map(Segment::line)
-        .collect::<Vec<_>>();
+    polygon_points(points.iter().copied(), reverse)
+}
+fn polygon_points(
+    points: impl Iterator<Item = [f64; 2]>,
+    reverse: bool,
+) -> Result<Loop, exedra_curves::profile::LoopError> {
+    let mut segments = points.map(Segment::line).collect::<Vec<_>>();
     if reverse {
         segments.reverse();
     }
     Loop::new(segments)
 }
+fn check_polygons(
+    loops: impl Iterator<Item = Result<Loop, exedra_curves::profile::LoopError>>,
+    face: FaceId,
+    policy: &BoundaryValidationPolicy,
+) -> Result<(), Error> {
+    let mut loops = loops.map(|r| r.map_err(|error| Error::ChartLoop { face, error }));
+    Profile::new(
+        loops.next().expect("nonempty face")?,
+        loops.collect::<Result<_, _>>()?,
+        &profile_policy(policy),
+    )
+    .map_err(|error| Error::PolygonArrangement { face, error })?;
+    Ok(())
+}
+
 fn profile_policy(policy: &BoundaryValidationPolicy) -> ProfilePolicy {
     ProfilePolicy {
         max_segments: u32::MAX,
@@ -494,14 +511,27 @@ pub(super) fn check<F, E>(
     face: FaceId,
     policy: &BoundaryValidationPolicy,
     trim_index: &[Option<&LoopTrims>],
-    strips: &[(FaceId, f64)],
+    patches: &[(FaceId, super::SplineCheck)],
 ) -> Result<TrimValidation, Error> {
     let f = &body.faces()[face.index()];
     if matches!(f.surface, Surface::Spline(_)) {
-        // Local admission proved coverage in side order and ruled out other trims.
+        // Local admission established correspondence. Projected paths still need arrangement checks.
         let mut separation = f.domain.u.span().min(f.domain.v.span());
-        let proof = if let Ok(i) = strips.binary_search_by_key(&face, |&(id, _)| id) {
-            separation = separation.min(strips[i].1);
+        let proof = if let Ok(i) = patches.binary_search_by_key(&face, |&(id, _)| id) {
+            match &patches[i].1 {
+                super::SplineCheck::Polygon(rings) => {
+                    let loops = rings.iter().map(|ring| {
+                        let points = ring
+                            .iter()
+                            .flat_map(|trace| &trace.samples[..trace.samples.len() - 1])
+                            .map(|s| s.uv);
+                        polygon_points(points, f.sense.sign() < 0.)
+                    });
+                    check_polygons(loops, face, policy)?;
+                    return Ok(TrimValidation::Certified(TrimProof::Polygon));
+                }
+                super::SplineCheck::Strip(width) => separation = separation.min(*width),
+            }
             TrimProof::SplineStrip
         } else {
             TrimProof::SplineRectangle
@@ -759,21 +789,11 @@ pub(super) fn check<F, E>(
         ));
     }
     if shapes.iter().all(|s| matches!(s, Shape::Polygon(_))) {
-        let loops = shapes
-            .iter()
-            .map(|s| {
-                let Shape::Polygon(p) = s else { unreachable!() };
-                polygon_loop(p, f.sense.sign() < 0.0)
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| Error::ChartLoop { face, error })?;
-        let mut loops = loops.into_iter();
-        Profile::new(
-            loops.next().expect("nonempty face"),
-            loops.collect(),
-            &profile_policy(policy),
-        )
-        .map_err(|error| Error::PolygonArrangement { face, error })?;
+        let loops = shapes.iter().map(|s| {
+            let Shape::Polygon(p) = s else { unreachable!() };
+            polygon_loop(p, f.sense.sign() < 0.0)
+        });
+        check_polygons(loops, face, policy)?;
         return Ok(TrimValidation::Certified(if !curved.is_empty() {
             TrimProof::PlanarEllipses
         } else {

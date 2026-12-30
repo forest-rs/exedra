@@ -290,11 +290,16 @@ impl BoundaryInspection {
     }
 }
 
+enum SplineCheck {
+    Strip(f64),
+    Polygon(Vec<Vec<SplineTrace>>),
+}
+
 struct Admission {
     geometry: ValidationReport,
     coedges: usize,
     // Sparse, in face order. Ordinary rectangles need no extra storage.
-    strips: Vec<(FaceId, f64)>,
+    patches: Vec<(FaceId, SplineCheck)>,
 }
 
 struct ArrangementChecks<'a> {
@@ -355,18 +360,18 @@ impl<F, E> Body<F, E> {
         policy: &BoundaryValidationPolicy,
     ) -> Result<BoundaryInspection, BoundaryValidationError> {
         let Admission {
-            geometry, strips, ..
+            geometry, patches, ..
         } = self.admit_boundary(policy, &mut crate::geometry::SourceBudget::default())?;
         let mut violations = Vec::new();
         let shells = topology::check(self, |issue| {
             violations.push(issue);
             Ok(())
         })?;
-        let checks = self.arrangement_checks(policy)?;
+        let checks = self.arrangement_checks(policy, &patches)?;
         let mut face_trims = Vec::with_capacity(self.faces().len());
         for i in 0..self.faces().len() {
             let face = FaceId(crate::usize_to_u32(i));
-            match trims::check(self, face, policy, &checks.trims, &strips) {
+            match trims::check(self, face, policy, &checks.trims, &patches) {
                 Ok(status) => face_trims.push(Some(status)),
                 Err(error) => {
                     violations.push(error);
@@ -392,10 +397,10 @@ impl<F, E> Body<F, E> {
         let Admission {
             geometry,
             coedges,
-            strips,
+            patches,
         } = self.admit_boundary(policy, source_budget)?;
         let shells = topology::check(self, Err)?;
-        let checks = self.arrangement_checks(policy)?;
+        let checks = self.arrangement_checks(policy, &patches)?;
         let face_trims = (0..self.faces().len())
             .map(|i| {
                 trims::check(
@@ -403,7 +408,7 @@ impl<F, E> Body<F, E> {
                     FaceId(crate::usize_to_u32(i)),
                     policy,
                     &checks.trims,
-                    &strips,
+                    &patches,
                 )
             })
             .collect::<Result<_, _>>()?;
@@ -467,18 +472,24 @@ impl<F, E> Body<F, E> {
                 maximum,
             });
         }
-        let mut strips = Vec::new();
+        let mut patches = Vec::new();
         let geometry = self
             .validate_collecting_splines(
                 &ValidationPolicy {
                     max_gap: policy.max_gap,
                 },
                 source_budget,
-                |id, boundary| {
-                    if let crate::geometry::Surface::Spline(net) = &self.faces()[id.index()].surface
-                        && let Some(width) = boundary.strip_separation(net)
-                    {
-                        strips.push((id, width));
+                |id, patch| match patch {
+                    spline::Patch::Natural(boundary) => {
+                        if let crate::geometry::Surface::Spline(net) =
+                            &self.faces()[id.index()].surface
+                            && let Some(width) = boundary.strip_separation(net)
+                        {
+                            patches.push((id, SplineCheck::Strip(width)));
+                        }
+                    }
+                    spline::Patch::Trimmed(rings) => {
+                        patches.push((id, SplineCheck::Polygon(rings)));
                     }
                 },
             )
@@ -486,13 +497,14 @@ impl<F, E> Body<F, E> {
         Ok(Admission {
             geometry,
             coedges: coedges.expect("bounded count"),
-            strips,
+            patches,
         })
     }
 
     fn arrangement_checks(
         &self,
         policy: &BoundaryValidationPolicy,
+        patches: &[(FaceId, SplineCheck)],
     ) -> Result<ArrangementChecks<'_>, BoundaryValidationError> {
         use BoundaryValidationError as Error;
         // One indexed view avoids rescanning/cloning every explicit trim table
@@ -501,19 +513,35 @@ impl<F, E> Body<F, E> {
         for record in self.trims() {
             trim_index[record.loop_id.index()] = Some(record);
         }
-        let pair_test_bound = self.faces().iter().try_fold(0_usize, |sum, face| {
-            let n = face.loops.iter().try_fold(0_usize, |n, &id| {
-                let count = if matches!(face.surface, crate::geometry::Surface::Plane(_)) {
-                    trims::planar_work(self, id, trim_index[id.index()])?
-                } else if let Some(record) = trim_index[id.index()] {
-                    trims::chart_work(record)?
-                } else {
-                    self.loops()[id.index()].coedges.len()
-                };
-                n.checked_add(count.max(4))
-            })?;
-            n.checked_mul(n).and_then(|n| sum.checked_add(n))
-        });
+        let mut patches = patches.iter().peekable();
+        let pair_test_bound =
+            self.faces()
+                .iter()
+                .enumerate()
+                .try_fold(0_usize, |sum, (i, face)| {
+                    if let Some((_, SplineCheck::Polygon(rings))) =
+                        patches.next_if(|(id, _)| id.index() == i)
+                    {
+                        let n = rings.iter().try_fold(0_usize, |acc, ring| {
+                            let count = ring
+                                .iter()
+                                .try_fold(0_usize, |n, t| n.checked_add(t.samples.len() - 1))?;
+                            acc.checked_add(count.max(4))
+                        })?;
+                        return sum.checked_add(n.checked_mul(n)?);
+                    }
+                    let n = face.loops.iter().try_fold(0_usize, |n, &id| {
+                        let count = if matches!(face.surface, crate::geometry::Surface::Plane(_)) {
+                            trims::planar_work(self, id, trim_index[id.index()])?
+                        } else if let Some(record) = trim_index[id.index()] {
+                            trims::chart_work(record)?
+                        } else {
+                            self.loops()[id.index()].coedges.len()
+                        };
+                        n.checked_add(count.max(4))
+                    })?;
+                    n.checked_mul(n).and_then(|n| sum.checked_add(n))
+                });
         if pair_test_bound.is_none_or(|n| n > policy.max_pair_tests) {
             return Err(Error::WorkLimit {
                 required: pair_test_bound,

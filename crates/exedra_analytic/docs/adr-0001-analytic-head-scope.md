@@ -409,3 +409,19 @@ stored chart within the stated correspondence contract. It does not
 establish separation between distant faces or justify changing source
 topology. Refinement can change interior diagonals of a spherical chart
 while keeping shared boundary samples fixed.
+
+### Interior spline boundaries
+
+Keep the four-side inspection API for rectangles and strips. When a
+regular patch has a different layout, body admission can recover loops
+of directed paths in the original knot domain. A projection is a proposal.
+The kernel bounds every interval against the source edge. For conics this
+includes both the chord error and the error of constructing the chord.
+The full paths share the same source work limits as a strip.
+
+Use the existing polygon arrangement checker for those paths, charging
+all segments before pair checks. Realization samples the paths at the
+common edge fractions and bounds its own triangles over the original net.
+Neither the paths nor a retessellation change the stored surface or edges.
+The checks concern the recovered chart and give no global injectivity
+guarantee.
