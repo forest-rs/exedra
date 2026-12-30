@@ -309,6 +309,11 @@ For inferred trims the first circle supplies the polar axis and longitude
 origin, even when the file uses a transverse axis. The sphere keeps its
 center and radius. Authored spherical pcurves remain unsupported.
 
+When an explicit meridian goes from a full circular rim to a pole and
+back, the reader retains the meridian and restores only the collapsed
+side. This costs one extra coedge on the cap. Both seam uses must agree
+with the original spatial edge over their entire spans.
+
 A pair of pole-to-pole meridians bounds a spherical lune. Traversal and
 face sense select which angular interval to keep, including intervals
 larger than half a turn. Two opposite uses of the same meridian instead
