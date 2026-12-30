@@ -265,11 +265,12 @@ the winding. Overlapping bounds defer to the remaining arrangement checks.
 segments combining elliptic arcs with other arcs, lines or clamped
 splines. In a two-edge loop each arc is split at least once so the
 chord polygon has three or more corners.
-Each spline must cover its full domain, be continuous and have at most
-`exedra_curves::intersect::MAX_ORDER` controls. Their projections must
-advance strictly along the chord with chart clearance. The whole control
-hull, including every interior control of a rational spline, bounds the
-deformation to the chord. Each curved loop must stay clear of the others
+Each spline must cover its full domain and be continuous. The limit of
+`exedra_curves::intersect::MAX_ORDER` controls applies per Bézier span.
+Within each span the controls must advance strictly along its own chord
+with chart clearance. Its whole control hull bounds the deformation to
+that chord. Count the spline spans and arc pieces together against the
+pair budget. Each curved loop must stay clear of the others
 throughout that deformation.
 In a full elliptic outline, all control hulls of a curved hole
 must fit inside the ellipse with clearance. A cycle of concentric arcs still

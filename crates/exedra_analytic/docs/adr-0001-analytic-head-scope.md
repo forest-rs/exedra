@@ -308,9 +308,9 @@ the remaining pair budget. Keep the initial reservation for every other
 face and repeat the winding and clearance proofs on the new hulls.
 In a two-edge loop, subdivide each arc at least once before
 checking its hull. Otherwise the two hulls have both endpoints in
-common and their chord polygon has no winding. A clamped spline with positive weights and controls strictly
-ordered along its chord stays a graph over that chord. Use its full
-control hull throughout the deformation. The tighter quadratic bounds
+common and their chord polygon has no winding. Each positive-weight spline span with controls strictly ordered along
+its chord stays a graph over that chord. Use its full control hull during
+the deformation and charge its work alongside any elliptic pieces. The tighter quadratic bounds
 apply only to lines and elliptic pieces. Only then reuse straight-loop
 nesting and containment.
 
