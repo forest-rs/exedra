@@ -803,6 +803,16 @@ Existing calls keep their supplied frame. The error report covers the emitted
 mesh in its local coordinates. Large physical extents and later rounding of
 instance transforms can still limit accuracy.
 
+When measured chords fit the target but adding both measured native gap
+terms exceeds it, even perfect surface interpolation would miss the target.
+If the gaps and boundary displacement fit within a quarter of the target,
+planning tries a tighter curve schedule before emitting faces. If it fails
+or misses, the original schedule still supplies the fallback.
+
+**Migration.** A successful selection during boundary planning reports one
+mesh attempt and no `curve_refinement`. Use `within_tolerance()` to test
+accuracy. Completed-output counters exclude discarded boundary plans.
+
 A completed display result that misses its target can make one bounded
 retry when curve error is at least as large as surface error. Other error
 must be below one quarter of the target. A body with spline faces can also
