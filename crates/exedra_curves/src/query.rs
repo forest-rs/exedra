@@ -10,6 +10,7 @@ use core::cmp::Ordering;
 
 use exedra_math::cross;
 
+use crate::nurbs::{with_buffer, with_scratch};
 use crate::vector::{WeightedPoint, dot, magnitude, sub};
 use crate::{CubicBasis, CurveEvaluation, NurbsCurve, PreparedNurbs, ValidNurbs};
 
@@ -85,8 +86,31 @@ impl<const N: usize> PreparedNurbs<N> {
             return None;
         }
         let order = self.order();
-        let mut piece = alloc::vec![WeightedPoint::ZERO; order];
-        let mut scratch = alloc::vec![WeightedPoint::ZERO; order];
+        // Reuse the same rows across every span. A degree-p polynomial
+        // and its first two derivatives need (p+1) + p + (p-1) slots.
+        // The numerator and its work row take 2p each. Restricting the
+        // weights takes another p+1. Keep through quartics inline.
+        let p = order - 1;
+        const INLINE_DEGREE: usize = 4;
+        with_scratch(2 * order, |points| {
+            with_buffer::<{ 7 * INLINE_DEGREE }, _, _>(7 * p, [0.; N], |vectors| {
+                with_buffer::<{ 4 * INLINE_DEGREE + 1 }, _, _>(4 * p + 1, [0.], |weights| {
+                    self.bounds_with(range, unit, points, vectors, weights)
+                })
+            })
+        })
+    }
+
+    fn bounds_with(
+        &self,
+        [a, b]: [f64; 2],
+        unit: f64,
+        points: &mut [WeightedPoint<N>],
+        vectors: &mut [[f64; N]],
+        weights: &mut [[f64; 1]],
+    ) -> Option<RangeBounds<N>> {
+        let order = self.order();
+        let (piece, scratch) = points.split_at_mut(order);
         let mut out = RangeBounds {
             bounds: [[f64::INFINITY; N], [f64::NEG_INFINITY; N]],
             first: 0.0,
@@ -101,7 +125,7 @@ impl<const N: usize> PreparedNurbs<N> {
             let controls = self.span_controls(span)?;
             let width = s1 - s0;
             let (u0, u1) = ((from - s0) / width, (to - s0) / width);
-            cut(controls, u0, u1, &mut piece, &mut scratch);
+            cut(controls, u0, u1, piece, scratch);
             let [lo, hi] = bounds_of(piece.iter().map(WeightedPoint::point));
             for k in 0..N {
                 out.bounds[0][k] = out.bounds[0][k].min(lo[k]);
@@ -109,7 +133,7 @@ impl<const N: usize> PreparedNurbs<N> {
             }
             // Derivatives in the span's own `[0, 1]`, which spans `width`
             // of the curve's parameter.
-            let [first, second] = derivative_bounds(controls, &piece, [u0, u1]);
+            let [first, second] = derivative_bounds(controls, piece, [u0, u1], vectors, weights);
             let [first, second] = per_unit([first, second], width, unit);
             out.first = upper(out.first, first);
             out.second = upper(out.second, second);
@@ -535,32 +559,32 @@ fn derivative_bounds<const N: usize>(
     controls: &[WeightedPoint<N>],
     piece: &[WeightedPoint<N>],
     [u0, u1]: [f64; 2],
+    vectors: &mut [[f64; N]],
+    weights: &mut [[f64; 1]],
 ) -> [f64; 2] {
     let p = controls.len() - 1;
+    let (a, products) = vectors.split_at_mut(3 * p);
+    let (numerator, work) = products.split_at_mut(2 * p);
+    let (w, scalar_work) = weights.split_at_mut(3 * p);
     // Weights within `[1, 2)` at most, by an exact power of two.
     let heaviest = controls.iter().map(|h| h.weight).fold(0.0, f64::max);
     let factor = reciprocal_power_of_two(heaviest);
     // Measured from the range's first point, which moves no derivative.
     let origin = piece[0].point();
-    let a: Vec<[f64; N]> = controls
-        .iter()
-        .map(|h| core::array::from_fn(|k| (h.weighted[k] - h.weight * origin[k]) * factor))
-        .collect();
-    let w: Vec<[f64; 1]> = controls.iter().map(|h| [h.weight * factor]).collect();
+    for (i, h) in controls.iter().enumerate() {
+        a[i] = core::array::from_fn(|k| (h.weighted[k] - h.weight * origin[k]) * factor);
+        w[i] = [h.weight * factor];
+    }
     let pf = p as f64;
-    // Hodographs: degree `p - 1` and `p - 2` Bezier coefficients.
-    let a1 = hodograph(&a, pf);
-    let w1 = hodograph(&w, pf);
-    let a2 = hodograph(&a1, pf - 1.0);
-    let w2 = hodograph(&w1, pf - 1.0);
+    let [a, a1, a2] = hodographs(a, p);
+    let [w, w1, w2] = hodographs(w, p);
     // `A' w - A w'`, as a Bezier polynomial of degree `2p - 1`.
-    let mut numerator = product(&a1, &w);
-    for (n, term) in numerator.iter_mut().zip(product(&a, &w1)) {
+    product(a1, w, numerator);
+    product(a, w1, work);
+    for (n, &term) in numerator.iter_mut().zip(work.iter()) {
         *n = sub(*n, term);
     }
-    let w_min = restrict(&w, u0, u1)
-        .iter()
-        .fold(f64::INFINITY, |m, w| m.min(w[0]));
+    let w_min = restrict(w, u0, u1, scalar_work).fold(f64::INFINITY, |m, w| m.min(w[0]));
     // What rounding the coefficients above may have lost, absolutely, so a
     // derivative near zero is not bounded by less than its error.
     // The span's controls themselves carry rounding at their absolute
@@ -571,50 +595,64 @@ fn derivative_bounds<const N: usize>(
         .map(|h| magnitude(h.weighted) + h.weight * magnitude(origin))
         .fold(0.0, upper);
     let control_error = factor * 8.0 * controls.len() as f64 * f64::EPSILON * absolute;
-    let noise = 16.0 * pf * pf * f64::EPSILON * largest(&a) * largest(&w).max(1.0)
-        + 4.0 * pf * pf * control_error * largest(&w).max(1.0)
+    let noise = 16.0 * pf * pf * f64::EPSILON * largest(a) * largest(w).max(1.0)
+        + 4.0 * pf * pf * control_error * largest(w).max(1.0)
         + 16.0 * f64::from_bits(1);
-    let first = (largest(&restrict(&numerator, u0, u1)) + noise) / (w_min * w_min);
+    let first = (restricted_max(numerator, u0, u1, work) + noise) / (w_min * w_min);
     let reach = piece
         .iter()
         .map(|h| magnitude(sub(h.point(), origin)))
         .fold(0.0, upper);
-    let second = (largest(&restrict(&a2, u0, u1))
+    let second = (restricted_max(a2, u0, u1, work)
         + noise
-        + 2.0 * largest(&restrict(&w1, u0, u1)) * first
-        + largest(&restrict(&w2, u0, u1)) * reach)
+        + 2.0 * restricted_max(w1, u0, u1, scalar_work) * first
+        + restricted_max(w2, u0, u1, scalar_work) * reach)
         / w_min;
     [first, second].map(|bound| if bound >= 0.0 { bound } else { f64::INFINITY })
 }
 
-/// The Bezier coefficients of the derivative of the polynomial with
-/// coefficients `c`, of degree `degree`: `degree` times their differences.
-fn hodograph<const M: usize>(c: &[[f64; M]], degree: f64) -> Vec<[f64; M]> {
-    c.windows(2)
-        .map(|e| core::array::from_fn(|k| degree * (e[1][k] - e[0][k])))
-        .collect()
+/// Store the two derivative rows immediately after the original.
+fn hodographs<const M: usize>(rows: &mut [[f64; M]], p: usize) -> [&[[f64; M]]; 3] {
+    let (c, rest) = rows.split_at_mut(p + 1);
+    let (first, second) = rest.split_at_mut(p);
+    let differences = |src: &[[f64; M]], dst: &mut [[f64; M]]| {
+        let degree = dst.len() as f64;
+        for (out, e) in dst.iter_mut().zip(src.windows(2)) {
+            *out = core::array::from_fn(|k| degree * (e[1][k] - e[0][k]));
+        }
+    };
+    differences(c, first);
+    differences(first, second);
+    [c, first, second]
 }
 
 /// The Bezier coefficients over `[u0, u1]`, inside `[0, 1]`, of the
 /// polynomial with coefficients `c` over `[0, 1]`: coefficient `i` is the
 /// blossom at `n - i` copies of `u0` and `i` of `u1`, convex combinations
 /// of `c`. Empty for an empty `c`.
-fn restrict<const M: usize>(c: &[[f64; M]], u0: f64, u1: f64) -> Vec<[f64; M]> {
+fn restrict<'a, const M: usize>(
+    c: &'a [[f64; M]],
+    u0: f64,
+    u1: f64,
+    scratch: &'a mut [[f64; M]],
+) -> impl Iterator<Item = [f64; M]> + 'a {
     let n = c.len();
-    let mut scratch = c.to_vec();
-    (0..n)
-        .map(|i| {
-            scratch.copy_from_slice(c);
-            for r in 1..n {
-                let t = if r < n - i { u0 } else { u1 };
-                for j in 0..n - r {
-                    scratch[j] =
-                        core::array::from_fn(|k| (1.0 - t) * scratch[j][k] + t * scratch[j + 1][k]);
-                }
+    let scratch = &mut scratch[..n];
+    (0..n).map(move |i| {
+        scratch.copy_from_slice(c);
+        for r in 1..n {
+            let t = if r < n - i { u0 } else { u1 };
+            for j in 0..n - r {
+                scratch[j] =
+                    core::array::from_fn(|k| (1.0 - t) * scratch[j][k] + t * scratch[j + 1][k]);
             }
-            scratch[0]
-        })
-        .collect()
+        }
+        scratch[0]
+    })
+}
+
+fn restricted_max<const M: usize>(c: &[[f64; M]], u0: f64, u1: f64, work: &mut [[f64; M]]) -> f64 {
+    restrict(c, u0, u1, work).map(magnitude).fold(0., upper)
 }
 
 /// The largest length among `v`, infinite if any is NaN.
@@ -695,9 +733,9 @@ pub(crate) fn reciprocal_power_of_two(x: f64) -> f64 {
 /// The Bezier coefficients of the product of vector polynomial `a` and
 /// scalar polynomial `b`, given by theirs: `C(m, i) C(n, j) / C(m + n, i + j)`
 /// weights `a_i b_j` toward coefficient `i + j`.
-fn product<const N: usize>(a: &[[f64; N]], b: &[[f64; 1]]) -> Vec<[f64; N]> {
+fn product<const N: usize>(a: &[[f64; N]], b: &[[f64; 1]], out: &mut [[f64; N]]) {
     let (m, n) = (a.len() - 1, b.len() - 1);
-    let mut out = alloc::vec![[0.0; N]; m + n + 1];
+    out.fill([0.; N]);
     for (i, ai) in a.iter().enumerate() {
         for (j, &[bj]) in b.iter().enumerate() {
             let c = binomial(m, i) * binomial(n, j) / binomial(m + n, i + j);
@@ -706,7 +744,6 @@ fn product<const N: usize>(a: &[[f64; N]], b: &[[f64; 1]]) -> Vec<[f64; N]> {
             }
         }
     }
-    out
 }
 
 /// `n` choose `k`, exact for the small degrees curves take.
@@ -1014,6 +1051,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(still.view().prepare().lengths(1), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn reused_derivative_rows_match_independent_span_bounds() {
+        // Linear, inline, first spill and all rows spilled to the heap.
+        for order in [2_u32, 5, 6, 10] {
+            let n = order as usize;
+            let mut knots = vec![0.; n];
+            knots.push(0.5);
+            knots.resize(2 * n + 1, 1.);
+            let points = (0..=order)
+                .map(|i| [f64::from(i), f64::from(i % 3)])
+                .collect();
+            let weights = (0..=order).map(|i| 1. + f64::from(i % 4)).collect();
+            let curve = NurbsCurve::new(order, knots, points, Some(weights)).unwrap();
+            let prepared = curve.view().prepare();
+            let left = prepared.range_bounds([0.125, 0.5]).unwrap();
+            let right = prepared.range_bounds([0.5, 0.875]).unwrap();
+            let both = prepared.range_bounds([0.125, 0.875]).unwrap();
+            assert_eq!(both.first, left.first.max(right.first));
+            assert_eq!(both.second, left.second.max(right.second));
+        }
     }
 
     #[test]
