@@ -726,11 +726,9 @@ impl Reader {
                 } else {
                     0.
                 };
-                if let Some(q) = curves[j].evaluate(t)
-                    && (0..2).any(|a| {
-                        (q[a] - ends[k][a]).abs() > 32. * f64::EPSILON * q[a].abs().max(1.)
-                    })
-                {
+                // The arrangement needs one shared corner even when the
+                // independently rounded projections differ by a single ulp.
+                if let Some(q) = curves[j].evaluate(t) {
                     targets[k] = q;
                 }
             }
@@ -1633,7 +1631,9 @@ mod tests {
                 .unwrap();
             assert_eq!(fixed[0], trims[0]);
             assert_eq!(fixed[0].evaluate(0.), fixed[1].evaluate(0.));
-            assert_eq!(fixed[1].evaluate(1.), trims[1].evaluate(1.));
+            // Even the roundoff in cos(pi/2) matters at the other end.
+            assert_ne!(trims[0].evaluate(1.), trims[1].evaluate(1.));
+            assert_eq!(fixed[1].evaluate(1.), fixed[0].evaluate(1.));
             assert_eq!(reader.spline_work, 0);
             assert_eq!(reader.parts.edges, edges);
 
