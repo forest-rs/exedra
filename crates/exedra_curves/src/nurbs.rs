@@ -201,11 +201,19 @@ pub(crate) fn with_scratch<const N: usize, R>(
     len: usize,
     f: impl FnOnce(&mut [WeightedPoint<N>]) -> R,
 ) -> R {
-    if len <= INLINE_SCRATCH {
-        let mut inline = [WeightedPoint::ZERO; INLINE_SCRATCH];
+    with_buffer::<INLINE_SCRATCH, _, _>(len, WeightedPoint::ZERO, f)
+}
+
+pub(crate) fn with_buffer<const INLINE: usize, T: Copy, R>(
+    len: usize,
+    zero: T,
+    f: impl FnOnce(&mut [T]) -> R,
+) -> R {
+    if len <= INLINE {
+        let mut inline = [zero; INLINE];
         f(&mut inline[..len])
     } else {
-        f(&mut alloc::vec![WeightedPoint::ZERO; len])
+        f(&mut alloc::vec![zero; len])
     }
 }
 
