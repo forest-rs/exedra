@@ -488,6 +488,76 @@ mod tests {
         }
     }
 
+    // A single open wall suffices to exercise chart admission for
+    // realization. Its upper and lower cuts differ by a quarter turn.
+    fn wall(curves: &[TrimCurve], uses: &[Coedge]) -> crate::body::Body {
+        use crate::body::{
+            Body, BodyParts, BoundaryLoop, Edge, Face, LoopId, LoopTrims, Sense, ValidationPolicy,
+            VertexId,
+        };
+        use crate::geometry::ParameterDomain;
+        let rim = |angle, z, id| {
+            let mut frame = Placement3::IDENTITY;
+            frame.rows[2][3] = z;
+            Edge::new(
+                Curve::circle(frame, 1.).unwrap(),
+                ParameterRange::new(angle - TAU, angle).unwrap(),
+                VertexId(id),
+                VertexId(id),
+                (),
+            )
+        };
+        let cut = |p, id| {
+            Edge::new(
+                Curve::line(p, [0., 0., 1.]).unwrap(),
+                ParameterRange::UNIT,
+                VertexId(id),
+                VertexId(id + 1),
+                (),
+            )
+        };
+        let side = |i: usize| {
+            Edge::new(
+                Curve::nurbs(source(&curves[i]).unwrap().0.clone()).unwrap(),
+                ParameterRange::UNIT,
+                VertexId(1),
+                VertexId(2),
+                (),
+            )
+        };
+        let bottom = [1., 0., -1.];
+        let top = [0., 1., 1.];
+        let parts = BodyParts {
+            vertices: vec![bottom, [1., 0., 0.], top, [0., 1., 2.]],
+            edges: vec![
+                rim(0., -1., 0),
+                cut(bottom, 0),
+                side(2),
+                cut(top, 2),
+                rim(FRAC_PI_2, 2., 3),
+                side(6),
+            ],
+            loops: vec![BoundaryLoop {
+                coedges: uses.to_vec(),
+            }],
+            trims: vec![LoopTrims {
+                loop_id: LoopId(0),
+                curves: curves.to_vec(),
+            }],
+            faces: vec![Face {
+                surface: Surface::cylinder(Placement3::IDENTITY, 1.).unwrap(),
+                sense: Sense::Forward,
+                loops: vec![LoopId(0)],
+                role: (),
+                domain: ParameterDomain {
+                    u: ParameterRange::new(-TAU, FRAC_PI_2).unwrap(),
+                    v: ParameterRange::new(-1., 2.).unwrap(),
+                },
+            }],
+        };
+        Body::try_from_parts(parts, &ValidationPolicy { max_gap: GAP }).unwrap()
+    }
+
     #[test]
     fn a_split_cut_needs_both_pairs_of_opposite_uses() {
         let Surface::Cylinder(c) = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap() else {
@@ -505,7 +575,7 @@ mod tests {
             line([0., -1.], [0., 0.]),
             side(0.8),
             line([u, 1.], [u, 2.]),
-            line([u, 2.], [u - TAU, 2.]),
+            line([u - TAU, 2.], [u, 2.]),
             line([u - TAU, 1.], [u - TAU, 2.]),
             back,
             line([-TAU, -1.], [-TAU, 0.]),
@@ -515,11 +585,33 @@ mod tests {
             co(1, false),
             co(2, false),
             co(3, false),
-            co(4, false),
+            co(4, true),
             co(3, true),
             co(5, true),
             co(1, true),
         ];
+        let body = wall(&curves, &uses);
+        let mut work = 0;
+        assert!(crate::validation::separate_turns(
+            &body,
+            crate::body::FaceId(0),
+            &mut work
+        ));
+        assert_eq!(work, 24 * 24);
+        let realized = body
+            .realize(
+                Placement3::IDENTITY,
+                &crate::realize::RealizationPolicy {
+                    geometry_gap: GAP,
+                    tolerance: 0.02,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(realized.report.within_tolerance());
+        assert!(realized.mesh.validate_deep().is_empty());
+        // Two rims and one opening. Neither paired cut is a free edge.
+        assert_eq!(realized.mesh.boundary_loops().unwrap().len(), 3);
         let check = |curves: &[TrimCurve], uses: &[Coedge], max_pair_tests| {
             let policy = super::super::BoundaryValidationPolicy {
                 max_pair_tests,

@@ -147,6 +147,7 @@ pub(super) fn prepare_counts<F, E>(
     splines: &mut [SplinePlan],
 ) -> Result<(), RealizationError> {
     let mut splines = splines.iter_mut();
+    let mut turn_pair_tests = 0;
     for (i, patch) in patches.iter().enumerate() {
         if !matches!(patch, super::Patch::Trimmed) {
             continue;
@@ -169,7 +170,7 @@ pub(super) fn prepare_counts<F, E>(
             .any(|(range, period)| {
                 period.is_some_and(|p| range.span() > p * (1.0 + 64.0 * f64::EPSILON))
             })
-            && !crate::validation::separate_turns(body, id)
+            && !crate::validation::separate_turns(body, id, &mut turn_pair_tests)
         {
             return Err(RealizationError::UnsupportedSurfaceTrim { face: id });
         }
