@@ -277,9 +277,10 @@ impl<'a> Chart<'a> {
         })
     }
 
-    // The interior lattice emits consecutive triangle pairs. Test the
-    // actual parameter layout before sharing a proof. Transition triangles
-    // on the rim need an individual proof on their own parameter boxes.
+    // When the common diagonal spans the box, both triangle proofs use
+    // exactly the same knot cells. Even on a skew grid only the vertex
+    // residuals differ. Keep separate boxes elsewhere to avoid loosening
+    // either bound.
     pub(super) fn measure(
         &self,
         points: &[[f64; 2]],
@@ -308,16 +309,28 @@ impl<'a> Chart<'a> {
             let gap = if let Some(&[a, c, d]) = cover.first()
                 && a == t[0]
                 && c == t[2]
-                && uv[1] == [uv[2][0], uv[0][1]]
-                && points[d as usize] == [uv[0][0], uv[2][1]]
-                && uv[0][0] < uv[2][0]
-                && uv[0][1] < uv[2][1]
-            {
+                && (0..2).all(|k| {
+                    let range = uv[0][k].min(uv[2][k])..=uv[0][k].max(uv[2][k]);
+                    range.contains(&uv[1][k]) && range.contains(&points[d as usize][k])
+                }) {
                 cover = &cover[1..];
-                let range = core::array::from_fn(|k| [uv[0][k], uv[2][k]]);
                 let xyz = [a, t[1], c, d].map(|i| self.xyz[i as usize]);
-                self.net
-                    .triangle_pair_gap_upper(range, xyz, &mut scratch, admit)
+                if uv[1] == [uv[2][0], uv[0][1]]
+                    && points[d as usize] == [uv[0][0], uv[2][1]]
+                    && uv[0][0] < uv[2][0]
+                    && uv[0][1] < uv[2][1]
+                {
+                    let range = core::array::from_fn(|k| [uv[0][k], uv[2][k]]);
+                    self.net
+                        .triangle_pair_gap_upper(range, xyz, &mut scratch, admit)
+                } else {
+                    self.net.quadrilateral_gap_upper(
+                        [uv[0], uv[1], uv[2], points[d as usize]],
+                        xyz,
+                        &mut scratch,
+                        admit,
+                    )
+                }
             } else {
                 self.net.triangle_gap_upper(
                     uv,

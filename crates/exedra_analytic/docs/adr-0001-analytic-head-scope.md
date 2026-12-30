@@ -317,6 +317,12 @@ density of the rail samples. Include the largest graph slope in the
 spacing estimate, check chart orientation and verify each cell against
 the original net. A folded transition is an explicit refusal.
 
+For triangles sharing a diagonal that spans both parameter boxes,
+bound the surface against one bilinear interpolant. The twist term
+is common and the largest vertex residual over the four corners is
+the maximum of the two separate residuals. This saves one traversal
+without changing the bound. Keep distinct boxes for all other pairs.
+
 ### Shared vertices on projected rims
 
 Independently rounded clamped edges can project to distinct chart
