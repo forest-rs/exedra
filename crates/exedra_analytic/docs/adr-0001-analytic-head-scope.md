@@ -296,7 +296,11 @@ unrolled arrangement. Chart containment alone cannot prove this.
 
 For planar faces check the whole deformation of each composite arc loop
 to its chord polygon against the other loops. Charge arc subdivisions for
-holes too. In a two-edge loop, subdivide each arc at least once before
+holes too. A chord can cut through a hole that clears the entire arc.
+Allow finer chords only after reserving another complete face check from
+the remaining pair budget. Keep the initial reservation for every other
+face and repeat the winding and clearance proofs on the new hulls.
+In a two-edge loop, subdivide each arc at least once before
 checking its hull. Otherwise the two hulls have both endpoints in
 common and their chord polygon has no winding. A clamped spline with positive weights and controls strictly
 ordered along its chord stays a graph over that chord. Use its full

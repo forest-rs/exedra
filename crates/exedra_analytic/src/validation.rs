@@ -137,8 +137,8 @@ pub struct BoundaryValidationReport {
     pub face_trims: Vec<TrimValidation>,
     /// Actual used regular and collapsed edge occurrences.
     pub coedges: usize,
-    /// Conservative trim-pair count admitted before checking any arrangement,
-    /// including long planar arc subdivisions and exact Bezier spans.
+    /// Conservative trim-pair count, including admitted arc refinements
+    /// and exact Bezier spans.
     pub pair_test_bound: usize,
 }
 impl BoundaryValidationReport {
@@ -272,7 +272,7 @@ pub struct BoundaryInspection {
     pub face_trims: Vec<Option<TrimValidation>>,
     /// Topology findings followed by at most one arrangement error per face.
     pub violations: Vec<BoundaryValidationError>,
-    /// Conservative trim-pair work admitted before checking arrangements.
+    /// Conservative trim-pair work, including admitted arc refinements.
     pub pair_test_bound: usize,
 }
 
@@ -376,11 +376,11 @@ impl<F, E> Body<F, E> {
             violations.push(issue);
             Ok(())
         })?;
-        let checks = self.arrangement_checks(policy, &patches)?;
+        let mut checks = self.arrangement_checks(policy, &patches)?;
         let mut face_trims = Vec::with_capacity(self.faces().len());
         for i in 0..self.faces().len() {
             let face = FaceId(crate::usize_to_u32(i));
-            match trims::check(self, face, policy, &checks.trims, &patches) {
+            match trims::check(self, face, policy, &mut checks, &patches) {
                 Ok(status) => face_trims.push(Some(status)),
                 Err(error) => {
                     violations.push(error);
@@ -409,14 +409,14 @@ impl<F, E> Body<F, E> {
             patches,
         } = self.admit_boundary(policy, source_budget)?;
         let shells = topology::check(self, Err)?;
-        let checks = self.arrangement_checks(policy, &patches)?;
+        let mut checks = self.arrangement_checks(policy, &patches)?;
         let face_trims = (0..self.faces().len())
             .map(|i| {
                 trims::check(
                     self,
                     FaceId(crate::usize_to_u32(i)),
                     policy,
-                    &checks.trims,
+                    &mut checks,
                     &patches,
                 )
             })

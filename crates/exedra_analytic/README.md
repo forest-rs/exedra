@@ -273,9 +273,11 @@ throughout that deformation.
 In a full elliptic outline, all control hulls of a curved hole
 must fit inside the ellipse with clearance. A cycle of concentric arcs still
 requires the full ellipse proof above. For validation
-only, bisect arcs until each piece spans at most a quarter turn. This gives
-at most four positive-weight rational quadratics per arc. Each piece counts
-toward the pair budget. Arcs just over a quarter or half turn may need more
+only, start with at most four positive-weight rational quadratics per arc,
+each spanning at most a quarter turn. When a chord could interfere with a
+different loop, bisect the arcs up to three more times and repeat the
+separation and winding checks. Reserve each retry from the body's remaining
+pair budget. Insufficient room for a retry leaves separation unresolved. Arcs just over a quarter or half turn may need more
 pair tests than in earlier versions. Source edges and sample intervals
 remain unchanged. For nonadjacent arcs, bound the projection on each
 candidate axis by the endpoints and the extremum of the ordinary quadratic.

@@ -506,7 +506,7 @@ pub(super) fn check<F, E>(
     body: &Body<F, E>,
     face: FaceId,
     policy: &BoundaryValidationPolicy,
-    trim_index: &[Option<&LoopTrims>],
+    checks: &mut super::ArrangementChecks<'_>,
     patches: &[(FaceId, super::SplineCheck)],
 ) -> Result<TrimValidation, Error> {
     let f = &body.faces()[face.index()];
@@ -556,7 +556,7 @@ pub(super) fn check<F, E>(
     let planar = matches!(f.surface, Surface::Plane(_));
     let mut charts: Vec<Cow<'_, [TrimCurve]>> = Vec::with_capacity(f.loops.len());
     for &loop_id in &f.loops {
-        let curves = if let Some(record) = trim_index[loop_id.index()] {
+        let curves = if let Some(record) = checks.trims[loop_id.index()] {
             Cow::Borrowed(record.curves.as_slice())
         } else if let Some(curves) = geometry_chart(body, face, loop_id) {
             // Model-space endpoint slack cannot establish chart topology. In
@@ -804,10 +804,32 @@ pub(super) fn check<F, E>(
     }
     // No containment decision on chords until every straightening stays
     // clear of the other boundaries, including other moving arcs.
-    if !outlines::clear(&curved, &shapes, policy.chart_separation) {
-        return Ok(TrimValidation::Unsupported(
-            UnsupportedTrim::SeparationUnresolved,
-        ));
+    let mut refinement = 1;
+    while !outlines::clear(&curved, &shapes, policy.chart_separation) {
+        let unresolved = TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved);
+        // A coarse chord can pass through a hole that the arc clears.
+        // Reserve a complete new check before rebuilding any hulls.
+        if refinement == 8 {
+            return Ok(unresolved);
+        }
+        let Some(cost) = outlines::refinement_cost(&shapes, &curved)
+            .and_then(|cost| checks.pair_test_bound.checked_add(cost))
+            .filter(|&cost| cost <= policy.max_pair_tests)
+        else {
+            return Ok(unresolved);
+        };
+        checks.pair_test_bound = cost;
+        refinement *= 2;
+        for (i, outline) in &mut curved {
+            let uses = &body.loops()[f.loops[*i].index()].coedges;
+            let Some(next) =
+                outline.refined(&charts[*i], uses, policy.chart_separation, refinement)
+            else {
+                return Ok(unresolved);
+            };
+            shapes[*i] = Shape::Polygon(next.chords());
+            *outline = next;
+        }
     }
     if shapes.iter().all(|s| matches!(s, Shape::Polygon(_))) {
         let loops = shapes.iter().map(|s| {

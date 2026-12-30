@@ -25,7 +25,7 @@ struct Hull<'a> {
     end: Point,
 }
 
-// Bisect at most twice. A quarter-turn limit keeps each chord at least
+// Initially bisect at most twice. A quarter-turn limit keeps each chord at least
 // 1/sqrt(2) from the center in the unit circle, before the affine map.
 // Admission charges this same count. No native edges are split.
 // In a two-edge loop an arc needs an interior corner so the chord
@@ -47,6 +47,7 @@ fn append<'a>(
     reversed: bool,
     gap: f64,
     edges: usize,
+    refinement: u32,
 ) -> Option<()> {
     if let TrimCurve::Harmonic {
         origin,
@@ -59,7 +60,7 @@ fn append<'a>(
         if range.span() >= core::f64::consts::TAU {
             return None;
         }
-        let count = pieces(range.span(), edges);
+        let count = pieces(range.span(), edges) * refinement;
         let at = |i| range.at(f64::from(i) / f64::from(count));
         for i in 0..count {
             let j = if reversed { count - 1 - i } else { i };
@@ -358,7 +359,47 @@ pub(super) fn clear(curved: &[(usize, Outline<'_>)], shapes: &[super::Shape], ga
     })
 }
 
-impl Outline<'_> {
+// Each curved loop can at most double in size. Other loops keep
+// their original segment counts and the same four-segment minimum.
+pub(super) fn refinement_cost(
+    shapes: &[super::Shape],
+    curved: &[(usize, Outline<'_>)],
+) -> Option<usize> {
+    let mut arcs = curved.iter().peekable();
+    let n = shapes
+        .iter()
+        .enumerate()
+        .try_fold(0_usize, |total, (i, shape)| {
+            let pieces = if let Some((_, outline)) = arcs.next_if(|(j, _)| *j == i) {
+                outline.hulls.len().checked_mul(2)?
+            } else if let super::Shape::Polygon(points) = shape {
+                points.len()
+            } else {
+                4
+            };
+            total.checked_add(pieces.max(4))
+        })?;
+    n.checked_mul(n)
+}
+
+impl<'a> Outline<'a> {
+    pub(super) fn refined(
+        &self,
+        curves: &'a [TrimCurve],
+        uses: &[Coedge],
+        gap: f64,
+        refinement: u32,
+    ) -> Option<Self> {
+        let next = prove(
+            curves,
+            uses,
+            gap,
+            self.hulls.len().checked_mul(2)?,
+            refinement,
+        )?;
+        (next.winding == self.winding).then_some(next)
+    }
+
     pub(super) fn chords(&self) -> Vec<Point> {
         self.hulls.iter().map(|h| h.start).collect()
     }
@@ -493,7 +534,7 @@ pub(super) fn check<'a>(
     gap: f64,
 ) -> Result<Outline<'a>, UnsupportedTrim> {
     let count = hull_count(curves).ok_or(UnsupportedTrim::CurveFamily)?;
-    prove(curves, uses, gap, count).ok_or(UnsupportedTrim::SeparationUnresolved)
+    prove(curves, uses, gap, count, 1).ok_or(UnsupportedTrim::SeparationUnresolved)
 }
 
 fn prove<'a>(
@@ -501,12 +542,20 @@ fn prove<'a>(
     uses: &[Coedge],
     gap: f64,
     count: usize,
+    refinement: u32,
 ) -> Option<Outline<'a>> {
     // The caller has bounded all chart operands' arithmetic error by
     // gap/4. Leave an extra gap at each nonincident hull pair.
     let mut hulls = Vec::with_capacity(count);
     for (i, (curve, coedge)) in curves.iter().zip(uses).enumerate() {
-        append(&mut hulls, curve, coedge.reversed, gap, curves.len())?;
+        append(
+            &mut hulls,
+            curve,
+            coedge.reversed,
+            gap,
+            curves.len(),
+            refinement,
+        )?;
         let j = (i + 1) % curves.len();
         let (a, b) = if coedge.reversed { (j, i) } else { (i, j) };
         if coedge.reversed == uses[j].reversed && wraps(&curves[a], &curves[b]) {
