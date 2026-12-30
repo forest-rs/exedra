@@ -190,13 +190,16 @@ pub(super) fn section(
     max_gap: f64,
     remaining: &mut usize,
 ) -> Result<TrimCurve> {
-    if let Some(exact) = TrimCurve::from_conic(surface, edge, range)
-        && exact
-            .correspondence_bound(surface, edge, range)
-            .is_some_and(|gap| gap <= max_gap)
-    {
-        return Ok(exact);
-    }
+    let analytic = match TrimCurve::from_conic(surface, edge, range) {
+        Some(trim)
+            if trim
+                .correspondence_bound(surface, edge, range)
+                .is_some_and(|gap| gap <= max_gap) =>
+        {
+            return Ok(trim);
+        }
+        other => other,
+    };
     // Charge four units per control, as for authored linear splines.
     // Aim below the limit because realization adds the native gap twice.
     let limit = (*remaining / 4).saturating_sub(1).min(4096);
@@ -210,11 +213,16 @@ pub(super) fn section(
             u32::try_from(limit).unwrap(),
         )
     };
-    let trim = fit(max_gap / 4.).or_else(|| fit(max_gap)).ok_or_else(|| {
-        source.problem(Problem::Expected(
-            "conic projection within tolerance and work budget",
-        ))
-    })?;
+    // If neither fit succeeds, retain any analytic proposal for body
+    // validation. It reports the offending face and the geometric gap.
+    let trim = fit(max_gap / 4.)
+        .or_else(|| fit(max_gap))
+        .or(analytic)
+        .ok_or_else(|| {
+            source.problem(Problem::Expected(
+                "conic projection within tolerance and work budget",
+            ))
+        })?;
     if let TrimCurve::Nurbs { curve, .. } = &trim {
         spline::charge(source, remaining, curve.points().len(), curve.order())?;
     }
@@ -654,6 +662,97 @@ impl Reader {
     }
 }
 
+// First fit inferred conic ends to their spline neighbors. A generator
+// can then use the resulting corner independently at either end.
+fn join_conics_to_splines(
+    surface: &Surface,
+    edges: &[Edge<u64>],
+    uses: &[Coedge],
+    curves: &mut [TrimCurve],
+    max_gap: f64,
+) {
+    let n = uses.len();
+    for (i, co) in uses.iter().enumerate() {
+        let Some((edge @ (Curve::Circle(_) | Curve::Ellipse(_)), range)) =
+            edges[co.edge.index()].regular()
+        else {
+            continue;
+        };
+        if matches!(curves[i], TrimCurve::Line { .. }) {
+            continue;
+        }
+        for (j, before) in [((i + n - 1) % n, true), ((i + 1) % n, false)] {
+            if !matches!(
+                edges[uses[j].edge.index()].regular(),
+                Some((Curve::Nurbs(_), _))
+            ) {
+                continue;
+            }
+            let start = before != co.reversed;
+            let (Some(p), Some(q)) = (
+                curves[i].evaluate(if start { 0. } else { 1. }),
+                curves[j].evaluate(if before == uses[j].reversed { 0. } else { 1. }),
+            ) else {
+                continue;
+            };
+            if p == q || (!matches!(surface, Surface::Plane(_)) && (p[0] - q[0]).abs() >= PI) {
+                continue;
+            }
+            let candidate = match &curves[i] {
+                TrimCurve::Harmonic { .. } if matches!(surface, Surface::Plane(_)) => {
+                    let mut arc = curves[i].clone();
+                    fit_arc_end(&mut arc, start, q);
+                    arc
+                }
+                TrimCurve::Harmonic { .. } if matches!(surface, Surface::Cylinder(_)) => {
+                    // Shifting the phase also shifts the other end. Only
+                    // do this when a generator can follow that endpoint.
+                    let other = if before { (i + 1) % n } else { (i + n - 1) % n };
+                    if !matches!(
+                        edges[uses[other].edge.index()].regular(),
+                        Some((Curve::Line(_), _))
+                    ) {
+                        continue;
+                    }
+                    let mut arc = curves[i].clone();
+                    if let TrimCurve::Harmonic { origin, .. } = &mut arc {
+                        for k in 0..2 {
+                            origin[k] += q[k] - p[k];
+                        }
+                    }
+                    arc
+                }
+                TrimCurve::Nurbs { curve, range }
+                    if curve.order() == 2 && curve.weights().is_none() =>
+                {
+                    let mut points = curve.points().to_vec();
+                    let k = if start { 0 } else { points.len() - 1 };
+                    points[k] = q;
+                    let Ok(curve) = exedra_analytic::geometry::NurbsCurve::new(
+                        2,
+                        curve.knots().to_vec(),
+                        points,
+                        None,
+                    ) else {
+                        continue;
+                    };
+                    TrimCurve::Nurbs {
+                        curve,
+                        range: *range,
+                    }
+                }
+                _ => continue,
+            };
+            if candidate
+                .correspondence_bound(surface, edge, range)
+                .is_some_and(|g| g <= max_gap)
+            {
+                curves[i] = candidate;
+            }
+        }
+    }
+}
+
 // A vertex and its incident curves may have independently rounded coordinates.
 // Derive a shared chart corner without changing either 3D curve. The body
 // checks the full correspondence of both trims, including their endpoints.
@@ -681,24 +780,34 @@ pub(super) fn join_projected(
             return;
         }
     }
+    join_conics_to_splines(surface, edges, uses, curves, max_gap);
     let geometry = |i: usize| edges[uses[i].edge.index()].regular().unwrap().0;
     let projected = |trim: &TrimCurve| {
         matches!(
             trim,
             TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. }
-        )
+        ) || (matches!(surface, Surface::Cylinder(_))
+            && matches!(trim, TrimCurve::Harmonic { .. } | TrimCurve::Nurbs { .. }))
     };
     let adjustable = |edge: &Curve| {
         matches!(edge, Curve::Circle(_))
-            || matches!((edge, surface), (Curve::Line(_), Surface::Cylinder(_)))
+            || matches!(
+                (edge, surface),
+                (Curve::Line(_), Surface::Cylinder(_) | Surface::Cone(_))
+            )
     };
     for i in 0..uses.len() {
         let j = (i + 1) % uses.len();
         let (line, rim) = match (geometry(i), geometry(j)) {
             (Curve::Line(_), Curve::Ellipse(_) | Curve::Nurbs(_)) if planar => (i, j),
             (Curve::Ellipse(_) | Curve::Nurbs(_), Curve::Line(_)) if planar => (j, i),
-            (edge, Curve::Nurbs(_)) if adjustable(edge) && projected(&curves[j]) => (i, j),
-            (Curve::Nurbs(_), edge) if adjustable(edge) && projected(&curves[i]) => (j, i),
+            (Curve::Line(_), Curve::Line(_))
+                if matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) =>
+            {
+                (i, j)
+            }
+            (edge, _) if adjustable(edge) && projected(&curves[j]) => (i, j),
+            (_, edge) if adjustable(edge) && projected(&curves[i]) => (j, i),
             (Curve::Line(_), Curve::Circle(_)) => (i, j),
             (Curve::Circle(_), Curve::Line(_)) => (j, i),
             _ => continue,
@@ -708,10 +817,11 @@ pub(super) fn join_projected(
         let Some(p) = curves[rim].evaluate(if at_start(rim) { 0. } else { 1. }) else {
             continue;
         };
-        if projected(&curves[rim]) {
-            // The projection follows the original spline throughout.
+        if projected(&curves[rim]) || matches!(geometry(rim), Curve::Line(_)) && !planar {
+            // The projection follows the original spatial curve throughout.
             // Match its endpoint only when the adjusted chart follows
             // the original generator or circle on the same turn.
+            let (edge, range) = edges[uses[line].edge.index()].regular().unwrap();
             let TrimCurve::Line { mut start, mut end } = curves[line] else {
                 continue;
             };
@@ -727,7 +837,6 @@ pub(super) fn join_projected(
             }
             *corner = p;
             let adjusted = TrimCurve::Line { start, end };
-            let (edge, range) = edges[uses[line].edge.index()].regular().unwrap();
             if (end[axis] - start[axis]) * sweep > 0.
                 && adjusted
                     .correspondence_bound(surface, edge, range)
@@ -974,6 +1083,55 @@ mod tests {
         join_projected(&surface, &edges, &uses, &mut trims, 1e-9);
         assert_eq!(trims[1].evaluate(0.), Some([1., 1e-11]));
         assert_eq!(trims[2].evaluate(1.), Some([0., 1e-11]));
+    }
+
+    #[test]
+    fn inferred_arc_closes_against_a_reversed_spline_only_within_budget() {
+        use alloc::vec;
+        use exedra_analytic::geometry::NurbsCurve;
+        let surface = Surface::plane(Placement3::IDENTITY).unwrap();
+        let Surface::Plane(plane) = &surface else {
+            unreachable!()
+        };
+        let circle = Curve::circle(Placement3::IDENTITY, 1.).unwrap();
+        let range = ParameterRange::new(0., PI / 2.).unwrap();
+        let spline = Curve::nurbs(
+            NurbsCurve::new(
+                2,
+                vec![0., 0., 1., 1.],
+                vec![[1. + 1e-7, 0., 0.], [0., 1., 0.]],
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let Curve::Nurbs(n) = &spline else {
+            unreachable!()
+        };
+        let trims = [
+            TrimCurve::from_conic(&surface, &circle, range).unwrap(),
+            TrimCurve::from_planar_nurbs(plane, n, ParameterRange::UNIT).unwrap(),
+        ];
+        let edges = [
+            Edge::new(circle, range, VertexId(0), VertexId(1), 1),
+            Edge::new(spline, ParameterRange::UNIT, VertexId(0), VertexId(1), 2),
+        ];
+        for reverse in [false, true] {
+            let uses = [0, 1].map(|i| Coedge {
+                edge: EdgeId(i),
+                reversed: (i == 1) != reverse,
+            });
+            let mut curves = trims.clone();
+            join_projected(&surface, &edges, &uses, &mut curves, 1e-9);
+            assert_ne!(curves[0].evaluate(0.), curves[1].evaluate(0.));
+            join_projected(&surface, &edges, &uses, &mut curves, 1e-6);
+            assert_eq!(curves[1], trims[1]);
+            for f in [0., 1.] {
+                let p = curves[0].evaluate(f).unwrap();
+                let q = curves[1].evaluate(f).unwrap();
+                assert!(p.into_iter().zip(q).all(|(x, y)| (x - y).abs() < 1e-14));
+            }
+        }
     }
 
     #[test]
