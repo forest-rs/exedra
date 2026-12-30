@@ -975,7 +975,13 @@ impl Identity {
                         self.values([f64::from(*turns), rim.target()]);
                     }
                     exedra_analytic::body::TrimCurve::ProjectedSpline { projection, turns } => {
-                        self.word(4);
+                        if let Some([a, b]) = projection.chart_vertices() {
+                            self.word(6);
+                            self.values(a);
+                            self.values(b);
+                        } else {
+                            self.word(4);
+                        }
                         self.values(turns.map(f64::from));
                         self.values([projection.target()]);
                     }

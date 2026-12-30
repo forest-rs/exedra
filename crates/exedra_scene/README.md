@@ -235,7 +235,9 @@ Apache-2.0 OR MIT
 The writer keeps version 1 for existing trim families. A body with a
 monotone projected spline rim needs version 2. General spline
 projections require version 3, including both signed chart turns.
-Shared-vertex rim projections require version 4. The archive stores
+Shared-vertex rim projections require version 4. A general projection
+with replacement endpoint controls requires version 5 and stores both
+signed turns. The archive stores
 both chart endpoints in canonical edge order and recomputes their
 displacement from the original controls on restore. Existing projection
 kinds retain their previous encoding. See the [rim projection

@@ -6,6 +6,7 @@
 mod conic;
 mod projection;
 mod rim;
+mod source;
 pub use projection::ProjectedSpline;
 pub use rim::ProjectedRim;
 

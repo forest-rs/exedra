@@ -3,7 +3,7 @@
 
 //! Monotone angular projections of bounded spatial splines.
 
-use super::{Curve, ParameterRange, Surface, TrimCurve};
+use super::{Curve, ParameterRange, Surface, TrimCurve, source::ProjectionSource};
 use crate::geometry::{Nurbs, SourceBudget};
 use alloc::boxed::Box;
 use core::f64::consts::TAU;
@@ -19,11 +19,7 @@ use exedra_math::Placement3;
 /// Moving it to a different edge or surface requires a fresh projection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectedRim {
-    // The chart uses the adjusted net throughout, including all bounds.
-    // Keep the displaced controls for exact binding to the original edge.
-    original_ends: Option<[[f64; 3]; 2]>,
-    source: Nurbs,
-    range: ParameterRange,
+    pub(super) source: ProjectionSource,
     frame: Placement3,
     radial: [f64; 2],
     angles: [f64; 2],
@@ -31,8 +27,6 @@ pub struct ProjectedRim {
     height: [f64; 2],
     speed: [f64; 2],
     pub(crate) pitch: Option<[f64; 2]>,
-    gap: f64,
-    target: f64,
 }
 
 fn radial(surface: &Surface) -> Option<[f64; 2]> {
@@ -72,56 +66,14 @@ impl TrimCurve {
         vertices: [[f64; 3]; 2],
         max_gap: f64,
     ) -> Option<Self> {
-        use exedra_curves::{NurbsCurve, enclosure::PointEnclosure};
-        let Curve::Nurbs(n) = curve else {
-            return None;
-        };
-        let c = n.curve();
-        let [lo, hi] = c.domain();
-        if range.bounds() != [lo, hi]
-            || c.knots()[0] != lo
-            || c.knots().last() != Some(&hi)
-            || c.points().len() < 2
-            || !max_gap.is_finite()
-            || max_gap < 0.
-        {
-            return None;
-        }
-        let last = c.points().len() - 1;
-        let ends = [c.points()[0], c.points()[last]];
-        if ends == vertices {
-            return Self::from_revolved_nurbs(surface, curve, range, max_gap);
-        }
-        let mut movement = 0_f64;
-        for (p, q) in ends.into_iter().zip(vertices) {
-            movement = movement.max(PointEnclosure::point(p).ok()?.distance_bounds(q).ok()?[1]);
-        }
-        let remaining = (max_gap - movement).next_down();
-        if remaining <= 0. {
-            return None;
-        }
-        SourceBudget::default().admit_controls(c.points().len())?;
-        let mut controls = c.points().to_vec();
-        controls[0] = vertices[0];
-        controls[last] = vertices[1];
-        let chart = Curve::nurbs(
-            NurbsCurve::new(
-                c.order(),
-                c.knots().to_vec(),
-                controls,
-                c.weights().map(<[f64]>::to_vec),
-            )
-            .ok()?,
+        super::source::anchored(
+            surface,
+            curve,
+            range,
+            vertices,
+            max_gap,
+            Self::from_revolved_nurbs,
         )
-        .ok()?;
-        let mut trim = Self::from_revolved_nurbs(surface, &chart, range, remaining)?;
-        let Self::ProjectedRim { rim, .. } = &mut trim else {
-            return None;
-        };
-        rim.original_ends = Some(ends);
-        rim.target = max_gap;
-        rim.gap = (rim.gap + movement).next_up();
-        (trim.correspondence_bound(surface, curve, range)? <= max_gap).then_some(trim)
     }
 
     /// Project a bounded NURBS edge with strictly monotone angular travel
@@ -286,9 +238,7 @@ impl TrimCurve {
         }
         let trim = Self::ProjectedRim {
             rim: Box::new(ProjectedRim {
-                original_ends: None,
-                source: n.clone(),
-                range,
+                source: ProjectionSource::new(n, range, gap, max_gap),
                 frame,
                 radial: [radius, slope],
                 angles: [start, end],
@@ -296,8 +246,6 @@ impl TrimCurve {
                 pitch,
                 height,
                 speed,
-                gap,
-                target: max_gap,
             }),
             turns: 0,
         };
@@ -307,53 +255,37 @@ impl TrimCurve {
 
 impl ProjectedRim {
     pub(crate) fn chart_source(&self) -> (&exedra_curves::NurbsCurve<3>, ParameterRange) {
-        (self.source.curve(), self.range)
+        (self.source.spline.curve(), self.source.range)
     }
 
     /// Requested model-space tolerance used when deriving the projection.
     /// Replay this value when rebuilding the same chart from its edge.
     #[must_use]
     pub const fn target(&self) -> f64 {
-        self.target
+        self.source.target
     }
 
     /// Replacement endpoint controls for replaying a shared-vertex
     /// projection. Ordinary projections return `None`.
     #[must_use]
     pub fn chart_vertices(&self) -> Option<[[f64; 3]; 2]> {
-        self.original_ends?;
-        let p = self.source.curve().points();
-        Some([p[0], p[p.len() - 1]])
-    }
-
-    fn matches_source(&self, n: &Nurbs) -> bool {
-        let Some(ends) = self.original_ends else {
-            return &self.source == n;
-        };
-        let (a, b) = (self.source.curve(), n.curve());
-        let last = a.points().len() - 1;
-        a.order() == b.order()
-            && a.knots() == b.knots()
-            && a.weights() == b.weights()
-            && a.points().len() == b.points().len()
-            && [b.points()[0], b.points()[last]] == ends
-            && a.points()[1..last] == b.points()[1..last]
+        self.source.chart_vertices()
     }
 
     pub(super) fn gap(&self, surface: &Surface, n: &Nurbs, range: ParameterRange) -> Option<f64> {
         (self.frame == surface.frame()
             && self.radial == radial(surface)?
-            && self.range == range
-            && self.matches_source(n))
-        .then_some(self.gap)
+            && self.source.range == range
+            && self.source.matches_source(n))
+        .then_some(self.source.gap)
     }
 
     pub(super) fn evaluate(&self, fraction: f64, turns: i32) -> Option<[f64; 2]> {
-        let t = self.range.at(fraction)?;
-        let [u, v] = parameters(self.source.curve().view().evaluate(t), self.frame)?;
+        let t = self.source.range.at(fraction)?;
+        let [u, v] = parameters(self.source.spline.curve().view().evaluate(t), self.frame)?;
         // Each half stays within pi of its own center. Select by
         // parameter so evaluation never depends on a previous query.
-        let [lo, hi] = self.range.bounds();
+        let [lo, hi] = self.source.range.bounds();
         let middle = self.centers[usize::from(t > lo.midpoint(hi))];
         let angle = u + TAU * libm::round((middle - u) / TAU);
         Some([angle + f64::from(turns) * TAU, v])
@@ -367,12 +299,12 @@ impl ProjectedRim {
     // Full clamped curves interpolate their end controls. Bound projection
     // error at control scale, including cancellation in the local frame.
     fn clamped_controls(&self) -> Option<(&[[f64; 3]], f64)> {
-        let curve = self.source.curve();
+        let curve = self.source.spline.curve();
         let [a, b] = curve.domain();
         let points = curve.points();
         if curve.knots()[0] != a
             || curve.knots().last() != Some(&b)
-            || self.range.bounds() != [a, b]
+            || self.source.range.bounds() != [a, b]
         {
             return None;
         }
@@ -392,7 +324,7 @@ impl ProjectedRim {
     // throughout its open interval.
     fn bezier_heights(&self) -> Option<(&[[f64; 3]], f64)> {
         let data = self.clamped_controls()?;
-        (data.0.len() == self.source.curve().order() as usize).then_some(data)
+        (data.0.len() == self.source.spline.curve().order() as usize).then_some(data)
     }
 
     // Enclose the graph between two parallel lines through its endpoints.
@@ -478,7 +410,7 @@ impl ProjectedRim {
         let z = |i: usize| super::super::coordinates(self.frame, points[i])[2];
         let lift = z(1) - z(0);
         let drift = (z(2) - z(0)).abs();
-        let weights = self.source.curve().weights().unwrap_or(&[1.; 3]);
+        let weights = self.source.spline.curve().weights().unwrap_or(&[1.; 3]);
         let hi = weights.iter().copied().fold(0., f64::max);
         let lo = weights.iter().copied().fold(hi, f64::min);
         // For Bernstein fractions B_i and normalized angular progress f,

@@ -398,6 +398,12 @@ and recheck the projection, including angular order, on the new copy.
 Bind the proof to the original controls and include the replacement
 endpoints in native fingerprints and archive replay.
 
+General angular projections use the same source binding. A seam can
+supply one endpoint to both neighboring chart curves even when their
+spatial splines disagree there. Preserve both angular turns and recheck
+the complete projected curves before testing a periodic band. The model
+gap cannot establish that two sides of a chart are periodic copies.
+
 ### Rising strips on periodic supports
 
 A wide angular domain alone cannot distinguish a helical strip from
