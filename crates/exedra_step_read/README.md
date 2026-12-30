@@ -529,8 +529,13 @@ For a planar face, `boundary` can retain a whole spline as a shared 3D
 edge. The edge and projected controls are in metres. For an edge opposite
 to the authored curve, the reader reverses the controls and weights and
 uses the parameter `-t` on the reflected knot domain. Coedge traversal
-remains independent. An explicit planar spline pcurve must have matching
-knots, weights and domain. The body compares the entire curves.
+remains independent. An explicit planar spline pcurve on a spline edge must
+have matching knots, weights and domain. The body compares the entire curves.
+
+A planar straight edge can also carry a two-control, degree-one spline
+pcurve with constant weights. The projected endpoints select a subinterval
+of the finite chart segment in the authored direction. The ordinary
+correspondence and closure checks still apply to the selected line.
 
 When all the trims of a planar loop are inferred, lines take their
 corners from adjacent conics and splines. Two independently rounded

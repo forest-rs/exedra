@@ -34,6 +34,45 @@ impl<'a> Entity<'a> {
         Ok(())
     }
 
+    // A finite linear pcurve can extend beyond either edge vertex.
+    // Keep the authored offset and direction and restrict the projection
+    // to the curve domain. Body validation checks the whole 3D correspondence.
+    fn planar_line(
+        self,
+        unit: f64,
+        same: bool,
+        ends: [[f64; 2]; 2],
+        work: &mut usize,
+    ) -> Result<TrimCurve> {
+        let (origin, dir, extent) = if self.find(spline::KNOTS)?.is_some() {
+            let c = self.read_spline::<2>(unit, same, Some(work))?;
+            let &[[x, y], [u, v]] = c.points() else {
+                return Err(self.problem(Problem::Expected("two linear pcurve controls")));
+            };
+            if c.weights().is_some_and(|w| w[0] != w[1]) {
+                return Err(self.problem(Problem::Expected("affine pcurve")));
+            }
+            let delta = [u - x, v - y, 0.];
+            let dir = normalize(delta).ok_or_else(|| self.problem(Problem::Axes))?;
+            ([x, y, 0.], dir, Some(exedra_math::norm(delta)))
+        } else {
+            let (origin, dir) = self.line::<2>(unit, same)?;
+            (origin, dir, None)
+        };
+        let [a, b] = ends.map(|[u, v]| {
+            let t = dot(sub([u, v, 0.], origin), dir);
+            extent.map_or(t, |length| t.clamp(0., length))
+        });
+        if a >= b {
+            return Err(self.problem(Problem::Expected("forward chart line")));
+        }
+        let [start, end] = [a, b].map(|t| {
+            let [u, v, _] = add(origin, scale(dir, t));
+            [u, v]
+        });
+        Ok(TrimCurve::Line { start, end })
+    }
+
     pub(super) fn edge_geometry(self, support: Self) -> Result<(Self, Chart<'a>)> {
         let kind = if self.find("SEAM_CURVE")?.is_some() {
             "SEAM_CURVE"
@@ -76,9 +115,9 @@ impl<'a> Entity<'a> {
 impl Chart<'_> {
     pub(super) fn trim(
         self,
-        reader: &Reader,
+        reader: &mut Reader,
         surface: &Surface,
-        edge: &Edge<u64>,
+        edge: EdgeId,
         same: bool,
         projected: TrimCurve,
     ) -> Result<TrimCurve> {
@@ -87,29 +126,14 @@ impl Chart<'_> {
             Self::Explicit(p) | Self::Seam(p, _) => p,
         };
         let invalid = || chart.problem(Problem::Expected("compatible face pcurve"));
-        let (curve, range) = edge.regular().unwrap();
+        let (curve, range) = reader.parts.edges[edge.index()].regular().unwrap();
         match (self, surface, curve, projected) {
             (
                 Self::Explicit(_),
                 Surface::Plane(_),
                 Curve::Line(_),
-                TrimCurve::Line { mut start, mut end },
-            ) => {
-                // Preserve the authored chart line, including its offset.
-                // Body validation checks the full correspondence with the 3D line.
-                let (origin, dir) = chart.line::<2>(reader.unit, same)?;
-                let t = |[u, v]: [f64; 2]| dot(sub([u, v, 0.], origin), dir);
-                let at = |s| {
-                    let [u, v, _] = add(origin, scale(dir, s));
-                    [u, v]
-                };
-                if t(start) >= t(end) {
-                    return Err(chart.problem(Problem::Expected("forward chart line")));
-                }
-                (start, end) = (at(t(start)), at(t(end)));
-
-                Ok(TrimCurve::Line { start, end })
-            }
+                TrimCurve::Line { start, end },
+            ) => chart.planar_line(reader.unit, same, [start, end], &mut reader.spline_work),
             (
                 Self::Explicit(_),
                 Surface::Plane(_),
@@ -226,4 +250,37 @@ impl Chart<'_> {
             _ => Err(invalid()),
         }
     }
+}
+
+#[test]
+fn finite_planar_pcurves_keep_their_extent_offset_and_direction() {
+    let text = crate::tests::file(
+        "
+#1=B_SPLINE_CURVE_WITH_KNOTS('',1,(#2,#3),.UNSPECIFIED.,.F.,.F.,(2,2),(4.,9.),.UNSPECIFIED.);
+#2=CARTESIAN_POINT('',(2.,8.)); #3=CARTESIAN_POINT('',(2.,0.));
+#4=B_SPLINE_CURVE_WITH_KNOTS('',2,(#2,#5,#3),.UNSPECIFIED.,.F.,.F.,(3,3),(4.,9.),.UNSPECIFIED.);
+#5=CARTESIAN_POINT('',(3.,4.));
+",
+    );
+    let doc = crate::Document::parse(&text, &Default::default()).unwrap();
+    let curve = doc.entity(1).unwrap();
+    let ends = [[0.9, 1.], [0.9, 2.]];
+    let mut work = 8;
+    let trim = curve.planar_line(0.5, false, ends, &mut work).unwrap();
+    assert_eq!(work, 0);
+    assert_eq!(trim.evaluate(0.), Some([1., 1.]));
+    assert_eq!(trim.evaluate(1.), Some([1., 2.]));
+    assert!(curve.planar_line(0.5, false, ends, &mut work).is_err());
+    assert!(curve.planar_line(0.5, true, ends, &mut 8).is_err());
+    assert!(
+        curve
+            .planar_line(0.5, false, [[1., 5.], [1., 6.]], &mut 8)
+            .is_err()
+    );
+    assert!(
+        doc.entity(4)
+            .unwrap()
+            .planar_line(0.5, false, ends, &mut 27)
+            .is_err()
+    );
 }

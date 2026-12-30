@@ -754,10 +754,11 @@ impl Reader {
             if !matches!(chart, Chart::Projected) {
                 inferred_chart = false;
                 self.angular_chart = true;
+                let projected =
+                    self.project(support, &surface, &self.parts.edges[co.edge.index()])?;
+                let trim = chart.trim(self, &surface, co.edge, same, projected)?;
                 let edge = &self.parts.edges[co.edge.index()];
                 let (curve, range) = edge.regular().unwrap();
-                let projected = self.project(support, &surface, edge)?;
-                let trim = chart.trim(self, &surface, edge, same, projected)?;
                 if !trim
                     .correspondence_bound(&surface, curve, range)
                     .is_some_and(|gap| gap <= self.max_gap)
@@ -1072,7 +1073,7 @@ impl Reader {
                     return Err(oriented.problem(Problem::Expected("one seam per parameter")));
                 }
             }
-            curves.push(chart.trim(self, surface, e, same, projected)?);
+            curves.push(chart.trim(self, surface, edge, same, projected)?);
         }
         for id in seams.into_iter().flatten() {
             if coedges.iter().filter(|coedge| coedge.edge == id).count() != 2 {
