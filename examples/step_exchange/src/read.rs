@@ -536,9 +536,10 @@ fn holes_in_a_rounded_outline_need_clearance_from_the_entire_arc() {
         boundary(&text).unwrap()
     };
     assert!(plate([1., 1.]).report.all_trims_checked());
-    // A valid hole between the arc and its chord would be outside the
-    // chord polygon. The conservative proof must leave it undecided.
-    let near = plate([3., 3.]);
+    // The first chord excludes the hole. Finer chords can enclose it.
+    assert!(plate([3., 3.]).report.all_trims_checked());
+    // A nearly tangent hole still intersects the finest chord polygon.
+    let near = plate([3.394, 3.394]);
     use exedra_analytic::validation::{TrimValidation, UnsupportedTrim};
     assert!(
         near.report

@@ -336,7 +336,7 @@ fn all_arc_outlines_charge_every_piece_and_require_exact_joins() {
 #[test]
 fn polygon_holes_must_clear_the_arc_as_well_as_its_chord() {
     let quarter = core::f64::consts::FRAC_PI_2;
-    let sector = |x: f64| {
+    let sector = |x: f64, max_pair_tests| {
         let hole = vec![[x, 0.8], [x, 1.2], [x + 0.4, 1.2], [x + 0.4, 0.8]];
         let mut body = double_face(
             vec![[2., 0.], [2. * libm::cos(quarter), 2.], [0., 0.]],
@@ -345,20 +345,38 @@ fn polygon_holes_must_clear_the_arc_as_well_as_its_chord() {
         let (curve, range) = body.parts.edges[0].regular_mut().unwrap();
         *curve = Curve::circle(Placement3::IDENTITY, 2.).unwrap();
         *range = ParameterRange::new(0., quarter).unwrap();
-        body.validate_boundary(&BoundaryValidationPolicy::default())
+        body.validate_boundary(&BoundaryValidationPolicy {
+            max_pair_tests,
+            ..Default::default()
+        })
     };
-    let report = sector(0.2).unwrap();
+    let report = sector(0.2, 128).unwrap();
     assert_eq!(
         report.face_trims,
         [TrimValidation::Certified(TrimProof::PlanarEllipses); 2]
     );
+    // The far corner clears the arc but the coarse chord cuts the hole.
+    let refined = sector(1.05, 10_000).unwrap();
+    assert_eq!(refined.face_trims, report.face_trims);
+    assert!(refined.pair_test_bound > report.pair_test_bound);
+    assert_eq!(
+        sector(1.05, refined.pair_test_bound).unwrap().face_trims,
+        report.face_trims
+    );
+    let tight = sector(1.05, refined.pair_test_bound - 1).unwrap();
+    assert_eq!(tight.face_trims[0], report.face_trims[0]);
+    assert_eq!(
+        tight.face_trims[1],
+        TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved)
+    );
+    assert!(tight.pair_test_bound < refined.pair_test_bound);
     // This square lies entirely beyond the chord but crosses the circle.
     assert_eq!(
-        sector(1.6).unwrap().face_trims,
+        sector(1.6, 10_000).unwrap().face_trims,
         [TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved); 2]
     );
     assert!(matches!(
-        sector(3.),
+        sector(3., 128),
         Err(BoundaryValidationError::PolygonArrangement { .. })
     ));
 }
