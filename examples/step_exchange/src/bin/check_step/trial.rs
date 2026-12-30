@@ -9,9 +9,15 @@ use exedra_analytic::{
     geometry::Surface,
 };
 
-// Ray leaving a common corner, and the chord length. Only consider
-// arcs with their mid-angle at parameter zero.
-fn ray(curve: &TrimCurve, at_end: bool) -> Option<([f64; 2], f64)> {
+// Ray leaving a common corner, and the chord length for an editable
+// arc. A straight edge can establish a return but never moves.
+fn ray(curve: &TrimCurve, at_end: bool) -> Option<([f64; 2], Option<f64>)> {
+    if let TrimCurve::Line { start, end } = *curve {
+        let (a, b) = if at_end { (end, start) } else { (start, end) };
+        let [x, y] = [b[0] - a[0], b[1] - a[1]];
+        let length = x.hypot(y);
+        return length.is_normal().then(|| ([x / length, y / length], None));
+    }
     let TrimCurve::Harmonic {
         linear,
         cosine,
@@ -33,7 +39,10 @@ fn ray(curve: &TrimCurve, at_end: bool) -> Option<([f64; 2], f64)> {
     if !length.is_normal() {
         return None;
     }
-    Some(([x / length, y / length], 2. * s * sine[0].hypot(sine[1])))
+    Some((
+        [x / length, y / length],
+        Some(2. * s * sine[0].hypot(sine[1])),
+    ))
 }
 
 fn select(curves: &[TrimCurve], uses: &[Coedge], fraction: f64) -> Vec<bool> {
@@ -46,10 +55,14 @@ fn select(curves: &[TrimCurve], uses: &[Coedge], fraction: f64) -> Vec<bool> {
             && end == start
             && let Some(([x, y], a)) = ray(&curves[i], !uses[i].reversed)
             && let Some(([u, v], b)) = ray(&curves[j], uses[j].reversed)
-            && a != b
             && (x - u).hypot(y - v) < fraction
         {
-            selected[if a < b { i } else { j }] = true;
+            match (a, b) {
+                (Some(_), None) => selected[i] = true,
+                (None, Some(_)) => selected[j] = true,
+                (Some(a), Some(b)) if a != b => selected[if a < b { i } else { j }] = true,
+                _ => {}
+            }
         }
     }
     selected
@@ -171,6 +184,43 @@ mod tests {
         geometry::{Curve, ParameterRange},
     };
     use exedra_math::Placement3;
+
+    #[test]
+    fn a_returning_line_selects_only_the_arc_in_either_direction() {
+        let arc = TrimCurve::Harmonic {
+            origin: [0.; 2],
+            linear: [0.; 2],
+            cosine: [1., 0.],
+            sine: [0., 1.],
+            range: ParameterRange::new(-0.5, 0.5).unwrap(),
+        };
+        let [x, y] = arc.evaluate(1.).unwrap();
+        let line = |scale| TrimCurve::Line {
+            start: [x, y],
+            end: [x + scale * y, y - scale * x],
+        };
+        for length in [0.1, 10.] {
+            let mut curves = [arc.clone(), line(length)];
+            let mut uses = [0, 1].map(|i| Coedge {
+                edge: EdgeId(i),
+                reversed: false,
+            });
+            assert_eq!(select(&curves, &uses, 0.001), [true, false]);
+            curves[1] = line(-length);
+            assert_eq!(select(&curves, &uses, 0.001), [false, false]);
+            curves[1] = line(length);
+            curves.reverse();
+            for co in &mut uses {
+                co.reversed = true;
+            }
+            assert_eq!(select(&curves, &uses, 0.001), [false, true]);
+        }
+        let stationary = TrimCurve::Line {
+            start: [x, y],
+            end: [x, y],
+        };
+        assert!(ray(&stationary, false).is_none());
+    }
 
     #[test]
     fn nested_arcs_keep_their_corner_and_only_the_short_arc_moves() {

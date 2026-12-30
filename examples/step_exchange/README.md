@@ -216,16 +216,17 @@ target/release/check_step --gap 1e-5 --trial-arc-inset 0.001 \
   --mesh-tolerance 1e-5 --contact-tests 10000000 part.step
 ```
 
-Two arcs can double back at a shared corner. Rounding can make a tiny
+An arc can double back along another arc or a line. Rounding can make a tiny
 second crossing indistinguishable from tangency. For an unverified source,
 `--trial-arc-inset F` adds a separate `arc_trial` result. The source
 verdict still determines the exit status and `--expect` compares both.
 No edits are saved.
 
 The experiment considers unresolved planar outer loops and inferred arcs
-with symmetric angle ranges. At equal evaluated corners it selects the
-shorter chord if the two departing unit tangents differ by less than F
-in Euclidean distance. It reduces that arc's bulge toward its chord by
+with symmetric angle ranges. At equal evaluated corners the two departing
+unit tangents must differ by less than F in Euclidean distance. For two
+arcs it selects the shorter chord. For a line and an arc it selects only
+the arc. It reduces that arc's bulge toward its chord by
 the fraction F (0.001 means 0.1%). This is a selection heuristic. Only a
 fresh boundary inspection can establish a local result.
 
