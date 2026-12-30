@@ -1045,6 +1045,9 @@ impl Reader {
                 &mut curves,
                 self.max_gap,
             );
+            if matches!(surface, Surface::Plane(_)) {
+                self.join_planar_splines(surface, boundary, &coedges, &mut curves)?;
+            }
         }
         for curve in &curves {
             let bounds = curve

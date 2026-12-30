@@ -494,7 +494,11 @@ amounts. It keeps the original projections from the first pass unless
 every corner evaluates identically on both incident arcs and every
 adjusted arc passes the whole-curve correspondence bound. A shared
 corner alone does not establish a simple outline.
-Projected splines use shared vertex coordinates at clamped ends.
+Projected splines initially use shared vertex coordinates at clamped
+ends. If an inferred conic cannot reach such an endpoint within the
+gap, the reader can instead move the projected endpoint control to
+the conic. This consumes spline work and preserves interior controls,
+weights and knots.
 All of these operations leave the spatial edges unchanged.
 The complete adjusted trims must still meet the caller's geometry
 tolerance and pass the independent closure check. Explicit parameter
