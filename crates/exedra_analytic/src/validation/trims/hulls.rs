@@ -293,8 +293,20 @@ pub(super) fn winding(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option
             } else {
                 HullSeparation::Disjoint
             };
-            if h.separation_by(k, 2. * gap)? != expected {
-                return None;
+            if h.separation_by(k, 2. * gap) != Some(expected) {
+                // Slope enclosures can extend far outside the source
+                // bounds. A chart box also contains the whole graph
+                // and its chord throughout the same straightening.
+                if adjacent {
+                    return None;
+                }
+                let a = curves[i].bounds()?;
+                let b = curves[j].bounds()?;
+                if !(0..2).any(|axis| {
+                    a[axis][1] + 2. * gap < b[axis][0] || b[axis][1] + 2. * gap < a[axis][0]
+                }) {
+                    return None;
+                }
             }
         }
     }
@@ -360,7 +372,10 @@ mod tests {
         assert_eq!(check(&clear, false), Some(1.));
         clear.reverse();
         assert_eq!(check(&clear, true), Some(-1.));
-        // Both endpoints lie below the top, but the peak crosses it.
+        // The slope hull reaches cos(1) + 1, but the chart maximum
+        // is only 1. The top edge must clear that maximum.
+        assert_eq!(check(&outline(1.05), false), Some(1.));
+        assert_eq!(check(&outline(1. + 1e-10), false), None);
         assert_eq!(check(&outline(0.9), false), None);
     }
 
