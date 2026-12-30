@@ -767,7 +767,19 @@ pub(super) fn check<F, E>(
         let ring = &body.loops()[f.loops[i].index()];
         let expected = f.sense.sign() * if i == 0 { 1.0 } else { -1.0 };
         if elliptic {
-            match outlines::check(curves, &ring.coedges, policy.chart_separation) {
+            let mut result = outlines::check(curves, &ring.coedges, policy.chart_separation);
+            if charts.len() == 1
+                && matches!(result, Err(UnsupportedTrim::SeparationUnresolved))
+                && let Some(outline) = outlines::retry_mixed(
+                    curves,
+                    &ring.coedges,
+                    policy,
+                    &mut checks.pair_test_bound,
+                )
+            {
+                result = Ok(outline);
+            }
+            match result {
                 Ok(outline) => {
                     if outline.winding != expected {
                         return Err(Error::Winding {
