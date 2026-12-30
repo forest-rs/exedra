@@ -755,11 +755,18 @@ pub(super) fn check<F, E>(
             }
         }
     }
+    // Choose one arrangement for the entire face. An elliptic opening
+    // needs the same straightening proof as its spline-only outline
+    // (and vice versa). Keep line and spline profiles on the Bezier path.
+    let elliptic = planar
+        && charts
+            .iter()
+            .any(|ring| ring.iter().any(|c| matches!(c, TrimCurve::Harmonic { .. })));
     let mut curved = Vec::new();
     for (i, curves) in charts.iter().enumerate() {
         let ring = &body.loops()[f.loops[i].index()];
         let expected = f.sense.sign() * if i == 0 { 1.0 } else { -1.0 };
-        if planar {
+        if elliptic {
             match outlines::check(curves, &ring.coedges, policy.chart_separation) {
                 Ok(outline) => {
                     if outline.winding != expected {

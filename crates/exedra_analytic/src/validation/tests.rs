@@ -382,6 +382,43 @@ fn polygon_holes_must_clear_the_arc_as_well_as_its_chord() {
 }
 
 #[test]
+fn a_spline_hole_and_an_elliptic_outline_share_one_arrangement() {
+    use crate::geometry::NurbsCurve;
+    let sector = |x| {
+        let quarter = core::f64::consts::FRAC_PI_2;
+        let hole = vec![[0.25, 0.5], [0.25, 1.], [0.75, 1.], [0.75, 0.5]];
+        let mut body = double_face(
+            vec![[2., 0.], [2. * libm::cos(quarter), 2.], [0., 0.]],
+            vec![hole],
+        );
+        let (arc, range) = body.parts.edges[0].regular_mut().unwrap();
+        *arc = Curve::circle(Placement3::IDENTITY, 2.).unwrap();
+        *range = ParameterRange::new(0., quarter).unwrap();
+        let spline = NurbsCurve::new(
+            3,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![[0.75, 1., 0.], [x, 0.75, 0.], [0.75, 0.5, 0.]],
+            None,
+        )
+        .unwrap();
+        *body.parts.edges[5].regular_mut().unwrap().0 = Curve::nurbs(spline).unwrap();
+        body.validate_boundary(&BoundaryValidationPolicy::default())
+            .unwrap()
+            .face_trims
+    };
+    assert_eq!(
+        sector(1.),
+        [TrimValidation::Certified(TrimProof::PlanarEllipses); 2]
+    );
+    // The endpoints stay inside the sector but the middle of the
+    // quadratic reaches x = 2.375, beyond the radius.
+    assert_eq!(
+        sector(4.),
+        [TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved); 2]
+    );
+}
+
+#[test]
 fn a_composite_hole_must_clear_the_outer_loop_during_straightening() {
     let arc = Curve::circle(
         Placement3::from_axes([0., 1., 0.], [1., 0., 0.], [0., 0., -1.], [0.; 3]),
