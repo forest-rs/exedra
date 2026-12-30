@@ -660,19 +660,15 @@ fn line_supports_arc(
     error.is_normal() && dot(d, ray) > error && cross(d, ray) * side.signum() > error
 }
 
-// A spline and an arc approaching the same corner can have overlapping
-// tangent hulls even when the curves separate. For a single ring there
-// are no other boundaries to recheck. Charge the full squared piece
-// count before each attempt, as for inter-loop refinement.
-pub(super) fn retry_mixed<'a>(
+// Coarse hulls can overlap at either a narrow bend or a pair of
+// concentric arcs. For a single ring there are no other boundaries to
+// recheck. Charge the full squared piece count before each attempt.
+pub(super) fn retry_outline<'a>(
     curves: &'a [TrimCurve],
     uses: &[Coedge],
     policy: &super::BoundaryValidationPolicy,
     work: &mut usize,
 ) -> Option<Outline<'a>> {
-    if !curves.iter().any(|c| matches!(c, TrimCurve::Nurbs { .. })) {
-        return None;
-    }
     let base = hull_count(curves)?;
     for factor in [2, 4, 8] {
         let count = base.checked_mul(factor as usize)?;
@@ -969,7 +965,7 @@ mod tests {
             };
             assert!(super::check(&curves, &uses, policy.chart_separation).is_err());
             let mut work = 16;
-            let proof = retry_mixed(&curves, &uses, &policy, &mut work);
+            let proof = retry_outline(&curves, &uses, &policy, &mut work);
             (proof.map(|o| o.winding), work)
         };
         let (forward, cost) = check_lens(0.9, false, 10_000);
@@ -1119,6 +1115,45 @@ mod tests {
         let outline = super::check(&curves, &uses, 1e-8).unwrap();
         assert_eq!(outline.winding, 1.);
         assert_eq!(outline.hulls.len(), 6);
+    }
+
+    #[test]
+    fn a_thin_annular_sector_can_refine_both_arcs_within_budget() {
+        let arc = |r| TrimCurve::Harmonic {
+            origin: [0.; 2],
+            linear: [0.; 2],
+            cosine: [r, 0.],
+            sine: [0., r],
+            range: ParameterRange::new(0., 5.).unwrap(),
+        };
+        let outer = arc(1.1);
+        let inner = arc(1.);
+        let line = |a: &TrimCurve, b: &TrimCurve, t| TrimCurve::Line {
+            start: a.evaluate(t).unwrap(),
+            end: b.evaluate(t).unwrap(),
+        };
+        let curves = [
+            outer.clone(),
+            line(&outer, &inner, 1.),
+            inner.clone(),
+            line(&inner, &outer, 0.),
+        ];
+        let uses = [0, 1, 2, 3].map(|i| Coedge {
+            edge: EdgeId(i),
+            reversed: i == 2,
+        });
+        let policy = super::super::BoundaryValidationPolicy::default();
+        assert!(super::check(&curves, &uses, policy.chart_separation).is_err());
+        let mut work = 100;
+        let proof = retry_outline(&curves, &uses, &policy, &mut work).unwrap();
+        assert_eq!(proof.winding, 1.);
+        let limit = super::super::BoundaryValidationPolicy {
+            max_pair_tests: work - 1,
+            ..policy
+        };
+        let mut charged = 100;
+        assert!(retry_outline(&curves, &uses, &limit, &mut charged).is_none());
+        assert!(charged < work);
     }
 
     #[test]

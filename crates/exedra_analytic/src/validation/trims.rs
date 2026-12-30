@@ -770,7 +770,7 @@ pub(super) fn check<F, E>(
             let mut result = outlines::check(curves, &ring.coedges, policy.chart_separation);
             if charts.len() == 1
                 && matches!(result, Err(UnsupportedTrim::SeparationUnresolved))
-                && let Some(outline) = outlines::retry_mixed(
+                && let Some(outline) = outlines::retry_outline(
                     curves,
                     &ring.coedges,
                     policy,
