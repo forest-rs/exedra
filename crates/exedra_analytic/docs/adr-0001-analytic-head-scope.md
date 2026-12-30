@@ -357,6 +357,13 @@ amount on each periodic copy. Validation and meshing share this test.
 It establishes clearance between copies only. Winding and separation
 within the unrolled chart remain independent checks.
 
+An oblique cylinder section has affine angle and harmonic height.
+Bound the height difference from its chord by the second derivative
+bound times `t (1-t) / 2` in normalized edge fraction. The two endpoint
+triangles covering this range also contain the deformation to the
+chord at fixed angle. Use them for hull separation without requiring
+the adjoining sides to follow generators exactly.
+
 ### Periodic bands with projected rims
 
 A padded angular enclosure can cross a seam even when a monotone
