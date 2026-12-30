@@ -426,7 +426,10 @@ fn check<E>(
 
 pub(crate) enum Patch {
     Natural(SplineBoundary),
-    Trimmed(Vec<Vec<SplineTrace>>),
+    Trimmed {
+        rings: Vec<Vec<SplineTrace>>,
+        clearance: f64,
+    },
 }
 
 /// Body admission also requires local regularity and exact pole collapse.
@@ -488,26 +491,38 @@ pub(crate) fn admit<F, E>(
         Err(reason @ (Error::Layout | Error::Corners(_) | Error::Correspondence(_)))
             if loops[0].coedges.len() >= 3 =>
         {
-            // A collapsed side needs a pole correspondence. Projecting its
-            // vertex cannot select a unique pair of incident UV endpoints.
-            if side_endpoints(net)
-                .map_err(fail)?
-                .iter()
-                .any(|[a, b]| a == b)
-            {
-                return Err(fail(reason));
+            let axis = trace::closed_axis(net, &mut work)
+                .map_err(|e| fail(if e == Error::Closure { reason } else { e }))?;
+            let mut attempt = |upper| {
+                trace::rings(
+                    net,
+                    face.sense,
+                    body.vertices(),
+                    body.edges(),
+                    loops,
+                    max_gap,
+                    axis.map(|axis| trace::Cut { axis, upper }),
+                    &mut work,
+                )
+            };
+            // Identical seam controls tie in the nearest-control search.
+            // Try the other copy for the whole face under the same budget.
+            let (rings, gap) = match attempt(false) {
+                Err(Error::Layout | Error::Corners(_) | Error::Correspondence(_))
+                    if axis.is_some() =>
+                {
+                    attempt(true)
+                }
+                result => result,
             }
-            let (rings, gap) = trace::rings(
-                net,
-                face.sense,
-                body.vertices(),
-                body.edges(),
-                loops,
-                max_gap,
-                &mut work,
-            )
             .map_err(fail)?;
-            (gap, Patch::Trimmed(rings))
+            let clearance = axis.map_or(f64::INFINITY, |k| {
+                trace::clearance(&rings, k, net.domain()[k])
+            });
+            if clearance <= 0. {
+                return Err(fail(Error::Closure));
+            }
+            (gap, Patch::Trimmed { rings, clearance })
         }
         Err(e) => return Err(fail(e)),
     };

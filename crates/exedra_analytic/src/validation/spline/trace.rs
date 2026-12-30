@@ -145,7 +145,7 @@ impl Trace<'_> {
         // proofs still have to cover the original edge without a gap.
         let (mut uv, residual_sq) = refine(self.net, p, uv, self.tol, work)?;
         if residual_sq > self.tol * self.tol
-            && let Some((other, _)) = project(self.net, p, self.tol, work)?
+            && let Some((other, _)) = project(self.net, p, self.tol, None, work)?
         {
             uv = other;
         }
@@ -217,6 +217,7 @@ fn project(
     net: &NurbsSurface,
     p: Point,
     tol: f64,
+    cut: Option<Cut>,
     work: &mut Work<'_>,
 ) -> Result<Option<([f64; 2], f64)>, Error> {
     if !work.budget.enclosures(net.points().len() as u64) {
@@ -235,17 +236,74 @@ fn project(
     let orders = net.orders();
     let seed = core::array::from_fn(|k| {
         let i = [index / nv, index % nv][k];
+        if i == 0 && cut.is_some_and(|c| c.axis == k && c.upper) {
+            return net.domain()[k][1];
+        }
         let knots = &net.knots()[k][i + 1..i + orders[k] as usize];
         let [lo, hi] = net.domain()[k];
         (knots.iter().sum::<f64>() / f64::from(orders[k] - 1)).clamp(lo, hi)
     });
-    let (uv, _) = refine(net, p, seed, tol, work)?;
+    let (mut uv, residual_sq) = refine(net, p, seed, tol, work)?;
+    // The nearest control can lie across the cut. A solve that stalls
+    // against the clamp can continue from the identical opposite point.
+    if residual_sq > tol * tol
+        && let Some(Cut { axis: k, .. }) = cut
+    {
+        let [lo, hi] = net.domain()[k];
+        if uv[k] == lo || uv[k] == hi {
+            uv[k] = if uv[k] == lo { hi } else { lo };
+            uv = refine(net, p, uv, tol, work)?.0;
+        }
+    }
     let [u, v] = orders;
     let rows = work.left.rows(u.max(v) as usize)?;
     let gap = net
         .enclose(uv.map(|x| [x; 2]), rows, || work.budget.enclosure())?
         .distance_bounds(p)?[1];
     Ok((gap <= tol).then_some((uv, gap)))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Cut {
+    pub axis: usize,
+    pub upper: bool,
+}
+
+// A closed rail and a pole both have equal endpoints. Only identify
+// opposite chart sides when their entire clamped control rows agree.
+// Regularity still has to exclude poles on the other two sides.
+pub(super) fn closed_axis(net: &NurbsSurface, work: &mut Work<'_>) -> Result<Option<usize>, Error> {
+    let closed = side_endpoints(net)?.map(|[a, b]| a == b);
+    let [nu, nv] = net.dimensions();
+    let (axis, count, stride, offset) = match closed {
+        [false, false, false, false] => return Ok(None),
+        [true, false, true, false] => (0, nv, 1, (nu - 1) * nv),
+        [false, true, false, true] => (1, nu, nv, nv - 1),
+        _ => return Err(Error::Closure),
+    };
+    if !work.budget.enclosures(count as u64) {
+        return Err(Error::Limit);
+    }
+    for i in 0..count {
+        let a = i * stride;
+        let b = a + offset;
+        if net.points()[a] != net.points()[b] || net.weights().is_some_and(|w| w[a] != w[b]) {
+            return Err(Error::Closure);
+        }
+    }
+    Ok(Some(axis))
+}
+
+// A linear segment attains both coordinate extrema at its endpoints.
+// Keeping one entire side clear excludes contacts through the cut,
+// including between different rings.
+pub(super) fn clearance(rings: &[Vec<SplineTrace>], axis: usize, [lo, hi]: [f64; 2]) -> f64 {
+    let (mut min, mut max) = (hi, lo);
+    for sample in rings.iter().flatten().flat_map(|t| &t.samples) {
+        min = min.min(sample.uv[axis]);
+        max = max.max(sample.uv[axis]);
+    }
+    (min - lo).max(hi - max).next_down()
 }
 
 pub(super) fn rings<E>(
@@ -255,6 +313,7 @@ pub(super) fn rings<E>(
     edges: &[Edge<E>],
     loops: &[&BoundaryLoop],
     tol: f64,
+    cut: Option<Cut>,
     work: &mut Work<'_>,
 ) -> Result<(Vec<Vec<SplineTrace>>, f64), Error> {
     let mut rings = Vec::with_capacity(loops.len());
@@ -270,7 +329,7 @@ pub(super) fn rings<E>(
         let vertex = |co: Coedge, work: &mut Work<'_>| {
             let edge = &edges[co.edge.index()];
             let p = vertices[if co.reversed { edge.end } else { edge.start }.index()];
-            project(net, p, tol, work)?.ok_or(Error::Corners(co.edge))
+            project(net, p, tol, cut, work)?.ok_or(Error::Corners(co.edge))
         };
         let (origin, g) = vertex(ring.coedges[0], work)?;
         gap = gap.max(g);

@@ -78,7 +78,7 @@ pub(super) fn prepare(
     let base = spacing(s, id)?;
     let natural = match &plan.boundary {
         Patch::Natural(b) => b,
-        Patch::Trimmed(rings) => {
+        Patch::Trimmed { rings, .. } => {
             // Bound each UV coordinate's speed in edge fractions. This guides
             // the shared edge schedule even for a closed, non-monotone path.
             plan.spacing = base;
@@ -244,7 +244,7 @@ impl<'a> Chart<'a> {
         let refuse = || Error::UnsupportedSurfaceTrim { face: id };
         let natural = match &plan.boundary {
             Patch::Natural(b) => b,
-            Patch::Trimmed(rings) => {
+            Patch::Trimmed { rings, .. } => {
                 for ring in rings {
                     let start = points.len();
                     for trace in ring {

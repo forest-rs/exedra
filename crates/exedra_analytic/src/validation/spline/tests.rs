@@ -979,3 +979,61 @@ fn a_slow_span_can_send_the_midpoint_solve_to_the_wrong_end() {
     let mid = path.samples.iter().find(|s| s.fraction == 0.5).unwrap();
     assert!((mid.uv[0] - (4. + 28. / 58.)).abs() < 1e-12);
 }
+
+#[test]
+fn trimmed_patches_can_use_either_copy_of_a_closed_seam() {
+    use crate::{
+        body::{Body, ValidationPolicy},
+        validation::{TrimProof, TrimValidation},
+    };
+    let section = [
+        [3., 0.],
+        [2., 2.],
+        [0., 3.],
+        [-2., 2.],
+        [-3., 0.],
+        [-2., -2.],
+        [0., -3.],
+        [2., -2.],
+        [3., 0.],
+    ];
+    let net = NurbsSurface::new(
+        [2, 2],
+        [
+            vec![0., 0., 1., 2., 3., 4., 5., 6., 7., 8., 8.],
+            vec![0., 0., 1., 1.],
+        ],
+        section
+            .into_iter()
+            .flat_map(|[x, y]| [[x, y, 0.], [x, y, 1.]])
+            .collect(),
+        None,
+    )
+    .unwrap();
+    for [lo, hi] in [[0., 0.75], [7.25, 8.], [7.25, 7.9]] {
+        let vertices =
+            [[lo, 0.25], [hi, 0.25], [hi, 0.75], [lo, 0.75]].map(|uv| net.evaluate(uv).unwrap());
+        let parts = quadrilateral(net.clone(), vertices.to_vec());
+        let body = Body::try_from_parts(parts, &ValidationPolicy { max_gap: 1e-9 }).unwrap();
+        assert_eq!(
+            body.inspect_boundary(&BoundaryValidationPolicy::default())
+                .unwrap()
+                .face_trims,
+            [Some(TrimValidation::Certified(TrimProof::Polygon))]
+        );
+    }
+    let axis =
+        |net: &NurbsSurface| trace::closed_axis(net, &mut Work::new(&mut SourceBudget::default()));
+    assert_eq!(axis(&strip(1., 1.)), Ok(Some(0)));
+    assert_eq!(axis(&strip(1.1, 1.)), Err(Error::Closure));
+    let pole = strip(1., 0.);
+    let vertices =
+        [[0., 0.25], [0.5, 0.25], [0.5, 0.75], [0., 0.75]].map(|uv| pole.evaluate(uv).unwrap());
+    assert!(
+        Body::try_from_parts(
+            quadrilateral(pole, vertices.to_vec()),
+            &ValidationPolicy { max_gap: 1e-9 }
+        )
+        .is_err()
+    );
+}
