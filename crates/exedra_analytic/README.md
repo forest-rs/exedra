@@ -242,16 +242,21 @@ may share only the exact common endpoint. The chord polygon then gives
 the winding. Overlapping bounds defer to the remaining arrangement checks.
 
 `TrimProof::PlanarEllipses` also covers outlines and holes of three or
-more segments made of elliptic arcs with or without lines. Each curved
-loop must stay clear of the other loops as it straightens to chords.
-In a full elliptic outline, all control triangles of a curved hole
+more segments combining elliptic arcs with lines or clamped splines.
+Each spline must cover its full domain, be continuous and have at most
+`exedra_curves::intersect::MAX_ORDER` controls. Their projections must
+advance strictly along the chord with chart clearance. The whole control
+hull, including every interior control of a rational spline, bounds the
+deformation to the chord. Each curved loop must stay clear of the others
+throughout that deformation.
+In a full elliptic outline, all control hulls of a curved hole
 must fit inside the ellipse with clearance. A cycle of concentric arcs still
 requires the full ellipse proof above. For validation
 only, bisect arcs until each piece spans at most a quarter turn. This gives
 at most four positive-weight rational quadratics per arc. Each piece counts
 toward the pair budget. Arcs just over a quarter or half turn may need more
 pair tests than in earlier versions. Source edges and sample intervals
-remain unchanged. For nonadjacent pieces, only the region within half the
+remain unchanged. For nonadjacent arcs, only the region within half the
 control triangle's altitude from its chord needs to clear the other piece.
 The middle control's contribution never exceeds one half. At a shared end,
 a line through the corner usually separates the two control triangles.

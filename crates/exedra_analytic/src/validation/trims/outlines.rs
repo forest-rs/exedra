@@ -1,22 +1,27 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Sufficient test for one planar outline with lines and elliptic arcs.
+//! Sufficient test for a planar outline with lines, elliptic arcs and splines.
 //! A rational quadratic with middle weight in (0, 1] stays within half
 //! the altitude of its control triangle from the chord. Prove those
 //! regions disjoint for nonincident pieces. At a join prove that the
 //! arcs meet only there while straightening in increasing chord length.
 
-use super::{Coedge, TrimCurve, UnsupportedTrim, dot, minimum_scale, norm, sub};
+use super::{Coedge, TrimCurve, UnsupportedTrim, cross, dot, minimum_scale, norm, sub};
 use crate::geometry::ParameterRange;
 use alloc::vec::Vec;
 use exedra_math::predicates::{Orientation, orient2d};
 
 type Point = [f64; 2];
 
-struct Hull {
+enum Interior<'a> {
+    Quadratic(Point),
+    Spline(&'a [Point]),
+}
+
+struct Hull<'a> {
     start: Point,
-    control: Point,
+    control: Interior<'a>,
     end: Point,
 }
 
@@ -34,7 +39,12 @@ pub(super) fn pieces(span: f64) -> u32 {
     }
 }
 
-fn append(hulls: &mut Vec<Hull>, curve: &TrimCurve, reversed: bool, gap: f64) -> Option<()> {
+fn append<'a>(
+    hulls: &mut Vec<Hull<'a>>,
+    curve: &'a TrimCurve,
+    reversed: bool,
+    gap: f64,
+) -> Option<()> {
     if let TrimCurve::Harmonic {
         origin,
         linear,
@@ -59,23 +69,68 @@ fn append(hulls: &mut Vec<Hull>, curve: &TrimCurve, reversed: bool, gap: f64) ->
             };
             hulls.push(Hull::new(&piece, reversed, gap)?);
         }
+    } else if let TrimCurve::Nurbs { curve, range } = curve {
+        let points = curve.points();
+        let [a, b] = range.bounds();
+        if curve.domain() != [a, b]
+            || curve.knots()[0] != a
+            || *curve.knots().last()? != b
+            || points.len() > exedra_curves::intersect::MAX_ORDER
+        {
+            return None;
+        }
+        crate::geometry::continuous(curve).ok()?;
+        let (first, last) = (points[0], *points.last()?);
+        let hull = Hull {
+            start: if reversed { last } else { first },
+            end: if reversed { first } else { last },
+            control: Interior::Spline(&points[1..points.len() - 1]),
+        };
+        // Strict order along the chord survives rational knot insertion.
+        // Straightening the graph at fixed chord coordinate stays simple
+        // and inside the convex hull of the original controls.
+        let axis = hull.direction()?;
+        if !points.windows(2).all(|w| {
+            let [a, b] = if reversed { [w[1], w[0]] } else { [w[0], w[1]] };
+            dot(sub(b, a), axis) > gap
+        }) {
+            return None;
+        }
+        hulls.push(hull);
     } else {
         hulls.push(Hull::new(curve, reversed, gap)?);
     }
     Some(())
 }
 
-fn projection(points: [Point; 3], axis: Point) -> [f64; 2] {
-    let [x, y, z] = points.map(|q| dot(q, axis));
-    // The middle coefficient is at most 1/2 because
-    // 2 w t (1-t) <= t² + (1-t)² for w <= 1. The chord
-    // and the entire deformation to it obey the same bound.
-    let lo = x.min(z);
-    let hi = x.max(z);
-    [lo.min(lo.midpoint(y)), hi.max(hi.midpoint(y))]
-}
+impl Hull<'_> {
+    fn inner(&self) -> &[Point] {
+        match &self.control {
+            Interior::Quadratic(p) => core::slice::from_ref(p),
+            Interior::Spline(points) => points,
+        }
+    }
 
-impl Hull {
+    fn project(&self, origin: Point, axis: Point) -> [f64; 2] {
+        let value = |p| dot(sub(p, origin), axis);
+        let x = value(self.start);
+        let z = value(self.end);
+        let lo = x.min(z);
+        let hi = x.max(z);
+        match self.control {
+            Interior::Quadratic(p) => {
+                // The middle coefficient is at most 1/2 because
+                // 2 w t (1-t) <= t² + (1-t)² for w <= 1.
+                let y = value(p);
+                [lo.min(lo.midpoint(y)), hi.max(hi.midpoint(y))]
+            }
+            Interior::Spline(ps) => ps.iter().fold([lo, hi], |[a, b], &p| {
+                let v = value(p);
+                [a.min(v), b.max(v)]
+            }),
+        }
+    }
+
     fn new(curve: &TrimCurve, reversed: bool, margin: f64) -> Option<Self> {
         let mut start = curve.evaluate(0.)?;
         let mut end = curve.evaluate(1.)?;
@@ -109,7 +164,7 @@ impl Hull {
         };
         let hull = Self {
             start,
-            control,
+            control: Interior::Quadratic(control),
             end,
         };
         // Strictly increasing projection also rules out a folded segment
@@ -131,24 +186,44 @@ impl Hull {
         }
         // Look for a line through the join with the remaining hull
         // vertices strictly on opposite sides. Reflect the incoming
-        // vectors so all four directions must fit in one open half-plane.
+        // vectors so all directions must fit in one open half-plane.
         // If they do, the two extreme rays have a separating bisector.
-        let rays = [
-            sub(self.end, self.control),
-            sub(next.control, self.end),
-            sub(self.end, self.start),
-            sub(next.end, self.end),
-        ];
-        let unit = rays.map(|r| {
-            let length = norm(r);
-            r.map(|x| x / length)
-        });
-        unit.iter().enumerate().any(|(i, a)| {
-            unit[i + 1..].iter().any(|b| {
-                let axis = [a[0] + b[0], a[1] + b[1]];
-                rays.iter().all(|&v| dot(v, axis) > 2. * margin)
-            })
-        }) || self.parabolic_separator(next, margin)
+        let rays = || {
+            self.inner()
+                .iter()
+                .copied()
+                .chain([self.start])
+                .map(|p| sub(self.end, p))
+                .chain(
+                    next.inner()
+                        .iter()
+                        .copied()
+                        .chain([next.end])
+                        .map(|p| sub(p, self.end)),
+                )
+        };
+        // Find extreme directions in one pass. They only propose an
+        // axis. Recheck every control even if the angular order wrapped.
+        let mut left = sub(self.end, self.start);
+        let mut right = left;
+        for ray in rays() {
+            if cross(left, ray) > 0. {
+                left = ray;
+            }
+            if cross(right, ray) < 0. {
+                right = ray;
+            }
+        }
+        let unit = |r: Point| {
+            let len = norm(r);
+            r.map(|x| x / len)
+        };
+        let [a, b] = [left, right].map(unit);
+        let axis = [a[0] + b[0], a[1] + b[1]];
+        if rays().all(|v| dot(v, axis) > 2. * margin) {
+            return true;
+        }
+        self.parabolic_separator(next, margin)
     }
 
     // Two arcs can depart in almost the same direction and bend to the
@@ -156,9 +231,13 @@ impl Hull {
     // through the join separates the curves. Straighten the shorter
     // chord first, a consistent order across the entire outline.
     fn parabolic_separator(&self, next: &Self, gap: f64) -> bool {
+        let (Interior::Quadratic(a), Interior::Quadratic(b)) = (&self.control, &next.control)
+        else {
+            return false;
+        };
         let join = self.end;
-        let mut short = [sub(self.control, join), sub(self.start, join)];
-        let mut long = [sub(next.control, join), sub(next.end, join)];
+        let mut short = [sub(*a, join), sub(self.start, join)];
+        let mut long = [sub(*b, join), sub(next.end, join)];
         match norm(short[1]).partial_cmp(&norm(long[1])) {
             Some(core::cmp::Ordering::Greater) => core::mem::swap(&mut short, &mut long),
             Some(core::cmp::Ordering::Less) => {}
@@ -199,22 +278,26 @@ impl Hull {
             && 0.5 * (ey - gap) / upper / upper > (fy.max(0.) + gap) / lower / lower
     }
 
+    fn directions(&self) -> impl Iterator<Item = Point> + '_ {
+        core::iter::once(sub(self.end, self.start)).chain(
+            self.inner()
+                .iter()
+                .flat_map(|&p| [sub(p, self.start), sub(p, self.end)]),
+        )
+    }
+
     fn separated(&self, other: &Self, gap: f64) -> bool {
-        let points = |h: &Self| [h.start, h.control, h.end];
-        let a = points(self);
-        let b = points(other);
         let separates = |axis| {
-            let [lo, hi] = projection(a, axis);
-            let [min, max] = projection(b, axis);
+            let [lo, hi] = self.project([0.; 2], axis);
+            let [min, max] = other.project([0.; 2], axis);
             hi + gap < min || max + gap < lo
         };
         // A line has a degenerate control triangle. Two collinear segments
         // can only be distinguished along their length, not by their normals.
         separates([1., 0.])
             || separates([0., 1.])
-            || [a, b].into_iter().any(|p| {
-                (0..3).any(|i| {
-                    let [x, y] = sub(p[(i + 1) % 3], p[i]);
+            || [self, other].into_iter().any(|h| {
+                h.directions().any(|[x, y]| {
                     let length = norm([x, y]);
                     length.is_finite()
                         && length > gap
@@ -225,14 +308,14 @@ impl Hull {
     }
 }
 
-pub(super) struct Outline {
-    hulls: Vec<Hull>,
+pub(super) struct Outline<'a> {
+    hulls: Vec<Hull<'a>>,
     pub(super) winding: f64,
 }
 
 // Curved loops are stored in loop order. Walk them alongside the chord
 // shapes without allocating a second index for straight loops.
-pub(super) fn clear(curved: &[(usize, Outline)], shapes: &[super::Shape], gap: f64) -> bool {
+pub(super) fn clear(curved: &[(usize, Outline<'_>)], shapes: &[super::Shape], gap: f64) -> bool {
     curved.iter().all(|(i, outline)| {
         let mut arcs = curved.iter().peekable();
         shapes.iter().enumerate().all(|(j, shape)| {
@@ -262,7 +345,7 @@ pub(super) fn clear(curved: &[(usize, Outline)], shapes: &[super::Shape], gap: f
     })
 }
 
-impl Outline {
+impl Outline<'_> {
     pub(super) fn chords(&self) -> Vec<Point> {
         self.hulls.iter().map(|h| h.start).collect()
     }
@@ -276,7 +359,10 @@ impl Outline {
             .all(|(&start, &end)| {
                 let segment = Hull {
                     start,
-                    control: [start[0].midpoint(end[0]), start[1].midpoint(end[1])],
+                    control: Interior::Quadratic([
+                        start[0].midpoint(end[0]),
+                        start[1].midpoint(end[1]),
+                    ]),
                     end,
                 };
                 self.hulls.iter().all(|h| h.separated(&segment, 2. * gap))
@@ -284,14 +370,16 @@ impl Outline {
     }
 
     // In normalized coordinates the filled ellipse is a convex disk.
-    // A rational quadratic arc and its chord stay within the control
-    // triangle. Require clearance for every vertex of that triangle.
+    // Require clearance for every vertex of the control hull.
     fn inside_ellipse(&self, center: Point, cosine: Point, sine: Point, gap: f64) -> bool {
         let limit = 1. - 2. * gap / minimum_scale(cosine, sine) - 2048. * f64::EPSILON;
         self.hulls.iter().all(|h| {
-            [h.start, h.control, h.end].into_iter().all(|p| {
-                super::inverse(cosine, sine, sub(p, center)).is_some_and(|q| norm(q) < limit)
-            })
+            [h.start, h.end]
+                .into_iter()
+                .chain(h.inner().iter().copied())
+                .all(|p| {
+                    super::inverse(cosine, sine, sub(p, center)).is_some_and(|q| norm(q) < limit)
+                })
         })
     }
 
@@ -305,12 +393,15 @@ impl Outline {
         gap: f64,
     ) -> bool {
         self.hulls.iter().all(|h| {
-            let p = [h.start, h.control, h.end].map(|q| sub(q, center));
-            // An edge normal or a direction to a corner may separate the
-            // two sets. Failure to find an axis leaves the result unknown.
-            (0..3).any(|i| {
-                let [x, y] = sub(p[(i + 1) % 3], p[i]);
-                [[-y, x], p[i]].into_iter().any(|axis| {
+            h.directions()
+                .map(|[x, y]| [-y, x])
+                .chain(
+                    [h.start, h.end]
+                        .into_iter()
+                        .chain(h.inner().iter().copied())
+                        .map(|p| sub(p, center)),
+                )
+                .any(|axis| {
                     let length = norm(axis);
                     if !length.is_finite() || length <= gap {
                         return false;
@@ -318,10 +409,9 @@ impl Outline {
                     let unit = axis.map(|x| x / length);
                     let radius = libm::hypot(dot(unit, cosine), dot(unit, sine));
                     let limit = radius + 2. * gap;
-                    let [lo, hi] = projection(p, unit);
+                    let [lo, hi] = h.project(center, unit);
                     lo > limit || hi < -limit
                 })
-            })
         })
     }
 }
@@ -365,7 +455,7 @@ fn hull_count(curves: &[TrimCurve]) -> Option<usize> {
     let mut composite = false;
     for curve in curves {
         match *curve {
-            TrimCurve::Line { .. } => {
+            TrimCurve::Line { .. } | TrimCurve::Nurbs { .. } => {
                 composite = true;
                 count += 1;
             }
@@ -384,16 +474,21 @@ fn hull_count(curves: &[TrimCurve]) -> Option<usize> {
     (curves.len() >= 3 && center.is_some() && composite).then_some(count)
 }
 
-pub(super) fn check(
-    curves: &[TrimCurve],
+pub(super) fn check<'a>(
+    curves: &'a [TrimCurve],
     uses: &[Coedge],
     gap: f64,
-) -> Result<Outline, UnsupportedTrim> {
+) -> Result<Outline<'a>, UnsupportedTrim> {
     let count = hull_count(curves).ok_or(UnsupportedTrim::CurveFamily)?;
     prove(curves, uses, gap, count).ok_or(UnsupportedTrim::SeparationUnresolved)
 }
 
-fn prove(curves: &[TrimCurve], uses: &[Coedge], gap: f64, count: usize) -> Option<Outline> {
+fn prove<'a>(
+    curves: &'a [TrimCurve],
+    uses: &[Coedge],
+    gap: f64,
+    count: usize,
+) -> Option<Outline<'a>> {
     // The caller has bounded all chart operands' arithmetic error by
     // gap/4. Leave an extra gap at each nonincident hull pair.
     let mut hulls = Vec::with_capacity(count);
@@ -487,6 +582,47 @@ mod tests {
     }
 
     #[test]
+    fn a_mixed_outline_must_clear_the_hole_between_spline_ends() {
+        use crate::geometry::NurbsCurve;
+        let ring = |height| {
+            let mut curves = outline(&[[0., 0.]]);
+            curves[2] = TrimCurve::Nurbs {
+                curve: NurbsCurve::new(
+                    4,
+                    vec![0., 0., 0., 0., 1., 1., 1., 1.],
+                    vec![[0., 0.], [0.5, height], [1.5, height], [2., 0.]],
+                    Some(vec![1., 2., 2., 1.]),
+                )
+                .unwrap(),
+                range: ParameterRange::UNIT,
+            };
+            curves
+        };
+        for reversed in [false, true] {
+            let uses = [Coedge {
+                edge: EdgeId(0),
+                reversed,
+            }; 3];
+            // At half parameter the two middle controls have combined
+            // weight 6/7. The second curve goes through the hole center.
+            for (y, clear) in [(-0.175, true), (0.175, false)] {
+                let mut curves = ring(y);
+                if reversed {
+                    curves.reverse();
+                }
+                let result = super::check(&curves, &uses, 1e-8).unwrap();
+                assert_eq!(result.winding, if reversed { -1. } else { 1. });
+                assert_eq!(
+                    result.clears_ellipse([1., 0.15], [0.05, 0.], [0., 0.05], 1e-8),
+                    clear
+                );
+            }
+        }
+        // Identical endpoints, but the curve crosses the ellipse arc.
+        assert_eq!(check(&ring(2.), false), None);
+    }
+
+    #[test]
     fn nested_bends_need_more_than_a_line_through_the_join() {
         // Both quadrants start at zero. The short arc starts just
         // above the long one but below its chord. Their control
@@ -531,12 +667,12 @@ mod tests {
         // above again. Checking the two slopes alone would miss both roots.
         let short = Hull {
             start: [2., 0.201],
-            control: [1., 0.001],
+            control: Interior::Quadratic([1., 0.001]),
             end: [0., 0.],
         };
         let long = Hull {
             start: [0., 0.],
-            control: [0.5, 0.],
+            control: Interior::Quadratic([0.5, 0.]),
             end: [5., 0.4],
         };
         assert!(!short.meets_only_at_end(&long, 1e-8));
@@ -566,7 +702,8 @@ mod tests {
             edge: EdgeId(i),
             reversed: i == 2,
         });
-        let outline = super::check(&[outer, far, inner, near], &uses, 1e-8).unwrap();
+        let curves = [outer, far, inner, near];
+        let outline = super::check(&curves, &uses, 1e-8).unwrap();
         assert_eq!(outline.winding, 1.);
         assert_eq!(outline.hulls.len(), 6);
     }

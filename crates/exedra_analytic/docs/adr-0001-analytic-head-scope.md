@@ -291,7 +291,11 @@ using the simple chart to infer winding on the periodic surface.
 
 For planar faces check the whole deformation of each composite arc loop
 to its chord polygon against the other loops. Charge arc subdivisions for
-holes too. Only then reuse straight-loop nesting and containment.
+holes too. A clamped spline with positive weights and controls strictly
+ordered along its chord stays a graph over that chord. Use its full
+control hull throughout the deformation. The tighter quadratic bounds
+apply only to lines and elliptic pieces. Only then reuse straight-loop
+nesting and containment.
 
 ### Transverse cuts on spline patches
 
