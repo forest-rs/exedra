@@ -274,7 +274,9 @@ Where two angularly ordered splines on a cylinder or cone disagree at
 a shared junction, the reader can project a clamped chart copy through
 the common vertex. The [rim projection](../exedra_analytic/README.md#projected-spline-rims)
 charges the displacement and the radial error together. Reprojection
-consumes the same spline work budget. Authored parameter curves and
+consumes the same spline work budget. When only one clamped spline
+is angularly ordered, its chart copy can instead follow the endpoint
+of the other projection. Authored parameter curves and
 the original 3D edges are unchanged.
 
 A cylinder or truncated cone can also supply two independent bounds, each
