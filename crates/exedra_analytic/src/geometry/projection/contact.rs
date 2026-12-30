@@ -67,6 +67,38 @@ impl ContactBound {
     // Use opposite signs for the two faces, so both must project
     // positively on the same test direction. Keep the arithmetic error
     // and the correspondence error on each control.
+    fn control(&mut self, p: [Range; 3], reverse: bool, error: f64) -> Option<()> {
+        let mut offset = [0.; 3];
+        let mut radius = Range::exact(error);
+        for i in 0..3 {
+            let d = p[i].sub(Range::exact(self.anchor[i]));
+            let v = d.lo.midpoint(d.hi);
+            offset[i] = v;
+            radius = radius.add(Range::exact(d.sub(Range::exact(v)).magnitude()));
+        }
+        let length = self.distance(offset)?;
+        self.split += usize::from(!reverse);
+        self.controls.push(Control {
+            offset: if reverse { scale(offset, -1.) } else { offset },
+            error: radius.hi,
+            length,
+        });
+        Some(())
+    }
+
+    // A positive-weight spline lives inside its complete control net.
+    // Use the stored coordinates directly. No trim fitting is involved.
+    pub(crate) fn push_net(
+        &mut self,
+        net: &crate::geometry::NurbsSurface,
+        reverse: bool,
+    ) -> Option<()> {
+        for &point in net.points() {
+            self.control(point.map(Range::exact), reverse, 0.)?;
+        }
+        Some(())
+    }
+
     pub(crate) fn push(
         &mut self,
         curve: &Curve,
@@ -74,24 +106,7 @@ impl ContactBound {
         reverse: bool,
         error: f64,
     ) -> Option<()> {
-        let mut control = |p: [Range; 3]| {
-            let mut offset = [0.; 3];
-            let mut radius = Range::exact(error);
-            for i in 0..3 {
-                let d = p[i].sub(Range::exact(self.anchor[i]));
-                let v = d.lo.midpoint(d.hi);
-                offset[i] = v;
-                radius = radius.add(Range::exact(d.sub(Range::exact(v)).magnitude()));
-            }
-            let length = self.distance(offset)?;
-            self.split += usize::from(!reverse);
-            self.controls.push(Control {
-                offset: if reverse { scale(offset, -1.) } else { offset },
-                error: radius.hi,
-                length,
-            });
-            Some(())
-        };
+        let mut control = |p| self.control(p, reverse, error);
         let (frame, a, b) = match curve {
             Curve::Line(l) => {
                 for t in range.bounds() {

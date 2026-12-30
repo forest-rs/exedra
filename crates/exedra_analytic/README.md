@@ -796,11 +796,13 @@ endpoints and any interior projection extrema. Outward rounding and a gap
 allowance cover arithmetic, edge and vertex uncertainty. Overlapping ranges
 leave the pair unresolved unless a separate section test succeeds.
 
-**Migration.** A certified spline surface can now give `Separated`
-where earlier checks returned `Unresolved`. For these chart comparisons,
-add one unit per spline surface control on both sides to the pair cost.
-The query borrows the original positive-weight nets. Interior controls
-participate even if both patches have straight edges.
+**Migration.** A certified spline surface can now give `Separated`,
+`SharedVertex` or `SharedEdge` where earlier checks returned `Unresolved`.
+For two certified faces, add one unit per spline surface control to the
+pair cost. Unless either face is a sphere or torus, also budget one per
+spline face boundary use and the usual outline cost for the other face.
+Boundary uses identify shared features. The geometric bounds use the
+complete positive-weight nets, including interior controls.
 
 A sphere or torus can give `Separated` where earlier
 checks returned `Unresolved`. With no spline surface the cost stays at one unit per pair.

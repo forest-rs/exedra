@@ -67,7 +67,8 @@ impl core::error::Error for SectionContactError {}
 enum Region {
     Plane(PlanarRegion),
     // These patches may bulge beyond their entire outlines.
-    ChartOnly { controls: usize },
+    ChartOnly,
+    Spline { edges: usize, controls: usize },
     Cone(CircularRegion),
     // Every certified cylinder has a bounding chart. Only some have
     // the two ordered rims required to establish a crossing.
@@ -87,7 +88,8 @@ impl Region {
         match self {
             Self::Plane(p) => p.edge_count,
             Self::Cone(w) | Self::Cylinder(w) => w.edge_count,
-            Self::ChartOnly { .. } | Self::Other => 0,
+            Self::Spline { edges, .. } => *edges,
+            Self::ChartOnly | Self::Other => 0,
         }
     }
 
@@ -99,7 +101,8 @@ impl Region {
                 .edge_count
                 .saturating_sub(4)
                 .saturating_add(w.spline_controls),
-            Self::ChartOnly { .. } | Self::Other => 0,
+            Self::Spline { edges, controls } => edges.saturating_add(*controls),
+            Self::ChartOnly | Self::Other => 0,
         }
     }
 }
@@ -229,9 +232,9 @@ impl Wall {
 /// For certified planes, cylinders, cones, spheres and tori, disjoint
 /// projections of the complete parameter domains can establish separation.
 /// For a spline, project every control in the original net, including
-/// interior controls. Pairs involving a spline, sphere or torus use
-/// only this test. Overlapping projections leave them unresolved.
-/// The lifted outlines can also separate unrelated faces or confine all
+/// interior controls. A sphere or torus uses only this test.
+/// Otherwise, the spline nets and lifted outlines of ruled patches
+/// can also separate unrelated faces or confine all
 /// contact within the model gap of one shared vertex or straight edge.
 /// Repeated calls in either order reuse results for outline searches
 /// and spline, sphere or torus chart checks, including inconclusive results.
@@ -303,8 +306,13 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                     }
                     Surface::Cylinder(_) => Region::Cylinder(circular()),
                     Surface::Cone(_) => Region::Cone(circular()),
-                    Surface::Sphere(_) | Surface::Torus(_) => Region::ChartOnly { controls: 0 },
-                    Surface::Spline(net) => Region::ChartOnly {
+                    Surface::Sphere(_) | Surface::Torus(_) => Region::ChartOnly,
+                    Surface::Spline(net) => Region::Spline {
+                        edges: f
+                            .loops
+                            .iter()
+                            .map(|id| body.loops()[id.index()].coedges.len())
+                            .sum(),
                         controls: net.points().len(),
                     },
                     _ => Region::Other,
@@ -331,15 +339,12 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         self.remaining
     }
 
-    /// Check two distinct faces in either order. Charge one unit per pair
-    /// and one per planar edge for two certified planes or a certified
-    /// plane paired with a certified cone or cylinder.
-    /// For two certified faces involving a spline, sphere or torus, add
-    /// one unit per spline surface control to the pair cost.
-    /// Otherwise, for two certified faces each cone or cylinder pays one unit
-    /// per boundary use beyond the four sides included in the pair cost.
-    /// These pairs also pay one per spline control on both
-    /// boundaries, including the sources of projected rims.
+    /// Check two distinct faces in either order. Charge one unit per pair.
+    /// For two certified faces, add one per spline surface control.
+    /// Unless either face is a sphere or torus, also charge for both outlines:
+    /// one per boundary use (the first four on each cylinder or cone are
+    /// included), plus one per spline curve control on planes, cylinders
+    /// and cones, including sources of projected rims.
     /// The outline test can search up to 32 directions within the
     /// pair charge. An inconclusive search cannot establish contact.
     ///
@@ -361,12 +366,9 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         let second = &self.regions[b.index()];
         let cost = match (first, second) {
             (Region::Other, _) | (_, Region::Other) => 1,
-            (Region::ChartOnly { controls: x }, Region::ChartOnly { controls: y }) => {
-                x.saturating_add(*y).saturating_add(1)
-            }
-            (Region::ChartOnly { controls }, _) | (_, Region::ChartOnly { controls }) => {
-                controls.saturating_add(1)
-            }
+            (Region::ChartOnly, Region::Spline { controls, .. })
+            | (Region::Spline { controls, .. }, Region::ChartOnly) => controls.saturating_add(1),
+            (Region::ChartOnly, _) | (_, Region::ChartOnly) => 1,
             _ => first
                 .boundary_work()
                 .saturating_add(second.boundary_work())
@@ -485,7 +487,12 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         });
         // A surface with a curved meridian need not lie in the
         // convex hull of its outline. Only use complete chart bounds.
-        if matches!(first, Region::ChartOnly { .. }) || matches!(second, Region::ChartOnly { .. }) {
+        let chart_only = |region: &Region| matches!(region, Region::ChartOnly);
+        let spline = |region: &Region| matches!(region, Region::Spline { .. });
+        if chart_only(first)
+            || chart_only(second)
+            || (contact.is_some() && (spline(first) || spline(second)))
+        {
             return Ok(self.remember([a, b], contact));
         }
         let contact = contact.or_else(|| {
