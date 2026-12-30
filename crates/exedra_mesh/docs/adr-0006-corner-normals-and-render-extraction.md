@@ -319,3 +319,11 @@ when the result is stored in f32.
 Previously a crossing face could land one turn higher depending on its first
 corner. Assets that depend on that tile offset can add it explicitly before
 scaling their UVs, or keep their previously authored coordinates.
+
+## Streaming authored normals
+
+A producer that already knows its corner count can reserve the sparse
+layer once and append ascending slot IDs. Reservation alone authors no
+values. Ordinary checked writes still validate handles and record changes.
+This avoids requiring another full list of corner handles and normals.
+The sorted batch remains appropriate for atomic edits to existing values.

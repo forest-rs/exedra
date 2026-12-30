@@ -80,8 +80,8 @@ pub use add_face::add_face;
 pub use add_vertex::add_vertex;
 pub use collapse_edge::{CollapseEdgeError, collapse_edge};
 pub use corner_batch::{
-    CornerBatchError, CornerBatchError as SetCornerUvsError, set_corner_normal_overrides,
-    set_corner_uvs,
+    CornerBatchError, CornerBatchError as SetCornerUvsError, reserve_corner_normal_overrides,
+    set_corner_normal_overrides, set_corner_uvs,
 };
 pub use delete_edges::delete_edges;
 pub use delete_faces::delete_faces;

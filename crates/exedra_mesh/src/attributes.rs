@@ -340,8 +340,20 @@ impl<T> SparseLayer<T> {
             .map(|position| &self.values[position].1)
     }
 
+    pub(crate) fn reserve(&mut self, additional: usize) {
+        self.values.reserve_exact(additional);
+    }
+
     /// Inserts or updates value for a stable ID slot.
     pub fn set(&mut self, id: Id, value: T) {
+        if self
+            .values
+            .last()
+            .is_none_or(|&(index, _)| index < id.index())
+        {
+            self.values.push((id.index(), value));
+            return;
+        }
         match self
             .values
             .binary_search_by_key(&id.index(), |(index, _)| *index)
