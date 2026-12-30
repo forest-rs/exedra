@@ -79,8 +79,11 @@ It also accepts a spline rectangle or strip with four explicit sides,
 including sides split across several edges. Both faces use the same vertex
 IDs along a shared edge. Opposite sides may have different sample counts.
 Both layouts connect an interior grid to those chains in parameter
-order. On a strip the grid follows the sampled transverse cuts. Their
-slopes contribute to the spacing estimate. Every transition triangle
+order. On a strip the grid follows the sampled transverse cuts. Before
+placing interior rows, the mesher refines the chart coordinates of
+intermediate samples against the shared 3D edge. The edge stays fixed
+and the samples must remain in order within the span. Cut slopes
+contribute to the spacing estimate. Every transition triangle
 must preserve chart orientation. If lifting a spline triangle to the
 surface reverses its orientation, up to four conforming refinement passes
 can split interior edges. The final triangles must face outward and pass

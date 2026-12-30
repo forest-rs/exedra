@@ -177,16 +177,11 @@ fn refine(
         if dot(r, r) <= (tol / 32.) * (tol / 32.) {
             break;
         }
-        let (x, y, z) = (dot(s.du, s.du), dot(s.du, s.dv), dot(s.dv, s.dv));
-        let (h, k) = (dot(s.du, r), dot(s.dv, r));
-        let det = x * z - y * y;
-        if !det.is_finite() || det <= 0. {
-            return Err(Error::Numeric);
-        }
+        let step = crate::geometry::tangent_step(&s, r).ok_or(Error::Numeric)?;
         let previous = uv;
-        for (i, step) in [h * z - k * y, k * x - h * y].into_iter().enumerate() {
+        for (i, delta) in step.into_iter().enumerate() {
             let [lo, hi] = net.domain()[i];
-            uv[i] = (uv[i] + step / det).clamp(lo, hi);
+            uv[i] = (uv[i] + delta).clamp(lo, hi);
         }
         if uv == previous {
             break;
