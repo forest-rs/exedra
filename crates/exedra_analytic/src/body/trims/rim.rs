@@ -306,6 +306,10 @@ impl TrimCurve {
 }
 
 impl ProjectedRim {
+    pub(crate) fn chart_source(&self) -> (&exedra_curves::NurbsCurve<3>, ParameterRange) {
+        (self.source.curve(), self.range)
+    }
+
     /// Requested model-space tolerance used when deriving the projection.
     /// Replay this value when rebuilding the same chart from its edge.
     #[must_use]

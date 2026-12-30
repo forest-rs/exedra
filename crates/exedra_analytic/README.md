@@ -231,7 +231,12 @@ or sampling enters this proof.
 **Migration.** Exhaustive matches on `TrimProof` should handle
 `PeriodicBand` (`periodicBand` in the authoring bridge). The two rims
 must travel in opposite angular directions, with disjoint height or
-meridian ranges. The cut must use the same seam twice, a turn apart.
+meridian ranges. Each cut segment must use the same seam twice, a turn apart.
+A cylinder with circular rims can also have projected spline holes,
+including one split across the cut. Each must fit in its own angular
+sector and have two sides strictly ordered by height. Angles can
+reverse. `PeriodicBand` no longer implies a single loop or a single
+seam edge. Use the face's loops and coedges for that information.
 A conservative angular box can extend beyond the seam when monotonicity
 places the actual extreme at the endpoint. A torus must also stay
 strictly within one meridian period.

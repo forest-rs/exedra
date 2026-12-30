@@ -266,6 +266,10 @@ impl TrimCurve {
 }
 
 impl ProjectedSpline {
+    pub(crate) fn chart_source(&self) -> (&exedra_curves::NurbsCurve<3>, ParameterRange) {
+        (self.source.curve(), self.range)
+    }
+
     /// Requested world-space gap for rebuilding this projection from its edge.
     #[must_use]
     pub const fn target(&self) -> f64 {
