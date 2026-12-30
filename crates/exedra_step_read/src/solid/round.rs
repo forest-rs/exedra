@@ -794,6 +794,72 @@ fn join_conics_to_splines(
     }
 }
 
+// Independently fitted sections of a cylinder or arcs on a parallel
+// can disagree at a common vertex. Walk each run in traversal order,
+// including a run split by the loop origin. Translate the inferred
+// chart only. The adjoining generators can then follow its endpoints.
+fn join_sections(
+    surface: &Surface,
+    edges: &[Edge<u64>],
+    uses: &[Coedge],
+    curves: &mut [TrimCurve],
+    max_gap: f64,
+) {
+    let n = uses.len();
+    let follows = |j: usize, curves: &[TrimCurve]| {
+        let i = (j + n - 1) % n;
+        let source = |k: usize| edges[uses[k].edge.index()].regular().map(|(c, _)| c);
+        match (&curves[i], &curves[j]) {
+            (TrimCurve::Line { .. }, TrimCurve::Line { .. }) => matches!(
+                (source(i), source(j)),
+                (Some(Curve::Circle(_)), Some(Curve::Circle(_)))
+            ),
+            (TrimCurve::Harmonic { .. }, TrimCurve::Harmonic { .. }) => {
+                matches!(surface, Surface::Cylinder(_))
+            }
+            _ => false,
+        }
+    };
+    let first = (0..n).find(|&i| !follows(i, curves)).unwrap_or(0);
+    for offset in 1..n {
+        let j = (first + offset) % n;
+        if !follows(j, curves) {
+            continue;
+        }
+        let i = (j + n - 1) % n;
+        let (Some(a), Some(b)) = (
+            curves[i].evaluate(if uses[i].reversed { 0. } else { 1. }),
+            curves[j].evaluate(if uses[j].reversed { 1. } else { 0. }),
+        ) else {
+            continue;
+        };
+        if a == b || (a[0] - b[0]).abs() >= PI {
+            continue;
+        }
+        let translate = |p: &mut [f64; 2]| {
+            for axis in 0..2 {
+                p[axis] += a[axis] - b[axis];
+            }
+        };
+        let mut candidate = curves[j].clone();
+        match &mut candidate {
+            TrimCurve::Line { start, end } => {
+                translate(start);
+                translate(end);
+            }
+            TrimCurve::Harmonic { origin, .. } => translate(origin),
+            _ => unreachable!(),
+        }
+        let (source, range) = edges[uses[j].edge.index()].regular().unwrap();
+        if candidate
+            .correspondence_bound(surface, source, range)
+            .is_some_and(|g| g <= max_gap)
+        {
+            curves[j] = candidate;
+        }
+    }
+}
+
 // A vertex and its incident curves may have independently rounded coordinates.
 // Derive a shared chart corner without changing either 3D curve. The body
 // checks the full correspondence of both trims, including their endpoints.
@@ -807,6 +873,9 @@ pub(super) fn join_projected(
     let planar = matches!(surface, Surface::Plane(_));
     if planar {
         join_planar_arcs(uses, curves);
+    }
+    if matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) {
+        join_sections(surface, edges, uses, curves, max_gap);
     }
     join_conics_to_splines(surface, edges, uses, curves, max_gap);
     if planar {
@@ -985,6 +1054,61 @@ fn align_seams(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_split_parallel_can_straddle_the_loop_origin() {
+        let surface = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        let circle = Curve::circle(Placement3::IDENTITY, 1.).unwrap();
+        let line = Curve::line([1., 0., 0.], [0., 0., 1.]).unwrap();
+        let mut frame = Placement3::IDENTITY;
+        frame.rows[2][3] = 1e-9;
+        let upper = Curve::circle(frame, 1.).unwrap();
+        let edges = [
+            Edge::new(
+                circle,
+                ParameterRange::new(1., 2.).unwrap(),
+                VertexId(1),
+                VertexId(2),
+                1,
+            ),
+            Edge::new(line, ParameterRange::UNIT, VertexId(2), VertexId(0), 2),
+            Edge::new(upper, ParameterRange::UNIT, VertexId(0), VertexId(1), 3),
+        ];
+        let mut uses = [0, 1, 2].map(|i| Coedge {
+            edge: EdgeId(i),
+            reversed: false,
+        });
+        let mut trims = [
+            TrimCurve::Line {
+                start: [1., 0.],
+                end: [2., 0.],
+            },
+            TrimCurve::Line {
+                start: [2., 0.],
+                end: [2., 1.],
+            },
+            TrimCurve::Line {
+                start: [0., 1e-9],
+                end: [1., 1e-9],
+            },
+        ];
+        for reverse in [false, true] {
+            if reverse {
+                uses.reverse();
+                trims.reverse();
+                for co in &mut uses {
+                    co.reversed = true;
+                }
+            }
+            let mut candidate = trims.clone();
+            join_sections(&surface, &edges, &uses, &mut candidate, 1e-12);
+            assert_eq!(candidate, trims);
+            join_sections(&surface, &edges, &uses, &mut candidate, 1e-8);
+            let (a, b) = if reverse { (0, 2) } else { (2, 0) };
+            assert_eq!(candidate[a].evaluate(1.), candidate[b].evaluate(0.));
+            assert_eq!(candidate[1], trims[1]);
+        }
+    }
 
     #[test]
     fn a_full_rim_can_follow_the_seam_only_within_the_gap() {
