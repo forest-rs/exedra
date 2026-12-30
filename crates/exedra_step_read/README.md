@@ -360,6 +360,15 @@ unwraps each along loop traversal. A full torus can repeat two different
 seam edges in the same face, once per direction. The repeated uses share
 the original edge and vertices.
 
+When two clamped splines meet opposite uses of the same meridian,
+inferred projections can take their shared endpoint from that circle.
+The reader checks both projections before replacing either. Each
+changed projection pays for endpoint movement and the residual over
+the full spline. The [kernel](../exedra_analytic/README.md#projected-spline-rims)
+still requires a single turn, ordered rims and clearance between them
+to certify a periodic band. Saving a body with these adjusted projections
+requires a [version 5 reader](../exedra_scene/README.md#projected-rim-compatibility).
+
 Explicit parameter lines require a radian context. Each line must run in
 the direction of the 3D circle. The reader checks both copies of a seam
 against the entire edge and requires a separation of one turn within
