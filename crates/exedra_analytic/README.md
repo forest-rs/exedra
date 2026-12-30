@@ -1074,7 +1074,12 @@ constant angles only for cones. On cylinders, an authored spline with the
 same knots, weights and interval can also vary in angle.
 `correspondence_bound` can now return a finite estimate for those trims.
 Compare it to the requested tolerance. It includes a bending term that
-grows quadratically with the unwrapped control span. The same ordered-control proof applies to generator trims for
+grows quadratically with the unwrapped control span.
+
+For a conic edge on a cylinder a single clamped polynomial Bezier chart
+can also produce a finite bound. Control differences bound its first and
+second derivatives. Between residual samples the interpolation allowance
+includes both the conic acceleration and the lifted chart acceleration. The same ordered-control proof applies to generator trims for
 polygon validation and rectangular chart sampling.
 
 ### Continuous spline projections

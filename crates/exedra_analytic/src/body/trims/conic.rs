@@ -81,6 +81,74 @@ impl TrimCurve {
     }
 }
 
+// For a single polynomial span, differences of the Bezier controls
+// enclose derivatives with respect to the normalized edge fraction.
+// Bound U and V separately to keep radians and lengths independent.
+fn cylindrical_bezier(
+    surface: &Surface,
+    trim: &NurbsCurve<2>,
+    interval: ParameterRange,
+    edge: &Curve,
+    range: ParameterRange,
+) -> Option<f64> {
+    let Surface::Cylinder(c) = surface else {
+        return None;
+    };
+    let order = trim.order() as usize;
+    let [lo, hi] = interval.bounds();
+    if trim.weights().is_some()
+        || order != trim.points().len()
+        || !trim.knots()[..order].iter().all(|&k| k == lo)
+        || !trim.knots()[order..].iter().all(|&k| k == hi)
+    {
+        return None;
+    }
+    let degree = f64::from(trim.order() - 1);
+    let derivative = |axis: usize| {
+        let diff = |p: &[[f64; 2]]| p[1][axis] - p[0][axis];
+        let d = trim
+            .points()
+            .windows(2)
+            .map(|w| diff(w).abs())
+            .fold(0., f64::max);
+        let dd = trim
+            .points()
+            .windows(3)
+            .map(|w| (diff(&w[1..]) - diff(w)).abs())
+            .fold(0., f64::max);
+        (degree * d, degree * (degree - 1.) * dd)
+    };
+    let (du, ddu) = derivative(0);
+    let (dv, ddv) = derivative(1);
+    // The radial acceleration is r (U'' tangent - U'^2 radial).
+    let lift = c.radius() * (du * du + ddu) + ddv;
+    let edge_bound = edge.sampling_radius()? * range.span() * range.span();
+    let mut worst = 0_f64;
+    const STEPS: u32 = 16;
+    let steps = f64::from(STEPS);
+    let samples = trim.view().sample(None, STEPS).ok()?;
+    if samples.points.len() != STEPS as usize + 1 {
+        return None;
+    }
+    for (i, uv) in (0..=STEPS).zip(samples.points) {
+        let t = f64::from(i) / steps;
+        let delta = norm(sub(
+            surface.evaluate(uv)?.point,
+            edge.evaluate(range.at(t)?)?.point,
+        ));
+        if !delta.is_finite() {
+            return None;
+        }
+        worst = worst.max(delta);
+    }
+    let dt = 8. * f64::EPSILON * lo.abs().max(hi.abs()) / interval.span();
+    let rounding = dt * (c.radius() * du + dv);
+    let bound = worst
+        + rounding
+        + (edge_bound + lift) * (1. + 8. * crate::geometry::FRAME_TOLERANCE) / (8. * steps * steps);
+    bound.is_finite().then_some(bound)
+}
+
 // On each nonempty linear span, interpolate the residual at its two
 // endpoints. The remaining difference is bounded by max |residual''|/8
 // in local span fractions. Bound the edge and the lifted UV line separately.
@@ -91,6 +159,9 @@ pub(super) fn gap(
     edge: &Curve,
     range: ParameterRange,
 ) -> Option<f64> {
+    if trim.order() > 2 {
+        return cylindrical_bezier(surface, trim, interval, edge, range);
+    }
     if trim.order() != 2
         || trim.weights().is_some()
         || interval != ParameterRange::UNIT
@@ -157,6 +228,34 @@ pub(super) fn gap(
 mod tests {
     use super::*;
     use exedra_math::Placement3;
+
+    #[test]
+    fn a_polynomial_chart_must_follow_the_conic_between_its_endpoints() {
+        let surface = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        let edge = Curve::circle(Placement3::IDENTITY, 1.).unwrap();
+        let range = ParameterRange::new(0., 0.25).unwrap();
+        let trim = |height| TrimCurve::Nurbs {
+            curve: NurbsCurve::new(
+                3,
+                alloc::vec![3., 3., 3., 5., 5., 5.],
+                alloc::vec![[0., 0.], [0.125, height], [0.25, 0.]],
+                None,
+            )
+            .unwrap(),
+            range: ParameterRange::new(3., 5.).unwrap(),
+        };
+        let bound = |t: &TrimCurve| t.correspondence_bound(&surface, &edge, range).unwrap();
+        assert!(bound(&trim(0.)) < 1e-4);
+        assert!(bound(&trim(0.4)) >= 0.2);
+        let partial = match trim(0.) {
+            TrimCurve::Nurbs { curve, .. } => TrimCurve::Nurbs {
+                curve,
+                range: ParameterRange::new(3., 4.).unwrap(),
+            },
+            _ => unreachable!(),
+        };
+        assert_eq!(partial.correspondence_bound(&surface, &edge, range), None);
+    }
 
     #[test]
     fn projected_sections_bound_the_entire_edge_across_the_azimuth_cut() {
