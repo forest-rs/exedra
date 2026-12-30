@@ -840,6 +840,43 @@ impl Reader {
     }
 }
 
+// A large angular offset can swallow a one-ulp correction at a
+// much smaller join. Put parameter zero at the spline end and rotate
+// the height coefficients into that basis. The caller still checks
+// the entire candidate against the original spatial conic.
+fn anchored_section(trim: &TrimCurve, start: bool, target: [f64; 2]) -> Option<TrimCurve> {
+    let TrimCurve::Harmonic {
+        linear,
+        cosine,
+        sine,
+        range,
+        ..
+    } = *trim
+    else {
+        return None;
+    };
+    if cosine[0] != 0. || sine[0] != 0. {
+        return None;
+    }
+    let t = range.bounds()[usize::from(!start)];
+    let (s, c) = exedra_math::Real::sin_cos(t);
+    let height = cosine[1] * c + sine[1] * s;
+    let derivative = sine[1] * c - cosine[1] * s;
+    let span = range.span();
+    Some(TrimCurve::Harmonic {
+        origin: [target[0], target[1] - height],
+        linear,
+        cosine: [0., height],
+        sine: [0., derivative],
+        range: if start {
+            ParameterRange::new(0., span)
+        } else {
+            ParameterRange::new(-span, 0.)
+        }
+        .ok()?,
+    })
+}
+
 // First fit inferred conic ends to their spline neighbors. A generator
 // can then use the resulting corner independently at either end.
 fn join_conics_to_splines(
@@ -892,13 +929,10 @@ fn join_conics_to_splines(
                     ) {
                         continue;
                     }
-                    let mut arc = curves[i].clone();
-                    if let TrimCurve::Harmonic { origin, .. } = &mut arc {
-                        for k in 0..2 {
-                            origin[k] += q[k] - p[k];
-                        }
-                    }
-                    arc
+                    let Some(candidate) = anchored_section(&curves[i], start, q) else {
+                        continue;
+                    };
+                    candidate
                 }
                 TrimCurve::Nurbs { curve, range }
                     if curve.order() == 2 && curve.weights().is_none() =>
@@ -1191,6 +1225,30 @@ fn align_seams(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section_phase_preserves_a_corner_smaller_than_the_angular_offset() {
+        let trim = TrimCurve::Harmonic {
+            origin: [8., 2.],
+            linear: [-1., 0.],
+            cosine: [0., 0.5],
+            sine: [0., -0.25],
+            range: ParameterRange::new(7.5, 7.875).unwrap(),
+        };
+        for start in [false, true] {
+            let fraction = if start { 0. } else { 1. };
+            let [angle, height] = trim.evaluate(fraction).unwrap();
+            let target = [angle.next_up(), height];
+            assert_eq!(8. + (target[0] - angle), 8.);
+            let fitted = anchored_section(&trim, start, target).unwrap();
+            assert_eq!(fitted.evaluate(fraction), Some(target));
+            for f in [0., 0.25, 0.5, 0.75, 1.] {
+                let a = trim.evaluate(f).unwrap();
+                let b = fitted.evaluate(f).unwrap();
+                assert!((a[0] - b[0]).abs() < 1e-14 && (a[1] - b[1]).abs() < 1e-14);
+            }
+        }
+    }
 
     #[test]
     fn a_split_parallel_can_straddle_the_loop_origin() {
