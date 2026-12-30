@@ -380,6 +380,11 @@ to check a candidate against the full regular edge before choosing between
 seam copies. The method is additive and returns a distance in model units.
 A finite bound alone leaves domain containment and closure to body validation.
 
+**Migration.** A full-turn harmonic trim with zero linear coefficient now
+returns the same chart point at fractions zero and one. Callers comparing
+raw endpoint bits may see the sine residual disappear on closed ellipses.
+Partial turns and trims with linear travel retain their previous evaluation.
+
 `Body::realize` keeps bounded specialized paths for planar trims, cylindrical/conical
 strips, toroidal and spherical rectangles, bounded ruled rectangles and
 supported pole patches. A spherical lune can now use two distinct

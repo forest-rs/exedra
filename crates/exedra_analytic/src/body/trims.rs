@@ -422,6 +422,8 @@ impl TrimCurve {
     }
 
     /// Evaluates at a canonical edge fraction in `[0,1]` without chart wrapping.
+    /// A harmonic trim with no linear drift and a span of exactly one
+    /// turn uses its starting phase at both endpoints.
     #[must_use]
     pub fn evaluate(&self, fraction: f64) -> Option<[f64; 2]> {
         if !(0.0..=1.0).contains(&fraction) {
@@ -449,7 +451,17 @@ impl TrimCurve {
                 sine,
                 range,
             } => {
-                let t = range.at(fraction)?;
+                // A tiny sine residual at a full turn becomes a visible
+                // closing gap on a large circle, especially near a zero
+                // chart coordinate. Keep partial turns and helices open.
+                let t = if fraction == 1.
+                    && linear == [0.; 2]
+                    && range.span() == core::f64::consts::TAU
+                {
+                    range.bounds()[0]
+                } else {
+                    range.at(fraction)?
+                };
                 let (s, c) = (libm::sin(t), libm::cos(t));
                 core::array::from_fn(|i| origin[i] + linear[i] * t + cosine[i] * c + sine[i] * s)
             }
@@ -1169,6 +1181,29 @@ pub(crate) mod tests {
                 let dy = libm::sin(0.01 * t) - libm::sin(speed * t);
                 assert!(libm::hypot(dx, dy) <= gap);
             }
+        }
+    }
+
+    #[test]
+    fn full_ellipses_close_exactly_at_large_scale_without_closing_nearby_arcs() {
+        let arc = |lo, hi, linear| TrimCurve::Harmonic {
+            origin: [0., 0.],
+            linear,
+            cosine: [4000., 0.],
+            sine: [0., 2000.],
+            range: ParameterRange::new(lo, hi).unwrap(),
+        };
+        for lo in [0., -TAU, -0.5 * TAU] {
+            let closed = arc(lo, lo + TAU, [0.; 2]);
+            assert_eq!(closed.evaluate(0.), closed.evaluate(1.));
+            assert_ne!(closed.evaluate(0.), closed.evaluate(0.5));
+        }
+        for open in [
+            arc(0., TAU.next_down(), [0.; 2]),
+            arc(0., TAU.next_up(), [0.; 2]),
+            arc(0., TAU, [0., 1.]),
+        ] {
+            assert_ne!(open.evaluate(0.), open.evaluate(1.));
         }
     }
 
