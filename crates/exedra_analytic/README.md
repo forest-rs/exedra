@@ -829,6 +829,18 @@ Existing calls keep their supplied frame. The error report covers the emitted
 mesh in its local coordinates. Large physical extents and later rounding of
 instance transforms can still limit accuracy.
 
+**Migration.** `ValidationReport` and `RealizationReport` now expose
+`max_endpoint_gap` and `max_support_gap`. Code constructing either report
+must supply both fields. Destructuring can use `..` to ignore them.
+`ValidationReport::max_gap` and `RealizationReport::geometry_gap` still
+give the larger value. The support term includes explicit trim correspondence.
+
+The deviation bound adds the two measured gaps to chord and surface
+interpolation estimates. A spline triangle enclosure compares the patch
+directly with the original f64 triangle, including its shared boundary
+vertices. Take the larger of that direct bound and the adjusted estimates,
+then add vertex and ruling displacement. Use `max_deviation` for the result.
+
 When measured chords fit the target but adding both measured native gap
 terms exceeds it, even perfect surface interpolation would miss the target.
 If the gaps and boundary displacement leave half the target for chords,
@@ -844,10 +856,10 @@ retry when curve error is at least as large as surface error. Displacement
 must fit within a quarter of the target. Keep the validation allowance
 when measured gaps and displacement leave half the target for chords.
 Otherwise a body with spline faces can retry with tighter correspondence
-bounds. Reserve the larger of the measured surface error and half the
-target for interpolation and subtract displacement. Share the remainder
-between the two gaps, reserving at least a quarter of the target in total
-in case the surface bound also improves. Never exceed the input gap limit.
+bounds. Reserve half the target for chords and subtract displacement and
+the measured endpoint gap. The remaining allowance can tighten the support
+proof. Endpoint error is fixed, so skip a retry that would reject the
+endpoints. Never exceed the input gap limit.
 A real gap above the new allowance prevents that retry from succeeding.
 
 The retry normally halves the curve budget. When that would

@@ -229,6 +229,10 @@ pub struct ValidationReport {
     /// other endpoints use evaluated f64 distance. A bound may overestimate the
     /// actual geometric disagreement.
     pub max_gap: f64,
+    /// Largest vertex-to-curve endpoint gap, including detached edges.
+    pub max_endpoint_gap: f64,
+    /// Largest boundary-to-surface gap, including explicit trim correspondence.
+    pub max_support_gap: f64,
     /// Number of face-edge occurrences checked for geometric support.
     pub coedges: usize,
     /// Number of occurrences with certified explicit parameter correspondence.
@@ -565,6 +569,8 @@ impl<F, E> Body<F, E> {
         }
         let mut report = ValidationReport {
             max_gap: 0.0,
+            max_endpoint_gap: 0.0,
+            max_support_gap: 0.0,
             coedges: 0,
             trimmed_coedges: 0,
             max_trim_gap: 0.0,
@@ -640,7 +646,7 @@ impl<F, E> Body<F, E> {
                         allowed: policy.max_gap,
                     });
                 }
-                report.max_gap = report.max_gap.max(gap);
+                report.max_endpoint_gap = report.max_endpoint_gap.max(gap);
             }
         }
         for (i, loop_) in self.parts.loops.iter().enumerate() {
@@ -689,7 +695,7 @@ impl<F, E> Body<F, E> {
                 let (count, gap, matched) =
                     crate::validation::spline::admit(self, id, net, policy.max_gap, source_budget)?;
                 report.coedges += count;
-                report.max_gap = report.max_gap.max(gap);
+                report.max_support_gap = report.max_support_gap.max(gap);
                 collect(id, matched);
                 continue;
             }
@@ -815,12 +821,14 @@ impl<F, E> Body<F, E> {
                             allowed: policy.max_gap,
                         });
                     }
-                    report.max_gap = report.max_gap.max(bound);
+                    report.max_support_gap = report.max_support_gap.max(bound);
                     report.coedges += 1;
                 }
             }
         }
         self.validate_trims(policy, &mut report)?;
+        report.max_support_gap = report.max_support_gap.max(report.max_trim_gap);
+        report.max_gap = report.max_endpoint_gap.max(report.max_support_gap);
         Ok(report)
     }
 }
@@ -1523,7 +1531,9 @@ pub(crate) mod tests {
             .unwrap();
         assert!(!loose.report.within_tolerance());
         assert!(loose.report.geometry_gap >= input.max_gap);
-        assert!(loose.report.max_deviation >= 2. * input.max_gap);
+        assert_eq!(input.max_endpoint_gap, input.max_gap);
+        assert_eq!(loose.report.max_endpoint_gap, input.max_endpoint_gap);
+        assert!(loose.report.max_deviation >= input.max_endpoint_gap + input.max_support_gap);
     }
 
     #[test]

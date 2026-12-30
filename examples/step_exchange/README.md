@@ -329,6 +329,11 @@ and check its triangles for unexpected contacts and outward winding.
 target/release/check_step --gap 1e-5 --mesh-tolerance 1e-5 --mesh-pairs 25000000 fixtures/*.step
 ```
 
+Standard error gives the triangle count and deviation bound in metres,
+including the endpoint, support, curve, surface and displacement terms.
+These measurements are diagnostics. The JSON comparison uses the verdict
+so harmless changes to tessellation density do not invalidate a replay.
+
 The top-level verdict still describes the analytic boundary. The separate
 `mesh` result applies only to this realization. An outward mesh cannot rule
 out intersections between the original curved faces. In ordinary use the

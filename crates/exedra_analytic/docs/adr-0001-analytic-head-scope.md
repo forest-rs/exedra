@@ -385,8 +385,15 @@ is inconclusive.
 
 ### Rejecting an over-budget boundary schedule
 
-After sampling the boundary, the measured chord bound plus twice the
-validated native gap is a lower bound on the final reported deviation.
+Keep the two legs of native agreement separate. Add vertex-to-curve
+error to curve-to-support error, including trim correspondence in the
+latter. Use the sum for chords and for surface interpolation from ideal
+chart points. A spline enclosure already compares each triangle with the
+patch using actual shared samples and authoritative vertices. Take that
+bound independently before adding placement and ruling displacement.
+
+After sampling the boundary, the measured chord bound plus the two
+validated gaps is a lower bound on the final reported deviation.
 If the gap terms push otherwise acceptable chords over the target, try
 the tighter chord budget before allocating face buffers. Keep the
 measured agreement when gaps and boundary displacement leave half the

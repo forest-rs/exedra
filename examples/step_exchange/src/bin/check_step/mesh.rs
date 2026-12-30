@@ -70,13 +70,20 @@ pub(super) fn check(
             return json!({"status":"refused","code":"realization","source":source});
         }
     };
+    let r = &realized.report;
     eprintln!(
-        "solid #{} triangles {} deviation bound {} m",
+        "solid #{} triangles {} deviation bound {} m (endpoint {}, support {}, curve {}, surface {}, vertex {}, ruling {})",
         b.solid,
         realized.mesh_faces.len(),
-        realized.report.max_deviation
+        r.max_deviation,
+        r.max_endpoint_gap,
+        r.max_support_gap,
+        r.max_curve_deviation,
+        r.max_surface_deviation,
+        r.max_vertex_displacement,
+        r.max_ruling_displacement,
     );
-    if !realized.report.within_tolerance() {
+    if !r.within_tolerance() {
         return json!({"status":"over_tolerance"});
     }
     // Both tables use live mesh-face order, before any render regrouping.

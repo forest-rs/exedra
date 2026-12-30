@@ -208,6 +208,10 @@ pub struct RealizationReport {
     pub tolerance: f64,
     /// Largest conservative native endpoint/support gap from validation.
     pub geometry_gap: f64,
+    /// Largest validated vertex-to-curve endpoint gap.
+    pub max_endpoint_gap: f64,
+    /// Largest validated curve-to-support or trim correspondence gap.
+    pub max_support_gap: f64,
     /// Largest conservative curve chord bound from actual sampled parameter
     /// intervals, before placement and narrowing.
     pub max_curve_deviation: f64,
@@ -223,8 +227,9 @@ pub struct RealizationReport {
     /// Cylinder rulings translate; conical rulings also scale the reference radius.
     /// Includes parameter-grid mismatch and authoritative endpoint offsets.
     pub max_ruling_displacement: f64,
-    /// Conservative geometric deviation bound: maximum curve/surface error, emitted and ruling
-    /// displacement, and two native gaps (endpoint-to-curve and curve-to-support).
+    /// Conservative geometric deviation. Chords and interpolated surfaces pay
+    /// both native gaps. A direct spline enclosure already includes its actual
+    /// boundary samples. Take the larger bound and add vertex and ruling displacement.
     pub max_deviation: f64,
     /// Physical curve-segment counts indexed by native edge; zero for detached
     /// edges and explicit collapsed boundaries, whose chain has one vertex.
@@ -635,25 +640,23 @@ impl<F, E> Body<F, E> {
             return first;
         }
         let mut retry_policy = *policy;
-        let mut other = fixed + 2.0 * report.geometry_gap;
+        // The endpoint check is independent of spline subdivision.
+        // Reserve it once. Only the support proof can get tighter.
+        let reserved = fixed + report.max_endpoint_gap;
+        let mut other = reserved + report.max_support_gap;
         if other >= curve_tolerance {
-            // A spline correspondence proof stops as soon as the allowed
-            // gap is met. Split the remaining budget between the two gaps.
-            // Keep the previous quarter-target reserve when the surface
-            // estimate is high, since refining chords can also improve it.
-            if !self
-                .faces()
-                .iter()
-                .any(|f| matches!(f.surface, Surface::Spline(_)))
+            let available = policy.tolerance - curve_tolerance - reserved;
+            if available < report.max_endpoint_gap
+                || available <= 0.
+                || !self
+                    .faces()
+                    .iter()
+                    .any(|f| matches!(f.surface, Surface::Spline(_)))
             {
                 return first;
             }
-            let remaining =
-                policy.tolerance - fixed - curve_tolerance.max(report.max_surface_deviation);
-            retry_policy.geometry_gap = policy
-                .geometry_gap
-                .min((remaining * 0.5).max(policy.tolerance / 8.));
-            other = fixed + 2.0 * retry_policy.geometry_gap;
+            retry_policy.geometry_gap = policy.geometry_gap.min(available);
+            other = reserved + retry_policy.geometry_gap;
         }
         let curve_tolerance = self.retry_tolerance(policy, &report.edge_segments, other);
         // Recover semantic values from the first output only on this rare path.
@@ -1328,7 +1331,7 @@ impl<F, E> Body<F, E> {
         // rounding errors vanish. When that alone takes an otherwise
         // acceptable chord schedule over budget, try the tighter schedule
         // before building any faces. A fixed budget cannot plan again.
-        let gaps = 2. * validation.max_gap;
+        let gaps = validation.max_endpoint_gap + validation.max_support_gap;
         if curve_budget.is_none()
             && curve_deviation <= policy.tolerance
             && curve_deviation + gaps > policy.tolerance
@@ -1346,6 +1349,7 @@ impl<F, E> Body<F, E> {
         let mut quality_scratch = quality::Scratch::default();
         let mut ruling_displacement = 0.0_f64;
         let mut surface_deviation = 0.0_f64;
+        let mut spline_deviation = 0.0_f64;
         let mut trim_work = trimmed::Work::default();
         let mut trim_normals = Vec::new();
         let mut grid_scratch = grid::GridScratch::default();
@@ -1391,7 +1395,8 @@ impl<F, E> Body<F, E> {
                     &mut native_faces,
                 )?;
             } else if matches!(patches[i], Patch::Trimmed) {
-                surface_deviation = surface_deviation.max(trimmed::emit_face(
+                let spline = matches!(face.surface, Surface::Spline(_));
+                let deviation = trimmed::emit_face(
                     self,
                     id,
                     placement,
@@ -1406,12 +1411,17 @@ impl<F, E> Body<F, E> {
                     &mut native_faces,
                     &mut trim_normals,
                     &mut trim_work,
-                    if matches!(face.surface, Surface::Spline(_)) {
-                        splines.next()
-                    } else {
-                        None
-                    },
-                )?);
+                    if spline { splines.next() } else { None },
+                )?;
+                // The spline enclosure compares the patch directly with
+                // the f64 triangles, including the actual edge samples
+                // and authoritative endpoints. Their residual is already
+                // in that bound. Other surfaces interpolate chart points.
+                if spline {
+                    spline_deviation = spline_deviation.max(deviation);
+                } else {
+                    surface_deviation = surface_deviation.max(deviation);
+                }
             } else if matches!(patches[i], Patch::Planar) {
                 let frame = placement * self.planar_frame(id, [0.0; 2]).expect("planar support");
                 let mut rings = Vec::with_capacity(face.loops.len());
@@ -1854,14 +1864,16 @@ impl<F, E> Body<F, E> {
             report: RealizationReport {
                 tolerance: policy.tolerance,
                 geometry_gap: validation.max_gap,
+                max_endpoint_gap: validation.max_endpoint_gap,
+                max_support_gap: validation.max_support_gap,
                 max_curve_deviation: curve_deviation,
-                max_surface_deviation: surface_deviation,
+                max_surface_deviation: surface_deviation.max(spline_deviation),
                 max_vertex_displacement: displacement,
                 max_ruling_displacement: ruling_displacement,
-                max_deviation: curve_deviation.max(surface_deviation)
+                max_deviation: (curve_deviation.max(surface_deviation) + gaps)
+                    .max(spline_deviation)
                     + displacement
-                    + ruling_displacement
-                    + 2.0 * validation.max_gap,
+                    + ruling_displacement,
                 edge_segments: counts,
                 work,
                 curve_refinement: None,
@@ -3008,11 +3020,11 @@ mod tests {
         for (i, face) in parts.faces.iter_mut().enumerate() {
             face.loops[0] = crate::body::LoopId(crate::usize_to_u32(i));
         }
-        parts.vertices[0][0] -= 0.0018;
-        let body = Body::try_from_parts(parts, &ValidationPolicy { max_gap: 0.002 }).unwrap();
+        parts.vertices[0][0] -= 0.0032;
+        let body = Body::try_from_parts(parts, &ValidationPolicy { max_gap: 0.004 }).unwrap();
         let mut policy = RealizationPolicy {
             tolerance: 0.01,
-            geometry_gap: 0.002,
+            geometry_gap: 0.004,
             ..Default::default()
         };
         let realize = |policy: &RealizationPolicy| {
@@ -3038,6 +3050,16 @@ mod tests {
         let out = realize(&policy);
         assert!(out.report.within_tolerance(), "{:?}", out.report);
         assert_eq!(out.report.work.attempts, 1);
+        let r = &out.report;
+        assert!((0.00319..0.00321).contains(&r.max_endpoint_gap));
+        assert!(r.max_support_gap < 1e-12);
+        assert_eq!(r.geometry_gap, r.max_endpoint_gap);
+        assert_eq!(
+            r.max_deviation,
+            r.max_curve_deviation
+                + (r.max_endpoint_gap + r.max_support_gap)
+                + r.max_vertex_displacement
+        );
         assert_eq!(out.report.work.completed_triangles, out.mesh_faces.len());
         assert!(out.report.curve_refinement.is_none());
         let reference = body
