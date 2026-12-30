@@ -7,9 +7,9 @@
 //! regions disjoint for nonincident pieces. At a join prove that the
 //! arcs meet only there while straightening in increasing chord length.
 
-use super::{Coedge, TrimCurve, UnsupportedTrim, cross, dot, minimum_scale, norm, sub};
+use super::{Coedge, TrimCurve, UnsupportedTrim, bezier, cross, dot, minimum_scale, norm, sub};
 use crate::geometry::ParameterRange;
-use alloc::vec::Vec;
+use alloc::{borrow::Cow, rc::Rc, vec::Vec};
 use exedra_math::predicates::{Orientation, orient2d};
 
 type Point = [f64; 2];
@@ -17,6 +17,7 @@ type Point = [f64; 2];
 enum Interior<'a> {
     Quadratic(Point),
     Spline(&'a [Point]),
+    Extracted(Rc<Vec<Point>>, core::ops::Range<usize>),
 }
 
 struct Hull<'a> {
@@ -74,33 +75,45 @@ fn append<'a>(
             hulls.push(Hull::new(&piece, reversed, gap)?);
         }
     } else if let TrimCurve::Nurbs { curve, range } = curve {
-        let points = curve.points();
-        let [a, b] = range.bounds();
-        if curve.domain() != [a, b]
-            || curve.knots()[0] != a
-            || *curve.knots().last()? != b
-            || points.len() > exedra_curves::intersect::MAX_ORDER
-        {
-            return None;
-        }
-        crate::geometry::continuous(curve).ok()?;
-        let (first, last) = (points[0], *points.last()?);
-        let hull = Hull {
-            start: if reversed { last } else { first },
-            end: if reversed { first } else { last },
-            control: Interior::Spline(&points[1..points.len() - 1]),
+        let count = bezier::pieces(curve, *range)?;
+        let degree = curve.order() as usize - 1;
+        // Borrow existing chains. Smooth splines share one extracted
+        // control buffer between all their hulls, even in reverse.
+        let extracted = match bezier::Spans::new(curve, count)?.points {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(points) => Some(Rc::new(points)),
         };
-        // Strict order along the chord survives rational knot insertion.
-        // Straightening the graph at fixed chord coordinate stays simple
-        // and inside the convex hull of the original controls.
-        let axis = hull.direction()?;
-        if !points.windows(2).all(|w| {
-            let [a, b] = if reversed { [w[1], w[0]] } else { [w[0], w[1]] };
-            dot(sub(b, a), axis) > gap
-        }) {
-            return None;
+        let chain = extracted.as_deref().map_or(curve.points(), Vec::as_slice);
+        for i in 0..count {
+            let j = if reversed { count - 1 - i } else { i };
+            let a = j * degree;
+            let b = a + degree;
+            let points = &chain[a..=b];
+            let (start, end) = if reversed {
+                (points[degree], points[0])
+            } else {
+                (points[0], points[degree])
+            };
+            // Strict order on this span's chord makes it a graph and
+            // keeps its straightening inside the same control hull.
+            let control = match &extracted {
+                None => Interior::Spline(&curve.points()[a + 1..b]),
+                Some(chain) => Interior::Extracted(Rc::clone(chain), a + 1..b),
+            };
+            let hull = Hull {
+                start,
+                end,
+                control,
+            };
+            let axis = hull.direction()?;
+            if !points.windows(2).all(|w| {
+                let [a, b] = if reversed { [w[1], w[0]] } else { [w[0], w[1]] };
+                dot(sub(b, a), axis) > gap
+            }) {
+                return None;
+            }
+            hulls.push(hull);
         }
-        hulls.push(hull);
     } else {
         hulls.push(Hull::new(curve, reversed, gap)?);
     }
@@ -112,6 +125,7 @@ impl Hull<'_> {
         match &self.control {
             Interior::Quadratic(p) => core::slice::from_ref(p),
             Interior::Spline(points) => points,
+            Interior::Extracted(points, range) => &points[range.clone()],
         }
     }
 
@@ -138,10 +152,12 @@ impl Hull<'_> {
                     [lo, hi]
                 }
             }
-            Interior::Spline(ps) => ps.iter().fold([lo, hi], |[a, b], &p| {
-                let v = value(p);
-                [a.min(v), b.max(v)]
-            }),
+            Interior::Spline(_) | Interior::Extracted(..) => {
+                self.inner().iter().fold([lo, hi], |[a, b], &p| {
+                    let v = value(p);
+                    [a.min(v), b.max(v)]
+                })
+            }
         }
     }
 
@@ -509,9 +525,13 @@ fn hull_count(curves: &[TrimCurve]) -> Option<usize> {
     let mut composite = false;
     for curve in curves {
         match *curve {
-            TrimCurve::Line { .. } | TrimCurve::Nurbs { .. } => {
+            TrimCurve::Line { .. } => {
                 composite = true;
                 count += 1;
+            }
+            TrimCurve::Nurbs { ref curve, range } => {
+                composite = true;
+                count += bezier::pieces(curve, range)?;
             }
             TrimCurve::Harmonic {
                 origin,
@@ -722,6 +742,32 @@ mod tests {
         }
         // Identical endpoints, but the curve crosses the ellipse arc.
         assert_eq!(check(&ring(2.), false), None);
+    }
+
+    #[test]
+    fn a_smooth_spline_and_an_arc_share_one_proof_piece_budget() {
+        use crate::geometry::NurbsCurve;
+        let mut curves = outline(&[]);
+        let start = curves[0].evaluate(1.).unwrap();
+        let end = curves[0].evaluate(0.).unwrap();
+        let ring = |bend| TrimCurve::Nurbs {
+            curve: NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 0.5, 1., 1., 1.],
+                vec![start, [0., bend], [0.8, bend], end],
+                Some(vec![1., 0.8, 0.9, 1.]),
+            )
+            .unwrap(),
+            range: ParameterRange::UNIT,
+        };
+        curves[1] = ring(0.);
+        // A two-edge loop splits both the arc and the spline.
+        assert_eq!(hull_count(&curves), Some(4));
+        assert_eq!(check(&curves, false), Some(1.));
+        curves.reverse();
+        assert_eq!(check(&curves, true), Some(-1.));
+        curves[0] = ring(1.4);
+        assert_eq!(check(&curves, true), None);
     }
 
     #[test]

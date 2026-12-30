@@ -31,13 +31,13 @@ pub(super) fn pieces<const N: usize>(
 // The profile needs one shared control at every join. Borrow a curve
 // already in this form. Otherwise use the kernel's homogeneous blossom
 // and require adjacent spans to agree before dropping the duplicate.
-struct Spans<'a> {
-    points: Cow<'a, [[f64; 2]]>,
+pub(super) struct Spans<'a> {
+    pub(super) points: Cow<'a, [[f64; 2]]>,
     weights: Option<Cow<'a, [f64]>>,
 }
 
 impl<'a> Spans<'a> {
-    fn new(curve: &'a NurbsCurve<2>, count: usize) -> Option<Self> {
+    pub(super) fn new(curve: &'a NurbsCurve<2>, count: usize) -> Option<Self> {
         let len = count
             .checked_mul(curve.order() as usize - 1)?
             .checked_add(1)?;

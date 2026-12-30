@@ -465,41 +465,31 @@ fn shape(curves: &[TrimCurve], coedges: &[Coedge], planar: bool) -> Option<Shape
     })
 }
 
-// Count exact Bezier spans on all rings and arc subdivisions on composite
-// loops. Only one proof runs, so charge the larger count before
-// building hulls. Inferred charts use the canonical edge interval.
+// A mixed outline can need both spline spans and arc subdivisions.
+// Count them together before building hulls. Inferred charts use the canonical edge interval.
 pub(super) fn planar_work<F, E>(
     body: &Body<F, E>,
     id: LoopId,
     chart: Option<&LoopTrims>,
 ) -> Option<usize> {
     let uses = &body.loops()[id.index()].coedges;
-    let mut bezier_count = uses.len();
-    let count = uses.iter().enumerate().try_fold(0_usize, |n, (i, co)| {
-        let span = if let Some(record) = chart {
+    uses.iter().enumerate().try_fold(0_usize, |n, (i, co)| {
+        let arc = |span| outlines::pieces(span, uses.len()) as usize;
+        let count = if let Some(record) = chart {
             match &record.curves[i] {
-                TrimCurve::Nurbs { curve, range } => {
-                    bezier_count =
-                        bezier_count.checked_add(bezier::pieces(curve, *range).unwrap_or(1) - 1)?;
-                    None
-                }
-                TrimCurve::Harmonic { range, .. } => Some(range.span()),
-                _ => None,
+                TrimCurve::Nurbs { curve, range } => bezier::pieces(curve, *range).unwrap_or(1),
+                TrimCurve::Harmonic { range, .. } => arc(range.span()),
+                _ => 1,
             }
         } else {
             match body.edges()[co.edge.index()].regular() {
-                Some((Curve::Nurbs(n), range)) => {
-                    bezier_count = bezier_count
-                        .checked_add(bezier::pieces(n.curve(), range).unwrap_or(1) - 1)?;
-                    None
-                }
-                Some((Curve::Circle(_) | Curve::Ellipse(_), range)) => Some(range.span()),
-                _ => None,
+                Some((Curve::Nurbs(n), range)) => bezier::pieces(n.curve(), range).unwrap_or(1),
+                Some((Curve::Circle(_) | Curve::Ellipse(_), range)) => arc(range.span()),
+                _ => 1,
             }
         };
-        n.checked_add(span.map_or(1, |s| outlines::pieces(s, uses.len())) as usize)
-    })?;
-    Some(count.max(bezier_count))
+        n.checked_add(count)
+    })
 }
 
 pub(super) fn check<F, E>(
