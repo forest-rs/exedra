@@ -332,7 +332,7 @@ mod tests {
         // lower bridge must enter the second occurrence's remaining wedge.
         assert_eq!(ring, vec![0, 5, 6, 7, 4, 5, 0, 9, 10, 11, 8, 9, 0, 1, 2, 3]);
         let mut triangles = Vec::new();
-        earclip_ring(&points, &ring, &mut triangles).unwrap();
+        earclip_ring(&points, &ring, &mut triangles, false).unwrap();
         assert!(crate::triangulation_preserves_boundaries(
             &points,
             4,
@@ -345,7 +345,7 @@ mod tests {
         // says nothing about the validity of these disjoint input holes.
         let old_ring = [0, 9, 10, 11, 8, 9, 0, 5, 6, 7, 4, 5, 0, 1, 2, 3];
         assert_eq!(
-            earclip_ring(&points, &old_ring, &mut Vec::new()),
+            earclip_ring(&points, &old_ring, &mut Vec::new(), false),
             Err(TriError::TriangulationFailed {
                 stage: TriangulationStage::EarClipping,
             })
