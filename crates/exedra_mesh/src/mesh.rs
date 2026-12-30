@@ -2051,7 +2051,6 @@ impl Mesh {
         // Build the sortable incidence table directly. Keeping an intermediate
         // directed-edge table duplicates every edge until the mesh is complete.
         let mut grouped: Vec<(u32, u32, HalfEdgeId)> = Vec::with_capacity(indices.len() * 3);
-        let mut endpoints: Vec<(u32, u32)> = Vec::with_capacity(indices.len() * 3);
 
         for (triangle, tri) in indices.iter().enumerate() {
             let i0 = remap_index(tri[0], triangle)?;
@@ -2110,93 +2109,15 @@ impl Mesh {
 
             for (from, to, hid) in [(i0, i1, h0), (i1, i2, h1), (i2, i0, h2)] {
                 grouped.push((u32::min(from, to), u32::max(from, to), hid));
+                record_outgoing(&mut mesh, vertex_ids[from as usize], hid);
             }
-            set_endpoint(&mut endpoints, h0, i0, i1);
-            set_endpoint(&mut endpoints, h1, i1, i2);
-            set_endpoint(&mut endpoints, h2, i2, i0);
         }
 
         // The live half-edge ID makes this a total, unique key. Stability
         // cannot affect the result, so sorting needs no auxiliary allocation.
         grouped.sort_unstable_by_key(|(a, b, hid)| (*a, *b, hid.index()));
 
-        let mut boundary_interior: Vec<HalfEdgeId> = Vec::new();
-        let mut cursor = 0_usize;
-        while cursor < grouped.len() {
-            let (a, b, _) = grouped[cursor];
-            let mut end = cursor + 1;
-            while end < grouped.len() && grouped[end].0 == a && grouped[end].1 == b {
-                end += 1;
-            }
-
-            let group = &grouped[cursor..end];
-            if group.len() == 1 {
-                boundary_interior.push(group[0].2);
-            } else if group.len() == 2 {
-                let (_, _, h0) = group[0];
-                let (_, _, h1) = group[1];
-                let (from0, to0) = get_endpoint(&endpoints, h0);
-                let (from1, to1) = get_endpoint(&endpoints, h1);
-                if from0 == from1 || to0 == to1 {
-                    return Err(BuildError::NonManifoldEdge {
-                        a,
-                        b,
-                        count: group.len(),
-                    });
-                }
-                mesh.half_edges.get_mut(h0.as_id()).expect("h0 live").twin = h1;
-                mesh.half_edges.get_mut(h1.as_id()).expect("h1 live").twin = h0;
-            } else {
-                return Err(BuildError::NonManifoldEdge {
-                    a,
-                    b,
-                    count: group.len(),
-                });
-            }
-            cursor = end;
-        }
-
-        boundary_interior.sort_unstable_by_key(|id| id.index());
-        mesh.half_edges.reserve_slots(boundary_interior.len());
-        endpoints.reserve_exact(boundary_interior.len());
-        let mut boundary_ids = Vec::with_capacity(boundary_interior.len());
-        for interior in &boundary_interior {
-            let (from, to) = get_endpoint(&endpoints, *interior);
-            let boundary_to = *vertex_ids
-                .get(from as usize)
-                .expect("endpoint index must map to an existing vertex id");
-            let boundary = HalfEdgeId::from(mesh.half_edges.insert(HalfEdge {
-                to: boundary_to,
-                face: FaceId::OUTSIDE,
-                next: HalfEdgeId::INVALID,
-                twin: *interior,
-            }));
-            mesh.half_edges
-                .get_mut(interior.as_id())
-                .expect("interior edge live")
-                .twin = boundary;
-            set_endpoint(&mut endpoints, boundary, to, from);
-            boundary_ids.push(boundary);
-        }
-
-        stitch_boundary_loops(&mut mesh, &boundary_ids, &endpoints, vertex_ids.len())?;
-
-        for (id, _) in mesh.half_edges.iter() {
-            let half_edge = HalfEdgeId::from(id);
-            let (from, _) = get_endpoint(&endpoints, half_edge);
-            let vertex = *vertex_ids
-                .get(from as usize)
-                .expect("endpoint index must map to an existing vertex id");
-            let out = &mut mesh
-                .vertices
-                .get_mut(vertex.as_id())
-                .expect("vertex live")
-                .out;
-            if *out == HalfEdgeId::INVALID {
-                *out = half_edge;
-            }
-        }
-
+        pair_half_edges(&mut mesh, &mut grouped, &vertex_ids)?;
         mesh.sync_attr_capacities();
         Ok(mesh)
     }
@@ -2632,7 +2553,6 @@ impl MeshBuilder {
         };
         let mut edge_records: Vec<(u32, u32, HalfEdgeId)> =
             Vec::with_capacity(self.face_corners.len());
-        let mut endpoints: Vec<(u32, u32)> = Vec::with_capacity(2 * self.face_corners.len());
 
         for (face_index, loop_indices) in self.face_loops().enumerate() {
             let degree = index_to_u32(loop_indices.len());
@@ -2664,7 +2584,7 @@ impl MeshBuilder {
                     twin: HalfEdgeId::INVALID,
                 }));
                 edge_records.push((from, to, hid));
-                set_endpoint(&mut endpoints, hid, from, to);
+                record_outgoing(&mut mesh, vertex_ids[from as usize], hid);
             }
 
             // The pairing pass reads these records in insertion order. They
@@ -2687,7 +2607,7 @@ impl MeshBuilder {
             }
         }
 
-        // Order half-edges by `(a, b, from, to, half-edge)` with `a`/`b` the
+        // Order half-edges by `(a, b, half-edge)` with `a`/`b` the
         // lower/higher endpoint. The live half-edge ID makes this a total,
         // unique key. Bucketing by `a` with a counting pass and then sorting
         // each bucket (one vertex's edges) by the rest of the key yields the
@@ -2701,93 +2621,19 @@ impl MeshBuilder {
         for vertex in 0..self.vertices.len() {
             bucket_start[vertex + 1] += bucket_start[vertex];
         }
-        let mut grouped =
-            vec![(0_u32, 0_u32, 0_u32, 0_u32, HalfEdgeId::INVALID); edge_records.len()];
+        let mut grouped = vec![(0_u32, 0_u32, HalfEdgeId::INVALID); edge_records.len()];
         let mut bucket_fill = bucket_start.clone();
         for &(from, to, hid) in &edge_records {
             let a = u32::min(from, to);
             let slot = &mut bucket_fill[a as usize];
-            grouped[*slot] = (a, u32::max(from, to), from, to, hid);
+            grouped[*slot] = (a, u32::max(from, to), hid);
             *slot += 1;
         }
         for bucket in bucket_start.windows(2) {
-            grouped[bucket[0]..bucket[1]]
-                .sort_unstable_by_key(|(_, b, from, to, hid)| (*b, *from, *to, hid.index()));
+            grouped[bucket[0]..bucket[1]].sort_unstable_by_key(|(_, b, hid)| (*b, hid.index()));
         }
 
-        let mut boundary_interior = Vec::<HalfEdgeId>::new();
-        let mut cursor = 0_usize;
-        while cursor < grouped.len() {
-            let (a, b, _, _, _) = grouped[cursor];
-            let mut end = cursor + 1;
-            while end < grouped.len() && grouped[end].0 == a && grouped[end].1 == b {
-                end += 1;
-            }
-            let group = &grouped[cursor..end];
-            if group.len() == 1 {
-                boundary_interior.push(group[0].4);
-            } else if group.len() == 2 {
-                let (_, _, from0, to0, h0) = group[0];
-                let (_, _, from1, to1, h1) = group[1];
-                if from0 == from1 || to0 == to1 {
-                    return Err(BuildError::NonManifoldEdge {
-                        a,
-                        b,
-                        count: group.len(),
-                    });
-                }
-                mesh.half_edges.get_mut(h0.as_id()).expect("h0 live").twin = h1;
-                mesh.half_edges.get_mut(h1.as_id()).expect("h1 live").twin = h0;
-            } else {
-                return Err(BuildError::NonManifoldEdge {
-                    a,
-                    b,
-                    count: group.len(),
-                });
-            }
-            cursor = end;
-        }
-
-        boundary_interior.sort_unstable_by_key(|id| id.index());
-        mesh.half_edges.reserve_slots(boundary_interior.len());
-        let mut boundary_ids = Vec::with_capacity(boundary_interior.len());
-        for interior in &boundary_interior {
-            let (from, to) = get_endpoint(&endpoints, *interior);
-            let boundary_to = *vertex_ids
-                .get(from as usize)
-                .expect("endpoint index must map to an existing vertex id");
-            let boundary = HalfEdgeId::from(mesh.half_edges.insert(HalfEdge {
-                to: boundary_to,
-                face: FaceId::OUTSIDE,
-                next: HalfEdgeId::INVALID,
-                twin: *interior,
-            }));
-            mesh.half_edges
-                .get_mut(interior.as_id())
-                .expect("interior edge live")
-                .twin = boundary;
-            set_endpoint(&mut endpoints, boundary, to, from);
-            boundary_ids.push(boundary);
-        }
-
-        stitch_boundary_loops(&mut mesh, &boundary_ids, &endpoints, vertex_ids.len())?;
-
-        for (id, _) in mesh.half_edges.iter() {
-            let half_edge = HalfEdgeId::from(id);
-            let (from, _) = get_endpoint(&endpoints, half_edge);
-            let vertex = *vertex_ids
-                .get(from as usize)
-                .expect("endpoint index must map to an existing vertex id");
-            let out = &mut mesh
-                .vertices
-                .get_mut(vertex.as_id())
-                .expect("vertex live")
-                .out;
-            if *out == HalfEdgeId::INVALID {
-                *out = half_edge;
-            }
-        }
-
+        pair_half_edges(&mut mesh, &mut grouped, &vertex_ids)?;
         mesh.sync_attr_capacities();
         for (face_index, attrs) in self.face_attrs.iter().enumerate() {
             let face_id = face_ids[face_index];
@@ -3023,31 +2869,90 @@ fn near_collinear_triangle([a, b, c]: [[f64; 2]; 3]) -> bool {
     area2 <= f64::from(f32::EPSILON) * longest
 }
 
-/// Links every OUTSIDE half-edge to the unique OUTSIDE half-edge leaving its
-/// destination vertex.
-///
-/// Open edges are indexed by start vertex once, so stitching is linear in the
-/// boundary edge count. Errors report the first boundary half-edge (in
-/// `boundary_ids` order) whose destination has zero or several open
-/// continuations.
-fn stitch_boundary_loops(
+// Both builders insert the interior edges in face order before any
+// outside edge. The first outgoing edge is therefore already definitive.
+fn record_outgoing(mesh: &mut Mesh, vertex: VertexId, edge: HalfEdgeId) {
+    let out = &mut mesh
+        .vertices
+        .get_mut(vertex.as_id())
+        .expect("vertex live")
+        .out;
+    if *out == HalfEdgeId::INVALID {
+        *out = edge;
+    }
+}
+
+// Each group has the same unordered endpoints. Comparing destinations
+// therefore suffices to check winding. Compact singletons into the consumed
+// prefix so closed meshes need no boundary scratch.
+fn pair_half_edges(
     mesh: &mut Mesh,
-    boundary_ids: &[HalfEdgeId],
-    endpoints: &[(u32, u32)],
-    vertex_count: usize,
+    grouped: &mut [(u32, u32, HalfEdgeId)],
+    vertices: &[VertexId],
 ) -> Result<(), BuildError> {
-    // Per start vertex: open outgoing boundary edge count and the first one.
-    let mut outgoing = vec![(0_usize, HalfEdgeId::INVALID); vertex_count];
-    for &boundary in boundary_ids {
-        let (start, _) = get_endpoint(endpoints, boundary);
+    let mut cursor = 0;
+    let mut open = 0;
+    while cursor < grouped.len() {
+        let (a, b, h) = grouped[cursor];
+        let mut end = cursor + 1;
+        while end < grouped.len() && grouped[end].0 == a && grouped[end].1 == b {
+            end += 1;
+        }
+        let count = end - cursor;
+        match count {
+            1 => {
+                grouped[open] = grouped[cursor];
+                open += 1;
+            }
+            2 if mesh.to_vertex(h) != mesh.to_vertex(grouped[cursor + 1].2) => {
+                let twin = grouped[cursor + 1].2;
+                mesh.half_edges
+                    .get_mut(h.as_id())
+                    .expect("interior edge live")
+                    .twin = twin;
+                mesh.half_edges
+                    .get_mut(twin.as_id())
+                    .expect("interior edge live")
+                    .twin = h;
+            }
+            _ => return Err(BuildError::NonManifoldEdge { a, b, count }),
+        }
+        cursor = end;
+    }
+    if open == 0 {
+        return Ok(());
+    }
+    // Keep outside IDs and the first reported ambiguous continuation in
+    // the same order as the interior half-edges that generated them.
+    let boundary = &mut grouped[..open];
+    boundary.sort_unstable_by_key(|&(_, _, id)| id.index());
+    mesh.half_edges.reserve_slots(open);
+    let mut outgoing = vec![(0_usize, HalfEdgeId::INVALID); vertices.len()];
+    for item in boundary.iter_mut() {
+        let (a, b, interior) = *item;
+        let (start, to) = if mesh.to_vertex(interior) == Some(vertices[a as usize]) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let id = HalfEdgeId::from(mesh.half_edges.insert(HalfEdge {
+            to: vertices[to as usize],
+            face: FaceId::OUTSIDE,
+            next: HalfEdgeId::INVALID,
+            twin: interior,
+        }));
+        mesh.half_edges
+            .get_mut(interior.as_id())
+            .expect("interior edge live")
+            .twin = id;
+        *item = (start, to, id);
         let slot = &mut outgoing[start as usize];
         if slot.0 == 0 {
-            slot.1 = boundary;
+            slot.1 = id;
         }
         slot.0 += 1;
     }
-    for &boundary in boundary_ids {
-        let (_, to) = get_endpoint(endpoints, boundary);
+    for &(_, to, id) in boundary.iter() {
         let (candidates, next) = outgoing[to as usize];
         if candidates != 1 {
             return Err(BuildError::BoundaryStitchFailed {
@@ -3056,23 +2961,11 @@ fn stitch_boundary_loops(
             });
         }
         mesh.half_edges
-            .get_mut(boundary.as_id())
+            .get_mut(id.as_id())
             .expect("boundary edge live")
             .next = next;
     }
     Ok(())
-}
-
-fn set_endpoint(endpoints: &mut Vec<(u32, u32)>, hid: HalfEdgeId, from: u32, to: u32) {
-    let index = hid.index() as usize;
-    if index >= endpoints.len() {
-        endpoints.resize(index + 1, (u32::MAX, u32::MAX));
-    }
-    endpoints[index] = (from, to);
-}
-
-fn get_endpoint(endpoints: &[(u32, u32)], hid: HalfEdgeId) -> (u32, u32) {
-    endpoints[hid.index() as usize]
 }
 
 fn index_to_u32(index: usize) -> u32 {
@@ -3986,6 +3879,30 @@ mod tests {
         let faces_a: Vec<_> = a.faces.iter().map(|(id, f)| (id, *f)).collect();
         let faces_b: Vec<_> = b.faces.iter().map(|(id, f)| (id, *f)).collect();
         assert_eq!(faces_a, faces_b);
+    }
+
+    #[test]
+    fn both_builders_keep_the_first_outgoing_edge_and_boundary_order() {
+        // Start away from the lowest vertex. The shared diagonal is
+        // paired before outside twins are assigned in insertion order.
+        let positions = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
+        let triangles = [[2, 3, 0], [0, 1, 2]];
+        let indexed =
+            Mesh::from_indexed_triangles(&positions, &triangles, &BuildParams::default()).unwrap();
+        let polygon = Mesh::from_polygons(&positions, &[&triangles[0], &triangles[1]]).unwrap();
+        for mesh in [indexed, polygon] {
+            assert!(mesh.validate_deep().is_empty());
+            let outgoing: Vec<_> = mesh
+                .vertices()
+                .map(|v| mesh.vertex_out(v).unwrap().index())
+                .collect();
+            assert_eq!(outgoing, [2, 4, 0, 1]);
+            let twins: Vec<_> = mesh
+                .half_edges()
+                .map(|e| mesh.twin(e).unwrap().index())
+                .collect();
+            assert_eq!(twins, [6, 7, 5, 8, 9, 2, 0, 1, 3, 4]);
+        }
     }
 
     #[test]
