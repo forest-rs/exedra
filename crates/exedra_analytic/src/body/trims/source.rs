@@ -5,7 +5,7 @@
 
 use super::{Curve, ParameterRange, Surface, TrimCurve};
 use crate::geometry::{Nurbs, SourceBudget};
-use alloc::boxed::Box;
+use alloc::{borrow::Cow, boxed::Box};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ProjectionSource {
@@ -19,14 +19,24 @@ pub(super) struct ProjectionSource {
 }
 
 impl ProjectionSource {
-    pub(super) fn new(n: &Nurbs, range: ParameterRange, gap: f64, target: f64) -> Self {
-        Self {
-            spline: n.clone(),
+    pub(super) fn new(
+        curve: Cow<'_, Curve>,
+        range: ParameterRange,
+        gap: f64,
+        target: f64,
+    ) -> Option<Self> {
+        // An adjusted chart already owns the replacement controls,
+        // knots and weights. Copy only for a borrowed spatial edge.
+        let Curve::Nurbs(spline) = curve.into_owned() else {
+            return None;
+        };
+        Some(Self {
+            spline,
             original_ends: None,
             range,
             gap,
             target,
-        }
+        })
     }
 
     pub(super) fn chart_vertices(&self) -> Option<[[f64; 3]; 2]> {
@@ -59,7 +69,7 @@ pub(super) fn anchored(
     range: ParameterRange,
     vertices: [[f64; 3]; 2],
     max_gap: f64,
-    project: impl FnOnce(&Surface, &Curve, ParameterRange, f64) -> Option<TrimCurve>,
+    project: impl FnOnce(&Surface, Cow<'_, Curve>, ParameterRange, f64) -> Option<TrimCurve>,
 ) -> Option<TrimCurve> {
     use exedra_curves::{NurbsCurve, enclosure::PointEnclosure};
     let Curve::Nurbs(n) = curve else {
@@ -79,7 +89,8 @@ pub(super) fn anchored(
     let last = c.points().len() - 1;
     let ends = [c.points()[0], c.points()[last]];
     if ends == vertices {
-        return project(surface, curve, range, max_gap);
+        let trim = project(surface, Cow::Borrowed(curve), range, max_gap)?;
+        return (trim.correspondence_bound(surface, curve, range)? <= max_gap).then_some(trim);
     }
     let mut movement = 0_f64;
     for (p, q) in ends.into_iter().zip(vertices) {
@@ -103,7 +114,7 @@ pub(super) fn anchored(
         .ok()?,
     )
     .ok()?;
-    let mut trim = project(surface, &chart, range, remaining)?;
+    let mut trim = project(surface, Cow::Owned(chart), range, remaining)?;
     let source = match &mut trim {
         TrimCurve::ProjectedRim { rim, .. } => &mut rim.source,
         TrimCurve::ProjectedSpline { projection, .. } => &mut projection.source,

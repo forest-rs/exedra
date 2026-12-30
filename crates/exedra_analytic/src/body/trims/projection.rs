@@ -5,7 +5,7 @@
 
 use super::{Curve, ParameterRange, Surface, TrimCurve, source::ProjectionSource};
 use crate::geometry::{Nurbs, SourceBudget};
-use alloc::boxed::Box;
+use alloc::{borrow::Cow, boxed::Box};
 use core::f64::consts::{PI, TAU};
 use exedra_curves::enclosure::{
     AngularDirection, EnclosureScratch, PreparedNurbsEnclosure, SourceRange,
@@ -117,7 +117,7 @@ impl TrimCurve {
             range,
             vertices,
             max_gap,
-            Self::from_projected_nurbs,
+            Self::project_spline,
         )
     }
 
@@ -144,7 +144,17 @@ impl TrimCurve {
         range: ParameterRange,
         max_gap: f64,
     ) -> Option<Self> {
-        let Curve::Nurbs(n) = curve else {
+        let trim = Self::project_spline(surface, Cow::Borrowed(curve), range, max_gap)?;
+        (trim.correspondence_bound(surface, curve, range)? <= max_gap).then_some(trim)
+    }
+
+    fn project_spline(
+        surface: &Surface,
+        curve: Cow<'_, Curve>,
+        range: ParameterRange,
+        max_gap: f64,
+    ) -> Option<Self> {
+        let Curve::Nurbs(n) = curve.as_ref() else {
             return None;
         };
         let radius = match surface {
@@ -163,7 +173,7 @@ impl TrimCurve {
                 parameters: range.bounds(),
                 reversed: false,
             },
-            budget.source(curve)?,
+            budget.source(&curve)?,
         )
         .ok()?;
         let order = source.order();
@@ -272,9 +282,9 @@ impl TrimCurve {
                 .ok()
                 .flatten()
                 .is_some();
-        let trim = Self::ProjectedSpline {
+        Some(Self::ProjectedSpline {
             projection: Box::new(ProjectedSpline {
-                source: ProjectionSource::new(n, range, gap, max_gap),
+                source: ProjectionSource::new(curve, range, gap, max_gap)?,
                 surface: surface.clone(),
                 extent,
                 graph,
@@ -282,8 +292,7 @@ impl TrimCurve {
                 speed,
             }),
             turns: [0; 2],
-        };
-        (trim.correspondence_bound(surface, curve, range)? <= max_gap).then_some(trim)
+        })
     }
 }
 

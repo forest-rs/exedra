@@ -5,7 +5,7 @@
 
 use super::{Curve, ParameterRange, Surface, TrimCurve, source::ProjectionSource};
 use crate::geometry::{Nurbs, SourceBudget};
-use alloc::boxed::Box;
+use alloc::{borrow::Cow, boxed::Box};
 use core::f64::consts::TAU;
 use exedra_curves::enclosure::{
     AngularDirection, EnclosureScratch, PreparedNurbsEnclosure, SourceRange,
@@ -66,14 +66,7 @@ impl TrimCurve {
         vertices: [[f64; 3]; 2],
         max_gap: f64,
     ) -> Option<Self> {
-        super::source::anchored(
-            surface,
-            curve,
-            range,
-            vertices,
-            max_gap,
-            Self::from_revolved_nurbs,
-        )
+        super::source::anchored(surface, curve, range, vertices, max_gap, Self::project_rim)
     }
 
     /// Project a bounded NURBS edge with strictly monotone angular travel
@@ -98,7 +91,19 @@ impl TrimCurve {
         range: ParameterRange,
         max_gap: f64,
     ) -> Option<Self> {
-        let Curve::Nurbs(n) = curve else { return None };
+        let trim = Self::project_rim(surface, Cow::Borrowed(curve), range, max_gap)?;
+        (trim.correspondence_bound(surface, curve, range)? <= max_gap).then_some(trim)
+    }
+
+    fn project_rim(
+        surface: &Surface,
+        curve: Cow<'_, Curve>,
+        range: ParameterRange,
+        max_gap: f64,
+    ) -> Option<Self> {
+        let Curve::Nurbs(n) = curve.as_ref() else {
+            return None;
+        };
         if !max_gap.is_finite() || max_gap < 0. {
             return None;
         }
@@ -111,7 +116,7 @@ impl TrimCurve {
                 parameters: range.bounds(),
                 reversed: false,
             },
-            budget.source(curve)?,
+            budget.source(&curve)?,
         )
         .ok()?;
         let mut scratch = EnclosureScratch::new(source.order()).ok()?;
@@ -187,7 +192,7 @@ impl TrimCurve {
                         parameters,
                         reversed: false,
                     },
-                    budget.source(curve)?,
+                    budget.source(&curve)?,
                 )
                 .ok()?;
                 let part = half
@@ -236,9 +241,9 @@ impl TrimCurve {
                 height = [height[0].max(l[0].min(r[0])), height[1].min(l[1].max(r[1]))];
             }
         }
-        let trim = Self::ProjectedRim {
+        Some(Self::ProjectedRim {
             rim: Box::new(ProjectedRim {
-                source: ProjectionSource::new(n, range, gap, max_gap),
+                source: ProjectionSource::new(curve, range, gap, max_gap)?,
                 frame,
                 radial: [radius, slope],
                 angles: [start, end],
@@ -248,8 +253,7 @@ impl TrimCurve {
                 speed,
             }),
             turns: 0,
-        };
-        (trim.correspondence_bound(surface, curve, range)? <= max_gap).then_some(trim)
+        })
     }
 }
 
