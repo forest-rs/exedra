@@ -1064,8 +1064,11 @@ the unwrapped angle of each occurrence. A seam has two chart copies one
 turn apart. Each copy preserves the edge's knots, weights and axial speed.
 Check the candidate with `TrimCurve::correspondence_bound` or
 `Body::try_from_parts`. Existing callers need no changes. This check covers
-constant angles only. Curves winding around the support require a different
-projection. The same ordered-control proof applies to generator trims for
+constant angles only for cones. On cylinders, an authored spline with the
+same knots, weights and interval can also vary in angle.
+`correspondence_bound` can now return a finite estimate for those trims.
+Compare it to the requested tolerance. It includes a bending term that
+grows quadratically with the unwrapped control span. The same ordered-control proof applies to generator trims for
 polygon validation and rectangular chart sampling.
 
 ### Continuous spline projections

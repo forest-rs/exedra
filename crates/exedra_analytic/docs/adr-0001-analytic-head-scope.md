@@ -493,6 +493,17 @@ or a miss, reconstruct the original schedule and apply the ordinary
 comparison and fallback rules. Fixed schedules cannot request another
 plan. Count mesh attempts separately from preliminary boundary work.
 
+### Cylindrical spline correspondence
+
+With matching spline bases and positive weights the chart angle and height
+are convex combinations with the same coefficients as the 3D edge.
+Height lifts affinely. Expand the radial map around the weighted mean
+angle. The linear terms sum to zero and the second derivative is bounded
+by the radius times the frame stretch. The remaining distance is bounded
+by half that derivative bound times the angular variance, at most a
+quarter of the squared control span. Add it to the largest lifted control
+residual. Never wrap angles independently, which could erase a full turn.
+
 ### Spherical meridians
 
 Classify spherical sections by the orientation and position of the circle
