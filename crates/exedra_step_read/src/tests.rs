@@ -1026,6 +1026,45 @@ fn spherical_rim_winding_selects_complementary_caps() {
 
 #[cfg(feature = "analytic")]
 #[test]
+fn a_single_vertex_selects_the_polar_axis_of_a_full_sphere() {
+    use exedra_analytic::validation::BoundaryValidationPolicy;
+    let text = cap_file()
+        .replace("#7,#8", "#8")
+        .replace("#11,#12", "#11")
+        .replace(
+            "CONICAL_SURFACE('',#15,4.,0.7853981633974483)",
+            "SPHERICAL_SURFACE('',#15,5.)",
+        )
+        .replace("0.,0.,-4.", "3.,4.,0.");
+    let read = |s: &str, max_coedges| {
+        let doc = Document::parse(s, &Limits::default()).unwrap();
+        doc.entity(1).unwrap().boundary(
+            2,
+            &BoundaryValidationPolicy {
+                max_coedges,
+                ..Default::default()
+            },
+        )
+    };
+    let b = read(&text, 4).unwrap();
+    assert_eq!(b.vertex_sources, [19, 8]);
+    assert_eq!(b.inferred_seams().count(), 1);
+    assert_eq!(b.report.shells[0].euler_characteristic, 2);
+    assert!(b.report.all_trims_checked());
+    let m = b
+        .body
+        .mass_properties(&BoundaryValidationPolicy::default())
+        .unwrap();
+    assert!((m.volume * 1e9 - 500. * core::f64::consts::PI / 3.).abs() < 1e-10);
+    assert!(read(&text, 3).is_err());
+    assert!(matches!(
+        read(&text.replace("3.,4.,0.", "3.,3.,0."), 4),
+        Err(solid::SolidError::Data(DataError { source: 19, .. }))
+    ));
+}
+
+#[cfg(feature = "analytic")]
+#[test]
 fn cone_tips_preserve_vertex_loops_and_identify_generated_geometry() {
     use exedra_analytic::validation::BoundaryValidationPolicy;
     // Radius and height are both 4 mm. The reference axis points

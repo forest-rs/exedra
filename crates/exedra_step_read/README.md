@@ -309,6 +309,11 @@ For inferred trims the first circle supplies the polar axis and longitude
 origin, even when the file uses a transverse axis. The sphere keeps its
 center and radius. Authored spherical pcurves remain unsupported.
 
+A sphere bounded solely by a `VERTEX_LOOP` uses that vertex as its south
+pole. The reader generates the opposite pole and a shared meridian. The
+two collapsed edges and both seam uses consume four coedges in total.
+The original vertex must agree with the sphere within the gap allowance.
+
 **Migration.** Explicit edges and vertices retain their STEP numbers.
 For a split rim, group both arc records by their shared `EDGE_CURVE`
 number. The generated seam endpoint also uses that number in

@@ -231,6 +231,8 @@ impl Entity<'_> {
     /// sets the polar axis of the sphere chart. On an inferred loop of
     /// circular arcs a polar corner can instead require a rotated chart.
     /// This keeps the original center, radius and spatial edges.
+    /// A lone vertex loop on a sphere fixes one pole of a complete
+    /// sphere. Its antipode and the seam are generated on that face.
     /// A generated seam consumes two coedges and a pole
     /// consumes one. Generated seams and poles carry the face number.
     ///
@@ -585,6 +587,16 @@ impl Reader {
             let (_, boundary) = source
                 .resolve(bounds.children().next().unwrap())?
                 .bound_loop()?;
+            if boundary.find("VERTEX_LOOP")?.is_some()
+                && let Surface::Sphere(sphere) = &surface
+            {
+                return self.vertex_sphere(
+                    source,
+                    sphere,
+                    sense,
+                    boundary.follow("VERTEX_LOOP", 1)?,
+                );
+            }
             boundary.arg("EDGE_LOOP", 1)?.children().len() == 1
         };
         // Two single-circle bounds denote a band. An explicitly cut
@@ -716,7 +728,6 @@ impl Reader {
         sense: Sense,
         bounds: crate::Value<'_>,
     ) -> Result<()> {
-        use exedra_analytic::body::CircularBandError as Error;
         self.remaining = self
             .remaining
             .checked_sub(2)
@@ -786,8 +797,24 @@ impl Reader {
             Some(co) => co,
             None => self.pole(source, &surface, sense, first, pole)?,
         };
-        let rims = [first, second];
-        let role = source.number();
+        self.finish_band(
+            surface,
+            sense,
+            [first, second],
+            source.number(),
+            inferred_chart,
+        )
+    }
+
+    fn finish_band(
+        &mut self,
+        surface: Surface,
+        sense: Sense,
+        rims: [Coedge; 2],
+        role: u64,
+        inferred_chart: bool,
+    ) -> Result<()> {
+        use exedra_analytic::body::CircularBandError as Error;
         self.band(surface, sense, rims, role, inferred_chart)
             .map_err(|err| {
                 let (source, what) = match err {
@@ -855,28 +882,38 @@ impl Reader {
             }
             _ => return Err(source.problem(Problem::Expected("support with a pole"))),
         };
+        let vertex = match point {
+            Some(point) => self.vertex(point)?,
+            None => self.pole_vertex(
+                source,
+                position.ok_or_else(|| source.problem(Problem::Expected("finite pole")))?,
+            )?,
+        };
+        self.collapsed_rim(source, vertex, upper == (sense == Sense::Forward))
+    }
+
+    fn pole_vertex(&mut self, source: Entity<'_>, position: [f64; 3]) -> Result<VertexId> {
+        let id = VertexId(index(source, self.parts.vertices.len())?);
+        self.parts.vertices.push(position);
+        self.vertex_sources.push(source.number());
+        Ok(id)
+    }
+
+    fn collapsed_rim(
+        &mut self,
+        source: Entity<'_>,
+        vertex: VertexId,
+        reversed: bool,
+    ) -> Result<Coedge> {
         self.remaining = self
             .remaining
             .checked_sub(1)
             .ok_or_else(|| source.problem(Problem::Expected("coedge budget")))?;
-        let vertex = if let Some(point) = point {
-            self.vertex(point)?
-        } else {
-            let id = VertexId(index(source, self.parts.vertices.len())?);
-            self.parts
-                .vertices
-                .push(position.ok_or_else(|| source.problem(Problem::Expected("finite pole")))?);
-            self.vertex_sources.push(source.number());
-            id
-        };
         let edge = EdgeId(index(source, self.parts.edges.len())?);
         self.parts
             .edges
             .push(Edge::collapsed(vertex, source.number()));
-        Ok(Coedge {
-            edge,
-            reversed: upper == (sense == Sense::Forward),
-        })
+        Ok(Coedge { edge, reversed })
     }
 
     fn edge_list<'a>(&mut self, boundary: Entity<'a>) -> Result<crate::Value<'a>> {
