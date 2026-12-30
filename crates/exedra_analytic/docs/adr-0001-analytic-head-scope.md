@@ -502,6 +502,12 @@ between the poles and check the resulting trim against the entire edge.
 Two opposite collapsed rims can bound a sphere. When constructing a seam
 without an existing circle to set the phase, use the frame's X axis.
 
+For a spherical lune the two meridians are distinct edges. Match each
+against its own chart side and synchronize their sample counts through
+the same groups as adjacent grids and strips. Keep the rectangular
+interpolation bound and pole fans. The radial cover requires a complete
+turn and a single repeated seam.
+
 ### Oblique sections in angular charts
 
 A circle on a sphere or an ellipse on a cone can have a non-affine

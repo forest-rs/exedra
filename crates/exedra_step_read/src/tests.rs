@@ -1073,6 +1073,17 @@ fn pole_to_pole_arcs_keep_their_identities_and_select_complementary_lunes() {
     for (face, width) in pair.body.faces().iter().zip([FRAC_PI_2, 3. * FRAC_PI_2]) {
         assert!((face.domain.u.span() - width).abs() < 1e-14);
     }
+    let mesh = pair
+        .body
+        .realize(
+            exedra_math::Placement3::IDENTITY,
+            &exedra_analytic::realize::RealizationPolicy::default(),
+        )
+        .unwrap();
+    assert!(mesh.report.within_tolerance());
+    assert!(mesh.mesh.validate_deep().is_empty());
+    assert!(mesh.mesh.boundary_loops().unwrap().is_empty());
+    assert!(!mesh.pole_corners.is_empty());
     assert!(read(&text, 7).is_err());
     let single = text
         .replace("#7,#8", "#7")

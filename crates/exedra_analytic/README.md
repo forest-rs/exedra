@@ -382,7 +382,10 @@ A finite bound alone leaves domain containment and closure to body validation.
 
 `Body::realize` keeps bounded specialized paths for planar trims, cylindrical/conical
 strips, toroidal and spherical rectangles, bounded ruled rectangles and
-supported pole patches.
+supported pole patches. A spherical lune can now use two distinct
+pole-to-pole meridians. The two boundary chains share a sample count
+with their neighboring faces and keep their own edge identities.
+Only full spheres can use the reduced radial sampling schedule.
 Monotone collinear line-edge chains on strip boundaries retain every native
 split vertex without refining the whole strip; only adjacent panels change.
 For a toroidal or pole-free spherical rectangle with split rims or unequal
