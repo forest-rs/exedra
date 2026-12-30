@@ -104,7 +104,7 @@ fn inspect(
     policy: &BoundaryValidationPolicy,
     mesh_check: Option<MeshCheck>,
     pair_check: Option<PairCheck>,
-    inset: Option<f64>,
+    trial: Option<trial::Mode>,
 ) -> Value {
     let check = |boundary: &InspectedBoundary| {
         let mut result = evidence(boundary);
@@ -123,10 +123,10 @@ fn inspect(
     match rep.inspect_boundary(solid, policy) {
         Ok(boundary) => {
             let mut result = check(&boundary);
-            if let Some(fraction) = inset
+            if let Some(mode) = trial
                 && boundary.status() == BoundaryStatus::Unverified
             {
-                result["arc_trial"] = trial::run(boundary, policy, fraction, check);
+                result["arc_trial"] = trial::run(boundary, policy, mode, check);
             }
             result
         }
@@ -161,7 +161,7 @@ fn replay(
     policy: &BoundaryValidationPolicy,
     mesh_check: Option<MeshCheck>,
     pair_check: Option<PairCheck>,
-    inset: Option<f64>,
+    trial: Option<trial::Mode>,
     mut emit: impl FnMut(Value),
 ) {
     let doc = match Document::parse(text, &Limits::default()) {
@@ -198,7 +198,7 @@ fn replay(
                 .any(|c| c.name() == Some("MANIFOLD_SOLID_BREP"))
             {
                 found = true;
-                let mut row = inspect(rep, item.number(), policy, mesh_check, pair_check, inset);
+                let mut row = inspect(rep, item.number(), policy, mesh_check, pair_check, trial);
                 row["representation"] = json!(id);
                 row["solid"] = json!(item.number());
                 emit(row);
@@ -220,7 +220,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut tests = None;
     let mut sections = false;
     let mut unresolved_pairs = false;
-    let mut inset = None;
+    let mut trial = None;
     while let Some(flag) = paths.next_if(|s| s.starts_with("--")) {
         match flag.as_str() {
             "--help" => {
@@ -235,6 +235,7 @@ Usage: check_step [OPTIONS] [--] FILE...
   --contact-tests N        Classify polygon and supported curved pairs
   --unresolved-pairs       Group unsupported pairs by surface and trim evidence
   --trial-arc-inset F      Separately test a fractional reduction in arc bulge (0 < F < 1)
+  --trial-arc-offset F     Choose the direction from relative curvature (0 < F < 1)
   --mesh-tolerance METRES  Check contacts and winding on realized shells
   --mesh-pairs N           Set the mesh pair limit (default 10000000)
   --expect FILE            Compare all rows with a reviewed JSONL file
@@ -249,12 +250,19 @@ Incomplete checks fail unless they match the supplied expectations."
                 let path = paths.next().ok_or("missing expectations path")?;
                 reference = Some(BufReader::new(File::open(path)?).lines());
             }
-            "--trial-arc-inset" => {
-                let value: f64 = paths.next().ok_or("missing arc inset fraction")?.parse()?;
-                if !(value > 0. && value < 1.) {
-                    return Err("arc inset fraction must be between zero and one".into());
+            "--trial-arc-inset" | "--trial-arc-offset" => {
+                if trial.is_some() {
+                    return Err("choose one arc trial".into());
                 }
-                inset = Some(value);
+                let value: f64 = paths.next().ok_or("missing arc trial fraction")?.parse()?;
+                if !(value > 0. && value < 1.) {
+                    return Err("arc trial fraction must be between zero and one".into());
+                }
+                trial = Some(if flag == "--trial-arc-inset" {
+                    trial::Mode::Inset(value)
+                } else {
+                    trial::Mode::Offset(value)
+                });
             }
             "--mesh-tolerance" => {
                 let value: f64 = paths
@@ -320,7 +328,7 @@ Incomplete checks fail unless they match the supplied expectations."
         File::open(&path)?
             .take(Limits::default().bytes as u64 + 1)
             .read_to_string(&mut text)?;
-        replay(&text, &policy, mesh_check, pair_check, inset, |mut row| {
+        replay(&text, &policy, mesh_check, pair_check, trial, |mut row| {
             if let Some(check) = pair_check {
                 row["face_box_limit"] = json!(check.box_tests);
                 if let Some(limit) = check.tests {
