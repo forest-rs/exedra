@@ -223,6 +223,25 @@ pub(super) fn norm_upper<const N: usize>(vector: [Enclosure; N]) -> Option<f64> 
     Some(length)
 }
 
+// Use the direction from the chord to the query as a candidate separating
+// axis. Its accuracy is immaterial. Only outward bounds over every control
+// can exclude the convex hull of a positive-weight span.
+pub(crate) fn hull_excludes_point(hull: &[[f64; 3]], p: [f64; 3], tolerance: f64) -> bool {
+    use exedra_math::{dot, scale, sub};
+    let [a, .., b] = hull else { return false };
+    let d = sub(*b, *a);
+    let v = sub(p, *a);
+    let axis = sub(v, scale(d, dot(v, d) / dot(d, d)));
+    let Some(length) = norm_upper(axis.map(Enclosure::exact)) else {
+        return false;
+    };
+    let limit = (tolerance * length).next_up();
+    hull.iter().all(|q| {
+        let delta = core::array::from_fn(|i| Enclosure::exact(p[i]).sub(Enclosure::exact(q[i])));
+        project(delta, axis).lo > limit
+    })
+}
+
 impl super::Curve {
     // A temporary degree-one reference in edge fractions. The chord error
     // is bounded by max |P''| / 8 in each subinterval, plus the largest

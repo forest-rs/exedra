@@ -7,6 +7,41 @@ use alloc::vec;
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, TAU};
 use exedra_math::Placement3;
 
+#[test]
+fn diagonal_rails_can_exclude_a_vertex_before_sampling() {
+    let rail = |middle| {
+        Curve::nurbs(
+            NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![[0.; 3], middle, [1., 1., 0.]],
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    // Inside the bounding box, well off the straight diagonal. The
+    // allowance covers the hull tests but cannot buy a curve evaluation.
+    let p = [0.25, 0.75, 0.];
+    let straight = rail([0.5, 0.5, 0.]);
+    let project = |curve, tol, limit| {
+        split::project(
+            curve,
+            p,
+            tol,
+            &mut Work::new(&mut SourceBudget::new(16, limit)),
+        )
+    };
+    assert_eq!(project(&straight, 0.01, 16), Ok(None));
+    assert_eq!(project(&straight, 0.4, 16), Err(Error::Limit));
+
+    // The same chord can bound a bowed curve through the vertex. All
+    // active controls must lie beyond the separating plane to skip it.
+    let bowed = rail([0., 1., 0.]);
+    assert_eq!(project(&bowed, 0.01, 10_000), Ok(Some(0.5)));
+}
+
 fn rim(i: u32, reversed: bool) -> BoundaryLoop {
     BoundaryLoop {
         coedges: vec![Coedge {
