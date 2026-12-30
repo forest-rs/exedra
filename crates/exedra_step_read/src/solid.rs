@@ -211,6 +211,7 @@ impl Entity<'_> {
         })
     }
 
+    /// Read a direct solid item of a simple shape or advanced B-rep representation.
     /// Reconstruct one closed shell of planes, cylinders, cones, spheres,
     /// ring tori and spline patches bounded by lines, conics or supported
     /// B-splines. Spline patches support the layouts of [`Self::spline_face`]
@@ -291,7 +292,7 @@ impl Entity<'_> {
         })
     }
 
-    /// Import a direct `MANIFOLD_SOLID_BREP` item of this advanced B-rep representation.
+    /// Import a direct `MANIFOLD_SOLID_BREP` item of this shape representation.
     ///
     /// Converts coordinates to metres once. Supply gap and chart tolerances in
     /// metres. Reuse the body across occurrences, applying each world matrix
@@ -329,9 +330,10 @@ impl Entity<'_> {
         solid: u64,
         policy: &BoundaryValidationPolicy,
     ) -> core::result::Result<(Body<u64, u64>, Vec<u64>), SolidError> {
-        let context = self.follow("ADVANCED_BREP_SHAPE_REPRESENTATION", 2)?;
+        let kind = self.shape_kind()?;
+        let context = self.follow(kind, 2)?;
         let unit = context.metres_per_unit()?;
-        let item = self.arg("ADVANCED_BREP_SHAPE_REPRESENTATION", 1)?;
+        let item = self.arg(kind, 1)?;
         if item.kind() != Kind::List {
             return Err(self.problem(Problem::Expected("shape items")).into());
         }

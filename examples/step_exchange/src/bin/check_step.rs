@@ -173,8 +173,12 @@ fn replay(
     };
     let mut found = false;
     for rep in doc.entities().filter(|e| {
-        e.components()
-            .any(|c| c.name() == Some("ADVANCED_BREP_SHAPE_REPRESENTATION"))
+        e.components().any(|c| {
+            matches!(
+                c.name(),
+                Some("ADVANCED_BREP_SHAPE_REPRESENTATION" | "SHAPE_REPRESENTATION")
+            )
+        })
     }) {
         let id = rep.number();
         let unresolved = |e: exedra_step_read::DataError| json!({"representation":id,"status":"refused","code":"item","source":e.source,"error":e.to_string()});
@@ -492,6 +496,12 @@ mod tests {
             rows.pop().unwrap()
         };
         let good = run(&text, 100);
+        let plain = text.replace(
+            "ADVANCED_BREP_SHAPE_REPRESENTATION(",
+            "SHAPE_REPRESENTATION(",
+        );
+        assert_ne!(plain, text);
+        assert_eq!(run(&plain, 100), good);
         assert_eq!(good["status"], "verified");
         assert_eq!(good["mesh"]["status"], "outward");
         let search = &good["face_pairs"];
