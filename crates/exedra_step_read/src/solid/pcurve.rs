@@ -112,6 +112,58 @@ impl<'a> Entity<'a> {
     }
 }
 
+// A closed chain of equal-angle rational quadratic spans is another
+// encoding of a complete circle. Verify its whole control polygon, not
+// just points sampled on the trimmed interval. Its phase is independent
+// of the 3D edge and rational parameters do not advance at unit speed.
+fn circular_chart(
+    spline: &exedra_analytic::geometry::NurbsCurve<2>,
+    origin: [f64; 2],
+    cosine: [f64; 2],
+    sine: [f64; 2],
+    gap: f64,
+) -> Option<()> {
+    let points = spline.points();
+    let weights = spline.weights()?;
+    let spans = (points.len() - 1) / 2;
+    if spline.order() != 3 || spans < 3 || points.len() != 2 * spans + 1 {
+        return None;
+    }
+    // Each join, including the active domain ends, must interpolate its
+    // control. End knots outside the active domain need not be clamped.
+    let knots = spline.knots();
+    for i in 0..=spans {
+        if knots[2 * i + 1] != knots[2 * i + 2] {
+            return None;
+        }
+    }
+    let [x, y] = cosine;
+    let [u, v] = sine;
+    let [dx, dy] = [points[0][0] - origin[0], points[0][1] - origin[1]];
+    let det = x * v - y * u;
+    let [c, s, _] = normalize([(dx * v - dy * u) / det, (dy * x - dx * y) / det, 0.])?;
+    let half = TAU / (2 * spans) as f64;
+    let middle = exedra_math::Real::sin_cos(half).1;
+    let radius = exedra_math::norm([x, y, 0.]).max(exedra_math::norm([u, v, 0.]));
+    let allowance = (1e-8 * radius).min(gap * 0.125);
+    for (i, (&point, &weight)) in points.iter().zip(weights).enumerate() {
+        let w = if i % 2 == 0 { 1. } else { middle };
+        let (sin, cos) = exedra_math::Real::sin_cos(i as f64 * half);
+        let a = (c * cos - s * sin) / w;
+        let b = (s * cos + c * sin) / w;
+        let delta = [
+            origin[0] + a * x + b * u - point[0],
+            origin[1] + a * y + b * v - point[1],
+            0.,
+        ];
+        let error = exedra_math::norm(delta) + 4. * radius * (weight / weights[0] / w - 1.).abs();
+        if !error.is_finite() || error > allowance {
+            return None;
+        }
+    }
+    Some(())
+}
+
 impl Chart<'_> {
     pub(super) fn trim(
         self,
@@ -138,8 +190,20 @@ impl Chart<'_> {
                 Self::Explicit(_),
                 Surface::Plane(_),
                 Curve::Circle(_),
-                TrimCurve::Harmonic { origin, cosine, .. },
+                projected @ TrimCurve::Harmonic {
+                    origin,
+                    cosine,
+                    sine,
+                    ..
+                },
             ) => {
+                if chart.find(spline::KNOTS)?.is_some() {
+                    let spline =
+                        chart.read_spline::<2>(reader.unit, same, Some(&mut reader.spline_work))?;
+                    circular_chart(&spline, origin, cosine, sine, reader.max_gap)
+                        .ok_or_else(invalid)?;
+                    return Ok(projected);
+                }
                 // A 2D circle is positive around +Z. Rephase it at the
                 // projected start without changing its center or radius.
                 let axis = chart.follow("CIRCLE", 1)?;
@@ -283,4 +347,33 @@ fn finite_planar_pcurves_keep_their_extent_offset_and_direction() {
             .planar_line(0.5, false, ends, &mut 27)
             .is_err()
     );
+}
+
+#[test]
+fn circular_pcurves_require_a_full_turn_in_the_edge_direction() {
+    use exedra_analytic::geometry::NurbsCurve;
+    let matches = |middle: f64, weight: f64, sign: f64| {
+        let h = exedra_math::Real::sqrt(3.);
+        let spline = NurbsCurve::new(
+            3,
+            alloc::vec![-1., 0., 0., 1., 1., 2., 2., 3., 3., 4.],
+            alloc::vec![
+                [1., 0.],
+                [1., h],
+                [-0.5, 0.5 * h],
+                [middle, 0.],
+                [-0.5, -0.5 * h],
+                [1., -h],
+                [1., 0.]
+            ],
+            Some(alloc::vec![1., 0.5, 1., weight, 1., 0.5, 1.]),
+        )
+        .unwrap();
+        // The 3D edge starts at a different phase on the same circle.
+        circular_chart(&spline, [0.; 2], [0., 1.], [sign, 0.], 1e-6).is_some()
+    };
+    assert!(matches(-2., 0.5, -1.));
+    assert!(!matches(-2., 0.5, 1.));
+    assert!(!matches(-1.99, 0.5, -1.));
+    assert!(!matches(-2., 0.51, -1.));
 }
