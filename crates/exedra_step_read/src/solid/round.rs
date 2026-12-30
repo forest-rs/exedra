@@ -839,7 +839,7 @@ impl Reader {
 }
 
 // A large angular offset can swallow a one-ulp correction at a
-// much smaller join. Put parameter zero at the spline end and rotate
+// much smaller join. Put parameter zero at the shared end and rotate
 // the height coefficients into that basis. The caller still checks
 // the entire candidate against the original spatial conic.
 fn anchored_section(trim: &TrimCurve, start: bool, target: [f64; 2]) -> Option<TrimCurve> {
@@ -963,6 +963,36 @@ fn join_conics_to_splines(
     }
 }
 
+// A translation preserves the parameterization. If it rounds away
+// the correction, try the same local basis as a spline join.
+fn translated_section(
+    curve: &TrimCurve,
+    start: bool,
+    from: [f64; 2],
+    target: [f64; 2],
+) -> Option<TrimCurve> {
+    let translate = |p: &mut [f64; 2]| {
+        for axis in 0..2 {
+            p[axis] += target[axis] - from[axis];
+        }
+    };
+    let mut candidate = curve.clone();
+    match &mut candidate {
+        TrimCurve::Line { start, end } => {
+            translate(start);
+            translate(end);
+        }
+        TrimCurve::Harmonic { origin, .. } => {
+            translate(origin);
+            if candidate.evaluate(if start { 0. } else { 1. }) != Some(target) {
+                return anchored_section(curve, start, target);
+            }
+        }
+        _ => return None,
+    }
+    Some(candidate)
+}
+
 // Independently fitted sections of a cylinder or arcs on a parallel
 // can disagree at a common vertex. Walk each run in traversal order,
 // including a run split by the loop origin. Translate the inferred
@@ -1005,20 +1035,9 @@ fn join_sections(
         if a == b || (a[0] - b[0]).abs() >= PI {
             continue;
         }
-        let translate = |p: &mut [f64; 2]| {
-            for axis in 0..2 {
-                p[axis] += a[axis] - b[axis];
-            }
+        let Some(candidate) = translated_section(&curves[j], !uses[j].reversed, b, a) else {
+            continue;
         };
-        let mut candidate = curves[j].clone();
-        match &mut candidate {
-            TrimCurve::Line { start, end } => {
-                translate(start);
-                translate(end);
-            }
-            TrimCurve::Harmonic { origin, .. } => translate(origin),
-            _ => unreachable!(),
-        }
         let (source, range) = edges[uses[j].edge.index()].regular().unwrap();
         if candidate
             .correspondence_bound(surface, source, range)
@@ -1238,7 +1257,7 @@ mod tests {
             let [angle, height] = trim.evaluate(fraction).unwrap();
             let target = [angle.next_up(), height];
             assert_eq!(8. + (target[0] - angle), 8.);
-            let fitted = anchored_section(&trim, start, target).unwrap();
+            let fitted = translated_section(&trim, start, [angle, height], target).unwrap();
             assert_eq!(fitted.evaluate(fraction), Some(target));
             for f in [0., 0.25, 0.5, 0.75, 1.] {
                 let a = trim.evaluate(f).unwrap();
