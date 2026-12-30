@@ -273,30 +273,7 @@ pub(super) fn unwrap_loop(
             };
             let copy = if delta < 0. { -count } else { count };
             let shift = f64::from(copy) * TAU;
-            match curve {
-                TrimCurve::Line { start, end } => {
-                    start[axis] += shift;
-                    end[axis] += shift;
-                }
-                TrimCurve::Harmonic { origin, .. } => origin[axis] += shift,
-                TrimCurve::ProjectedRim { turns, .. } => *turns = copy,
-                TrimCurve::ProjectedSpline { turns, .. } => turns[axis] = copy,
-                TrimCurve::Nurbs { curve, .. } => {
-                    if copy != 0 {
-                        let mut points = curve.points().to_vec();
-                        for p in &mut points {
-                            p[axis] += shift;
-                        }
-                        *curve = exedra_analytic::geometry::NurbsCurve::new(
-                            curve.order(),
-                            curve.knots().to_vec(),
-                            points,
-                            curve.weights().map(<[f64]>::to_vec),
-                        )
-                        .map_err(|_| source.problem(Problem::NonFinite))?;
-                    }
-                }
-            }
+            shift_curve(curve, axis, copy, source)?;
             b += shift;
             if (a + shift - u).abs() > PI {
                 return Err(source.problem(Problem::Expected("one angular period")));
@@ -305,6 +282,78 @@ pub(super) fn unwrap_loop(
         previous = Some(b);
     }
     Ok(())
+}
+
+fn shift_curve(curve: &mut TrimCurve, axis: usize, copy: i32, source: Entity<'_>) -> Result<()> {
+    let shift = f64::from(copy) * TAU;
+    match curve {
+        TrimCurve::Line { start, end } => {
+            start[axis] += shift;
+            end[axis] += shift;
+        }
+        TrimCurve::Harmonic { origin, .. } => origin[axis] += shift,
+        TrimCurve::ProjectedRim { turns, .. } => *turns += copy,
+        TrimCurve::ProjectedSpline { turns, .. } => turns[axis] += copy,
+        TrimCurve::Nurbs { curve, .. } => {
+            if copy != 0 {
+                let mut points = curve.points().to_vec();
+                for p in &mut points {
+                    p[axis] += shift;
+                }
+                *curve = exedra_analytic::geometry::NurbsCurve::new(
+                    curve.order(),
+                    curve.knots().to_vec(),
+                    points,
+                    curve.weights().map(<[f64]>::to_vec),
+                )
+                .map_err(|_| source.problem(Problem::NonFinite))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// Unwrap each ring locally first. Moving an entire hole by the same
+// integer number of turns preserves its traversal and chart closure.
+pub(super) fn lift_holes(
+    trims: &mut [LoopTrims],
+    outer: usize,
+    source: Entity<'_>,
+) -> Result<[f64; 2]> {
+    let extent = |ring: &LoopTrims| {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for c in &ring.curves {
+            let [a, b] = c
+                .bounds()
+                .ok_or_else(|| source.problem(Problem::NonFinite))?[0];
+            lo = lo.min(a);
+            hi = hi.max(b);
+        }
+        Ok::<_, DataError>([lo, hi])
+    };
+    let [lo, hi] = extent(&trims[outer])?;
+    for (i, ring) in trims.iter_mut().enumerate() {
+        if i == outer {
+            continue;
+        }
+        let [a, b] = extent(ring)?;
+        // The first trim is on its original turn. The remaining
+        // occurrences are at most two copies away after unwrapping.
+        let fits = |n: i32| lo < a + f64::from(n) * TAU && b + f64::from(n) * TAU < hi;
+        let copy = (-4..=4).find(|&n| fits(n)).ok_or_else(|| {
+            source.problem(Problem::Expected("hole inside the cylindrical chart"))
+        })?;
+        if fits(copy - 1) || fits(copy + 1) {
+            return Err(source.problem(Problem::Ambiguous("angular copy of hole")));
+        }
+        if copy != 0 {
+            for c in &mut ring.curves {
+                shift_curve(c, 0, copy, source)?;
+            }
+        }
+    }
+    Ok([lo, hi])
 }
 
 // A circle split into several edges can have independently rounded radii.

@@ -667,6 +667,71 @@ fn two_rim_washer() -> String {
 
 #[cfg(feature = "analytic")]
 #[test]
+fn cylindrical_hole_uses_the_exterior_turn_even_when_listed_first() {
+    use exedra_analytic::validation::{BoundaryValidationPolicy, TrimProof, TrimValidation};
+    // The cylinder seam is at zero. The inner loop starts at -pi/2.
+    // Omit the neighboring faces to keep the four incidence faults visible.
+    let text = washer_file()
+        .replace("(#48),#16", "(#110,#48),#16")
+        .replace("#48=FACE_BOUND", "#48=FACE_OUTER_BOUND")
+        .replace(
+            "#54=EDGE_LOOP",
+            "
+#110=FACE_BOUND('',#111,.F.);
+#111=EDGE_LOOP('',(#112,#113,#114,#115));
+#112=ORIENTED_EDGE('',*,*,#116,.T.); #113=ORIENTED_EDGE('',*,*,#117,.T.);
+#114=ORIENTED_EDGE('',*,*,#118,.F.); #115=ORIENTED_EDGE('',*,*,#119,.F.);
+#116=EDGE_CURVE('',#120,#121,#126,.T.); #117=EDGE_CURVE('',#121,#123,#128,.T.);
+#118=EDGE_CURVE('',#122,#123,#127,.T.); #119=EDGE_CURVE('',#120,#122,#129,.T.);
+#120=VERTEX_POINT('',#130); #121=VERTEX_POINT('',#131);
+#122=VERTEX_POINT('',#132); #123=VERTEX_POINT('',#133);
+#124=AXIS2_PLACEMENT_3D('',#134,#7,#8); #125=AXIS2_PLACEMENT_3D('',#135,#7,#8);
+#126=CIRCLE('',#124,5.); #127=CIRCLE('',#125,5.);
+#128=LINE('',#131,#9); #129=LINE('',#130,#9);
+#130=CARTESIAN_POINT('',(0.,-5.,2.)); #131=CARTESIAN_POINT('',(3.,-4.,2.));
+#132=CARTESIAN_POINT('',(0.,-5.,4.)); #133=CARTESIAN_POINT('',(3.,-4.,4.));
+#134=CARTESIAN_POINT('',(0.,0.,2.)); #135=CARTESIAN_POINT('',(0.,0.,4.));
+#54=EDGE_LOOP",
+        );
+    let doc = Document::parse(&text, &Limits::default()).unwrap();
+    let b = doc
+        .entity(1)
+        .unwrap()
+        .inspect_boundary(2, &BoundaryValidationPolicy::default())
+        .unwrap();
+    let wall = &b.body.faces()[2];
+    assert_eq!(wall.loops.len(), 2);
+    assert!(wall.loops[0].index() > wall.loops[1].index());
+    let hole = b.body.trim_curve(wall.loops[1], 0).unwrap();
+    assert!(hole.bounds().unwrap()[0][0] > core::f64::consts::PI);
+    assert_eq!(
+        b.report.face_trims[2],
+        Some(TrimValidation::Certified(TrimProof::Polygon))
+    );
+    assert_eq!(
+        b.violations().map(|(id, _)| id).collect::<Vec<_>>(),
+        [116, 117, 118, 119]
+    );
+
+    // Coincident lines with different identities cannot prove a seam.
+    let detached = text.replace("#22,#23,#81", "#22,#23,#26").replace(
+        "#67=ORIENTED_EDGE('',*,*,#29,.F.);",
+        "#67=ORIENTED_EDGE('',*,*,#136,.F.); #136=EDGE_CURVE('',#22,#23,#26,.T.);",
+    );
+    let doc = Document::parse(&detached, &Limits::default()).unwrap();
+    let open = doc
+        .entity(1)
+        .unwrap()
+        .inspect_boundary(2, &BoundaryValidationPolicy::default())
+        .unwrap();
+    assert!(matches!(
+        open.report.face_trims[2],
+        Some(TrimValidation::Unsupported(_))
+    ));
+}
+
+#[cfg(feature = "analytic")]
+#[test]
 fn exact_height_washers_keep_all_four_source_rims() {
     use exedra_analytic::{
         body::FaceId,

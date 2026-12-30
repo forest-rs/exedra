@@ -289,6 +289,11 @@ axial edge with matching height intervals. The only other contacts with
 the cut may be the four incident line ends. Reject extra touches before
 using the simple chart to infer winding on the periodic surface.
 
+On a cylindrical wall with holes, the exterior supplies the cut. Near
+a full turn, require opposite occurrences of one seam and strict angular
+clearance from both copies for every inner loop before checking the
+unrolled arrangement. Chart containment alone cannot prove this.
+
 For planar faces check the whole deformation of each composite arc loop
 to its chord polygon against the other loops. Charge arc subdivisions for
 holes too. In a two-edge loop, subdivide each arc at least once before
