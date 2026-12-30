@@ -1139,23 +1139,43 @@ fn rim_graphs(curves: &[TrimCurve], uses: &[Coedge]) -> Option<[Graph; 2]> {
     edges.next().is_none().then_some(rims)
 }
 
-pub(crate) fn separate_turns<F, E>(body: &Body<F, E>, face: FaceId) -> bool {
+pub(crate) fn separate_turns<F, E>(
+    body: &Body<F, E>,
+    face: FaceId,
+    pair_test_bound: &mut usize,
+) -> bool {
     let f = &body.faces()[face.index()];
-    let [ring] = f.loops.as_slice() else {
+    let policy = BoundaryValidationPolicy::default();
+    let gap = policy.chart_separation;
+    let chart = |id: LoopId| {
+        body.trims()
+            .iter()
+            .find(|t| t.loop_id == id)
+            .map(|t| t.curves.as_slice())
+    };
+    if let [ring] = f.loops.as_slice()
+        && let Some(curves) = chart(*ring)
+        && ((matches!(f.surface, Surface::Cylinder(_) | Surface::Cone(_))
+            && hulls::separate_turns(curves, gap))
+            || band::winding(&f.surface, curves, &body.loops()[ring.index()].coedges, gap)
+                == Some(f.sense.sign()))
+    {
+        return true;
+    }
+    // The two cuts of a perforated cylinder need not be collinear.
+    // Only admit the wider chart after checking every opening again.
+    if !matches!(f.surface, Surface::Cylinder(_)) {
+        return false;
+    }
+    let Some(charts) = f
+        .loops
+        .iter()
+        .map(|&id| chart(id).map(Cow::Borrowed))
+        .collect::<Option<Vec<_>>>()
+    else {
         return false;
     };
-    let Some(record) = body.trims().iter().find(|t| t.loop_id == *ring) else {
-        return false;
-    };
-    let gap = BoundaryValidationPolicy::default().chart_separation;
-    (matches!(f.surface, Surface::Cylinder(_) | Surface::Cone(_))
-        && hulls::separate_turns(&record.curves, gap))
-        || band::winding(
-            &f.surface,
-            &record.curves,
-            &body.loops()[ring.index()].coedges,
-            gap,
-        ) == Some(f.sense.sign())
+    apertures::check(body, face, &charts, &policy, pair_test_bound).is_some()
 }
 
 // A proven band has two monotone rims. The mesh planner can use
