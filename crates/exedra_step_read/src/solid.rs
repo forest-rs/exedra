@@ -224,7 +224,9 @@ impl Entity<'_> {
     /// close at a cone apex or a spherical pole, optionally identified by
     /// a vertex loop. On a sphere the oriented rim and face sense determine
     /// which cap to keep. With no authored pcurves, the first circular rim
-    /// sets the polar axis of the sphere chart.
+    /// sets the polar axis of the sphere chart. On an inferred loop of
+    /// circular arcs a polar corner can instead require a rotated chart.
+    /// This keeps the original center, radius and spatial edges.
     /// A generated seam consumes two coedges and a pole
     /// consumes one. Generated seams and poles carry the face number.
     ///
@@ -574,6 +576,15 @@ impl Reader {
         }
         if n > 1 && !matches!(surface, Surface::Plane(_)) {
             return Err(source.problem(Problem::Expected("one periodic boundary loop")));
+        }
+        let mut surface = surface;
+        if let Surface::Sphere(sphere) = &surface {
+            let (_, ring) = source
+                .resolve(bounds.children().next().unwrap())?
+                .bound_loop()?;
+            if let Some(chart) = self.sphere_chart(support, ring, sphere)? {
+                surface = chart;
+            }
         }
         let mut loops = Vec::with_capacity(n);
         let trim_start = self.parts.trims.len();
