@@ -746,13 +746,34 @@ fn overlapping_passages_preserve_manifold_links_under_permutation_and_later_edit
                     TrimValidation::Certified(_)
                 ));
             }
-            // Source mixed circular-arc arrangements deliberately remain unknown
-            // rather than certifying a fitted profile as the native boundary.
+            // Independent arc parameterizations can round their shared
+            // endpoint differently. Only certify the exact joins.
             for face in result.report.trimmed_faces {
-                assert_eq!(
-                    report.face_trims[face.index()],
-                    TrimValidation::Unsupported(UnsupportedTrim::CurveFamily)
-                );
+                let body = &result.body;
+                let cap = &body.faces()[face.index()];
+                let id = *cap
+                    .loops
+                    .iter()
+                    .find(|id| body.loops()[id.index()].coedges.len() == 2)
+                    .unwrap();
+                let ends = [0, 1].map(|i| {
+                    let co = body.loops()[id.index()].coedges[i];
+                    let arc = body
+                        .trim_curve(id, i)
+                        .cloned()
+                        .or_else(|| {
+                            inferred_planar_trim(&cap.surface, &body.edges()[co.edge.index()])
+                        })
+                        .unwrap();
+                    [0., 1.].map(|t| arc.evaluate(if co.reversed { 1. - t } else { t }).unwrap())
+                });
+                let [[a, b], [c, d]] = ends;
+                let expected = if a == d && b == c {
+                    TrimValidation::Certified(TrimProof::PlanarEllipses)
+                } else {
+                    TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved)
+                };
+                assert_eq!(report.face_trims[face.index()], expected, "{ends:?}");
             }
             let blind = BoreTool::new(
                 [-7.0, -7.0, 0.0],

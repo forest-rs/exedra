@@ -199,11 +199,15 @@ fn drilled_parts_require_explicit_boundary_checks() -> Result<()> {
 }
 
 #[test]
-fn unverified_hole_cannot_reach_the_display_mesh() -> Result<()> {
+fn an_arc_and_chord_hole_reaches_display_only_with_proven_clearance() -> Result<()> {
     let hole = Loop::new(vec![Segment::arc([-2., 0.], 1.), Segment::line([2., 0.])])?.reversed();
     let text = pair(vec![hole])?;
     let doc = Document::parse(&text, &Limits::default())?;
-    let err = convert(&doc, inspection(Check::Boundary), Output::Measure).unwrap_err();
+    let mut check = inspection(Check::Boundary);
+    let (_, report) = convert(&doc, check, Output::Measure)?;
+    assert_eq!(report["native_realizations"], 2);
+    check.policy.chart_separation = 0.0009;
+    let err = convert(&doc, check, Output::Measure).unwrap_err();
     assert!(
         err.to_string().contains("unchecked trims on STEP face #"),
         "{err}"

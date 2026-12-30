@@ -28,9 +28,11 @@ struct Hull<'a> {
 // Bisect at most twice. A quarter-turn limit keeps each chord at least
 // 1/sqrt(2) from the center in the unit circle, before the affine map.
 // Admission charges this same count. No native edges are split.
-pub(super) fn pieces(span: f64) -> u32 {
+// In a two-edge loop an arc needs an interior corner so the chord
+// polygon has at least three sides and distinct neighboring pairs.
+pub(super) fn pieces(span: f64, edges: usize) -> u32 {
     let limit = core::f64::consts::FRAC_PI_2;
-    if span <= limit {
+    if span <= limit && edges != 2 {
         1
     } else if span <= 2. * limit {
         2
@@ -44,6 +46,7 @@ fn append<'a>(
     curve: &'a TrimCurve,
     reversed: bool,
     gap: f64,
+    edges: usize,
 ) -> Option<()> {
     if let TrimCurve::Harmonic {
         origin,
@@ -56,7 +59,7 @@ fn append<'a>(
         if range.span() >= core::f64::consts::TAU {
             return None;
         }
-        let count = pieces(range.span());
+        let count = pieces(range.span(), edges);
         let at = |i| range.at(f64::from(i) / f64::from(count));
         for i in 0..count {
             let j = if reversed { count - 1 - i } else { i };
@@ -476,12 +479,12 @@ fn hull_count(curves: &[TrimCurve]) -> Option<usize> {
                 ..
             } if linear == [0.; 2] && range.span() < core::f64::consts::TAU => {
                 composite |= *center.get_or_insert(origin) != origin;
-                count += pieces(range.span()) as usize;
+                count += pieces(range.span(), curves.len()) as usize;
             }
             _ => return None,
         }
     }
-    (curves.len() >= 3 && center.is_some() && composite).then_some(count)
+    (curves.len() >= 2 && center.is_some() && composite).then_some(count)
 }
 
 pub(super) fn check<'a>(
@@ -503,7 +506,7 @@ fn prove<'a>(
     // gap/4. Leave an extra gap at each nonincident hull pair.
     let mut hulls = Vec::with_capacity(count);
     for (i, (curve, coedge)) in curves.iter().zip(uses).enumerate() {
-        append(&mut hulls, curve, coedge.reversed, gap)?;
+        append(&mut hulls, curve, coedge.reversed, gap, curves.len())?;
         let j = (i + 1) % curves.len();
         let (a, b) = if coedge.reversed { (j, i) } else { (i, j) };
         if coedge.reversed == uses[j].reversed && wraps(&curves[a], &curves[b]) {
@@ -589,6 +592,20 @@ mod tests {
         )
         .ok()
         .map(|o| o.winding)
+    }
+
+    #[test]
+    fn an_arc_and_its_chord_have_distinct_incident_pieces() {
+        let mut curves = outline(&[]);
+        assert_eq!(hull_count(&curves), Some(3));
+        assert_eq!(check(&curves, false), Some(1.));
+        curves.reverse();
+        assert_eq!(check(&curves, true), Some(-1.));
+        let TrimCurve::Line { start, .. } = &mut curves[0] else {
+            unreachable!()
+        };
+        start[0] += 1e-6;
+        assert_eq!(check(&curves, true), None);
     }
 
     #[test]
