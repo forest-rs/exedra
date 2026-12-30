@@ -294,6 +294,12 @@ a full turn, require opposite occurrences of one seam and strict angular
 clearance from both copies for every inner loop before checking the
 unrolled arrangement. Chart containment alone cannot prove this.
 
+A planar spline profile can use each nonempty span of a full clamped,
+continuous spline. Count the spans before allocating controls. Borrow
+existing Bézier chains and use homogeneous extraction for smoother knots.
+The two evaluations of a shared control must agree. Keep clamped endpoints
+from the source so dividing by a rational weight cannot open a join.
+
 For planar faces check the whole deformation of each composite arc loop
 to its chord polygon against the other loops. Charge arc subdivisions for
 holes too. A chord can cut through a hole that clears the entire arc.

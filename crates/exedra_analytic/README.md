@@ -220,10 +220,11 @@ A failed radial bound alone gives no evidence of an intersection.
 
 **Migration.** Handle `TrimProof::PlanarBezier` (`planarBezier` in the
 authoring bridge) for planar profiles of lines and full clamped splines.
-Each interior knot must have multiplicity equal to the degree. This lets
-the profile validator use the original rational Bézier segments with
-exactly matching endpoints, including on holes. Each span counts toward
-the pair budget. The validator can still return an unresolved arrangement
+A continuous spline may now have smooth interior knots. The validator
+borrows existing Bézier spans or extracts them in homogeneous coordinates,
+retaining original edge endpoints and requiring exact joins, including
+on holes. Each nonempty span counts toward the pair budget, so smooth
+splines may need a higher limit than before. The validator can still return an unresolved arrangement
 if subdivision cannot prove the requested separation. No circle fitting
 or sampling enters this proof.
 
