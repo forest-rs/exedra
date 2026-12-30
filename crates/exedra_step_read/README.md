@@ -348,8 +348,9 @@ before using the face. A reconstructed chart can still have unresolved
 seam contacts, separation or nesting.
 
 Planar faces with holes require one explicit outer bound, except when all
-loops are polygons or single full circles and winding identifies exactly one
-outer loop.
+loops consist of straight segments and circular or elliptic arcs and
+winding identifies exactly one outer loop. The signed area includes each
+arc sector. The native checks for intersections and nesting still apply.
 The reader preserves separate edges, including complementary half turns.
 When a loop has no authored pcurves, a line meeting a circle uses the arc
 endpoint in the plane. On a cylinder or cone, the generator supplies the

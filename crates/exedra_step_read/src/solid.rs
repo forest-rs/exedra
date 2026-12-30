@@ -688,28 +688,31 @@ impl Reader {
             let uses = &self.parts.loops[trim.loop_id.index()].coedges;
             let det = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
             let sign = |co: &Coedge| if co.reversed { -1. } else { 1. };
-            let area = match curves {
-                [
+            // Integrate x dy - y dx around the directed loop. A conic
+            // contributes the translation of its chord and the signed
+            // sector swept by its two basis vectors.
+            let base = curves.first()?.evaluate(0.)?;
+            let relative = |p: [f64; 2]| [p[0] - base[0], p[1] - base[1]];
+            let mut area = 0.;
+            for (curve, co) in curves.iter().zip(uses) {
+                let term = match curve {
+                    TrimCurve::Line { start, end } => det(relative(*start), relative(*end)),
                     TrimCurve::Harmonic {
+                        origin,
+                        linear,
                         cosine,
                         sine,
                         range,
-                        ..
-                    },
-                ] if range.span() == core::f64::consts::TAU => sign(&uses[0]) * det(*cosine, *sine),
-                [TrimCurve::Line { start: base, .. }, ..] if curves.len() >= 3 => {
-                    let relative = |p: [f64; 2]| [p[0] - base[0], p[1] - base[1]];
-                    let mut sum = 0.;
-                    for (curve, co) in curves.iter().zip(uses) {
-                        let TrimCurve::Line { start, end } = curve else {
-                            return None;
-                        };
-                        sum += sign(co) * det(relative(*start), relative(*end));
+                    } if *linear == [0.; 2] => {
+                        let a = curve.evaluate(0.)?;
+                        let b = curve.evaluate(1.)?;
+                        det(relative(*origin), [b[0] - a[0], b[1] - a[1]])
+                            + range.span() * det(*cosine, *sine)
                     }
-                    sum
-                }
-                _ => return None,
-            };
+                    _ => return None,
+                };
+                area += sign(co) * term;
+            }
             if !area.is_finite() || area == 0. {
                 return None;
             }
@@ -1176,4 +1179,47 @@ impl Reader {
 
 fn index(entity: Entity<'_>, n: usize) -> Result<u32> {
     u32::try_from(n).map_err(|_| entity.problem(Problem::Expected("32-bit table index")))
+}
+
+#[test]
+fn a_diameter_and_semicircle_can_bound_an_unlabelled_outer_loop() {
+    use alloc::vec;
+    use core::f64::consts::{PI, TAU};
+    let mut reader = Reader::default();
+    let coedge = |edge, reversed| Coedge {
+        edge: EdgeId(edge),
+        reversed,
+    };
+    reader.parts.loops.push(BoundaryLoop {
+        coedges: vec![coedge(0, true)],
+    });
+    reader.parts.loops.push(BoundaryLoop {
+        coedges: vec![coedge(1, false), coedge(2, false)],
+    });
+    let arc = |origin, radius: f64, angle| TrimCurve::Harmonic {
+        origin,
+        linear: [0.; 2],
+        cosine: [radius, 0.],
+        sine: [0., radius],
+        range: ParameterRange::new(0., angle).unwrap(),
+    };
+    let trims = [
+        LoopTrims {
+            loop_id: LoopId(0),
+            curves: vec![arc([0., 1.], 0.25, TAU)],
+        },
+        LoopTrims {
+            loop_id: LoopId(1),
+            curves: vec![
+                arc([0., 0.], 2., PI),
+                TrimCurve::Line {
+                    start: [-2., 0.],
+                    end: [2., 0.],
+                },
+            ],
+        },
+    ];
+    assert_eq!(reader.infer_outer(&trims, Sense::Forward), Some(1));
+    reader.parts.loops[0].coedges[0].reversed = false;
+    assert_eq!(reader.infer_outer(&trims, Sense::Forward), None);
 }
