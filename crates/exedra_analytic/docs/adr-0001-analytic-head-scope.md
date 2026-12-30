@@ -495,6 +495,11 @@ plan. Count mesh attempts separately from preliminary boundary work.
 
 ### Spherical meridians
 
+Classify spherical sections by the orientation and position of the circle
+plane. A meridian must lie in a plane through the polar axis. A loose
+model-space gap can admit a constant longitude along an oblique section
+even when that longitude fails to join the neighboring chart endpoints.
+
 A meridian that ends at a pole has a well-defined longitude in its
 interior. Use the middle of the angular interval to recover that longitude
 and the sign of latitude travel. Require a single latitude interval

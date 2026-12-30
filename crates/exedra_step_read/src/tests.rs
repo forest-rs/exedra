@@ -1829,6 +1829,17 @@ fn a_spherical_octant_can_be_cut_obliquely_to_both_chart_axes() {
     // The ordinary XYZ frame puts a corner exactly on the north pole.
     // Its two incident edges have no common longitude in that chart.
     let polar = source.replace("#70,#74,#75", "#70,#73,#71");
+    // A loose model-space gap can admit a constant-longitude approximation
+    // of an oblique circle. Its chart endpoints would miss both neighbors.
+    let tilted = source.replace("(1.,-1.,0.)", "(1.,2.,-5.)");
+    let doc = Document::parse(&tilted, &Limits::default()).unwrap();
+    let loose = BoundaryValidationPolicy {
+        max_gap: 3e-4,
+        ..Default::default()
+    };
+    let octant = doc.entity(1).unwrap().boundary(2, &loose).unwrap();
+    assert!(octant.report.all_trims_checked());
+
     for source in [&source, &polar] {
         let doc = Document::parse(source, &Limits::default()).unwrap();
         let policy = BoundaryValidationPolicy {
