@@ -242,7 +242,9 @@ impl Entity<'_> {
     /// Toroidal faces also accept circles of constant U or V. Explicit parameter
     /// lines on either periodic axis require a radian context.
     ///
-    /// A B-spline edge uses its full knot domain. Each 3D spline
+    /// A B-spline edge traverses the full curve. A direct closed edge can
+    /// move its seam to its declared vertex. This charges up to 64 search
+    /// splits plus the control count, times the squared order. Each 3D spline
     /// and each of its parameter curves charges control count times order
     /// squared against a separate phase of `policy.max_pair_tests`. A surface
     /// charges its control count times the sum of its two squared orders.
@@ -473,7 +475,13 @@ impl Reader {
         Ok(id)
     }
 
-    fn edge(&mut self, source: Entity<'_>, geometry: Entity<'_>, same: bool) -> Result<EdgeId> {
+    fn edge(
+        &mut self,
+        source: Entity<'_>,
+        geometry: Entity<'_>,
+        same: bool,
+        direct: bool,
+    ) -> Result<EdgeId> {
         if let Some(&id) = self.edges.get(&source.number()) {
             return Ok(id);
         }
@@ -487,6 +495,13 @@ impl Reader {
             geometry.conic(self.unit, same, a, b, start == end)?
         } else if geometry.find(spline::KNOTS)?.is_some() {
             let c = geometry.read_spline::<3>(self.unit, same, Some(&mut self.spline_work))?;
+            // A parameter curve has its own authored traversal. Never move
+            // just the 3D seam of such a pair.
+            let c = if direct && start == end {
+                spline::align_seam(geometry, c, a, self.max_gap, &mut self.spline_work)?
+            } else {
+                c
+            };
             let [lo, hi] = c.domain();
             let invalid =
                 || geometry.problem(Problem::Expected("continuous spline over the edge domain"));
@@ -869,7 +884,12 @@ impl Reader {
         let same = source_edge.flag("EDGE_CURVE", 4)?;
         let geometry = source_edge.follow("EDGE_CURVE", 3)?;
         let (curve, chart) = geometry.edge_geometry(support)?;
-        let edge = self.edge(source_edge, curve, same)?;
+        let edge = self.edge(
+            source_edge,
+            curve,
+            same,
+            geometry.number() == curve.number(),
+        )?;
         let reversed = oriented.flag("ORIENTED_EDGE", 4)? != forward;
         Ok((Coedge { edge, reversed }, curve, chart, same))
     }

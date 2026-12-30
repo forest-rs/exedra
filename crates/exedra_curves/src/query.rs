@@ -46,6 +46,19 @@ impl<const N: usize> PreparedNurbs<N> {
         Some(bounds_of(controls.iter().map(WeightedPoint::point)))
     }
 
+    /// Lower bound, up to rounding, on the distance from `target` to a
+    /// span. Uses the same control hull test as [`Self::closest`], without
+    /// allocating or subdividing. A small value leaves the span a candidate.
+    /// Returns `None` for a missing span or a non-finite target or bound.
+    #[must_use]
+    pub fn span_distance_lower(&self, span: usize, target: [f64; N]) -> Option<f64> {
+        if !target.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let lower = piece_lower(self.span_controls(span)?, target);
+        lower.is_finite().then_some(lower)
+    }
+
     /// A box and bounds on the first and second derivatives over `range`
     /// of the domain, from the Bezier pieces of the spans it meets. `None`
     /// unless `range` is an interval of the domain.
@@ -975,6 +988,18 @@ mod tests {
             }
             assert!(prepared.span_bounds(prepared.spans()).is_none());
         }
+    }
+
+    #[test]
+    fn a_diagonal_can_clear_a_point_inside_its_box() {
+        let line =
+            NurbsCurve::new(2, vec![0., 0., 1., 1.], vec![[0., 1.], [1., 0.]], None).unwrap();
+        let prepared = line.view().prepare();
+        let lower = prepared.span_distance_lower(0, [0., 0.]).unwrap();
+        assert!((0.7..0.71).contains(&lower));
+        assert_eq!(prepared.span_distance_lower(0, [0.5, 0.5]), Some(0.));
+        assert_eq!(prepared.span_distance_lower(1, [0., 0.]), None);
+        assert_eq!(prepared.span_distance_lower(0, [f64::NAN, 0.]), None);
     }
 
     #[test]
