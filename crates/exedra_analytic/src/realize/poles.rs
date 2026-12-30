@@ -159,9 +159,20 @@ impl PolePatch {
         if coedges.len() != 4 {
             return Err(refuse());
         }
-        let radius = match &face.surface {
-            Surface::Sphere(s) => s.radius(),
-            Surface::Cone(c) => c.radius(),
+        let (radius, scale) = match &face.surface {
+            Surface::Sphere(s) => (s.radius(), s.radius()),
+            Surface::Cone(c) => {
+                // The widest parallel of a fan is opposite the apex. The
+                // reference plane can lie inside or outside the trimmed span.
+                let [lo, hi] = face.domain.v.bounds();
+                let rim = if Some(lo) == c.apex_parameter() {
+                    hi
+                } else {
+                    lo
+                };
+                let radius = c.radius_at(rim).ok_or_else(refuse)?;
+                (radius, radius.max(c.radius()))
+            }
             _ => return Err(refuse()),
         };
         let mut magnitude = face
@@ -170,7 +181,7 @@ impl PolePatch {
             .rows
             .iter()
             .map(|r| r[3].abs())
-            .fold(radius, f64::max);
+            .fold(scale, f64::max);
         if !spherical {
             magnitude = magnitude.max(
                 face.domain
@@ -1241,6 +1252,40 @@ mod tests {
         assert!(irregular.mesh.validate_deep().is_empty());
         assert!(irregular.report.within_tolerance());
         assert!(irregular.mesh.boundary_loops().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cone_fan_bound_depends_on_the_rim_not_the_reference_plane() {
+        let model = Revolution::new(cone(2., 3., false), Placement3::IDENTITY, TAU).unwrap();
+        let policy = RealizationPolicy {
+            tolerance: 0.01,
+            ..Default::default()
+        };
+        for reference in [1., 2., 4.] {
+            let mut parts = model.body().clone().into_parts();
+            let face = parts
+                .faces
+                .iter_mut()
+                .find(|f| matches!(f.surface, Surface::Cone(_)))
+                .unwrap();
+            let Surface::Cone(c) = &face.surface else {
+                unreachable!()
+            };
+            let offset = (reference - c.radius()) / c.slope();
+            let frame = c.frame() * Placement3::translate(0., 0., offset);
+            face.surface = Surface::cone(frame, reference, c.slope()).unwrap();
+            let [lo, hi] = face.domain.v.bounds();
+            face.domain.v = ParameterRange::new(lo - offset, hi - offset).unwrap();
+            let body =
+                Body::try_from_parts(parts, &crate::body::ValidationPolicy { max_gap: 1e-9 })
+                    .unwrap();
+            let mesh = body.realize(Placement3::IDENTITY, &policy).unwrap();
+            let report = &mesh.report;
+            // A fan's maximum sagitta occurs at its regular rim.
+            let difference = report.max_surface_deviation - report.max_curve_deviation;
+            assert!(difference.abs() < 1e-9, "{reference}: {difference}");
+            assert!(report.within_tolerance());
+        }
     }
 
     #[test]
