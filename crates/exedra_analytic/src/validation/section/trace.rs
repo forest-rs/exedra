@@ -92,6 +92,64 @@ fn slack(x: f64, y: f64, range: ParameterRange) -> Option<f64> {
     (lo <= a + slack && hi >= b - slack && hi - lo > 2. * slack).then_some(2. * slack)
 }
 
+// At every common height the angular extrema of a bounded chart
+// occur on its outline. Clip each trim to the possible height strip.
+// A projected rim supplies bounds on *all* its secant slopes, so a
+// strict pitch bounds travel from the low and high ends independently.
+fn outline_slack(
+    curves: &[TrimCurve],
+    [a, b]: [[f64; 2]; 2],
+    [low, high]: [f64; 2],
+    uncertainty: f64,
+) -> Option<f64> {
+    let bottom = (low.min(a[1]).min(b[1]) - uncertainty).next_down();
+    let top = (high.max(a[1]).max(b[1]) + uncertainty).next_up();
+    let mut overrun = 0_f64;
+    for curve in curves {
+        // Keep the scan constant work per use. The rim bounds and
+        // pitch were computed during source admission.
+        if !matches!(
+            curve,
+            TrimCurve::Line { .. } | TrimCurve::ProjectedRim { .. }
+        ) {
+            return None;
+        }
+        let [[lo, hi], [z0, z1]] = curve.bounds()?;
+        if z1 < bottom || z0 > top {
+            continue;
+        }
+        let rate = match curve {
+            TrimCurve::ProjectedRim { rim, .. } => {
+                rim.pitch.map(|[min, max]| (min.max(-max), min > 0.))
+            }
+            TrimCurve::Line { start, end } if lo != hi => {
+                let slope = ((z1 - z0).next_down() / (hi - lo).next_up()).next_down();
+                Some((slope, (start[0] < end[0]) == (start[1] < end[1])))
+            }
+            _ => None,
+        };
+        let (lo, hi) = if let Some((rate, rising)) = rate
+            && rate > 0.
+        {
+            let up = ((top - z0).next_up() / rate).next_up();
+            let down = ((z1 - bottom).next_up() / rate).next_up();
+            let [left, right] = if rising { [up, down] } else { [down, up] };
+            (
+                lo.max((hi - right).next_down()),
+                hi.min((lo + left).next_up()),
+            )
+        } else {
+            (lo, hi)
+        };
+        if lo > hi {
+            return None;
+        }
+        let guard = 1024. * f64::EPSILON * lo.abs().max(hi.abs()).max(1.);
+        overrun = overrun.max(((a[0].min(b[0]) - lo).max(hi - a[0].max(b[0])) + guard).next_up());
+    }
+    overrun.is_finite().then_some(overrun)
+}
+
 fn trace<F, E>(
     body: &Body<F, E>,
     other: FaceId,
@@ -193,6 +251,29 @@ fn trace<F, E>(
                 {
                     return Some(hit);
                 }
+                // The wall outline itself can exclude the overhang of
+                // a slanted side. Include the original rim heights and
+                // its entire discrepancy even for a nearly level cut.
+                let [lo, hi] = face.domain.u.bounds();
+                let [z0, z1] = face.domain.v.bounds();
+                let guard = 1024. * f64::EPSILON * lo.abs().max(hi.abs()).max(1.);
+                if hi - lo + guard < core::f64::consts::TAU.next_down()
+                    && let [ring] = face.loops.as_slice()
+                    && let Some(record) = trims[ring.index()]
+                    && let Ok(v) = ParameterRange::new(z0 - residual, z1 + residual)
+                    && let Some(heights) = crate::geometry::common_heights(
+                        (&neighbor.surface, neighbor.domain),
+                        (
+                            &face.surface,
+                            crate::geometry::ParameterDomain { v, ..face.domain },
+                        ),
+                        [a, b],
+                    )
+                    && let Some(du) = outline_slack(&record.curves, [a, b], heights, residual)
+                    && let Some(hit) = accepts(stretch, du * radius + roundoff)
+                {
+                    return Some(hit);
+                }
                 // Use half of the remaining budget to propose the sectors.
                 // Verify the actual travel, including rounding at both ends.
                 let allowance = (gap / stretch - residual) * 0.25;
@@ -247,5 +328,80 @@ fn trace<F, E>(
             })
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
+    use exedra_curves::NurbsCurve;
+    use exedra_math::Placement3;
+
+    #[test]
+    fn height_strip_bounds_both_flanks_of_a_flared_wall() {
+        let edge = [[0., 0.], [1., 0.]];
+        let mut curves = [
+            TrimCurve::Line {
+                start: edge[0],
+                end: edge[1],
+            },
+            TrimCurve::Line {
+                start: [2., 1.],
+                end: edge[1],
+            },
+            TrimCurve::Line {
+                start: [2., 1.],
+                end: [-2., 1.],
+            },
+            TrimCurve::Line {
+                start: edge[0],
+                end: [-2., 1.],
+            },
+        ];
+        let check =
+            |curves: &[TrimCurve], h, error| outline_slack(curves, edge, [0., h], error).unwrap();
+        assert!(check(&curves, 0., 0.) < 1e-10);
+        assert!(check(&curves, 0.1, 0.) >= 0.2);
+        assert!(check(&curves, 0., 0.1) >= 0.2);
+        // A level extension along the same section still counts in full.
+        curves[3] = TrimCurve::Line {
+            start: edge[0],
+            end: [-2., 0.],
+        };
+        assert!(check(&curves, 0., 0.) >= 2.);
+    }
+
+    #[test]
+    fn a_spline_flank_needs_strict_pitch_to_exclude_a_return() {
+        let wall = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        for reverse in [false, true] {
+            for height in [1., -1., 0.] {
+                let mut controls = vec![[1., 0., 0.], [1., 1., 0.5], [0., 1., height]];
+                if reverse {
+                    controls.reverse();
+                }
+                let curve = Curve::nurbs(
+                    NurbsCurve::new(
+                        3,
+                        vec![0., 0., 0., 1., 1., 1.],
+                        controls,
+                        Some(vec![1., FRAC_1_SQRT_2, 1.]),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+                let trim =
+                    TrimCurve::from_revolved_nurbs(&wall, &curve, ParameterRange::UNIT, 1e-9)
+                        .unwrap();
+                let du = outline_slack(&[trim], [[-1., 0.], [0., 0.]], [0., 0.], 1e-9).unwrap();
+                if height > 0. {
+                    assert!(du < 1e-7);
+                } else {
+                    // The curve reaches level zero again, at or before its end.
+                    assert!(du >= FRAC_PI_2);
+                }
+            }
+        }
     }
 }

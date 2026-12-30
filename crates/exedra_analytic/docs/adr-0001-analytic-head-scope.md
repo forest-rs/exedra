@@ -240,6 +240,14 @@ before accepting the generator bound.
 This also works for a spline ending at a tangent to a limiting circle
 where projection along horizontal chords is ill-conditioned.
 
+A slanted wall can extend well beyond its rim away from the cut. For
+one closed chart spanning less than a turn, bound the possible angles
+on the wall outline at every height the plane can reach. Include the
+rim endpoints and the combined discrepancy in the height strip. A
+strict bound on axial rise per radian limits angular travel from either
+end of a flank. If the pitch interval contains zero, retain the entire
+angular range of that flank in case it returns to the cut.
+
 To bound angular coverage of a circular rim, project the outer planar
 loop onto the signed radial planes through both ends. Include interior
 extrema of elliptic trims. Convert the possible overrun into chord
