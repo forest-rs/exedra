@@ -900,15 +900,16 @@ directly with the original f64 triangle, including its shared boundary
 vertices. Take the larger of that direct bound and the adjusted estimates,
 then add vertex and ruling displacement. Use `max_deviation` for the result.
 
-When measured chords fit the target but adding both measured native gap
-terms exceeds it, even perfect surface interpolation would miss the target.
+If measured chords, native gaps and boundary vertex displacement together
+exceed the target, even perfect surface interpolation cannot meet it.
 Planning can try a tighter curve schedule before emitting faces. When the
 gaps and boundary displacement leave less than half the target for chords,
 a spline body can also tighten its correspondence proof at this stage.
 If the new schedule fails or misses, the original schedule and original
 validation allowance still supply the fallback.
 
-**Migration.** A successful selection during boundary planning reports one
+**Migration.** Boundary rounding alone can now trigger replanning.
+A successful selection during boundary planning reports one
 mesh attempt and no `curve_refinement`. Use `within_tolerance()` to test
 accuracy. Completed-output counters exclude discarded boundary plans.
 

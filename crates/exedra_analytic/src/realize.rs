@@ -596,7 +596,7 @@ impl<F, E> Body<F, E> {
     ///
     /// Native correspondence remains per-face even when regions are shared.
     /// The region function is evaluated once per native face. If the measured
-    /// chords fit the target but adding both native gaps already exceeds it,
+    /// chords fit but native gaps and boundary displacement put them over budget,
     /// planning can choose a tighter schedule before emitting any triangles.
     /// This can include a tighter correspondence proof for spline faces.
     /// A successful choice produces one mesh and no refinement record.
@@ -1353,6 +1353,24 @@ impl<F, E> Body<F, E> {
                 });
             }
         }
+        // Even perfect surface interpolation cannot recover the native gaps
+        // or the displacement already measured on boundary vertices. Try
+        // a tighter schedule before emitting faces. A fixed budget cannot plan again.
+        let gaps = validation.max_endpoint_gap + validation.max_support_gap;
+        if curve_budget.is_none()
+            && curve_deviation <= policy.tolerance
+            && curve_deviation + gaps + displacement > policy.tolerance
+            && curve_deviation > 0.
+            && let Some(plan) = self.retry_plan(
+                policy,
+                &counts,
+                displacement,
+                validation.max_endpoint_gap,
+                validation.max_support_gap,
+            )
+        {
+            return Ok(ControlFlow::Break(plan));
+        }
         // The sorted native boundary table is sparse in emitted vertex pairs.
         // Index its rows once so each mesh edge searches only the boundary
         // neighbors of its lower endpoint, rather than the entire table.
@@ -1365,25 +1383,6 @@ impl<F, E> Body<F, E> {
             }
         }
         sharp_offsets.push(next);
-        // Both native gaps enter the final bound even if the surface and
-        // rounding errors vanish. When that alone takes an otherwise
-        // acceptable chord schedule over budget, try the tighter schedule
-        // before building any faces. A fixed budget cannot plan again.
-        let gaps = validation.max_endpoint_gap + validation.max_support_gap;
-        if curve_budget.is_none()
-            && curve_deviation <= policy.tolerance
-            && curve_deviation + gaps > policy.tolerance
-            && curve_deviation > 0.
-            && let Some(plan) = self.retry_plan(
-                policy,
-                &counts,
-                displacement,
-                validation.max_endpoint_gap,
-                validation.max_support_gap,
-            )
-        {
-            return Ok(ControlFlow::Break(plan));
-        }
         let mut triangles = Vec::with_capacity(triangle_count);
         let mut regions = Vec::with_capacity(triangle_count);
         let mut native_faces = Vec::with_capacity(triangle_count);
@@ -2924,22 +2923,37 @@ mod tests {
             })
             .unwrap();
         assert!(output.report.within_tolerance(), "{:?}", output.report);
-        assert_eq!(output.report.work.attempts, 2);
-        let refinement = output.report.curve_refinement.as_ref().unwrap();
+        assert_eq!(output.report.work.attempts, 1);
+        assert!(output.report.curve_refinement.is_none());
+        assert_eq!(
+            output.report.work.completed_triangles,
+            output.mesh_faces.len()
+        );
+        assert_eq!(
+            output.report.work.completed_boundary_samples,
+            output.edge_chains.vertices.len()
+        );
+
+        // Force the completed-output retry too. Planning should select the
+        // same mesh without building or retaining the original triangles.
+        let samples = initial.edge_chains.vertices.len();
+        let triangles = initial.mesh_faces.len();
+        let retry = model.body().refine_curves(initial, model.frame(), &policy);
+        assert_same_geometry(&output, &retry);
+        assert_eq!(retry.report.work.attempts, 2);
+        let refinement = retry.report.curve_refinement.as_ref().unwrap();
         assert!(refinement.initial_deviation > policy.tolerance);
         assert_eq!(refinement.curve_tolerance, 0.5 * policy.tolerance);
         assert_eq!(refinement.outcome, CurveRefinementOutcome::Improved);
         assert_eq!(output.report.tolerance, policy.tolerance);
         assert_eq!(
-            output.report.work.completed_boundary_samples,
-            initial.edge_chains.vertices.len() + output.edge_chains.vertices.len()
+            retry.report.work.completed_boundary_samples,
+            samples + output.edge_chains.vertices.len()
         );
         assert_eq!(
-            output.report.work.completed_triangles,
-            initial.mesh_faces.len() + output.mesh_faces.len()
+            retry.report.work.completed_triangles,
+            triangles + output.mesh_faces.len()
         );
-        assert!(output.report.work.completed_triangles > output.mesh_faces.len());
-        assert!(output.report.work.completed_boundary_samples > output.edge_chains.vertices.len());
         assert_eq!(calls.get(), model.body().faces().len());
         assert!(output.mesh.validate_deep().is_empty());
         assert!(output.mesh.boundary_loops().unwrap().is_empty());
@@ -2981,7 +2995,7 @@ mod tests {
         }
     }
     #[test]
-    fn curve_retry_can_fit_between_the_target_and_the_segment_limit() {
+    fn curve_planning_can_fit_between_the_target_and_the_segment_limit() {
         // At radius 2 the initial pass needs 91 segments. A half-budget
         // retry needs 129, but 110 is enough even after f32 rounding.
         let body = cylinder();
@@ -2993,12 +3007,10 @@ mod tests {
         let result = body
             .realize(Placement3::translate(2048., 0., 0.), &policy)
             .unwrap();
-        let retry = result.report.curve_refinement.as_ref().unwrap();
-        assert!(retry.initial_deviation > policy.tolerance);
-        assert!(retry.curve_tolerance > 0.5 * policy.tolerance);
-        assert_eq!(retry.outcome, CurveRefinementOutcome::Improved);
+        assert!(result.report.curve_refinement.is_none());
+        assert!(result.report.edge_segments.iter().any(|&n| n > 91));
         assert!(result.report.within_tolerance());
-        assert_eq!(result.report.work.attempts, 2);
+        assert_eq!(result.report.work.attempts, 1);
         assert!(
             result
                 .report

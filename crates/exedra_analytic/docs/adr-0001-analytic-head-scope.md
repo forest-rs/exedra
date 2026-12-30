@@ -477,9 +477,9 @@ chart points. A spline enclosure already compares each triangle with the
 patch using actual shared samples and authoritative vertices. Take that
 bound independently before adding placement and ruling displacement.
 
-After sampling the boundary, the measured chord bound plus the two
-validated gaps is a lower bound on the final reported deviation.
-If the gap terms push otherwise acceptable chords over the target, try
+After sampling the boundary, the chord bound plus the two validated gaps
+and measured boundary displacement is a lower bound on the final reported
+deviation. If these terms push acceptable chords over the target, try
 the tighter chord budget before allocating face buffers. Keep the
 measured agreement when gaps and boundary displacement leave half the
 target for chords. An arbitrary tighter source limit can reject an
