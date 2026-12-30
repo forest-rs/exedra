@@ -86,7 +86,7 @@ pub enum TrimProof {
     /// Two ordered rims separated in V with paired seam uses a turn apart.
     /// A cylinder may also have axial openings, including one through the cut.
     PeriodicBand,
-    /// A projected spline rim and its straight chord in a cylinder or cone chart.
+    /// A projected spline or harmonic rim and its chord on a cylinder or cone.
     /// A constant-height chord can close several consecutive rim edges.
     RimSegment,
     /// A single chart loop of monotone pieces with disjoint convex hulls except at joins.

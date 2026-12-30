@@ -1220,6 +1220,43 @@ fn rim_segment(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option<f64> {
         return None;
     }
     let direction = span.signum();
+    if curves.len() == 2
+        && let TrimCurve::Harmonic {
+            linear,
+            cosine,
+            sine,
+            range,
+            ..
+        } = curves[1 - chord]
+    {
+        if cosine[0] != 0.
+            || sine[0] != 0.
+            || linear[0] == 0.
+            || ends(1 - chord)? != [b, a]
+            || range.span() >= core::f64::consts::TAU - gap
+        {
+            return None;
+        }
+        // U is affine, so subtracting the chord from V leaves a
+        // sinusoid plus a line, zero at both ends. Its derivative
+        // has at most two roots in less than a turn. Strictly opposite
+        // endpoint signs force just one sign change, hence no interior
+        // return to the chord. Test derivatives in fraction units.
+        let rise = if uses[1 - chord].reversed {
+            b[1] - a[1]
+        } else {
+            a[1] - b[1]
+        };
+        let [first, last] = range.bounds().map(|t| {
+            (linear[1] + sine[1] * libm::cos(t) - cosine[1] * libm::sin(t)) * range.span() - rise
+        });
+        let sign = first.signum();
+        return (first.is_finite()
+            && last.is_finite()
+            && first.abs() > 4. * gap
+            && sign * last < -4. * gap)
+            .then_some(direction * sign);
+    }
     let mut previous = b;
     let mut side = None;
     for step in 1..curves.len() {
@@ -1338,6 +1375,41 @@ fn enclosing_disk_includes_interior_controls_and_oblique_harmonic_extrema() {
     };
     let radius = outer_radius(&[arc], [0.; 2]).unwrap();
     assert!((radius - (1. + libm::sqrt(8.))).abs() < 1e-14);
+}
+
+#[test]
+fn an_oblique_rim_can_clear_or_cross_its_sloping_chord() {
+    use crate::{body::EdgeId, geometry::ParameterRange};
+    let check = |lo, hi, reverse| {
+        let rim = TrimCurve::Harmonic {
+            origin: [0.; 2],
+            linear: [-1., 0.5],
+            cosine: [0., 1.],
+            sine: [0.; 2],
+            range: ParameterRange::new(lo, hi).unwrap(),
+        };
+        let chord = TrimCurve::Line {
+            start: rim.evaluate(0.).unwrap(),
+            end: rim.evaluate(1.).unwrap(),
+        };
+        let uses = [
+            Coedge {
+                edge: EdgeId(0),
+                reversed: reverse,
+            },
+            Coedge {
+                edge: EdgeId(1),
+                reversed: !reverse,
+            },
+        ];
+        rim_segment(&[chord, rim], &uses, 1e-8)
+    };
+    assert_eq!(check(-1., 1., false), Some(-1.));
+    assert_eq!(check(-1., 1., true), Some(1.));
+    assert_eq!(check(2., 4., false), Some(1.));
+    // On [0, pi] the cosine meets its secant again at pi/2.
+    assert_eq!(check(0., core::f64::consts::PI, false), None);
+    assert_eq!(check(-1e-6, 1e-6, false), None);
 }
 
 #[test]

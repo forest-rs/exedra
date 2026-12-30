@@ -1103,7 +1103,10 @@ existing proof kind. Callers matching it must allow non-harmonic rims.
 winding and separation of a projected rim and its straight chart chord
 on a cylinder or cone. The rim must travel monotonically through less
 than a turn and stay strictly on one side of the chord between its ends.
-A sloping chord requires a single whole rational quadratic. A horizontal
+A harmonic height over an affine angle can also bound a segment.
+After subtracting the chord, its derivative must have strictly opposite
+signs at the two ends. For a projected spline, a sloping chord requires
+a single whole rational quadratic. A horizontal
 chord can close a chain of whole rational Bézier spans. Adjacent spans
 must meet exactly off the chord. Tangency is allowed at the two outer
 ends. The chord's 3D edge can be circular.
