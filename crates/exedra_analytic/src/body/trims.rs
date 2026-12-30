@@ -330,14 +330,21 @@ impl TrimCurve {
             }
             (_, Self::ProjectedRim { rim, .. }, Curve::Nurbs(n)) => rim.gap(surface, n, range)?,
             (_, _, Curve::Nurbs(_)) => return None,
-            (Surface::Cylinder(c), Self::Line { start, end }, Curve::Line(_))
-                if start[0] != end[0] =>
-            {
+            (
+                Surface::Cylinder(_) | Surface::Cone(_),
+                Self::Line { start, end },
+                Curve::Line(_),
+            ) if start[0] != end[0] => {
+                let radius = match surface {
+                    Surface::Cylinder(c) => c.radius(),
+                    Surface::Cone(c) => c.radius_at(start[1])?.max(c.radius_at(end[1])?),
+                    _ => unreachable!(),
+                };
                 let reference = Self::Line {
                     start: *start,
                     end: [start[0], end[1]],
                 };
-                let motion = (end[0] - start[0]).abs() * c.radius();
+                let motion = (end[0] - start[0]).abs() * radius;
                 composed(surface, &reference)?.gap(&curve_coefficients(curve, range))
                     + motion * (1. + 8. * crate::geometry::FRAME_TOLERANCE)
             }
@@ -499,6 +506,12 @@ impl TrimCurve {
                     };
                     let (a, b) = (at(lo), at(hi));
                     let mut bounds = [a.min(b), a.max(b)];
+                    // A signed parameter plus a fixed offset is monotone
+                    // even in floating point. Its evaluated endpoints are
+                    // authoritative, including across a full turn.
+                    if cosine[i] == 0. && sine[i] == 0. && linear[i].abs() == 1. {
+                        return bounds;
+                    }
                     let radius = libm::hypot(cosine[i], sine[i]);
                     if radius > 0.0 && linear[i].abs() <= radius {
                         // derivative = linear + radius*cos(t + phase).
@@ -1461,6 +1474,32 @@ pub(crate) mod tests {
             }
         }
     }
+    #[test]
+    fn a_cone_generator_pays_for_angular_drift_at_the_largest_radius() {
+        let cone = Surface::cone(Placement3::IDENTITY, 1., 1.).unwrap();
+        let line = Curve::line([1., 0., 0.], [1., 0., 1.]).unwrap();
+        let trim = TrimCurve::Line {
+            start: [0., 0.],
+            end: [0.001, 1.],
+        };
+        let gap = trim
+            .correspondence_bound(&cone, &line, ParameterRange::UNIT)
+            .unwrap();
+        assert!((0.002..0.002001).contains(&gap));
+    }
+
+    #[test]
+    fn an_affine_chart_axis_keeps_its_evaluated_limits_after_cancellation() {
+        let trim = TrimCurve::Harmonic {
+            origin: [-TAU, 1.],
+            linear: [1., 0.],
+            cosine: [0., 1.],
+            sine: [0., 0.],
+            range: ParameterRange::new(TAU, TAU + 0.5).unwrap(),
+        };
+        assert_eq!(trim.bounds().unwrap()[0], [0., 0.5]);
+    }
+
     #[test]
     fn affine_plus_harmonic_cylinder_section_matches_exact_oblique_ellipse() {
         let c = core::f64::consts::FRAC_1_SQRT_2;
