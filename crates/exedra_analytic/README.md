@@ -671,6 +671,12 @@ Grazing cuts, vertex hits, coincident rims and ambiguous order can return
 The query uses the model gap and chart separation. It can supplement the
 exact polygon checks without changing existing callers.
 
+**Migration.** `SectionContacts::classify` can now establish `SharedRim`
+for a spherical parallel spanning the face in longitude, or for a cone
+whose opposite end is the apex. On a sphere every chord along a meridian
+from the rim must cross the plane transversely with enough clearance
+to bound the displacement within the model gap.
+
 A plane can share an entire section with a cone or cylinder. Preparation
 looks for a common edge spanning the wall in angle or height. The height
 test can restrict the wall to the range reachable by the planar face.

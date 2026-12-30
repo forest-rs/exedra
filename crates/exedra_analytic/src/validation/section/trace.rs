@@ -23,10 +23,16 @@ pub(super) fn prepare<F, E>(
     trims: &[Option<&LoopTrims>],
     gap: f64,
 ) -> Vec<Trace> {
-    let planes = regions.iter().any(|r| matches!(r, Region::Plane(_)));
-    let cones = regions.iter().any(|r| matches!(r, Region::Cone(_)));
-    let cylinders = regions.iter().any(|r| matches!(r, Region::Cylinder(_)));
-    if !(planes && (cones || cylinders) || cones && cylinders) {
+    use Region::{ChartOnly, Cone, Cylinder, Plane};
+    let wall = |i: usize| {
+        matches!(regions[i], Cone(_) | Cylinder(_))
+            || (matches!(regions[i], ChartOnly)
+                && matches!(body.faces()[i].surface, Surface::Sphere(_)))
+    };
+    let plane_wall = regions.iter().any(|r| matches!(r, Plane(_))) && (0..regions.len()).any(wall);
+    let cone_cylinder = regions.iter().any(|r| matches!(r, Cone(_)))
+        && regions.iter().any(|r| matches!(r, Cylinder(_)));
+    if !plane_wall && !cone_cylinder {
         return Vec::new();
     }
     // Local validation guarantees exactly two uses per regular edge.
@@ -43,10 +49,11 @@ pub(super) fn prepare<F, E>(
                     *owner = Some(id);
                     continue;
                 };
-                use Region::{Cone, Cylinder, Plane};
                 *owner = match (&regions[first.index()], region) {
-                    (Plane(_), Cone(_) | Cylinder(_)) | (Cone(_), Cylinder(_)) => Some(first),
-                    (Cone(_) | Cylinder(_), Plane(_)) | (Cylinder(_), Cone(_)) => Some(id),
+                    (Plane(_), _) if wall(i) => Some(first),
+                    (_, Plane(_)) if wall(first.index()) => Some(id),
+                    (Cone(_), Cylinder(_)) => Some(first),
+                    (Cylinder(_), Cone(_)) => Some(id),
                     _ => None,
                 };
                 candidates += usize::from(owner.is_some());
@@ -54,10 +61,7 @@ pub(super) fn prepare<F, E>(
         }
     }
     let mut traces = Vec::with_capacity(candidates);
-    for (i, region) in regions.iter().enumerate() {
-        if !matches!(region, Region::Cone(_) | Region::Cylinder(_)) {
-            continue;
-        }
+    for i in (0..regions.len()).filter(|&i| wall(i)) {
         let wall = FaceId(crate::usize_to_u32(i));
         for l in &body.faces()[i].loops {
             let Some(record) = trims[l.index()] else {
@@ -173,7 +177,21 @@ fn trace<F, E>(
         Surface::Cylinder(c) => (c.radius(), 0.),
         Surface::Cone(c) => {
             let [lo, hi] = face.domain.v.bounds();
-            (c.radius_at(lo)?.max(c.radius_at(hi)?), c.slope().abs())
+            let radius = |v| {
+                if Some(v) == c.apex_parameter() {
+                    Some(0.)
+                } else {
+                    c.radius_at(v)
+                }
+            };
+            (radius(lo)?.max(radius(hi)?), c.slope().abs())
+        }
+        Surface::Sphere(s)
+            if matches!(trim, TrimCurve::Line { .. })
+                && matches!(curve, Curve::Circle(_))
+                && a[1] == b[1] =>
+        {
+            (s.radius(), 0.)
         }
         _ => return None,
     };
@@ -224,6 +242,16 @@ fn trace<F, E>(
             accepts(crate::geometry::cone_stretch(cone, cylinder)?, du * radius)
         }
         Surface::Plane(support) => {
+            if matches!(face.surface, Surface::Sphere(_)) {
+                let du = slack(a[0], b[0], face.domain.u)?;
+                let stretch = section_stretch(
+                    support,
+                    &face.surface,
+                    face.domain,
+                    Coverage::Latitude(a[1]),
+                )?;
+                return accepts(stretch, du * radius);
+            }
             // At equal azimuth compare along a generator. If the trace
             // ends early, either the planar outline or the finite height
             // of the wall may exclude the remaining generators.

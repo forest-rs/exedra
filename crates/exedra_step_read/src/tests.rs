@@ -969,6 +969,23 @@ fn cap_file() -> String {
 }
 
 #[cfg(feature = "analytic")]
+fn assert_cap_contact(b: &solid::Boundary) {
+    use exedra_analytic::{
+        body::FaceId,
+        validation::{BoundaryValidationPolicy, SectionContact, SectionContacts},
+    };
+    let mut contacts =
+        SectionContacts::prepare(&b.body, &BoundaryValidationPolicy::default(), 100).unwrap();
+    let pair = [0, 1].map(FaceId::from_index);
+    let hit = contacts.classify(pair).unwrap();
+    let SectionContact::SharedRim(edge) = hit else {
+        panic!("{hit:?}")
+    };
+    assert_eq!(b.body.edges()[edge.index()].role, 21);
+    assert_eq!(contacts.classify([pair[1], pair[0]]).unwrap(), hit);
+}
+
+#[cfg(feature = "analytic")]
 #[test]
 fn spherical_rim_winding_selects_complementary_caps() {
     use core::f64::consts::PI;
@@ -1000,6 +1017,7 @@ fn spherical_rim_winding_selects_complementary_caps() {
     ] {
         let doc = Document::parse(s, &Limits::default()).unwrap();
         let b = doc.entity(1).unwrap().boundary(2, &policy).unwrap();
+        assert_cap_contact(&b);
         assert!(b.report.all_trims_checked());
         assert_eq!(b.inferred_seams().count(), 1);
         let m = b.body.mass_properties(&policy).unwrap();
@@ -1222,6 +1240,7 @@ fn cone_tips_preserve_vertex_loops_and_identify_generated_geometry() {
     };
     for (src, tip) in [(&text, 19), (&text.replace("#11,#12", "#12"), 8)] {
         let b = read(src, 5).unwrap();
+        assert_cap_contact(&b);
         assert!(b.report.all_trims_checked());
         assert_eq!(b.report.shells[0].euler_characteristic, 2);
         let apex = b.body.edges().iter().find(|e| e.is_collapsed()).unwrap();

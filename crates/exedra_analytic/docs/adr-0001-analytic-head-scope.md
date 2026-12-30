@@ -218,6 +218,15 @@ extremes of a bounded planar face along that line occur on its outline.
 Use this only after an inconclusive sweep. A completed sweep retains
 precedence, and only the sweep can supply construction spans.
 
+For a plane against a sphere, a shared parallel must cover the full
+longitude range of the bounded face. The chord joining that parallel
+to any other point at equal longitude is parallel to the meridian
+tangent at their mean latitude. Enclose its projection on the plane
+normal over both angular ranges. If zero is possible the test cannot
+exclude a second intersection. For a cone ending at its apex, the
+generator argument still holds by continuity. The test at fixed
+height continues to require a positive radius at both ends.
+
 For planes against circular walls a common edge is a candidate for the
 whole section only when it covers a wall coordinate over the possible
 intersection. Bound the reachable heights by the plane's axial extent
