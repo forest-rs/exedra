@@ -1329,3 +1329,36 @@ fn a_spherical_chart_includes_its_interior_and_both_poles() {
         assert_eq!(q.remaining(), 0);
     }
 }
+
+#[test]
+fn opposite_spline_faces_charge_both_nets_even_on_a_cache_hit() {
+    use crate::geometry::NurbsSurface;
+
+    let mut body = cube([0.; 3], 2.);
+    let mut caps = Vec::new();
+    for (i, face) in body.parts.faces.iter_mut().enumerate() {
+        if face.surface.frame().rows[2][2].abs() != 1. {
+            continue;
+        }
+        let [u, v] = [face.domain.u, face.domain.v].map(|axis| axis.bounds());
+        let knots = [u, v].map(|[a, b]| vec![a, a, b, b]);
+        let mut points = Vec::new();
+        for x in u {
+            for y in v {
+                points.push(face.surface.evaluate([x, y]).unwrap().point);
+            }
+        }
+        face.surface = Surface::spline(NurbsSurface::new([2, 2], knots, points, None).unwrap());
+        caps.push(FaceId(u32::try_from(i).unwrap()));
+    }
+    let [a, b] = caps[..] else {
+        panic!("expected two caps")
+    };
+    let policy = BoundaryValidationPolicy::default();
+    let mut q = SectionContacts::prepare(&body, &policy, 26).unwrap();
+    assert_eq!(q.classify([a, b]), Ok(Contact::Separated));
+    assert_eq!(q.classify([b, a]), Ok(Contact::Separated));
+    assert_eq!(q.remaining(), 8);
+    assert_eq!(q.classify([a, b]), Err(Error::WorkLimit));
+    assert_eq!(q.remaining(), 8);
+}

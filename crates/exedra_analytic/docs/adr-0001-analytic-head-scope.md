@@ -173,6 +173,12 @@ projected radial direction. Bound that direction over azimuth and
 evaluate both endpoints over the full meridian interval, including
 interior extrema. This keeps the major and minor radius terms correlated.
 
+A spline patch can also extend beyond every boundary curve. Use the
+convex hull of the complete control net, including interior controls.
+Positive rational weights keep all points inside this hull, even after
+trimming. Directions derived from corner chords are proposals only.
+Charge for both control nets before inspecting either.
+
 For bounded ruled faces, a convex bound on every lifted boundary curve
 extends to every interior point via segments of the rulings. For a
 single shared vertex, take displacements from it with opposite signs

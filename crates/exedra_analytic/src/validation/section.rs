@@ -66,8 +66,8 @@ impl core::error::Error for SectionContactError {}
 #[derive(Debug)]
 enum Region {
     Plane(PlanarRegion),
-    // A sphere or torus may bulge beyond its entire outline.
-    ChartOnly,
+    // These patches may bulge beyond their entire outlines.
+    ChartOnly { controls: usize },
     Cone(CircularRegion),
     // Every certified cylinder has a bounding chart. Only some have
     // the two ordered rims required to establish a crossing.
@@ -87,7 +87,7 @@ impl Region {
         match self {
             Self::Plane(p) => p.edge_count,
             Self::Cone(w) | Self::Cylinder(w) => w.edge_count,
-            Self::ChartOnly | Self::Other => 0,
+            Self::ChartOnly { .. } | Self::Other => 0,
         }
     }
 
@@ -99,7 +99,7 @@ impl Region {
                 .edge_count
                 .saturating_sub(4)
                 .saturating_add(w.spline_controls),
-            Self::ChartOnly | Self::Other => 0,
+            Self::ChartOnly { .. } | Self::Other => 0,
         }
     }
 }
@@ -228,12 +228,13 @@ impl Wall {
 ///
 /// For certified planes, cylinders, cones, spheres and tori, disjoint
 /// projections of the complete parameter domains can establish separation.
-/// A pair involving a sphere or torus costs one unit and uses only this
-/// test. Overlapping projections leave such pairs unresolved.
+/// For a spline, project every control in the original net, including
+/// interior controls. Pairs involving a spline, sphere or torus use
+/// only this test. Overlapping projections leave them unresolved.
 /// The lifted outlines can also separate unrelated faces or confine all
 /// contact within the model gap of one shared vertex or straight edge.
 /// Repeated calls in either order reuse results for outline searches
-/// and sphere or torus chart checks, including inconclusive results.
+/// and spline, sphere or torus chart checks, including inconclusive results.
 /// The first such pairs up to the body's edge count are stored.
 /// Hits consume the same budget as fresh checks.
 /// The caller can use [`crate::bounds::FaceIndex`] for candidate generation.
@@ -302,7 +303,10 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                     }
                     Surface::Cylinder(_) => Region::Cylinder(circular()),
                     Surface::Cone(_) => Region::Cone(circular()),
-                    Surface::Sphere(_) | Surface::Torus(_) => Region::ChartOnly,
+                    Surface::Sphere(_) | Surface::Torus(_) => Region::ChartOnly { controls: 0 },
+                    Surface::Spline(net) => Region::ChartOnly {
+                        controls: net.points().len(),
+                    },
                     _ => Region::Other,
                 }
             })
@@ -330,7 +334,8 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
     /// Check two distinct faces in either order. Charge one unit per pair
     /// and one per planar edge for two certified planes or a certified
     /// plane paired with a certified cone or cylinder.
-    /// Pairs involving a sphere or torus pay just the pair cost.
+    /// For two certified faces involving a spline, sphere or torus, add
+    /// one unit per spline surface control to the pair cost.
     /// Otherwise, for two certified faces each cone or cylinder pays one unit
     /// per boundary use beyond the four sides included in the pair cost.
     /// These pairs also pay one per spline control on both
@@ -355,7 +360,13 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         let first = &self.regions[a.index()];
         let second = &self.regions[b.index()];
         let cost = match (first, second) {
-            (Region::Other | Region::ChartOnly, _) | (_, Region::Other | Region::ChartOnly) => 1,
+            (Region::Other, _) | (_, Region::Other) => 1,
+            (Region::ChartOnly { controls: x }, Region::ChartOnly { controls: y }) => {
+                x.saturating_add(*y).saturating_add(1)
+            }
+            (Region::ChartOnly { controls }, _) | (_, Region::ChartOnly { controls }) => {
+                controls.saturating_add(1)
+            }
             _ => first
                 .boundary_work()
                 .saturating_add(second.boundary_work())
@@ -474,7 +485,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         });
         // A surface with a curved meridian need not lie in the
         // convex hull of its outline. Only use complete chart bounds.
-        if matches!(first, Region::ChartOnly) || matches!(second, Region::ChartOnly) {
+        if matches!(first, Region::ChartOnly { .. }) || matches!(second, Region::ChartOnly { .. }) {
             return Ok(self.remember([a, b], contact));
         }
         let contact = contact.or_else(|| {
