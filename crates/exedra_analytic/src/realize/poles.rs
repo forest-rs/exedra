@@ -1244,6 +1244,32 @@ mod tests {
     }
 
     #[test]
+    fn cone_rim_sampling_reserves_the_measured_vertex_displacement() {
+        let model = Revolution::new(cone(2., 3., false), Placement3::IDENTITY, TAU).unwrap();
+        let body = model.body();
+        let placement = body.mesh_frame().unwrap().body_to_mesh();
+        let policy = RealizationPolicy {
+            tolerance: 1e-5,
+            ..Default::default()
+        };
+        let first = body
+            .realize_once(placement, &policy, Some(policy.tolerance), |_, _| 0)
+            .unwrap();
+        let report = &first.report;
+        assert!(report.max_curve_deviation < policy.tolerance);
+        assert!(report.max_curve_deviation + report.max_vertex_displacement > policy.tolerance);
+        assert!(report.max_surface_deviation > report.max_curve_deviation);
+        let mesh = body.realize(placement, &policy).unwrap();
+        assert!(
+            mesh.report.within_tolerance(),
+            "{:?}",
+            mesh.report.max_deviation
+        );
+        assert_eq!(mesh.report.work.attempts, 1);
+        assert!(mesh.report.curve_refinement.is_none());
+    }
+
+    #[test]
     fn emitted_poles_refuse_flattening_and_nonfinite_precision() {
         for source in [sphere(2.0), cone(2.0, 3.0, false)] {
             let model = Revolution::new(source, Placement3::translate(0.0, 1e8, 0.0), TAU).unwrap();
