@@ -236,12 +236,13 @@ fn preflight<F, E>(
                         .regular()
                         .expect("validated projected rim");
                     charge_projection(&mut boundary_checks, source, limits)?;
-                    let turns = if matches!(curve, TrimCurve::ProjectedSpline { .. }) {
-                        2
-                    } else {
-                        1
+                    let (turns, anchored) = match curve {
+                        TrimCurve::ProjectedRim { rim, .. } => (1, rim.chart_vertices().is_some()),
+                        TrimCurve::ProjectedSpline { projection, .. } => {
+                            (2, projection.chart_vertices().is_some())
+                        }
+                        _ => unreachable!(),
                     };
-                    let anchored = matches!(curve, TrimCurve::ProjectedRim { rim, .. } if rim.chart_vertices().is_some());
                     (turns, if anchored { 7 } else { 1 })
                 }
                 TrimCurve::Line { .. } => (0, 4),
@@ -375,7 +376,7 @@ fn capture_body<F, E>(
                 }
                 TrimCurve::ProjectedRim { rim, turns } => {
                     if let Some([a, b]) = rim.chart_vertices() {
-                        version = 4;
+                        version = version.max(4);
                         out.words.extend([5, turns.cast_unsigned()]);
                         out.scalars.extend(a);
                         out.scalars.extend(b);
@@ -386,8 +387,15 @@ fn capture_body<F, E>(
                     out.scalars.push(rim.target());
                 }
                 TrimCurve::ProjectedSpline { projection, turns } => {
-                    version = version.max(3);
-                    out.words.push(4);
+                    if let Some([a, b]) = projection.chart_vertices() {
+                        version = 5;
+                        out.words.push(6);
+                        out.scalars.extend(a);
+                        out.scalars.extend(b);
+                    } else {
+                        version = version.max(3);
+                        out.words.push(4);
+                    }
                     out.words.extend(turns.map(i32::cast_unsigned));
                     out.scalars.push(projection.target());
                 }
@@ -418,7 +426,7 @@ fn capture_body<F, E>(
     Ok(archive)
 }
 fn check_limits(archive: &NativeArchive, limits: &ArchiveLimits) -> Result<(), ArchiveError> {
-    if !matches!(archive.version, 1..=4) {
+    if !matches!(archive.version, 1..=super::LATEST_VERSION) {
         return Err(ArchiveError::Version(archive.version));
     }
     if archive.topology.len() > limits.topology_words {
@@ -653,7 +661,7 @@ pub(super) fn restore_streams(
     policy: &ValidationPolicy,
     limits: &ArchiveLimits,
 ) -> Result<NativeSource, ArchiveError> {
-    if !matches!(version, 1..=4) {
+    if !matches!(version, 1..=super::LATEST_VERSION) {
         return Err(ArchiveError::Version(version));
     }
     if words.len() > limits.topology_words {
@@ -826,14 +834,14 @@ pub(super) fn restore_streams(
                     curve: input.nurbs()?,
                     range: input.range()?,
                 },
-                kind @ 3..=5 if version >= kind - 1 => {
+                kind @ 3..=6 if version >= kind - 1 => {
                     let u = input.word("rim turns")?.cast_signed();
-                    let v = if kind == 4 {
+                    let v = if matches!(kind, 4 | 6) {
                         Some(input.word("meridian turns")?.cast_signed())
                     } else {
                         None
                     };
-                    let anchors = if kind == 5 {
+                    let anchors = if kind >= 5 {
                         Some([input.values("rim start")?, input.values("rim end")?])
                     } else {
                         None
@@ -850,14 +858,19 @@ pub(super) fn restore_streams(
                         .ok_or_else(|| input.error("projected rim edge"))?;
                     charge_projection(&mut boundary_checks, curve, limits)?;
                     let surface = &faces[owner].surface;
-                    let mut trim = if let Some(vertices) = anchors {
-                        TrimCurve::from_revolved_nurbs_with_vertices(
+                    let mut trim = match (v, anchors) {
+                        (Some(_), Some(vertices)) => TrimCurve::from_projected_nurbs_with_vertices(
                             surface, curve, range, vertices, target,
-                        )
-                    } else if v.is_some() {
-                        TrimCurve::from_projected_nurbs(surface, curve, range, target)
-                    } else {
-                        TrimCurve::from_revolved_nurbs(surface, curve, range, target)
+                        ),
+                        (None, Some(vertices)) => TrimCurve::from_revolved_nurbs_with_vertices(
+                            surface, curve, range, vertices, target,
+                        ),
+                        (Some(_), None) => {
+                            TrimCurve::from_projected_nurbs(surface, curve, range, target)
+                        }
+                        (None, None) => {
+                            TrimCurve::from_revolved_nurbs(surface, curve, range, target)
+                        }
                     }
                     .ok_or_else(|| input.error("projected rim correspondence"))?;
                     match (&mut trim, v) {

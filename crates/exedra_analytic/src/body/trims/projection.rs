@@ -3,7 +3,7 @@
 
 //! Continuous angular projection in the original spline parameter.
 
-use super::{Curve, ParameterRange, Surface, TrimCurve};
+use super::{Curve, ParameterRange, Surface, TrimCurve, source::ProjectionSource};
 use crate::geometry::{Nurbs, SourceBudget};
 use alloc::boxed::Box;
 use core::f64::consts::{PI, TAU};
@@ -15,15 +15,12 @@ use exedra_curves::enclosure::{
 /// Construct with [`TrimCurve::from_projected_nurbs`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectedSpline {
-    source: Nurbs,
-    range: ParameterRange,
+    pub(super) source: ProjectionSource,
     surface: Surface,
     extent: [[f64; 2]; 2],
     pub(super) speed: [f64; 2],
     graph: Option<Graph>,
     pub(crate) ordered_u: bool,
-    gap: f64,
-    target: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,6 +93,34 @@ impl Lift {
 }
 
 impl TrimCurve {
+    /// Project a full clamped spline after setting the two endpoint
+    /// controls of its chart copy in canonical edge order.
+    ///
+    /// Use this to meet a shared seam on a torus, cone or cylinder.
+    /// The spatial edge stays unchanged. Its maximum control displacement
+    /// and the recomputed projection error must fit `max_gap` together.
+    /// All angular, extent and speed bounds use the adjusted curve.
+    ///
+    /// Returns `None` for partial or unclamped curves, invalid replacement
+    /// points or any failure of [`Self::from_projected_nurbs`].
+    #[must_use]
+    pub fn from_projected_nurbs_with_vertices(
+        surface: &Surface,
+        curve: &Curve,
+        range: ParameterRange,
+        vertices: [[f64; 3]; 2],
+        max_gap: f64,
+    ) -> Option<Self> {
+        super::source::anchored(
+            surface,
+            curve,
+            range,
+            vertices,
+            max_gap,
+            Self::from_projected_nurbs,
+        )
+    }
+
     /// Project a bounded spatial spline onto a cylinder, cone or ring torus
     /// at its original fractions. Angles start on their principal copies and
     /// may cross a branch cut or reverse. Adjust both turns independently
@@ -249,15 +274,12 @@ impl TrimCurve {
                 .is_some();
         let trim = Self::ProjectedSpline {
             projection: Box::new(ProjectedSpline {
-                source: n.clone(),
-                range,
+                source: ProjectionSource::new(n, range, gap, max_gap),
                 surface: surface.clone(),
                 extent,
                 graph,
                 ordered_u,
                 speed,
-                gap,
-                target: max_gap,
             }),
             turns: [0; 2],
         };
@@ -267,13 +289,21 @@ impl TrimCurve {
 
 impl ProjectedSpline {
     pub(crate) fn chart_source(&self) -> (&exedra_curves::NurbsCurve<3>, ParameterRange) {
-        (self.source.curve(), self.range)
+        (self.source.spline.curve(), self.source.range)
     }
 
     /// Requested world-space gap for rebuilding this projection from its edge.
     #[must_use]
     pub const fn target(&self) -> f64 {
-        self.target
+        self.source.target
+    }
+
+    /// Replacement controls to replay with
+    /// [`TrimCurve::from_projected_nurbs_with_vertices`], in edge order.
+    /// Returns `None` when projection uses the original spline.
+    #[must_use]
+    pub fn chart_vertices(&self) -> Option<[[f64; 3]; 2]> {
+        self.source.chart_vertices()
     }
 
     // From either endpoint the graph lies in a cone of slopes [-L,L].
@@ -324,9 +354,9 @@ impl ProjectedSpline {
     ) -> Option<f64> {
         (self.valid_copy(turns)
             && &self.surface == surface
-            && self.range == range
-            && &self.source == n)
-            .then_some(self.gap)
+            && self.source.range == range
+            && self.source.matches_source(n))
+        .then_some(self.source.gap)
     }
     fn valid_copy(&self, turns: [i32; 2]) -> bool {
         turns[1] == 0 || self.surface.periods()[1].is_some()
@@ -337,9 +367,10 @@ impl ProjectedSpline {
         }
         let point = self
             .source
+            .spline
             .curve()
             .view()
-            .evaluate(self.range.at(fraction)?);
+            .evaluate(self.source.range.at(fraction)?);
         let angles = parameters(&self.surface, point)?;
         Some(core::array::from_fn(|i| {
             let [lo, hi] = self.extent[i];
@@ -369,6 +400,59 @@ mod tests {
             NurbsCurve::new(3, vec![0., 0., 0., 1., 1., 1.], points.to_vec(), None).unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn anchored_torus_projection_binds_the_original_edge_and_both_turns() {
+        let surface = Surface::torus(Placement3::IDENTITY, 3., 1.).unwrap();
+        let points = [[-2., 1e-6, 0.], [-2., 0.0005, 0.], [-2., 0.001, 0.]];
+        let edge = spline(points);
+        let anchors = [[-2., 0., 0.], points[2]];
+        let unit = ParameterRange::UNIT;
+        let project = |range, tol| {
+            TrimCurve::from_projected_nurbs_with_vertices(&surface, &edge, range, anchors, tol)
+        };
+        assert!(project(unit, 5e-7).is_none());
+        assert!(project(ParameterRange::new(0., 0.5).unwrap(), 1e-5).is_none());
+        let mut trim = project(unit, 2e-6).unwrap();
+        let TrimCurve::ProjectedSpline {
+            ref projection,
+            ref mut turns,
+        } = trim
+        else {
+            panic!()
+        };
+        assert_eq!(projection.chart_vertices(), Some(anchors));
+        assert_eq!(projection.target(), 2e-6);
+        *turns = [-1, 1];
+        assert_eq!(trim.evaluate(0.), Some([-PI, PI + TAU]));
+        let bound = trim.correspondence_bound(&surface, &edge, unit).unwrap();
+        assert!((1e-6..=2e-6).contains(&bound));
+        for i in 0..=32 {
+            let t = f64::from(i) / 32.;
+            let point = surface.evaluate(trim.evaluate(t).unwrap()).unwrap().point;
+            assert!(norm(sub(point, edge.evaluate(t).unwrap().point)) <= bound);
+        }
+        for i in 0..3 {
+            let mut changed = points;
+            changed[i][1] = changed[i][1].next_up();
+            assert_eq!(
+                trim.correspondence_bound(&surface, &spline(changed), unit),
+                None
+            );
+        }
+        let plain = TrimCurve::from_projected_nurbs(&surface, &edge, unit, 2e-6);
+        assert!(plain.is_some());
+        assert_eq!(
+            TrimCurve::from_projected_nurbs_with_vertices(
+                &surface,
+                &edge,
+                unit,
+                [points[0], points[2]],
+                2e-6
+            ),
+            plain
+        );
     }
 
     #[test]

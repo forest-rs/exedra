@@ -1094,7 +1094,14 @@ The largest displacement counts against the requested model gap.
 The adjusted projection must independently pass the same angular,
 radial and speed checks. The original edge remains authoritative.
 
-**Migration for projection replay.** If `rim.chart_vertices()` returns
+**Migration for projection replay.** A general projection on a torus,
+cylinder or cone can now use the same endpoint control adjustment.
+When `projection.chart_vertices()` returns endpoints, use
+`TrimCurve::from_projected_nurbs_with_vertices` with those controls and
+`projection.target()`. Restore both signed turns. Without endpoints,
+keep using `TrimCurve::from_projected_nurbs`.
+
+If `rim.chart_vertices()` returns
 endpoints, supply them to the shared-vertex constructor in canonical
 order and use `rim.target()` as the total tolerance. Otherwise the
 ordinary constructor is unchanged.

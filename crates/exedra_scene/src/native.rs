@@ -24,6 +24,8 @@ use layerstack::{
     Time, Transaction, TypedArray, Value,
 };
 
+const LATEST_VERSION: u32 = 5;
+
 /// Exedra-specific native archive format version, a uniform `uint`.
 pub const FORMAT: &str = "exedra:native:format";
 /// Versioned integer topology, tags and geometry discriminants, a uniform `uint[]`.
@@ -150,7 +152,7 @@ impl core::error::Error for ArchiveError {}
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeArchive {
     /// Encoding version. Monotone projected rims require `2`, general projections `3`,
-    /// and shared-vertex rim projections `4`.
+    /// shared-vertex rims `4` and shared-vertex general projections `5`.
     pub version: u32,
     /// Integer table lengths, IDs, senses, feature tags and support discriminants.
     pub topology: Vec<u32>,
@@ -249,7 +251,7 @@ pub fn read_native_body(
     let Value::UInt(version) = read(FORMAT)? else {
         return Err(ArchiveError::Attribute(FORMAT));
     };
-    if !matches!(version, 1..=4) {
+    if !matches!(version, 1..=LATEST_VERSION) {
         return Err(ArchiveError::Version(version));
     }
     let Value::TypedArray(topology) = read(TOPOLOGY)? else {
@@ -482,9 +484,10 @@ mod recovery_tests {
         check_projected_archive(2);
         check_projected_archive(3);
         check_projected_archive(4);
+        check_projected_archive(5);
     }
     fn check_projected_archive(version: u32) {
-        let toroidal = version == 3;
+        let toroidal = matches!(version, 3 | 5);
         use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, TAU};
         use exedra_analytic::geometry::NurbsCurve;
 
@@ -501,7 +504,7 @@ mod recovery_tests {
                     3,
                     vec![0., 0., 0., 1., 1., 1.],
                     vec![
-                        [1., 0., if version == 4 { height * 1e-11 } else { 0. }],
+                        [1., 0., if version >= 4 { height * 1e-11 } else { 0. }],
                         [1., 1., if toroidal { 0. } else { height }],
                         [0., 1., 0.],
                     ],
@@ -510,7 +513,16 @@ mod recovery_tests {
                 .unwrap(),
             )
             .unwrap();
-            let mut trim = if toroidal {
+            let mut trim = if version == 5 {
+                TrimCurve::from_projected_nurbs_with_vertices(
+                    &surface,
+                    &curve,
+                    ParameterRange::UNIT,
+                    [[1., 0., 0.], [0., 1., 0.]],
+                    1e-7,
+                )
+                .unwrap()
+            } else if toroidal {
                 TrimCurve::from_projected_nurbs(&surface, &curve, ParameterRange::UNIT, 1e-7)
                     .unwrap()
             } else if version == 4 {
@@ -584,6 +596,17 @@ mod recovery_tests {
         let limits = ArchiveLimits::default();
         let mut archive = NativeArchive::capture(&source, &limits).unwrap();
         assert_eq!(archive.version, version);
+        if version == 5 {
+            let mut moved = archive.clone();
+            let last = moved.geometry.len() - 1;
+            // Change just one chart anchor, leaving the edge, both
+            // angular turns and the requested tolerance untouched.
+            moved.geometry[last - 2] += 1e-12;
+            let other = moved.restore(&policy, &limits).unwrap();
+            assert_ne!(other.fingerprint(), source.fingerprint());
+            moved.geometry[last - 2] += 1e-3;
+            assert!(moved.restore(&policy, &limits).is_err());
+        }
         let restored = archive.restore(&policy, &limits).unwrap();
         assert_eq!(restored.fingerprint(), source.fingerprint());
         assert_eq!(restored.to_body(), source.to_body());
