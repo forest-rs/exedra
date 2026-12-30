@@ -287,6 +287,19 @@ pub(super) fn angles(curve: &TrimCurve, axis: usize) -> [f64; 2] {
     }
 }
 
+pub(super) fn nearest_copy(delta: f64) -> i32 {
+    // A reversed rim can start a full turn away from its
+    // principal angle and another turn across the branch cut.
+    let count = if delta.abs() > 3. * PI {
+        2
+    } else if delta.abs() > PI {
+        1
+    } else {
+        0
+    };
+    if delta < 0. { -count } else { count }
+}
+
 // Select the adjacent copy of each trim on the unrolled surface. A shared
 // seam edge gets two independent chart lines, one at each end of the period.
 pub(super) fn unwrap_loop(
@@ -302,17 +315,7 @@ pub(super) fn unwrap_loop(
             core::mem::swap(&mut a, &mut b);
         }
         if let Some(u) = previous {
-            let delta = u - a;
-            // A reversed rim can start a full turn away from its
-            // principal angle and another turn across the branch cut.
-            let count = if delta.abs() > 3. * PI {
-                2
-            } else if delta.abs() > PI {
-                1
-            } else {
-                0
-            };
-            let copy = if delta < 0. { -count } else { count };
+            let copy = nearest_copy(u - a);
             let shift = f64::from(copy) * TAU;
             shift_curve(curve, axis, copy, source)?;
             b += shift;

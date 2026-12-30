@@ -244,6 +244,9 @@ impl Entity<'_> {
     /// conic. Each inferred spline uses at most 4096 segments, charges the
     /// spline budget below, and must pass whole-interval correspondence.
     ///
+    /// Explicit cylindrical spline pcurves use radians and local lengths.
+    /// Their bases must match the 3D spline. A two-control segment can
+    /// also trim a straight generator or circular rim.
     /// Direct splines can follow a generator, an ordered cylinder or cone
     /// rim, or a continuous local projection on a cylinder, cone or ring
     /// torus. Both torus angles can reverse along a single spline.
@@ -505,7 +508,7 @@ impl Reader {
         {
             geometry.conic(self.unit, same, a, b, start == end)?
         } else if geometry.find(spline::KNOTS)?.is_some() {
-            let c = geometry.read_spline::<3>(self.unit, same, Some(&mut self.spline_work))?;
+            let c = geometry.read_spline([self.unit; 3], same, Some(&mut self.spline_work))?;
             // A parameter curve has its own authored traversal. Never move
             // just the 3D seam of such a pair.
             let c = if direct && start == end {
@@ -997,6 +1000,10 @@ impl Reader {
                         self.unit,
                         &mut self.spline_work,
                     )?);
+                    continue;
+                }
+                if let (Surface::Cylinder(_), Chart::Explicit(p)) = (surface, chart) {
+                    curves.push(p.spline_pcurve([1., self.unit], same, &mut self.spline_work)?);
                     continue;
                 }
                 if !matches!(
