@@ -34,7 +34,10 @@ unresolved and never changes the source geometry.
 A strip follows parts of two opposite natural sides. Lines, conics and spline
 edges can cross the interior between them. Each junction must be on a
 natural side. The cuts must advance strictly across the chart and their
-ranges along the rails must be disjoint. The search can miss valid cuts.
+ranges along the rails must be disjoint. A rail with exactly coincident
+controls may collapse to a pole. The two cuts use distinct chart corners
+at that single spatial vertex. Each path still has to agree with its edge
+all the way to the pole. The search can miss valid cuts.
 A successful check covers the full edge and every surface knot crossing.
 It leaves the original knot domain intact.
 

@@ -153,6 +153,16 @@ fn sections(s: &NurbsSurface) -> Result<[Curve; 4], Error> {
     ])
 }
 
+// Equal ends alone can also describe a closed curve. The section is
+// clamped, so constant controls prove collapse over the whole side.
+fn constant_side(curve: &Curve) -> bool {
+    let Curve::Nurbs(n) = curve else {
+        unreachable!()
+    };
+    let p = n.curve().points();
+    p.iter().all(|q| *q == p[0])
+}
+
 fn inverted(side: usize, sense: Sense) -> bool {
     (side >= 2) != (sense == Sense::Reverse)
 }
@@ -231,7 +241,9 @@ fn whole_side<E>(
 /// chain with its own error bound, charged against the same tolerance. All edge junctions must be on the
 /// natural boundary. Transverse cuts advance strictly across the chart
 /// and occupy disjoint ranges along the rails. A cut may follow part
-/// of a natural side. Each linear UV piece is checked against its source
+/// of a natural side. A rail whose controls all coincide can be omitted
+/// at a pole. The two incident cuts then use separate chart corners for
+/// the shared vertex. Each linear UV piece is checked against its source
 /// interval over the original rational surface. Projection only proposes
 /// the correspondence and may miss a valid cut.
 ///
@@ -337,7 +349,10 @@ fn check<E>(
             let point = |v: VertexId| vertices.get(v.index()).copied().ok_or(Error::Edge(id));
             let points = [point(edge.start)?, point(edge.end)?];
             let (k, corner) = match match_side(&endpoints, co, sense, points, tol) {
-                Err(Error::Corners(_)) if chain.len() == 4 => {
+                Err(Error::Corners(_))
+                    if chain.len() == 4
+                        || (chain.len() == 3 && endpoints.iter().any(|[a, b]| a == b)) =>
+                {
                     return split::validate(surface, sense, vertices, edges, chain, policy, work);
                 }
                 result => result?,
@@ -357,13 +372,7 @@ fn check<E>(
     }
     let curves = sections(surface)?;
     if !rims && let Some(k) = sides.iter().position(|s| *s == Seam) {
-        // A short or closed curve need not be a pole. Clamping preserves
-        // every original control, so exact equality proves a constant side.
-        let Curve::Nurbs(pole) = &curves[k] else {
-            unreachable!()
-        };
-        let p = pole.curve().points();
-        if p.iter().any(|q| *q != p[0]) {
+        if !constant_side(&curves[k]) {
             return Err(Error::Closure);
         }
         sides[k] = Pole;

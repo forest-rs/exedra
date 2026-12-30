@@ -299,6 +299,12 @@ nesting and containment.
 
 ### Transverse cuts on spline patches
 
+An omitted rail must be constant over its full clamped control polygon.
+Coincident endpoints alone do not suffice. Its one source vertex represents
+two different chart corners. Use the corner incident to each transverse
+cut, then prove the complete edge correspondence and separation as usual.
+This does not introduce a synthetic edge or a second spatial vertex.
+
 Keep the clamped support intact when two opposite natural rails end at
 different knot coordinates. A strip carries its correspondence in the
 boundary proof. Each transverse edge has a piecewise linear UV path in

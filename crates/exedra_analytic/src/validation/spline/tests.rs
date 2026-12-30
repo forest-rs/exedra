@@ -800,3 +800,80 @@ fn interior_loops_on_a_saddle_keep_their_shared_chains_and_winding() {
         reverse(&mut parts.loops[0]);
     }
 }
+
+#[test]
+fn transverse_cuts_use_distinct_chart_corners_at_a_shared_pole() {
+    // S(u,v) = (u(1-v), v, 0). The two cuts start inside the
+    // bottom rail and approach the same spatial point at v = 1.
+    let vertices = [[0.25, 0., 0.], [0.75, 0., 0.], [0., 1., 0.]];
+    let edges = [0, 1, 2].map(|i| {
+        let j = (i + 1) % 3;
+        Edge::new(
+            Curve::line(vertices[i], exedra_math::sub(vertices[j], vertices[i])).unwrap(),
+            ParameterRange::UNIT,
+            VertexId(crate::usize_to_u32(i)),
+            VertexId(crate::usize_to_u32(j)),
+            (),
+        )
+    });
+    let check = |reverse, offset| {
+        let net = NurbsSurface::new(
+            [3, 2],
+            [vec![0., 0., 0., 1., 1., 1.], vec![0., 0., 1., 1.]],
+            vec![
+                [0.; 3],
+                vertices[2],
+                [0.5, 0., 0.],
+                [0., 1., offset],
+                [1., 0., 0.],
+                vertices[2],
+            ],
+            None,
+        )
+        .unwrap();
+        let mut coedges = [1, 2, 0].map(|i| Coedge {
+            edge: EdgeId(i),
+            reversed: reverse,
+        });
+        if reverse {
+            coedges.reverse();
+        }
+        validate_spline_boundary(
+            &net,
+            if reverse {
+                Sense::Reverse
+            } else {
+                Sense::Forward
+            },
+            &vertices,
+            &edges,
+            &[BoundaryLoop {
+                coedges: coedges.to_vec(),
+            }],
+            &BoundaryValidationPolicy {
+                max_gap: 1e-3,
+                ..Default::default()
+            },
+        )
+    };
+    for reverse in [false, true] {
+        let boundary = check(reverse, 0.).unwrap();
+        assert!(matches!(boundary.sides[0], SplineSide::Split(_)));
+        assert_eq!(boundary.sides[2], SplineSide::Pole);
+        for (side, corner) in [(1, [1., 1.]), (3, [0., 1.])] {
+            let SplineSide::Graph(traces) = &boundary.sides[side] else {
+                panic!()
+            };
+            let samples = &traces[0].samples;
+            assert!(samples.len() > 2);
+            let pole = if (side == 1) != reverse {
+                samples.last().unwrap()
+            } else {
+                &samples[0]
+            };
+            assert_eq!(pole.uv, corner);
+        }
+        // Even a tiny bulge between coincident ends is not a pole.
+        assert_eq!(check(reverse, 1e-14), Err(Error::Closure));
+    }
+}

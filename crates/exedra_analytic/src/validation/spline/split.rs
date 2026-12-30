@@ -36,14 +36,17 @@ fn starts<E>(
         }
         let &point = vertices.get(id.index()).ok_or(Error::Edge(co.edge))?;
         ids.push((id, co.edge));
-        let mut found = false;
+        let mut found = None;
         for (k, pair) in endpoints.iter().enumerate() {
-            let gap = distance(pair[usize::from(inverted(k, sense))], point)?;
+            let corner = pair[usize::from(inverted(k, sense))];
+            let gap = distance(corner, point)?;
             if gap <= tol {
-                if found || starts[k].replace(i).is_some() {
+                // One vertex may stand for both corners of a pole.
+                // Never merge two different corners within tolerance.
+                if found.is_some_and(|p| p != corner) || starts[k].replace(i).is_some() {
                     return Err(Error::Corners(co.edge));
                 }
-                found = true;
+                found = Some(corner);
                 max_gap = max_gap.max(gap);
             }
         }
@@ -185,11 +188,18 @@ pub(super) fn validate<E>(
     // The four directed distances must cover the chain exactly once.
     // A different corner order would traverse it two or three times.
     let counts = core::array::from_fn::<_, 4, _>(|k| (starts[(k + step) % 4] + n - starts[k]) % n);
-    if counts.contains(&0) || counts.iter().sum::<usize>() != n {
+    if counts.iter().sum::<usize>() != n {
         return Err(Error::Layout);
     }
     let mut sides = [const { SplineSide::Seam }; 4];
     for (k, curve) in curves.iter().enumerate() {
+        if counts[k] == 0 {
+            if !constant_side(curve) {
+                return Err(Error::Closure);
+            }
+            sides[k] = SplineSide::Pole;
+            continue;
+        }
         let backwards = inverted(k, sense);
         let [lo, hi] = surface.domain()[k % 2];
         let [mut start, mut last] = if backwards { [hi, lo] } else { [lo, hi] };
@@ -200,11 +210,25 @@ pub(super) fn validate<E>(
             let axis = k % 2;
             if axis == layout.across {
                 let fixed = surface.domain()[1 - axis][usize::from(k == 1 || k == 2)];
-                if (0..=counts[k]).any(|l| layout.uv[(i + l) % n][1 - axis] != fixed) {
+                // At a collapsed rail both chart corners map to the same
+                // vertex. Start each cut at its own corner and check the
+                // whole path, including the segment incident to the pole.
+                let point = |l: usize| {
+                    let index = (i + l) % n;
+                    let mut p = layout.uv[index];
+                    if [k ^ 1, k ^ 3]
+                        .into_iter()
+                        .any(|r| counts[r] == 0 && starts[r] == index)
+                    {
+                        p[1 - axis] = fixed;
+                    }
+                    p
+                };
+                if (0..=counts[k]).any(|l| point(l)[1 - axis] != fixed) {
                     let mut traces = Vec::with_capacity(counts[k]);
                     for l in 0..counts[k] {
                         let co = chain[(i + l) % n];
-                        let pair = [layout.uv[(i + l) % n], layout.uv[(i + l + 1) % n]];
+                        let pair = [point(l), point(l + 1)];
                         let (trace, gap) = trace::trace(
                             surface,
                             co,
