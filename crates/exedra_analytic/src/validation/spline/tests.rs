@@ -494,6 +494,33 @@ fn body_requires_a_regular_interior_and_the_full_domain() {
     assert_eq!(e.normal, [0., 0., 1.]);
     assert_eq!(e.point, [0.25, 0.75, 0.]);
     assert_eq!(body.validate(&policy).unwrap().coedges, 4);
+    let limit = BodyError::SplineBoundary {
+        face: FaceId(0),
+        error: Error::Limit,
+    };
+    assert_eq!(
+        Body::try_from_parts_with_source_work(parts.clone(), &policy, 0).unwrap_err(),
+        limit
+    );
+    let limited = BoundaryValidationPolicy {
+        max_source_work: 0,
+        ..Default::default()
+    };
+    assert_eq!(
+        body.inspect_boundary(&limited).unwrap_err(),
+        crate::validation::BoundaryValidationError::Geometry(limit)
+    );
+    assert_eq!(
+        body.validate_boundary(&limited).unwrap_err(),
+        crate::validation::BoundaryValidationError::Geometry(limit)
+    );
+    let display = crate::realize::RealizationPolicy {
+        max_source_work: 0,
+        ..Default::default()
+    };
+    assert!(
+        matches!(body.realize(Placement3::IDENTITY,&display),Err(crate::realize::RealizationError::Boundary(e)) if e==limit)
+    );
     let mut budget = SourceBudget::new(8, 1_000_000);
     assert!(matches!(
         body.validate_with_source_budget(&policy, &mut budget),

@@ -34,6 +34,7 @@ pub(super) fn check(
         frame.body_to_mesh(),
         &RealizationPolicy {
             geometry_gap: policy.max_gap,
+            max_source_work: policy.max_source_work,
             tolerance: check.tolerance,
             ..Default::default()
         },

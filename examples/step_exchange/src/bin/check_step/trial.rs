@@ -138,11 +138,12 @@ pub(super) fn run(
     if edits.is_empty() {
         return json!({"fraction":fraction,"status":"skipped"});
     }
-    let Ok(body) = Body::try_from_parts(
+    let Ok(body) = Body::try_from_parts_with_source_work(
         parts,
         &ValidationPolicy {
             max_gap: policy.max_gap,
         },
+        policy.max_source_work,
     ) else {
         return json!({"fraction":fraction,"status":"refused","code":"geometry","edits":edits});
     };

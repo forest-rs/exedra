@@ -92,7 +92,7 @@ impl<F, E> Body<F, E> {
     ) -> Result<MassProperties, MassPropertiesError> {
         use MassPropertiesError as Error;
         let checked = self
-            .indexed_boundary(policy, &mut SourceBudget::default())
+            .indexed_boundary(policy, &mut SourceBudget::with_work(policy.max_source_work))
             .map_err(Error::Boundary)?;
         if checked.report.shells.len() != 1 {
             return Err(Error::ShellCount {

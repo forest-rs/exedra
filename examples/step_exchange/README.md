@@ -166,6 +166,12 @@ It records source face numbers, shell Euler characteristics and findings
 with source IDs. It works in representation space without healing or expanding
 assembly instances. Meshing is opt-in.
 
+For shells with many spline faces, `--source-work 16000000` gives each
+geometry check up to sixteen million work units. The default is one
+million. Nondefault limits appear in `source_work_limit` on each replay
+row. The control limit, geometry gap and contact budgets stay unchanged.
+Mesh checks still require a verified boundary.
+
 ```sh
 cargo build --release -p step_exchange --features analytic --bin check_step
 target/release/check_step --gap 0.00001 fixtures/*.step > observed.jsonl

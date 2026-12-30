@@ -22,6 +22,7 @@ pub(super) fn inspect(source: &NativeSource, gap: f64, options: Options) -> Resu
         chart_separation: options.chart_separation.unwrap_or(1e-8),
         max_coedges: options.max_coedges.unwrap_or(250_000),
         max_pair_tests: options.max_pair_tests.unwrap_or(2_000_000),
+        ..Default::default()
     };
     let report = source
         .to_body()

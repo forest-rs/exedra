@@ -61,7 +61,16 @@ and the original loop IDs. Leave out explicit trim records for these loops.
 `Body::try_from_parts` checks both correspondence and local regularity.
 It requires exact collapse at any implicit pole. Implicit seams and poles
 add no edges to the body. Body validation shares a source budget across
-faces (65,536 controls and one million work units, including edge proofs).
+faces (65,536 controls and, by default, one million work units including
+edge proofs). For larger shells, use `Body::try_from_parts_with_source_work`
+and set `max_source_work` on subsequent boundary checks and realization.
+The allowance applies separately to each geometry check, including each
+realization attempt. It never changes the geometric tolerance.
+
+**Migration.** Explicit `BoundaryValidationPolicy` and `RealizationPolicy`
+literals can add `max_source_work: 1_000_000` or use `..Default::default()`
+to keep the previous limit.
+
 The control hull supplies a conservative bound. Evaluation returns no
 normal at a singular point. General inverse queries, STEP writing and analytic
 mass properties remain unsupported for these faces.

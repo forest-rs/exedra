@@ -267,8 +267,30 @@ impl<F, E> Body<F, E> {
         parts: BodyParts<F, E>,
         policy: &ValidationPolicy,
     ) -> Result<Self, BodyError> {
+        Self::try_from_parts_with_source_work(
+            parts,
+            policy,
+            crate::geometry::SourceBudget::DEFAULT_WORK,
+        )
+    }
+
+    /// Check the same invariants as [`Self::try_from_parts`] with a caller-selected
+    /// cumulative source proof allowance for this call. The default is one million
+    /// work units. The separate 65,536-control limit and geometric tolerances
+    /// are unchanged. The body does not retain the allowance.
+    ///
+    /// # Errors
+    /// Returns the first [`BodyError`], including exhausted source work.
+    pub fn try_from_parts_with_source_work(
+        parts: BodyParts<F, E>,
+        policy: &ValidationPolicy,
+        max_source_work: u64,
+    ) -> Result<Self, BodyError> {
         let body = Self { parts };
-        body.validate(policy)?;
+        body.validate_with_source_budget(
+            policy,
+            &mut crate::geometry::SourceBudget::with_work(max_source_work),
+        )?;
         Ok(body)
     }
 

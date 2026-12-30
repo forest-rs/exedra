@@ -28,6 +28,7 @@ const REALIZE: RealizationPolicy = RealizationPolicy {
     quality: None,
     tolerance: 0.04,
     geometry_gap: 1e-9,
+    max_source_work: 1_000_000,
     min_arc_segments: 4,
     max_edge_segments: 4096,
     max_vertices: 1 << 20,

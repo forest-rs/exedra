@@ -23,10 +23,16 @@ pub(crate) struct SourceBudget {
 }
 impl Default for SourceBudget {
     fn default() -> Self {
-        Self::new(65_536, 1_000_000)
+        Self::with_work(Self::DEFAULT_WORK)
     }
 }
 impl SourceBudget {
+    pub(crate) const DEFAULT_WORK: u64 = 1_000_000;
+
+    pub(crate) fn with_work(max_work: u64) -> Self {
+        Self::new(65_536, max_work)
+    }
+
     pub(crate) fn new(max_controls: usize, max_work: u64) -> Self {
         Self {
             max_controls,

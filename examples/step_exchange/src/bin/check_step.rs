@@ -216,6 +216,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 Usage: check_step [OPTIONS] [--] FILE...
 
   --gap METRES             Model gap for boundary checks (default 1e-9)
+  --source-work N          Source proof units per geometry check (default 1000000)
   --face-box-tests N       Search for native candidate pairs
   --polygon-tests N        Classify convex polygon pairs
   --contact-tests N        Classify polygon and supported curved pairs
@@ -264,6 +265,10 @@ Incomplete checks fail unless they match the supplied expectations."
                 }
                 sections = flag == "--contact-tests";
                 tests = Some(paths.next().ok_or("missing contact test limit")?.parse()?);
+            }
+            "--source-work" => {
+                policy.max_source_work =
+                    paths.next().ok_or("missing source work limit")?.parse()?;
             }
             "--gap" => {
                 policy.max_gap = paths.next().ok_or("missing gap in metres")?.parse()?;
@@ -315,6 +320,9 @@ Incomplete checks fail unless they match the supplied expectations."
             }
             row["file"] = json!(path);
             row["gap_m"] = json!(policy.max_gap);
+            if policy.max_source_work != BoundaryValidationPolicy::default().max_source_work {
+                row["source_work_limit"] = json!(policy.max_source_work);
+            }
             if let Some(check) = mesh_check {
                 row["mesh_tolerance_m"] = json!(check.tolerance);
                 row["mesh_pair_limit"] = json!(check.max_pairs);
