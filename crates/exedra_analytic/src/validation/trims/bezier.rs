@@ -73,6 +73,67 @@ impl<'a, const N: usize> Spans<'a, N> {
     }
 }
 
+impl<'a> Spans<'a, 2> {
+    // Split each span in homogeneous coordinates. Share the resulting
+    // chain across every piece and keep the input knots' exact joins.
+    pub(super) fn refined_points(
+        self,
+        degree: usize,
+        factor: usize,
+    ) -> Option<Cow<'a, [[f64; 2]]>> {
+        if factor == 1 {
+            return Some(self.points);
+        }
+        if !matches!(factor, 2 | 4 | 8) {
+            return None;
+        }
+        let n = (self.points.len() - 1).checked_mul(factor)?;
+        let mut points = vec![[0.; 2]; n + 1];
+        let mut row = [[0.; 3]; exedra_curves::intersect::MAX_ORDER];
+        for i in (0..self.points.len() - 1).step_by(degree) {
+            for (j, c) in row[..=degree].iter_mut().enumerate() {
+                let w = self.weights.as_ref().map_or(1., |weights| weights[i + j]);
+                let [x, y] = self.points[i + j];
+                *c = [x * w, y * w, w];
+                // Keep division of any underflow in the weighted
+                // coordinates below the chart arithmetic allowance.
+                if w < f64::MIN_POSITIVE / f64::EPSILON || !c.iter().all(|v| v.is_finite()) {
+                    return None;
+                }
+            }
+            let out = &mut points[i * factor..=(i + degree) * factor];
+            subdivide(&mut row[..=degree], out);
+            out[0] = self.points[i];
+            out[degree * factor] = self.points[i + degree];
+        }
+        Some(Cow::Owned(points))
+    }
+}
+
+// Dyadic de Casteljau. The caller allows at most three levels and
+// bounds the degree before reserving any arrangement scratch.
+fn subdivide(row: &mut [[f64; 3]], out: &mut [[f64; 2]]) {
+    if row.len() == out.len() {
+        for (p, &[x, y, w]) in out.iter_mut().zip(row.iter()) {
+            *p = [x / w, y / w];
+        }
+        return;
+    }
+    let n = row.len() - 1;
+    let mut left = [[0.; 3]; exedra_curves::intersect::MAX_ORDER];
+    // The last entry of each row stays in place on the right child.
+    for (depth, p) in left[..=n].iter_mut().enumerate() {
+        *p = row[0];
+        let width = row.len() - depth;
+        for i in 1..width {
+            row[i - 1] = core::array::from_fn(|k| row[i - 1][k].midpoint(row[i][k]));
+        }
+    }
+    let mid = out.len() / 2;
+    subdivide(&mut left[..=n], &mut out[..=mid]);
+    subdivide(row, &mut out[mid..]);
+}
+
 fn ring(curves: &[TrimCurve], uses: &[Coedge], reverse: bool) -> Option<Loop> {
     let mut segments: Vec<Segment> = Vec::with_capacity(curves.len());
     let mut first = None;
@@ -258,6 +319,37 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn dyadic_joins_follow_the_rational_curve_on_each_knot_interval() {
+        let curve = NurbsCurve::new(
+            3,
+            vec![0., 0., 0., 1., 4., 4., 4.],
+            vec![[0., 0.], [1., 3.], [2., -1.], [3., 0.]],
+            Some(vec![1., 0.5, 2., 1.]),
+        )
+        .unwrap();
+        for factor in [2, 4, 8] {
+            let refined = Spans::new(&curve, 2)
+                .unwrap()
+                .refined_points(2, factor)
+                .unwrap();
+            assert_eq!(refined.len(), 4 * factor + 1);
+            for (i, p) in refined.iter().step_by(2).enumerate() {
+                let f = f64::from(u32::try_from(i).unwrap())
+                    / f64::from(u32::try_from(factor).unwrap());
+                let t = if f <= 1. { f } else { 1. + 3. * (f - 1.) };
+                let expected = curve.view().evaluate(t);
+                assert!(norm(sub(*p, expected)) < 1e-14);
+            }
+        }
+        assert!(
+            Spans::new(&curve, 2)
+                .unwrap()
+                .refined_points(2, 3)
+                .is_none()
+        );
     }
 
     #[test]

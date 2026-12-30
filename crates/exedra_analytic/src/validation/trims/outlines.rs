@@ -79,7 +79,10 @@ fn append<'a>(
         let degree = curve.order() as usize - 1;
         // Borrow existing chains. Smooth splines share one extracted
         // control buffer between all their hulls, even in reverse.
-        let extracted = match bezier::Spans::new(curve, count)?.points {
+        let points =
+            bezier::Spans::new(curve, count)?.refined_points(degree, refinement as usize)?;
+        let count = count.checked_mul(refinement as usize)?;
+        let extracted = match points {
             Cow::Borrowed(_) => None,
             Cow::Owned(points) => Some(Rc::new(points)),
         };
@@ -250,7 +253,15 @@ impl Hull<'_> {
         };
         let [a, b] = [left, right].map(unit);
         let axis = [a[0] + b[0], a[1] + b[1]];
-        if rays().all(|v| dot(v, axis) > 2. * margin) {
+        // A narrow return makes the bisector arbitrarily short.
+        // Bring it back to unit length in that case. Keeping the
+        // factor of two covers the maximum length of the sum.
+        let normal = if dot(axis, axis) < 1. {
+            unit(axis)
+        } else {
+            axis
+        };
+        if rays().all(|v| dot(v, normal) > 2. * margin) {
             return true;
         }
         self.parabolic_separator(next, margin)
@@ -614,6 +625,34 @@ fn line_supports_arc(
     error.is_normal() && dot(d, ray) > error && cross(d, ray) * side.signum() > error
 }
 
+// A spline and an arc approaching the same corner can have overlapping
+// tangent hulls even when the curves separate. For a single ring there
+// are no other boundaries to recheck. Charge the full squared piece
+// count before each attempt, as for inter-loop refinement.
+pub(super) fn retry_mixed<'a>(
+    curves: &'a [TrimCurve],
+    uses: &[Coedge],
+    policy: &super::BoundaryValidationPolicy,
+    work: &mut usize,
+) -> Option<Outline<'a>> {
+    if !curves.iter().any(|c| matches!(c, TrimCurve::Nurbs { .. })) {
+        return None;
+    }
+    let base = hull_count(curves)?;
+    for factor in [2, 4, 8] {
+        let count = base.checked_mul(factor as usize)?;
+        let total = work.checked_add(count.checked_mul(count)?)?;
+        if total > policy.max_pair_tests {
+            return None;
+        }
+        *work = total;
+        if let Some(outline) = prove(curves, uses, policy.chart_separation, count, factor) {
+            return Some(outline);
+        }
+    }
+    None
+}
+
 fn prove<'a>(
     curves: &'a [TrimCurve],
     uses: &[Coedge],
@@ -859,6 +898,50 @@ mod tests {
         assert_eq!(check(&curves, true), Some(-1.));
         curves[0] = ring(1.4);
         assert_eq!(check(&curves, true), None);
+    }
+
+    #[test]
+    fn a_thin_lens_needs_both_curves_refined_within_budget() {
+        use crate::geometry::NurbsCurve;
+        let check_lens = |k, reversed, max_pair_tests| {
+            let mut curves = outline(&[]);
+            let a = curves[0].evaluate(1.).unwrap();
+            let b = curves[0].evaluate(0.).unwrap();
+            curves[1] = TrimCurve::Nurbs {
+                curve: NurbsCurve::new(
+                    3,
+                    vec![0., 0., 0., 1., 1., 1.],
+                    vec![a, [2. * k, k], b],
+                    Some(vec![1., 0.9, 1.]),
+                )
+                .unwrap(),
+                range: ParameterRange::UNIT,
+            };
+            if reversed {
+                curves.reverse();
+            }
+            let uses = [0, 1].map(|i| Coedge {
+                edge: EdgeId(i),
+                reversed,
+            });
+            let policy = super::super::BoundaryValidationPolicy {
+                max_pair_tests,
+                ..Default::default()
+            };
+            assert!(super::check(&curves, &uses, policy.chart_separation).is_err());
+            let mut work = 16;
+            let proof = retry_mixed(&curves, &uses, &policy, &mut work);
+            (proof.map(|o| o.winding), work)
+        };
+        let (forward, cost) = check_lens(0.9, false, 10_000);
+        assert_eq!(forward, Some(1.));
+        assert_eq!(check_lens(0.9, true, cost), (Some(-1.), cost));
+        let (tight, charged) = check_lens(0.9, false, cost - 1);
+        assert_eq!(tight, None);
+        assert!(charged < cost);
+        // Both tangents point inward but the rational midpoint lies
+        // outside the ellipse. Subdivision must retain both crossings.
+        assert_eq!(check_lens(0.99, false, 10_000).0, None);
     }
 
     #[test]
