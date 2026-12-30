@@ -230,7 +230,8 @@ impl Entity<'_> {
     /// A generated seam consumes two coedges and a pole
     /// consumes one. Generated seams and poles carry the face number.
     ///
-    /// For oblique circular cuts on spheres and elliptical cuts on cones,
+    /// For oblique circular cuts on spheres, elliptical cuts on cones
+    /// and bounded circular or elliptical cuts on cylinders,
     /// a projected degree-one parameter spline can retain the original 3D
     /// conic. Each inferred spline uses at most 4096 segments, charges the
     /// spline budget below, and must pass whole-interval correspondence.
@@ -968,7 +969,9 @@ impl Reader {
                 && let Some((conic, range)) = e.regular()
                 && matches!(
                     (surface, conic),
-                    (Surface::Sphere(_), Curve::Circle(_)) | (Surface::Cone(_), Curve::Ellipse(_))
+                    (Surface::Sphere(_), Curve::Circle(_))
+                        | (Surface::Cone(_), Curve::Ellipse(_))
+                        | (Surface::Cylinder(_), Curve::Circle(_) | Curve::Ellipse(_))
                 ) {
                 round::section(
                     support,
@@ -1024,17 +1027,9 @@ impl Reader {
             );
         }
         for curve in &curves {
-            let mut bounds = curve
+            let bounds = curve
                 .bounds()
                 .ok_or_else(|| boundary.problem(Problem::NonFinite))?;
-            if matches!(surface, Surface::Cylinder(_))
-                && matches!(curve, TrimCurve::Harmonic { .. })
-            {
-                // U is affine. Padding a full revolution's endpoints would
-                // incorrectly declare a domain wider than one period.
-                let [a, b] = round::angles(curve, 0);
-                bounds[0] = [a.min(b), a.max(b)];
-            }
             for (e, [lo, hi]) in extent.iter_mut().zip(bounds) {
                 e[0] = e[0].min(lo);
                 e[1] = e[1].max(hi);
