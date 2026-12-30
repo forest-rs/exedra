@@ -1,7 +1,7 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Separating directions for bounded planar and circular charts.
+//! Separating directions for bounded surface charts.
 
 use super::{
     ParameterDomain, ParameterRange, Surface,
@@ -67,7 +67,8 @@ impl Arc {
     }
 }
 
-enum Patch {
+enum Patch<'a> {
+    Spline(&'a [Axis]),
     Plane([Range; 2]),
     Round {
         azimuth: Arc,
@@ -83,15 +84,34 @@ enum Patch {
     },
 }
 
-struct Chart {
+struct Chart<'a> {
     columns: [Axis; 4],
-    patch: Patch,
+    patch: Patch<'a>,
     axes: [Axis; 4],
 }
 
-impl Chart {
-    fn new(surface: &Surface, domain: ParameterDomain) -> Option<Self> {
+impl<'a> Chart<'a> {
+    fn new(surface: &'a Surface, domain: ParameterDomain) -> Option<Self> {
         let columns = core::array::from_fn(|i| surface.frame().rows.map(|row| row[i]));
+        if let Surface::Spline(net) = surface {
+            use exedra_math::{cross, sub};
+            // The corner parallelogram only proposes directions. Even
+            // trimmed faces must pass the test on every source control.
+            let p = net.points();
+            let [nu, nv] = net.dimensions();
+            let a = p[0];
+            let b = p[(nu - 1) * nv];
+            let c = p[nv - 1];
+            let d = p[p.len() - 1];
+            let mid = |a: Axis, b: Axis| core::array::from_fn(|i| a[i].midpoint(b[i]));
+            let u = sub(mid(b, d), mid(a, c));
+            let v = sub(mid(c, d), mid(a, b));
+            return Some(Self {
+                columns,
+                patch: Patch::Spline(p),
+                axes: [cross(u, v), u, v, cross(sub(b, a), sub(c, a))],
+            });
+        }
         let [x, y, z, _] = columns;
         let u = padded(domain.u);
         let v = padded(domain.v);
@@ -151,6 +171,17 @@ impl Chart {
     fn project(&self, direction: [Range; 3]) -> Range {
         let [x, y, z, origin] = self.columns.map(|col| project(direction, col));
         match &self.patch {
+            Patch::Spline(points) => {
+                // Positive rational weights make each surface point a
+                // convex combination in Euclidean control coordinates.
+                let mut hull = project(direction, points[0]);
+                for &p in &points[1..] {
+                    let q = project(direction, p);
+                    hull.lo = hull.lo.min(q.lo);
+                    hull.hi = hull.hi.max(q.hi);
+                }
+                hull
+            }
             Patch::Plane([u, v]) => origin.add(x.mul(*u)).add(y.mul(*v)),
             Patch::Round {
                 azimuth,
@@ -443,6 +474,42 @@ pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> boo
 mod tests {
     use super::*;
     use exedra_math::{Placement3, dot};
+
+    #[test]
+    fn an_interior_spline_control_can_hide_a_crossing_from_the_outline() {
+        use crate::geometry::NurbsSurface;
+        let domain = ParameterDomain {
+            u: ParameterRange::UNIT,
+            v: ParameterRange::UNIT,
+        };
+        let plane = Surface::plane(Placement3::IDENTITY).unwrap();
+        let patch = |middle| {
+            let mut points = alloc::vec::Vec::new();
+            for x in [0., 0.5, 1.] {
+                for y in [0., 0.5, 1.] {
+                    let z = if x == 0.5 && y == 0.5 { middle } else { 1. };
+                    points.push([x, y, z]);
+                }
+            }
+            let mut weights = alloc::vec![1.;9];
+            weights[4] = 4.;
+            Surface::spline(
+                NurbsSurface::new(
+                    [3, 3],
+                    core::array::from_fn(|_| alloc::vec![0., 0., 0., 1., 1., 1.]),
+                    points,
+                    Some(weights),
+                )
+                .unwrap(),
+            )
+        };
+        let clear = |s: &Surface| separated([(&plane, domain), (s, domain)], 1e-6);
+        assert!(clear(&patch(0.01)));
+        assert!(!clear(&patch(1e-6)));
+        let bowed = patch(-1.);
+        assert!(bowed.evaluate([0.5; 2]).unwrap().point[2] < 0.);
+        assert!(!clear(&bowed));
+    }
 
     #[test]
     fn torus_extrema_can_lie_inside_both_parameter_intervals() {

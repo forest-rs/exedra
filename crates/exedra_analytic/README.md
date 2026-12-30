@@ -796,8 +796,14 @@ endpoints and any interior projection extrema. Outward rounding and a gap
 allowance cover arithmetic, edge and vertex uncertainty. Overlapping ranges
 leave the pair unresolved unless a separate section test succeeds.
 
-**Migration.** A sphere or torus can now give `Separated` where earlier
-checks returned `Unresolved`. The cost stays at one unit per pair.
+**Migration.** A certified spline surface can now give `Separated`
+where earlier checks returned `Unresolved`. For these chart comparisons,
+add one unit per spline surface control on both sides to the pair cost.
+The query borrows the original positive-weight nets. Interior controls
+participate even if both patches have straight edges.
+
+A sphere or torus can give `Separated` where earlier
+checks returned `Unresolved`. With no spline surface the cost stays at one unit per pair.
 The query projects the complete surface patch, including interior extrema
 in both azimuth and the meridian. An outline alone cannot enclose a
 spherical cap or toroidal bend. A possible intersection stays unresolved.
