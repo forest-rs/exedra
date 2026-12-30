@@ -1026,6 +1026,79 @@ fn spherical_rim_winding_selects_complementary_caps() {
 
 #[cfg(feature = "analytic")]
 #[test]
+fn pole_to_pole_arcs_keep_their_identities_and_select_complementary_lunes() {
+    use core::f64::consts::{FRAC_PI_2, TAU};
+    use exedra_analytic::validation::BoundaryValidationPolicy;
+
+    let text = file(
+        "
+#1=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#2),#3);
+#2=MANIFOLD_SOLID_BREP('',#6);
+#3=(GLOBAL_UNIT_ASSIGNED_CONTEXT((#4)) REPRESENTATION_CONTEXT('',''));
+#4=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+#6=CLOSED_SHELL('',(#7,#8));
+#7=ADVANCED_FACE('',(#9),#11,.T.);
+#8=ADVANCED_FACE('',(#10),#11,.T.);
+#9=FACE_BOUND('',#12,.T.); #10=FACE_BOUND('',#13,.F.);
+#11=SPHERICAL_SURFACE('',#14,2.);
+#12=EDGE_LOOP('',(#16,#17)); #13=EDGE_LOOP('',(#16,#17));
+#14=AXIS2_PLACEMENT_3D('',#30,#31,#32);
+#16=ORIENTED_EDGE('',*,*,#18,.T.);
+#17=ORIENTED_EDGE('',*,*,#19,.F.);
+#18=EDGE_CURVE('',#20,#21,#22,.T.);
+#19=EDGE_CURVE('',#20,#21,#23,.T.);
+#20=VERTEX_POINT('',#24); #21=VERTEX_POINT('',#25);
+#22=CIRCLE('',#26,2.); #23=CIRCLE('',#27,2.);
+#24=CARTESIAN_POINT('',(0.,0.,-2.)); #25=CARTESIAN_POINT('',(0.,0.,2.));
+#26=AXIS2_PLACEMENT_3D('',#30,#32,#31);
+#27=AXIS2_PLACEMENT_3D('',#30,#33,#31);
+#30=CARTESIAN_POINT('',(0.,0.,0.));
+#31=DIRECTION('',(0.,0.,1.)); #32=DIRECTION('',(1.,0.,0.)); #33=DIRECTION('',(0.,-1.,0.));
+",
+    );
+    let read = |s: &str, max_coedges| {
+        let doc = Document::parse(s, &Limits::default()).unwrap();
+        doc.entity(1).unwrap().boundary(
+            2,
+            &BoundaryValidationPolicy {
+                max_coedges,
+                ..Default::default()
+            },
+        )
+    };
+    let pair = read(&text, 8).unwrap();
+    assert!(pair.report.all_trims_checked());
+    assert_eq!(pair.vertex_sources, [20, 21]);
+    assert_eq!(pair.inferred_seams().count(), 0);
+    for (face, width) in pair.body.faces().iter().zip([FRAC_PI_2, 3. * FRAC_PI_2]) {
+        assert!((face.domain.u.span() - width).abs() < 1e-14);
+    }
+    assert!(read(&text, 7).is_err());
+    let single = text
+        .replace("#7,#8", "#7")
+        .replace("*,*,#19,.F.", "*,*,#18,.F.");
+    let sphere = read(&single, 4).unwrap();
+    assert_eq!(sphere.body.faces()[0].domain.u.span(), TAU);
+    assert_eq!(sphere.inferred_seams().count(), 0);
+    assert_eq!(sphere.body.edges()[0].role, 18);
+    assert!(
+        sphere
+            .body
+            .realize(
+                exedra_math::Placement3::IDENTITY,
+                &exedra_analytic::realize::RealizationPolicy::default()
+            )
+            .unwrap()
+            .mesh
+            .boundary_loops()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(read(&single.replace("*,*,#18,.F.", "*,*,#18,.T."), 4).is_err());
+}
+
+#[cfg(feature = "analytic")]
+#[test]
 fn a_single_vertex_selects_the_polar_axis_of_a_full_sphere() {
     use exedra_analytic::validation::BoundaryValidationPolicy;
     let text = cap_file()

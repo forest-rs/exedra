@@ -309,6 +309,12 @@ For inferred trims the first circle supplies the polar axis and longitude
 origin, even when the file uses a transverse axis. The sphere keeps its
 center and radius. Authored spherical pcurves remain unsupported.
 
+A pair of pole-to-pole meridians bounds a spherical lune. Traversal and
+face sense select which angular interval to keep, including intervals
+larger than half a turn. Two opposite uses of the same meridian instead
+bound a complete sphere. The reader retains both uses and inserts one
+collapsed coedge at each pole. All spatial edges retain their source IDs.
+
 A sphere bounded solely by a `VERTEX_LOOP` uses that vertex as its south
 pole. The reader generates the opposite pole and a shared meridian. The
 two collapsed edges and both seam uses consume four coedges in total.

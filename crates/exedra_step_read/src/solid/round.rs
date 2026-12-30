@@ -176,6 +176,7 @@ impl Reader {
         let axis = column(frame, 2);
         let mut sum = [0.; 3];
         let mut polar = false;
+        let mut all_polar = true;
         let threshold = self.max_gap.max(128. * f64::EPSILON * sphere.radius());
         for value in list.children() {
             let oriented = ring.resolve(value)?;
@@ -200,10 +201,14 @@ impl Reader {
                 .follow("VERTEX_POINT", 1)?
                 .coordinates("CARTESIAN_POINT")?;
             let v = sub(scale(p, self.unit), center);
-            polar |= exedra_math::norm(cross(axis, v)) <= threshold;
+            let distance = exedra_math::norm(cross(axis, v));
+            polar |= distance <= threshold;
+            all_polar &= distance <= 128. * f64::EPSILON * sphere.radius();
             sum = add(sum, v);
         }
-        if !polar {
+        // Two meridians can bound a lune. Its antipodal vertices
+        // cannot select a new axis by averaging their directions.
+        if !polar || (all_polar && list.children().len() == 2) {
             return Ok(None);
         }
         let Some(x) = normalize(sum) else {

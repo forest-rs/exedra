@@ -20,6 +20,7 @@ use exedra_math::{add, dot, normalize, scale, sub};
 
 mod patch;
 mod pcurve;
+mod poles;
 mod rims;
 mod round;
 mod spline;
@@ -643,13 +644,7 @@ impl Reader {
             if bound.find("FACE_OUTER_BOUND")?.is_some() && outer.replace(loops.len()).is_some() {
                 return Err(bound.problem(Problem::Ambiguous("outer bound")));
             }
-            loops.push(self.boundary_loop(
-                bound,
-                source.number(),
-                support,
-                &surface,
-                &mut extent,
-            )?);
+            loops.push(self.boundary_loop(bound, source, sense, support, &surface, &mut extent)?);
         }
         if n > 1 {
             let i = outer
@@ -957,7 +952,8 @@ impl Reader {
     fn boundary_loop(
         &mut self,
         bound: Entity<'_>,
-        face: u64,
+        face: Entity<'_>,
+        sense: Sense,
         support: Entity<'_>,
         surface: &Surface,
         extent: &mut [[f64; 2]; 2],
@@ -1107,6 +1103,8 @@ impl Reader {
             );
             if matches!(surface, Surface::Plane(_)) {
                 self.join_planar_splines(surface, boundary, &coedges, &mut curves)?;
+            } else if matches!(surface, Surface::Sphere(_)) {
+                self.polar_pair(face, sense, &mut coedges, &mut curves)?;
             }
         }
         for curve in &curves {
@@ -1120,7 +1118,7 @@ impl Reader {
         }
         self.parts.loops.push(BoundaryLoop { coedges });
         self.parts.trims.push(LoopTrims { loop_id, curves });
-        self.loop_sources.push(face);
+        self.loop_sources.push(face.number());
         Ok(loop_id)
     }
 
