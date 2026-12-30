@@ -115,21 +115,24 @@ impl Trace<'_> {
         let [u, v] = self.net.orders().map(|x| x as usize);
         let curve = work.left.rows(self.prepared.order())?;
         let surface = work.right.rows(u.checked_mul(v).ok_or(Error::Limit)?)?;
-        let gap = self.prepared.surface_segment_gap_upper(
+        let bound = self.prepared.surface_segment_gap_within(
             self.net,
             [a.fraction, b.fraction],
             [a.uv, b.uv],
+            self.tol,
             [curve, surface],
             || work.budget.enclosure(),
         )?;
-        let gap = if self.error == 0. {
-            gap
-        } else {
-            (gap + self.error).next_up()
-        };
-        if gap <= self.tol {
-            self.samples.push(b);
-            return Ok(gap);
+        if let Some(gap) = bound {
+            let gap = if self.error == 0. {
+                gap
+            } else {
+                (gap + self.error).next_up()
+            };
+            if gap <= self.tol {
+                self.samples.push(b);
+                return Ok(gap);
+            }
         }
         let refuse = Error::Correspondence(self.id);
         if depth == 0 {
