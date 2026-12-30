@@ -15,8 +15,9 @@
 //! Determinism is the contract: identical input bits produce identical output
 //! triangles on every platform, in every build mode. The algorithms use only
 //! f64 comparisons and exact-sign predicates — no transcendental functions, no
-//! ambient epsilons, no hash-order iteration. Ambiguous choices (equally valid
-//! ears) resolve by lowest stable input index.
+//! ambient epsilons, no hash-order iteration. The default ear clipper resolves ties by
+//! lowest stable input index. Constrained Delaunay can start from a spatial
+//! ear order before exact legalization selects the canonical diagonals.
 //!
 //! The [`triangulate`] entry point never invents points, so callers can carry
 //! per-vertex provenance through ordinary triangulation unchanged. [`refine()`]
@@ -499,7 +500,10 @@ fn build_ear_cover(input: &PolygonInput<'_>, order: BridgeOrder) -> Result<Cover
             }
         };
         let mut triangles = Vec::with_capacity(composite.len().saturating_sub(2));
-        if let Err(error) = earclip_ring(&points, &composite, &mut triangles) {
+        let spatial_scan = matches!(order, BridgeOrder::ShortFirst)
+            && hole_ranges.is_empty()
+            && composite.len() > 4;
+        if let Err(error) = earclip_ring(&points, &composite, &mut triangles, spatial_scan) {
             record_error(rank, error);
             continue;
         }
@@ -1089,6 +1093,37 @@ mod tests {
     fn square_clips_to_two_triangles() {
         let result = assert_triangulation(&SQUARE, 2.0);
         assert_eq!(result.len(), 2);
+    }
+
+    #[test]
+    fn delaunay_sweeps_across_both_sides_of_a_thin_lens() {
+        // Clipping in boundary order fans across the entire lens. Spatial
+        // order reaches the same canonical cover with only local flips.
+        let height = |x: f64| 2. + x * (64. - x) / 4096.;
+        let mut outer: Vec<_> = (0..=64)
+            .map(f64::from)
+            .map(|x| [x, -height(x)])
+            .chain((0..=64).rev().map(f64::from).map(|x| [x, height(x)]))
+            .collect();
+        for shift in [0, 57, 64] {
+            outer.rotate_left(shift);
+            let input = PolygonInput {
+                outer: &outer,
+                holes: &[],
+            };
+            let mut reference = triangulate(&input, &TriParams::ear_clip())
+                .unwrap()
+                .triangles;
+            let original = legalize_edges(&outer, &mut reference);
+            let result =
+                triangulate_with_stats(&input, &TriParams::constrained_delaunay()).unwrap();
+            assert_eq!(result.triangulation.triangles, reference);
+            assert!(result.stats.edge_flips <= outer.len());
+            assert!(original > result.stats.edge_flips);
+            for point in &mut outer {
+                *point = [-point[1], point[0]];
+            }
+        }
     }
 
     #[test]

@@ -4,10 +4,9 @@
 //! Deterministic ear clipping over an index ring.
 //!
 //! The ring is a cyclic sequence of point indices (indices may repeat once
-//! hole bridging splices rings together). Each round clips the valid ear
-//! whose vertex has the lowest `(point index, ring position)` — the stable
-//! tie-break Exedra brief 11 prescribes — so output triangle order is a pure
-//! function of the input.
+//! hole bridging splices rings together). The default clips ears by
+//! (point index, ring position). Delaunay can instead scan a simple ring
+//! in spatial order to keep the initial diagonals short.
 //!
 //! Hole bridging synthesizes a weakly simple traversal with repeated vertices.
 //! Exhausting ears in that traversal is a construction failure, not evidence
@@ -39,11 +38,11 @@ pub(crate) fn earclip_ring(
     points: &[[f64; 2]],
     ring: &[u32],
     out: &mut Vec<[u32; 3]>,
+    spatial_scan: bool,
 ) -> Result<(), TriError> {
-    let mut live = RingState::new(points, ring);
+    let mut live = RingState::new(points, ring, spatial_scan);
     live.prune_consecutive_duplicates();
 
-    // The live candidate list retains (point index, ring position) order.
     // Removing a vertex unlinks it, so later rounds never scan dead slots.
     while live.len > 3 {
         let mut clipped = false;
@@ -136,7 +135,7 @@ struct RingState<'a> {
 }
 
 impl<'a> RingState<'a> {
-    fn new(points: &'a [[f64; 2]], ring: &'a [u32]) -> Self {
+    fn new(points: &'a [[f64; 2]], ring: &'a [u32], spatial_scan: bool) -> Self {
         let n = len_u32(ring.len());
         let mut vertices: Vec<_> = (0..n)
             .map(|i| RingVertex {
@@ -158,21 +157,37 @@ impl<'a> RingState<'a> {
                 max[axis] = max[axis].max(point[axis]);
             }
         }
-        let spatial_axis = usize::from(max[1] - min[1] > max[0] - min[0]);
+        let span = [max[0] - min[0], max[1] - min[1]];
+        let spatial_axis = usize::from(span[1] > span[0]);
+        // Sweep only along a dominant axis. Across a nearly round ring
+        // the sweep can lay down long parallel diagonals that all need
+        // replacing. This aspect ratio affects work, never predicates.
+        let spatial_scan = spatial_scan && span[spatial_axis] >= 2. * span[1 - spatial_axis];
         let mut spatial: Vec<_> = (0..n).collect();
-        // Link the stable candidate list, then reuse this allocation for
-        // spatial queries. Neither index is rebuilt while clipping.
-        spatial.sort_unstable_by_key(|&pos| (ring[pos as usize], pos));
+        // Reuse the spatial order to advance both sides of a narrow band.
+        let sort_spatial = |positions: &mut [u32]| {
+            positions.sort_unstable_by(|&a, &b| {
+                let p = points[ring[a as usize] as usize];
+                let q = points[ring[b as usize] as usize];
+                p[spatial_axis]
+                    .total_cmp(&q[spatial_axis])
+                    .then_with(|| p[1 - spatial_axis].total_cmp(&q[1 - spatial_axis]))
+                    .then_with(|| a.cmp(&b))
+            });
+        };
+        if spatial_scan {
+            sort_spatial(&mut spatial);
+        } else {
+            spatial.sort_unstable_by_key(|&pos| (ring[pos as usize], pos));
+        }
         let scan_head = spatial.first().copied().unwrap_or(0);
         for (i, &pos) in spatial.iter().enumerate() {
             vertices[pos as usize].scan_next = spatial[(i + 1) % spatial.len()];
             vertices[pos as usize].scan_prev = spatial[(i + spatial.len() - 1) % spatial.len()];
         }
-        spatial.sort_unstable_by(|&a, &b| {
-            points[ring[a as usize] as usize][spatial_axis]
-                .total_cmp(&points[ring[b as usize] as usize][spatial_axis])
-                .then_with(|| a.cmp(&b))
-        });
+        if !spatial_scan {
+            sort_spatial(&mut spatial);
+        }
         Self {
             points,
             ring,
@@ -354,7 +369,7 @@ mod tests {
     }
 
     fn check_each_removal(points: &[[f64; 2]], ring: &[u32]) {
-        let mut state = RingState::new(points, ring);
+        let mut state = RingState::new(points, ring, false);
         state.prune_consecutive_duplicates();
         let mut order: Vec<_> = (0..len_u32(ring.len())).collect();
         order.sort_unstable_by_key(|&pos| (ring[pos as usize], pos));
@@ -444,7 +459,7 @@ mod tests {
     #[test]
     fn cached_ear_is_reconsidered_when_its_blocker_is_removed() {
         let points = [[0.0, 0.0], [6.0, 0.0], [6.0, 6.0], [3.0, 2.0], [0.0, 6.0]];
-        let mut state = RingState::new(&points, &[0, 1, 2, 3, 4]);
+        let mut state = RingState::new(&points, &[0, 1, 2, 3, 4], false);
         assert!(!state.is_ear(0));
         assert_eq!(state.vertices[0].blocked_by, Some(3));
         state.remove(3);
@@ -454,7 +469,7 @@ mod tests {
     #[test]
     fn changing_an_ear_neighbor_invalidates_its_live_blocker() {
         let points = [[0.0, 0.0], [6.0, 0.0], [6.0, 6.0], [3.0, 2.0], [0.0, 6.0]];
-        let mut state = RingState::new(&points, &[0, 1, 2, 3, 4]);
+        let mut state = RingState::new(&points, &[0, 1, 2, 3, 4], false);
         assert!(!state.is_ear(0));
         state.remove(1);
         assert!(state.vertices[3].alive);
