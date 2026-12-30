@@ -951,10 +951,20 @@ impl Harmonic<3> {
         }
     }
     fn gap(&self, other: &Self) -> f64 {
-        let mut gap = norm(sub(self.origin, other.origin))
-            + norm(sub(self.linear, other.linear))
-            + norm(sub(self.cosine, other.cosine))
-            + norm(sub(self.sine, other.sine));
+        let origin = sub(self.origin, other.origin);
+        let cosine = sub(self.cosine, other.cosine);
+        let c = norm(cosine);
+        let s = norm(sub(self.sine, other.sine));
+        let mut gap = norm(origin) + c + s;
+        // For a short span, the center and cosine residuals can nearly
+        // cancel throughout the interval. Anchor at the start and use
+        // |sin x| <= |x| and 1 - cos x <= x²/2. Either frequency can
+        // serve as the common one before paying for the phase drift.
+        let span = self.frequency.abs().max(other.frequency.abs());
+        if span < 1. {
+            gap = gap.min(norm(add(origin, cosine)) + span * (s + 0.5 * span * c));
+        }
+        gap += norm(sub(self.linear, other.linear));
         gap += (norm(self.cosine) + norm(self.sine)).min(norm(other.cosine) + norm(other.sine))
             * (self.frequency - other.frequency).abs();
         let magnitude = self
@@ -1106,6 +1116,32 @@ pub(crate) mod tests {
     use crate::body::{BodyParts, EdgeId};
     use alloc::vec;
     use core::f64::consts::TAU;
+    #[test]
+    fn short_arcs_can_agree_despite_different_centers_and_radii() {
+        let arc = |radius, frequency| Harmonic {
+            origin: [1. - radius, 0., 0.],
+            cosine: [radius, 0., 0.],
+            sine: [0., 1., 0.],
+            frequency,
+            linear: [0.; 3],
+        };
+        // At t=0 the center offset cancels exactly. It reappears as
+        // 1 - cos(t) along the arc. Unequal speeds add phase drift.
+        let a = arc(1., 0.01);
+        for speed in [0.01, 0.010001] {
+            let b = arc(2., speed);
+            let gap = a.gap(&b);
+            assert!(gap < 0.000054);
+            assert_eq!(gap, b.gap(&a));
+            for i in 0..=32 {
+                let t = f64::from(i) / 32.;
+                let dx = libm::cos(0.01 * t) + 1. - 2. * libm::cos(speed * t);
+                let dy = libm::sin(0.01 * t) - libm::sin(speed * t);
+                assert!(libm::hypot(dx, dy) <= gap);
+            }
+        }
+    }
+
     #[test]
     fn sloping_torus_lines_pay_for_the_entire_angular_drift() {
         let surface = Surface::torus(Placement3::IDENTITY, 3., 1.).unwrap();
