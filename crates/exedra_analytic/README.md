@@ -241,7 +241,10 @@ clamped NURBS with strictly ordered controls along one chart axis,
 including Bézier spans. A single planar loop can now report
 `SeparatedHulls` before trying `PlanarBezier`. On a cylinder or cone an
 ordered rim can qualify when its spatial controls bound the graph
-strictly between the endpoint heights. A local spline projection can
+strictly between the endpoint heights. An oblique cylinder section
+can qualify when a bound on its height relative to the endpoint
+chord separates it from the rest of the loop. This includes partial
+turns with slanted ends in the chart. A local spline projection can
 also qualify when its tangent advances along a diagonal of the unrolled
 chart, even at tangencies to a generator or parallel. A closed band
 requires opposite copies of the same seam. A loop may return to the

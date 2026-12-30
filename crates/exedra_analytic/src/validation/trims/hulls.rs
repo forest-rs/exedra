@@ -25,7 +25,9 @@ pub(super) fn applicable(
             curves.iter().any(|c| {
                 matches!(
                     c,
-                    TrimCurve::ProjectedRim { .. } | TrimCurve::ProjectedSpline { .. }
+                    TrimCurve::ProjectedRim { .. }
+                        | TrimCurve::ProjectedSpline { .. }
+                        | TrimCurve::Harmonic { .. }
                 )
             }) && (domain.u.span() < core::f64::consts::TAU - gap
                 || paired_cut(domain.u.bounds(), uses, curves, gap)
@@ -195,6 +197,32 @@ fn enclosure(c: &TrimCurve, gap: f64) -> Option<BezierEnclosure> {
         TrimCurve::Line { start, end } if start != end => {
             BezierEnclosure::new(&[*start, *end], None).ok()
         }
+        TrimCurve::Harmonic {
+            cosine,
+            sine,
+            range,
+            ..
+        } if cosine[0] == 0. && sine[0] == 0. => {
+            // U is affine, even if the adjacent generators lean in the
+            // chart. For normalized fraction t the height residual from
+            // the chord is at most M t(1-t)/2, where M bounds |V''|.
+            // Two triangles with half-width M/4 at the midpoint cover
+            // that parabola since t(1-t) <= min(t,1-t).
+            let [a, b] = [c.evaluate(0.)?, c.evaluate(1.)?];
+            let du = (b[0] - a[0]).abs();
+            if du <= gap {
+                return None;
+            }
+            let u = a[0].midpoint(b[0]);
+            let v = a[1].midpoint(b[1]);
+            if !(a[0].min(b[0]) < u && u < a[0].max(b[0])) {
+                return None;
+            }
+            let h = range.span();
+            let m = libm::hypot(cosine[1], sine[1]) * h * h;
+            let w = 0.25 * m + gap * (1. + (b[1] - a[1]).abs() / du);
+            BezierEnclosure::new(&[a, [u, v - w], [u, v + w], b], None).ok()
+        }
         TrimCurve::ProjectedSpline { projection, .. } => {
             let points = projection.graph_hull(c.evaluate(0.)?, c.evaluate(1.)?, gap)?;
             BezierEnclosure::new(&points, None).ok()
@@ -295,6 +323,33 @@ mod tests {
             reversed,
         });
         winding(curves, &uses, 1e-8)
+    }
+
+    #[test]
+    fn oblique_section_checks_the_height_between_leaning_generators() {
+        let arc = TrimCurve::Harmonic {
+            origin: [-4., 0.],
+            linear: [1., 0.],
+            cosine: [0., 1.],
+            sine: [0., 0.],
+            range: ParameterRange::new(-1., 1.).unwrap(),
+        };
+        let outline = |height| {
+            let mut curves = closed(arc.clone(), height);
+            if let TrimCurve::Line { end, .. } = &mut curves[1] {
+                end[0] += 0.01;
+            }
+            if let TrimCurve::Line { start, .. } = &mut curves[2] {
+                start[0] += 0.01;
+            }
+            curves
+        };
+        let mut clear = outline(2.);
+        assert_eq!(check(&clear, false), Some(1.));
+        clear.reverse();
+        assert_eq!(check(&clear, true), Some(-1.));
+        // Both endpoints lie below the top, but the peak crosses it.
+        assert_eq!(check(&outline(0.9), false), None);
     }
 
     #[test]
