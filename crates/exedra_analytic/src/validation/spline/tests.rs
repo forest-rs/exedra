@@ -934,3 +934,48 @@ fn transverse_cuts_use_distinct_chart_corners_at_a_shared_pole() {
         assert_eq!(check(reverse, 1e-14), Err(Error::Closure));
     }
 }
+
+#[test]
+fn a_slow_span_can_send_the_midpoint_solve_to_the_wrong_end() {
+    // The chart midpoint lies on a slow span. Its tangent takes the
+    // next iterate to the upper clamp, whose tangent points back past
+    // the lower clamp. The true midpoint lies in the steep fifth span.
+    let net = NurbsSurface::new(
+        [2, 2],
+        [
+            vec![0., 0., 1., 2., 3., 4., 5., 6., 6.],
+            vec![0., 0., 1., 1.],
+        ],
+        [0., 1., 2., 3., 4., 62., 64.]
+            .into_iter()
+            .flat_map(|x| [[x, 0., 0.], [x, 1., 0.]])
+            .collect(),
+        None,
+    )
+    .unwrap();
+    let ends = [[0., 0.5, 0.], [64., 0.5, 0.]];
+    let edge = Edge::new(
+        Curve::line(ends[0], [64., 0., 0.]).unwrap(),
+        ParameterRange::UNIT,
+        VertexId(0),
+        VertexId(1),
+        (),
+    );
+    let (path, gap) = trace::trace(
+        &net,
+        Coedge {
+            edge: EdgeId(0),
+            reversed: false,
+        },
+        &edge,
+        &ends,
+        [[0., 0.5], [6., 0.5]],
+        None,
+        1e-6,
+        &mut Work::new(&mut SourceBudget::default()),
+    )
+    .unwrap();
+    assert!(gap <= 1e-6);
+    let mid = path.samples.iter().find(|s| s.fraction == 0.5).unwrap();
+    assert!((mid.uv[0] - (4. + 28. / 58.)).abs() < 1e-12);
+}

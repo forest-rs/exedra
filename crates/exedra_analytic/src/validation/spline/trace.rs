@@ -143,7 +143,12 @@ impl Trace<'_> {
         let uv = core::array::from_fn(|k| a.uv[k].midpoint(b.uv[k]));
         // A tangent-plane solve proposes a midpoint only. The two child
         // proofs still have to cover the original edge without a gap.
-        let uv = refine(self.net, p, uv, self.tol, work)?;
+        let (mut uv, residual_sq) = refine(self.net, p, uv, self.tol, work)?;
+        if residual_sq > self.tol * self.tol
+            && let Some((other, _)) = project(self.net, p, self.tol, work)?
+        {
+            uv = other;
+        }
         if let Some(axis) = self.across
             && !(a.uv[axis].min(b.uv[axis]) < uv[axis] && uv[axis] < a.uv[axis].max(b.uv[axis]))
         {
@@ -162,20 +167,33 @@ fn refine(
     mut uv: [f64; 2],
     tol: f64,
     work: &mut Work<'_>,
-) -> Result<[f64; 2], Error> {
+) -> Result<([f64; 2], f64), Error> {
     let [m, n] = net.orders().map(u64::from);
     let cost = 128_u64
         .saturating_add(m.saturating_mul(n.saturating_pow(2)))
         .saturating_add(3_u64.saturating_mul(m.saturating_pow(2)));
+    let mut best = (uv, f64::INFINITY);
     for _ in 0..8 {
         if !work.budget.enclosures(cost) {
             return Err(Error::Limit);
         }
         let s = net.evaluation(uv).ok_or(Error::Numeric)?;
         let r = sub(p, s.point);
+        let residual_sq = dot(r, r);
+        // A tangent in a slow span can overshoot an entire fast span.
+        // Backtrack within the same evaluation budget instead of
+        // oscillating between the two clamps.
+        if residual_sq >= best.1 {
+            uv = core::array::from_fn(|k| uv[k].midpoint(best.0[k]));
+            if uv == best.0 {
+                break;
+            }
+            continue;
+        }
+        best = (uv, residual_sq);
         // Further iterations below this scale spend proof work on digits
         // that the subsequent interval test does not require.
-        if dot(r, r) <= (tol / 32.) * (tol / 32.) {
+        if residual_sq <= (tol / 32.) * (tol / 32.) {
             break;
         }
         let step = crate::geometry::tangent_step(&s, r).ok_or(Error::Numeric)?;
@@ -189,7 +207,7 @@ fn refine(
         }
     }
 
-    Ok(uv)
+    Ok(best)
 }
 
 // Start near a control with a similar spatial location. A Greville
@@ -221,7 +239,7 @@ fn project(
         let [lo, hi] = net.domain()[k];
         (knots.iter().sum::<f64>() / f64::from(orders[k] - 1)).clamp(lo, hi)
     });
-    let uv = refine(net, p, seed, tol, work)?;
+    let (uv, _) = refine(net, p, seed, tol, work)?;
     let [u, v] = orders;
     let rows = work.left.rows(u.max(v) as usize)?;
     let gap = net
