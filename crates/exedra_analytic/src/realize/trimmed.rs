@@ -13,10 +13,7 @@ use super::{
 };
 use crate::body::{Face, Sense};
 use crate::geometry::Surface;
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 use exedra_math::{Placement3, cross, dot, narrow, sub};
 use exedra_triangulate::{PolygonInput, TriParams, triangulate_preserving_boundary};
 
@@ -264,6 +261,21 @@ impl ChartMetric {
 fn edge(a: u32, b: u32) -> (u32, u32) {
     (a.min(b), a.max(b))
 }
+
+// All covers preserve the original ring edges. The outer loop and
+// holes occupy consecutive ranges in the chart, followed by interior
+// samples. Use chart indices here so seam copies remain distinct.
+fn boundary_edge((a, b): (u32, u32), boundary: usize, holes: &[core::ops::Range<usize>]) -> bool {
+    let (a, b) = (a as usize, b as usize);
+    if b >= boundary {
+        return false;
+    }
+    let ring = holes.partition_point(|hole| hole.start <= a);
+    let start = if ring == 0 { 0 } else { holes[ring - 1].start };
+    let end = holes.get(ring).map_or(boundary, |hole| hole.start);
+    b < end && (b == a + 1 || (a == start && b + 1 == end))
+}
+
 fn uv_average(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
     core::array::from_fn(|i| 0.5 * a[i] + 0.5 * b[i])
 }
@@ -474,7 +486,7 @@ pub(super) fn emit_face<F, E>(
             None => points.as_slice(),
         };
         let outer = &points[..holes.first().map_or(points.len(), |range| range.start)];
-        let holes: Vec<_> = holes.into_iter().map(|r| &points[r]).collect();
+        let holes: Vec<_> = holes.iter().map(|r| &points[r.clone()]).collect();
         triangulate_preserving_boundary(
             &PolygonInput {
                 outer,
@@ -515,6 +527,7 @@ pub(super) fn emit_face<F, E>(
     const MAX_LIFT_REFINEMENTS: usize = 4;
     let mut lift_refinements = 0;
     let mut bad = Vec::new();
+    let mut split = Vec::new();
     let mut bound;
     loop {
         bound = 0.0_f64;
@@ -547,19 +560,15 @@ pub(super) fn emit_face<F, E>(
             break;
         }
         work.batches += 1;
-        let mut incidence = BTreeMap::<(u32, u32), u8>::new();
-        for t in &cover {
-            for i in 0..3 {
-                *incidence.entry(edge(t[i], t[(i + 1) % 3])).or_default() += 1;
-            }
-        }
-        let mut split = BTreeSet::new();
-        let mut centers = BTreeSet::new();
-        for &i in &bad {
+        // Each failing triangle nominates one interior edge. Retain
+        // only those needing a center instead, already in cover order.
+        split.clear();
+        split.reserve(bad.len());
+        bad.retain(|&i| {
             let t = cover[i];
             let candidate = (0..3)
                 .map(|k| edge(t[k], t[(k + 1) % 3]))
-                .filter(|e| incidence[e] == 2)
+                .filter(|&e| !boundary_edge(e, boundary, &holes))
                 .max_by(|a, b| {
                     let metric = |e: &(u32, u32)| {
                         let d: [f64; 2] = core::array::from_fn(|axis| {
@@ -570,15 +579,18 @@ pub(super) fn emit_face<F, E>(
                     metric(a).total_cmp(&metric(b)).then_with(|| b.cmp(a))
                 });
             if let Some(e) = candidate {
-                split.insert(e);
-            } else {
-                centers.insert(i);
+                split.push(e);
             }
-        }
-        let mut midpoint = BTreeMap::new();
+            candidate.is_none()
+        });
+        // Appending in edge order gives a shared midpoint its index
+        // directly from the edge's rank, including across hole bridges.
+        split.sort_unstable();
+        split.dedup();
+        let first_midpoint = points.len();
         for &(a, b) in &split {
             let uv = uv_average(points[a as usize], points[b as usize]);
-            let index = push_point(
+            push_point(
                 body,
                 id,
                 uv,
@@ -591,12 +603,11 @@ pub(super) fn emit_face<F, E>(
                 &mut indices,
                 spline.as_mut().map(|s| &mut s.xyz),
             )?;
-            midpoint.insert((a, b), index);
         }
         let maximum_triangles = cover
             .len()
             .saturating_add(split.len().saturating_mul(2))
-            .saturating_add(centers.len().saturating_mul(2));
+            .saturating_add(bad.len().saturating_mul(2));
         if maximum_triangles > u32::MAX as usize {
             return Err(RealizationError::Budget {
                 storage: "triangles",
@@ -607,9 +618,13 @@ pub(super) fn emit_face<F, E>(
         super::check_table_capacity::<[u32; 3]>("triangles", maximum_triangles)?;
         let mut refined = Vec::with_capacity(maximum_triangles);
         for (i, t) in cover.into_iter().enumerate() {
-            let mids: [Option<u32>; 3] =
-                core::array::from_fn(|k| midpoint.get(&edge(t[k], t[(k + 1) % 3])).copied());
-            if mids.iter().all(Option::is_none) && !centers.contains(&i) {
+            let mids: [Option<u32>; 3] = core::array::from_fn(|k| {
+                split
+                    .binary_search(&edge(t[k], t[(k + 1) % 3]))
+                    .ok()
+                    .map(|rank| crate::usize_to_u32(first_midpoint + rank))
+            });
+            if mids.iter().all(Option::is_none) && bad.binary_search(&i).is_err() {
                 refined.push(t);
                 continue;
             }
@@ -776,6 +791,26 @@ fn push_point<F, E>(
     points.push(uv);
     indices.push(mapped);
     Ok(local)
+}
+
+#[test]
+fn chart_boundary_distinguishes_ring_closures_from_bridges_and_diagonals() {
+    for holes in [&[][..], &[4..7, 7..11][..]] {
+        let boundary = if holes.is_empty() { 4 } else { 11 };
+        let mut expected = alloc::vec![(0, 1), (1, 2), (2, 3), (0, 3)];
+        if !holes.is_empty() {
+            expected.extend([(4, 5), (5, 6), (4, 6), (7, 8), (8, 9), (9, 10), (7, 10)]);
+        }
+        for a in 0..12 {
+            for b in a + 1..13 {
+                assert_eq!(
+                    boundary_edge(edge(b, a), boundary, holes),
+                    expected.contains(&(a, b)),
+                    "edge {a}..{b}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
