@@ -212,8 +212,9 @@ impl Entity<'_> {
 
     /// Reconstruct one closed shell of planes, cylinders, cones, spheres,
     /// ring tori and spline patches bounded by lines, conics or supported
-    /// B-splines. Spline patches require a rectangle or strip as described by
-    /// [`Self::spline_face`], local regularity and exact pole collapse. Coordinates
+    /// B-splines. Spline patches support the layouts of [`Self::spline_face`]
+    /// and projected interior loops on regular patches. For holes supply an
+    /// explicit exterior of at least three edges. Coordinates
     /// are local metres. Cone semi-angles require a radian context.
     ///
     /// Two full circular rims can bound a cylinder, cone or sphere. When
