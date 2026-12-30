@@ -590,11 +590,11 @@ impl<F, E> Body<F, E> {
     /// If a completed output misses the target and curve error dominates surface error,
     /// one retry can reduce the curve budget. It aims for half the target,
     /// allowing more when a circular edge would exceed the segment limit.
-    /// Other error must fit within a quarter of the target. For spline faces,
-    /// if the native gap bound prevents this, the retry can instead reserve
-    /// a quarter for displacement and a quarter for both gap terms together.
-    /// This requires revalidating the body with at most one eighth of the
-    /// target as the allowed gap. The caller's limits are never relaxed.
+    /// Displacement must fit within a quarter of the target. When the
+    /// measured native gaps and displacement leave half for chords, the
+    /// retry keeps the original validation policy. Otherwise a spline body
+    /// can be revalidated with a tighter gap allowance based on the remaining
+    /// budget. The caller's limits are never relaxed.
     /// Refusal or non-improvement keeps the original output and bound.
     /// Ordinary successful outputs take the original path.
     ///
@@ -636,10 +636,11 @@ impl<F, E> Body<F, E> {
         }
         let mut retry_policy = *policy;
         let mut other = fixed + 2.0 * report.geometry_gap;
-        if other >= 0.25 * policy.tolerance {
+        if other >= curve_tolerance {
             // A spline correspondence proof stops as soon as the allowed
-            // gap is met. Give both occurrences of that bound together a
-            // quarter of the target, leaving half for the curve chords.
+            // gap is met. Split the remaining budget between the two gaps.
+            // Keep the previous quarter-target reserve when the surface
+            // estimate is high, since refining chords can also improve it.
             if !self
                 .faces()
                 .iter()
@@ -647,7 +648,11 @@ impl<F, E> Body<F, E> {
             {
                 return first;
             }
-            retry_policy.geometry_gap = policy.geometry_gap.min(policy.tolerance / 8.);
+            let remaining =
+                policy.tolerance - fixed - curve_tolerance.max(report.max_surface_deviation);
+            retry_policy.geometry_gap = policy
+                .geometry_gap
+                .min((remaining * 0.5).max(policy.tolerance / 8.));
             other = fixed + 2.0 * retry_policy.geometry_gap;
         }
         let curve_tolerance = self.retry_tolerance(policy, &report.edge_segments, other);
@@ -1327,7 +1332,7 @@ impl<F, E> Body<F, E> {
         if curve_budget.is_none()
             && curve_deviation <= policy.tolerance
             && curve_deviation + gaps > policy.tolerance
-            && displacement + gaps < policy.tolerance * 0.25
+            && displacement + gaps < policy.tolerance * 0.5
         {
             return Ok(ControlFlow::Break(self.retry_tolerance(
                 policy,
@@ -3003,11 +3008,11 @@ mod tests {
         for (i, face) in parts.faces.iter_mut().enumerate() {
             face.loops[0] = crate::body::LoopId(crate::usize_to_u32(i));
         }
-        parts.vertices[0][0] -= 0.0008;
-        let body = Body::try_from_parts(parts, &ValidationPolicy { max_gap: 0.001 }).unwrap();
+        parts.vertices[0][0] -= 0.0018;
+        let body = Body::try_from_parts(parts, &ValidationPolicy { max_gap: 0.002 }).unwrap();
         let mut policy = RealizationPolicy {
             tolerance: 0.01,
-            geometry_gap: 0.001,
+            geometry_gap: 0.002,
             ..Default::default()
         };
         let realize = |policy: &RealizationPolicy| {
