@@ -5,7 +5,7 @@
 //! A rational quadratic with middle weight in (0, 1] stays within half
 //! the altitude of its control triangle from the chord. Prove those
 //! regions disjoint for nonincident pieces. At a join prove that the
-//! arcs meet only there while straightening in increasing chord length.
+//! arcs meet only there while straightening in a consistent order.
 
 use super::{Coedge, TrimCurve, UnsupportedTrim, bezier, cross, dot, minimum_scale, norm, sub};
 use crate::geometry::ParameterRange;
@@ -15,7 +15,7 @@ use exedra_math::predicates::{Orientation, orient2d};
 type Point = [f64; 2];
 
 enum Interior<'a> {
-    Quadratic(Point),
+    Quadratic(Point, f64),
     Spline(&'a [Point]),
     Extracted(Rc<Vec<Point>>, core::ops::Range<usize>),
 }
@@ -123,10 +123,31 @@ fn append<'a>(
     Some(())
 }
 
+// Each join can require one incident piece to straighten first.
+// The only possible dependency cycle runs all the way around the
+// ring in one direction. A free join permits either order.
+#[derive(Default)]
+struct Order {
+    forward: bool,
+    backward: bool,
+}
+
+impl Order {
+    fn permit_either(&mut self) -> bool {
+        self.forward = true;
+        self.backward = true;
+        true
+    }
+
+    fn consistent(&self) -> bool {
+        self.forward && self.backward
+    }
+}
+
 impl Hull<'_> {
     fn inner(&self) -> &[Point] {
         match &self.control {
-            Interior::Quadratic(p) => core::slice::from_ref(p),
+            Interior::Quadratic(p, _) => core::slice::from_ref(p),
             Interior::Spline(points) => points,
             Interior::Extracted(points, range) => &points[range.clone()],
         }
@@ -139,7 +160,7 @@ impl Hull<'_> {
         let lo = x.min(z);
         let hi = x.max(z);
         match self.control {
-            Interior::Quadratic(p) => {
+            Interior::Quadratic(p, _) => {
                 // At any t the rational point is between the chord
                 // and the ordinary quadratic (raise w <= 1 to 1).
                 // When y lies outside the endpoint interval the
@@ -170,8 +191,8 @@ impl Hull<'_> {
         if reversed {
             core::mem::swap(&mut start, &mut end);
         }
-        let control = match *curve {
-            TrimCurve::Line { .. } => curve.evaluate(0.5)?,
+        let (control, weight) = match *curve {
+            TrimCurve::Line { .. } => (curve.evaluate(0.5)?, 1.),
             TrimCurve::Harmonic {
                 origin,
                 linear,
@@ -191,13 +212,16 @@ impl Hull<'_> {
                     return None;
                 }
                 let mid = curve.evaluate(0.5)?;
-                core::array::from_fn(|i| origin[i] + (mid[i] - origin[i]) / weight)
+                (
+                    core::array::from_fn(|i| origin[i] + (mid[i] - origin[i]) / weight),
+                    weight,
+                )
             }
             _ => return None,
         };
         let hull = Self {
             start,
-            control: Interior::Quadratic(control),
+            control: Interior::Quadratic(control, weight),
             end,
         };
         // Strictly increasing projection also rules out a folded segment
@@ -213,7 +237,7 @@ impl Hull<'_> {
         (length > 0. && length.is_finite()).then(|| d.map(|x| x / length))
     }
 
-    fn meets_only_at_end(&self, next: &Self, margin: f64) -> bool {
+    fn meets_only_at_end(&self, next: &Self, margin: f64, order: &mut Order) -> bool {
         if self.end != next.start {
             return false;
         }
@@ -262,34 +286,41 @@ impl Hull<'_> {
             axis
         };
         if rays().all(|v| dot(v, normal) > 2. * margin) {
-            return true;
+            return order.permit_either();
         }
-        self.parabolic_separator(next, margin)
-    }
-
-    // Two arcs can depart in almost the same direction and bend to the
-    // same side. Their tangent triangles overlap even when a parabola
-    // through the join separates the curves. Straighten the shorter
-    // chord first, a consistent order across the entire outline.
-    fn parabolic_separator(&self, next: &Self, gap: f64) -> bool {
-        let (Interior::Quadratic(a), Interior::Quadratic(b)) = (&self.control, &next.control)
+        let (Interior::Quadratic(a, w), Interior::Quadratic(b, v)) = (&self.control, &next.control)
         else {
             return false;
         };
         let join = self.end;
-        let mut short = [sub(*a, join), sub(self.start, join)];
-        let mut long = [sub(*b, join), sub(next.end, join)];
-        match norm(short[1]).partial_cmp(&norm(long[1])) {
-            Some(core::cmp::Ordering::Greater) => core::mem::swap(&mut short, &mut long),
-            Some(core::cmp::Ordering::Less) => {}
-            _ => return false,
+        let left = [sub(*a, join), sub(self.start, join)];
+        let right = [sub(*b, join), sub(next.end, join)];
+        if Self::parabolic_separator(left, *w, right, *v, margin) {
+            order.forward = true;
+            true
+        } else if Self::parabolic_separator(right, *v, left, *w, margin) {
+            order.backward = true;
+            true
+        } else {
+            false
         }
+    }
+
+    // Hold the second arc fixed while moving the first control to
+    // its chord midpoint. Then hold the resulting chord fixed.
+    fn parabolic_separator(
+        first: [Point; 2],
+        w: f64,
+        second: [Point; 2],
+        v: f64,
+        gap: f64,
+    ) -> bool {
         let unit = |p: Point| {
             let len = norm(p);
             p.map(|v| v / len)
         };
-        let a = unit(short[0]);
-        let b = unit(long[0]);
+        let a = unit(first[0]);
+        let b = unit(second[0]);
         if dot(a, b) <= 0. {
             return false;
         }
@@ -299,24 +330,28 @@ impl Hull<'_> {
             y = [x[1], -x[0]];
         }
         let project = |p| [dot(p, x), dot(p, y)];
-        let [[sx, sy], [ex, ey]] = short.map(project);
-        let [[lx, ly], [fx, fy]] = long.map(project);
+        let [[sx, sy], [ex, ey]] = first.map(project);
+        let [[lx, ly], [fx, fy]] = second.map(project);
         if !(sx > gap && ex > gap && lx > gap && fx > gap && sy > gap && ly < -gap && ey > gap) {
             return false;
         }
-        // With the join at zero, P(t) = t (2w(1-t) C + t E) / D,
-        // where C is the control, E the end, 0.7 <= w <= 1 and
-        // 1/2 <= D <= 1. Bound X D/t by the two coefficients. Moving
-        // the short control to E/2 preserves its upper bound and Y > 0.
-        // Thus Y/X² >= D E.y / upper² on the short arc, and
-        // Y/X² <= max(0, E.y) / lower² on the stationary long arc.
-        let upper = (2. * sx).max(ex) + 2. * gap;
-        let lower = (1.4 * lx).min(fx) - 2. * gap;
-        // Once straight, the short chord must also lie above the entire
-        // long triangle (compare slopes) as that arc straightens.
-        lower > gap
+        // With the join at zero, X = t (2w(1-t) Cx + t Ex) / D,
+        // D = (1-t)^2 + 2wt(1-t) + t^2. Since Cy > 0 on the
+        // first arc, Y/X² >= Ey / Q, with Q = (X/t)^2 D. The
+        // reverse inequality holds on the second arc where Cy < 0.
+        // Q is a weighted mean of (2w Cx)^2, 2 Cx Ex and Ex².
+        // Moving Cx to Ex/2 cannot increase their common upper
+        // bound because w <= 1. Allow for rounding of both weights.
+        let upper = (2. * (w + 64. * f64::EPSILON) * (sx + gap)).max(ex + gap);
+        let lower = (2. * (v - 64. * f64::EPSILON) * (lx - gap)).min(fx - gap);
+        let high = (upper * upper).max(2. * (sx + gap) * (ex + gap));
+        let low = (lower * lower).min(2. * (lx - gap) * (fx - gap));
+        // The first chord must clear the entire second triangle
+        // throughout the remaining deformation.
+        low.is_normal()
+            && high.is_normal()
             && (ey - gap) / (ex + gap) > (fy + gap) / (fx - gap)
-            && 0.5 * (ey - gap) / upper / upper > (fy.max(0.) + gap) / lower / lower
+            && (ey - gap) / high > (fy.max(0.) + gap) / low
     }
 
     fn directions(&self) -> impl Iterator<Item = Point> + '_ {
@@ -440,10 +475,10 @@ impl<'a> Outline<'a> {
             .all(|(&start, &end)| {
                 let segment = Hull {
                     start,
-                    control: Interior::Quadratic([
-                        start[0].midpoint(end[0]),
-                        start[1].midpoint(end[1]),
-                    ]),
+                    control: Interior::Quadratic(
+                        [start[0].midpoint(end[0]), start[1].midpoint(end[1])],
+                        1.,
+                    ),
                     end,
                 };
                 self.hulls.iter().all(|h| h.separated(&segment, 2. * gap))
@@ -663,6 +698,7 @@ fn prove<'a>(
     // The caller has bounded all chart operands' arithmetic error by
     // gap/4. Leave an extra gap at each nonincident hull pair.
     let mut hulls = Vec::with_capacity(count);
+    let mut order = Order::default();
     for (i, (curve, coedge)) in curves.iter().zip(uses).enumerate() {
         let first = hulls.len();
         append(
@@ -685,24 +721,27 @@ fn prove<'a>(
         }
         if !hulls[first..]
             .windows(2)
-            .all(|w| w[0].meets_only_at_end(&w[1], gap))
+            .all(|w| w[0].meets_only_at_end(&w[1], gap, &mut order))
         {
             return None;
         }
-        let meets = |a: usize, b: usize, l: usize, r: usize| {
-            hulls[l].meets_only_at_end(&hulls[r], gap)
+        let mut meets = |a: usize, b: usize, l: usize, r: usize| {
+            hulls[l].meets_only_at_end(&hulls[r], gap, &mut order)
                 || line_supports_arc(
                     [&curves[a], &curves[b]],
                     [&hulls[l], &hulls[r]],
                     [uses[a].reversed, uses[b].reversed],
                     gap,
-                )
+                ) && order.permit_either()
         };
         if (i > 0 && !meets(i - 1, i, first - 1, first))
             || (j == 0 && !meets(i, j, hulls.len() - 1, 0))
         {
             return None;
         }
+    }
+    if !order.consistent() {
+        return None;
     }
     let n = hulls.len();
     for (i, h) in hulls.iter().enumerate() {
@@ -983,21 +1022,73 @@ mod tests {
     }
 
     #[test]
+    fn a_tighter_bend_can_need_to_straighten_before_a_short_flat_arc() {
+        // Both leave toward +X. The flatter arc's chord would cut the
+        // tighter arc, even though their original graphs are disjoint.
+        let arc = |radius, sweep, slope| TrimCurve::Harmonic {
+            origin: [0., radius],
+            linear: [0.; 2],
+            cosine: [0., -radius],
+            sine: [radius, slope],
+            range: ParameterRange::new(0., sweep).unwrap(),
+        };
+        let tight = arc(1., 1.2, 0.);
+        let flat = arc(1.5, 0.18, -0.001);
+        let mut order = Order::default();
+        let a = Hull::new(&flat, true, 1e-8).unwrap();
+        let b = Hull::new(&tight, false, 1e-8).unwrap();
+        assert!(a.meets_only_at_end(&b, 1e-8, &mut order));
+        assert!(order.backward && !order.forward);
+        // Repeating that same dependency all the way around a ring
+        // would not give a legal order.
+        assert!(!order.consistent());
+        for slope in [-0.001, 0., 0.001] {
+            let flat = arc(1.5, 0.18, slope);
+            let via = [1.5, 0.37];
+            let mut curves = [
+                TrimCurve::Line {
+                    start: flat.evaluate(1.).unwrap(),
+                    end: via,
+                },
+                TrimCurve::Line {
+                    start: via,
+                    end: tight.evaluate(1.).unwrap(),
+                },
+                tight.clone(),
+                flat,
+            ];
+            let mut uses = [false, false, true, false].map(|reversed| Coedge {
+                edge: EdgeId(0),
+                reversed,
+            });
+            for sign in [1., -1.] {
+                let proof = super::check(&curves, &uses, 1e-8);
+                assert_eq!(proof.ok().map(|o| o.winding), (slope < 0.).then_some(sign));
+                curves.reverse();
+                uses.reverse();
+                for co in &mut uses {
+                    co.reversed = !co.reversed;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tangent_and_chord_order_can_agree_despite_an_interior_crossing() {
         // For unit weights, at x = 0.75 the short quadratic has y < 0.03
         // while the long one has y > 0.04. At x = 2 the short one is
         // above again. Checking the two slopes alone would miss both roots.
         let short = Hull {
             start: [2., 0.201],
-            control: Interior::Quadratic([1., 0.001]),
+            control: Interior::Quadratic([1., 0.001], 1.),
             end: [0., 0.],
         };
         let long = Hull {
             start: [0., 0.],
-            control: Interior::Quadratic([0.5, 0.]),
+            control: Interior::Quadratic([0.5, 0.], 1.),
             end: [5., 0.4],
         };
-        assert!(!short.meets_only_at_end(&long, 1e-8));
+        assert!(!short.meets_only_at_end(&long, 1e-8, &mut Order::default()));
     }
 
     #[test]

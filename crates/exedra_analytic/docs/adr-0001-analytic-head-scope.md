@@ -323,6 +323,14 @@ the deformation and charge its work alongside any elliptic pieces. The tighter q
 apply only to lines and elliptic pieces. Only then reuse straight-loop
 nesting and containment.
 
+For nested quadratic pieces use the actual middle weights to bound
+height divided by squared distance along the common tangent direction.
+A separating parabola can permit only one order of straightening at
+a join. The flatter arc may have the shorter chord and cutting across
+it first can cross the tighter bend. Track precedence around the loop
+and reject a cycle. Nonincident pieces remain disjoint throughout, so
+only consecutive pairs constrain the order.
+
 ### Openings on a cylindrical band
 
 Identify corresponding vertical cuts by opposite uses of the same edge
