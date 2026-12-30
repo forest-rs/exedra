@@ -297,8 +297,11 @@ toward the middle control. This encloses the whole deformation and accounts
 for extrema away from the midpoint. At a shared end,
 a line through the corner usually separates the two control triangles.
 For nested bends with overlapping triangles, a parabola through the corner
-can separate the curves while the shorter chord straightens first. That
-chord must then clear the longer arc's entire triangle except at the join.
+can separate the arcs while one straightens first. Its chord must then
+clear the other arc's entire triangle except at the join. Either piece
+can go first, provided the required order is consistent around the loop.
+This can resolve a previously inconclusive pair when the shorter chord
+would cut the other arc.
 Both tests preserve the supplied chart. Independently parameterized arcs must have
 exactly equal evaluated corners. The model tolerance cannot bridge a gap
 or resolve a tangential reversal. Two arcs on the same basis can share a corner
