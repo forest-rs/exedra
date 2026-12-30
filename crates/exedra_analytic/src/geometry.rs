@@ -1089,9 +1089,10 @@ pub(crate) fn ellipse_support_gap(ellipse: &Ellipse, surface: &Surface) -> f64 {
                 + norm(radial(b[0] - ideal_b[0], b[1] - ideal_b[1]))
         }
         Surface::Sphere(sphere) => sphere::harmonic_gap(sphere, center, a, b),
-        Surface::Cone(_) | Surface::Torus(_) | Surface::Ruled(_) | Surface::Spline(_) => {
-            f64::INFINITY
+        Surface::Cone(cone) => {
+            enclosure::harmonic_gap(sf, cone.radius(), Some(cone.slope()), [center, a, b])
         }
+        Surface::Torus(_) | Surface::Ruled(_) | Surface::Spline(_) => f64::INFINITY,
     };
     let magnitude = ef
         .rows

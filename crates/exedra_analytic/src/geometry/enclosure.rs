@@ -223,6 +223,95 @@ pub(super) fn norm_upper<const N: usize>(vector: [Enclosure; N]) -> Option<f64> 
     Some(length)
 }
 
+/// Bound a full harmonic section in the actual support frame. The two
+/// harmonic coefficients each come from a rounded axis/radius product.
+pub(super) fn harmonic_gap(
+    frame: exedra_math::Placement3,
+    radius: f64,
+    cone_slope: Option<f64>,
+    [center, a, b]: [[f64; 3]; 3],
+) -> f64 {
+    let calculate = || -> Option<f64> {
+        let axis = |i| frame.rows.map(|r| Enclosure::exact(r[i]));
+        let dual = [
+            enclosure_cross(axis(1), axis(2)),
+            enclosure_cross(axis(2), axis(0)),
+            enclosure_cross(axis(0), axis(1)),
+        ];
+        let determinant = enclosure_dot(axis(0), dual[0]);
+        let radius = Enclosure::exact(radius);
+        let coordinates = |p: [Enclosure; 3]| -> Option<[Enclosure; 3]> {
+            Some([
+                enclosure_dot(p, dual[0]).div(determinant)?.div(radius)?,
+                enclosure_dot(p, dual[1]).div(determinant)?.div(radius)?,
+                enclosure_dot(p, dual[2]).div(determinant)?.div(radius)?,
+            ])
+        };
+        let delta = core::array::from_fn(|k| {
+            Enclosure::exact(center[k]).sub(Enclosure::exact(frame.rows[k][3]))
+        });
+        let mut c = coordinates(delta)?;
+        let mut a = coordinates(a.map(Enclosure::rounded_product))?;
+        let mut b = coordinates(b.map(Enclosure::rounded_product))?;
+        let one = Enclosure::exact(1.);
+        // Normalize by the nominal radius. On a sphere compare |P|² to
+        // one. On a cone substitute the local target radius for Z and
+        // compare X² + Y² to (1 + slope * Z)² at the same height.
+        let (constant, minimum) = if let Some(slope) = cone_slope {
+            c[2] = one.add(c[2].scale(slope));
+            a[2] = a[2].scale(slope);
+            b[2] = b[2].scale(slope);
+            let floor = c[2]
+                .sub(Enclosure::exact(a[2].magnitude()))
+                .sub(Enclosure::exact(b[2].magnitude()))
+                .lo;
+            if floor <= 0. || !floor.is_finite() {
+                return None;
+            }
+            (Enclosure::exact(0.), Enclosure::exact(floor))
+        } else {
+            (one, one)
+        };
+        let product = |x: [Enclosure; 3], mut y: [Enclosure; 3]| {
+            if cone_slope.is_some() {
+                y[2] = y[2].scale(-1.);
+            }
+            enclosure_dot(x, y)
+        };
+        let aa = product(a, a);
+        let bb = product(b, b);
+        let half = Enclosure::exact(0.5);
+        let coefficients = [
+            product(c, c)
+                .add(aa.mul(half))
+                .add(bb.mul(half))
+                .sub(constant),
+            product(c, a).mul(Enclosure::exact(2.0)),
+            product(c, b).mul(Enclosure::exact(2.0)),
+            aa.sub(bb).mul(half),
+            product(a, b),
+        ];
+        let residual = coefficients
+            .into_iter()
+            .fold(Enclosure::exact(0.0), |sum, c| {
+                sum.add(Enclosure::exact(c.magnitude()))
+            });
+        // Sum of absolute matrix entries bounds the forward operator norm.
+        let operator = frame
+            .rows
+            .into_iter()
+            .flat_map(|r| [r[0], r[1], r[2]])
+            .fold(Enclosure::exact(0.0), |sum, x| {
+                sum.add(Enclosure::exact(x.abs()))
+            });
+        // |r - target| = |r² - target²| / (r + target). The positive
+        // target floor excludes the opposite nappe and the apex.
+        let bound = radius.mul(residual.div(minimum)?).mul(operator).hi;
+        bound.is_finite().then_some(bound)
+    };
+    calculate().unwrap_or(f64::INFINITY)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

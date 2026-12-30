@@ -296,60 +296,7 @@ fn line_origin_at(line: &super::Line, t: f64) -> Option<[f64; 3]> {
 /// came from one rounded frame-axis/radius product; their neighboring floats
 /// enclose that defining product before the actual-basis inverse.
 pub(crate) fn harmonic_gap(sphere: &Sphere, center: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
-    let calculate = || -> Option<f64> {
-        let frame = sphere.frame();
-        let axis = |i| frame.rows.map(|r| Enclosure::exact(r[i]));
-        let dual = [
-            enclosure_cross(axis(1), axis(2)),
-            enclosure_cross(axis(2), axis(0)),
-            enclosure_cross(axis(0), axis(1)),
-        ];
-        let determinant = enclosure_dot(axis(0), dual[0]);
-        let radius = Enclosure::exact(sphere.radius());
-        let coordinates = |p: [Enclosure; 3]| -> Option<[Enclosure; 3]> {
-            Some([
-                enclosure_dot(p, dual[0]).div(determinant)?.div(radius)?,
-                enclosure_dot(p, dual[1]).div(determinant)?.div(radius)?,
-                enclosure_dot(p, dual[2]).div(determinant)?.div(radius)?,
-            ])
-        };
-        let delta = core::array::from_fn(|k| {
-            Enclosure::exact(center[k]).sub(Enclosure::exact(frame.rows[k][3]))
-        });
-        let c = coordinates(delta)?;
-        let a = coordinates(a.map(Enclosure::rounded_product))?;
-        let b = coordinates(b.map(Enclosure::rounded_product))?;
-        let aa = enclosure_dot(a, a);
-        let bb = enclosure_dot(b, b);
-        let half = Enclosure::exact(0.5);
-        // |norm(P/R)^2 - 1| bounds |norm(P/R)-1| since norm(P/R)+1 >= 1.
-        let coefficients = [
-            enclosure_dot(c, c)
-                .add(aa.mul(half))
-                .add(bb.mul(half))
-                .sub(Enclosure::exact(1.0)),
-            enclosure_dot(c, a).mul(Enclosure::exact(2.0)),
-            enclosure_dot(c, b).mul(Enclosure::exact(2.0)),
-            aa.sub(bb).mul(half),
-            enclosure_dot(a, b),
-        ];
-        let residual = coefficients
-            .into_iter()
-            .fold(Enclosure::exact(0.0), |sum, c| {
-                sum.add(Enclosure::exact(c.magnitude()))
-            });
-        // Sum of absolute matrix entries bounds the forward operator norm.
-        let operator = frame
-            .rows
-            .into_iter()
-            .flat_map(|r| [r[0], r[1], r[2]])
-            .fold(Enclosure::exact(0.0), |sum, x| {
-                sum.add(Enclosure::exact(x.abs()))
-            });
-        let bound = radius.mul(residual).mul(operator).hi;
-        bound.is_finite().then_some(bound)
-    };
-    calculate().unwrap_or(f64::INFINITY)
+    super::enclosure::harmonic_gap(sphere.frame(), sphere.radius(), None, [center, a, b])
 }
 
 #[cfg(test)]
