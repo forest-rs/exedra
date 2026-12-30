@@ -3,6 +3,7 @@
 
 //! Explicit parameter correspondence, independent of construction provenance.
 
+mod conic;
 mod projection;
 mod rim;
 pub use projection::ProjectedSpline;
@@ -291,6 +292,8 @@ impl TrimCurve {
     /// gaps and loop closure remain checks for [`Body::try_from_parts`].
     /// When a circular edge uses a sloping segment on a cone or torus,
     /// the bound includes its travel away from a constant-coordinate arc.
+    /// A linear spline on a cone or sphere can follow a conic. Its
+    /// nonrational spans must cover the full unit interval without jumps.
     #[must_use]
     pub fn correspondence_bound(
         &self,
@@ -299,6 +302,14 @@ impl TrimCurve {
         range: ParameterRange,
     ) -> Option<f64> {
         let gap = match (surface, self, curve) {
+            (
+                _,
+                Self::Nurbs {
+                    curve: trim,
+                    range: interval,
+                },
+                Curve::Circle(_) | Curve::Ellipse(_),
+            ) => conic::gap(surface, trim, *interval, curve, range)?,
             (
                 _,
                 Self::Nurbs {
@@ -432,6 +443,18 @@ impl TrimCurve {
                 core::array::from_fn(|i| [start[i].min(end[i]), start[i].max(end[i])])
             }
             Self::Nurbs { ref curve, range } => {
+                // A complete linear spline lies inside its original control
+                // bounds. Avoid padding an exact periodic seam past one turn.
+                if curve.order() == 2 && range.bounds() == curve.domain() {
+                    return Some(core::array::from_fn(|axis| {
+                        curve
+                            .points()
+                            .iter()
+                            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], p| {
+                                [lo.min(p[axis]), hi.max(p[axis])]
+                            })
+                    }));
+                }
                 // The piece's controls hold it.
                 let piece = crate::geometry::clamped_piece(curve, range)?;
                 core::array::from_fn(|i| {

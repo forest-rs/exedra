@@ -13,7 +13,11 @@ Use `Circle::parameter` and `Ellipse::parameter` to locate projected points.
 `TrimCurve::from_conic` constructs a candidate planar or cylindrical chart
 for a bounded interval. Use `TrimCurve::from_planar_nurbs_with_vertices`
 to project a whole spline edge with shared corners at its clamped ends.
-Body validation checks correspondence independently.
+For oblique circles on spheres and ellipses on cones,
+`TrimCurve::from_projected_conic` fits a piecewise linear parameter curve
+under explicit segment and model-space gap limits. It retains the original
+edge fraction across the angular cut. Body validation checks correspondence
+independently over every span.
 These additions require no changes to existing callers.
 
 For a clamped spline surface, `validation::validate_spline_boundary`
