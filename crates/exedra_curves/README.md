@@ -20,6 +20,13 @@ by knot insertion in homogeneous coordinates. Cuts at jumps retain the
 one-sided limit from inside the rectangle. The caller supplies the
 rectangle and remains responsible for checking any trimming curves.
 
+Use `curve.with_seam(t)` to start a clamped, continuous closed curve
+inside its original domain. It preserves traversal up to floating-point
+rounding. The old seam moves to zero and the new domain straddles zero.
+The endpoints must have identical positions and weights. The operation
+refuses a change that would coalesce distinct knots. Existing APIs and
+parameter domains are unchanged unless you request this edit.
+
 To compare an independent edge with a clamped boundary, prepare both
 curves with `enclosure::PreparedNurbsEnclosure::prepare`. Select each
 source range and direction, then call `traversal_gap_upper` with
