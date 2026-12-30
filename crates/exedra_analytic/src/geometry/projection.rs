@@ -326,6 +326,7 @@ pub(crate) fn sector_slack(
 
 /// Which wall coordinate a known section trace spans.
 pub(crate) enum Coverage {
+    Latitude(f64),
     Azimuth,
     Height {
         angles: [f64; 2],
@@ -342,23 +343,31 @@ pub(crate) fn section_stretch(
     domain: ParameterDomain,
     coverage: Coverage,
 ) -> Option<f64> {
-    let slope = match wall {
-        Surface::Cylinder(_) => 0.,
-        Surface::Cone(c) => {
-            for v in domain.v.bounds() {
-                c.radius_at(v)?;
-            }
-            c.slope()
-        }
-        _ => return None,
-    };
     let column = |i: usize| plane.frame().rows.map(|r| Range::exact(r[i]));
     let normal = super::enclosure::enclosure_cross(column(0), column(1));
     let [x, y, z] = [0, 1, 2].map(|i| project(normal, wall.frame().rows.map(|r| r[i])));
     let u = padded(domain.u);
     let distance_from_zero = |r: Range| r.lo.max(-r.hi);
     let (component, length) = match coverage {
+        Coverage::Latitude(v) => {
+            if !matches!(wall, Surface::Sphere(_)) {
+                return None;
+            }
+            // At the same azimuth the chord to any other latitude is
+            // parallel to the meridian tangent at the mean latitude.
+            let middle = padded(domain.v).add(Range::exact(v)).scale(0.5);
+            let radial = Arc::new(u).project(x, y);
+            (
+                Arc::new(middle).project(z, Range::exact(0.).sub(radial)),
+                1.,
+            )
+        }
         Coverage::Azimuth => {
+            let slope = match wall {
+                Surface::Cylinder(_) => 0.,
+                Surface::Cone(c) => c.slope(),
+                _ => return None,
+            };
             // Every generator is affine in height. Its projection on
             // the plane normal must stay strictly away from zero.
             let slope = Range::exact(slope);
@@ -371,6 +380,15 @@ pub(crate) fn section_stretch(
             angles: [lo, hi],
             plane_domain,
         } => {
+            match wall {
+                Surface::Cylinder(_) => {}
+                Surface::Cone(c) => {
+                    for v in domain.v.bounds() {
+                        c.radius_at(v)?;
+                    }
+                }
+                _ => return None,
+            }
             // At equal height the chord from angle a to b is parallel
             // to the tangent at (a+b)/2. This covers even a major arc
             // without assuming monotonicity of the whole projection.
@@ -615,6 +633,29 @@ mod tests {
         assert!(clear(0.));
         assert!(!clear(1. - 4e-6));
         assert!(!clear(5.));
+    }
+
+    #[test]
+    fn spherical_rim_chords_must_be_transverse_over_the_whole_cap() {
+        use core::f64::consts::{FRAC_PI_2, TAU};
+        let sphere = Surface::sphere(Placement3::IDENTITY, 1.).unwrap();
+        let domain = ParameterDomain {
+            u: ParameterRange::new(0., TAU).unwrap(),
+            v: ParameterRange::new(0., FRAC_PI_2).unwrap(),
+        };
+        let stretch = |tilt| {
+            let Surface::Plane(plane) =
+                Surface::plane(Placement3::rotate_x_then_translate(tilt, 0., 0., 0.)).unwrap()
+            else {
+                unreachable!()
+            };
+            section_stretch(&plane, &sphere, domain, Coverage::Latitude(0.))
+        };
+        // The longest chord joins the equator to the pole.
+        let bound = stretch(0.).unwrap();
+        assert!((core::f64::consts::SQRT_2..1.415).contains(&bound));
+        // Tilting the plane can put that chord in the plane.
+        assert_eq!(stretch(FRAC_PI_2 * 0.5), None);
     }
 
     #[test]
