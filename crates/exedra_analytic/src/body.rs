@@ -1178,11 +1178,12 @@ fn support_gap_in(
     // the reader. A short arc can follow a cylinder even when the rest of
     // its circle leaves it. The radial distance is 1-Lipschitz, so add
     // the interpolation error to the radial bound for the reference.
-    if matches!(surface, Surface::Cylinder(_))
+    if let Surface::Cylinder(cylinder) = surface
         && matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
     {
         let full = support_gap(curve, range, surface);
         if full > max_gap
+            && !curve.misses_cylinder(range, cylinder, max_gap)
             && let Some((chain, error)) = curve.conic_reference(range, max_gap, source_budget)
             && error < max_gap
         {
