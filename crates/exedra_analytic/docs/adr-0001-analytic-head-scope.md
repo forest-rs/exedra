@@ -435,7 +435,8 @@ while keeping shared boundary samples fixed.
 ### Interior spline boundaries
 
 Keep the four-side inspection API for rectangles and strips. When a
-regular patch has a different layout, body admission can recover loops
+regular patch has a different layout or an edge between corners departs
+from the corresponding rail, body admission can recover loops
 of directed paths in the original knot domain. A projection is a proposal.
 The kernel bounds every interval against the source edge. For conics this
 includes the cubic Hermite interpolation remainder and the error of

@@ -371,11 +371,104 @@ fn circle_gap_accounts_for_radial_axial_and_angular_offsets() {
     assert!(check(0.009) > 0.01);
 }
 
+fn quadrilateral(net: NurbsSurface, vertices: Vec<Point>) -> crate::body::BodyParts {
+    use crate::{
+        body::{BodyParts, Face, LoopId},
+        geometry::{ParameterDomain, Surface},
+    };
+    let [u, v] = net
+        .domain()
+        .map(|[a, b]| ParameterRange::new(a, b).unwrap());
+    let edges = (0..4)
+        .map(|i| {
+            let j = (i + 1) % 4;
+            let a = vertices[i as usize];
+            let b = vertices[j as usize];
+            Edge::new(
+                Curve::line(a, core::array::from_fn(|k| b[k] - a[k])).unwrap(),
+                ParameterRange::UNIT,
+                VertexId(i),
+                VertexId(j),
+                (),
+            )
+        })
+        .collect();
+    BodyParts {
+        vertices,
+        edges,
+        loops: vec![BoundaryLoop {
+            coedges: (0..4)
+                .map(|i| Coedge {
+                    edge: EdgeId(i),
+                    reversed: false,
+                })
+                .collect(),
+        }],
+        faces: vec![Face {
+            surface: Surface::spline(net),
+            domain: ParameterDomain { u, v },
+            sense: Sense::Forward,
+            loops: vec![LoopId(0)],
+            role: (),
+        }],
+        ..BodyParts::default()
+    }
+}
+
+#[test]
+fn matching_corners_do_not_require_the_edge_to_follow_a_rail() {
+    use crate::{
+        body::{Body, ValidationPolicy},
+        validation::{TrimProof, TrimValidation},
+    };
+    let net = NurbsSurface::new(
+        [2, 2],
+        core::array::from_fn(|_| vec![0., 0., 1., 1.]),
+        vec![[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 1., 0.]],
+        None,
+    )
+    .unwrap();
+    let mut parts = quadrilateral(
+        net,
+        vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+    );
+    let max_gap = 1e-3;
+    let mut build = |mid| {
+        let curve = NurbsCurve::new(
+            3,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![parts.vertices[0], mid, parts.vertices[1]],
+            None,
+        )
+        .unwrap();
+        parts.edges[0] = Edge::new(
+            Curve::nurbs(curve).unwrap(),
+            ParameterRange::UNIT,
+            VertexId(0),
+            VertexId(1),
+            (),
+        );
+        Body::try_from_parts(parts.clone(), &ValidationPolicy { max_gap })
+    };
+    let body = build([0.5, 0.25, 0.]).unwrap();
+    assert_eq!(
+        body.inspect_boundary(&BoundaryValidationPolicy {
+            max_gap,
+            ..Default::default()
+        })
+        .unwrap()
+        .face_trims,
+        [Some(TrimValidation::Certified(TrimProof::Polygon))]
+    );
+    assert!(build([0.5, -0.25, 0.]).is_err());
+    assert!(build([0.5, 0.25, 0.25]).is_err());
+}
+
 #[test]
 fn body_requires_a_regular_interior_and_the_full_domain() {
     use crate::{
-        body::{Body, BodyError, BodyParts, Face, FaceId, LoopId, ValidationPolicy},
-        geometry::{ParameterDomain, Surface},
+        body::{Body, BodyError, FaceId, ValidationPolicy},
+        geometry::Surface,
     };
     let make = |middle: f64| {
         let mut points = vec![];
@@ -394,43 +487,7 @@ fn body_requires_a_regular_interior_and_the_full_domain() {
     };
     let net = make(0.5);
     let vertices = vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
-    let edges = (0..4)
-        .map(|i| {
-            let j = (i + 1) % 4;
-            let a = vertices[i as usize];
-            let b = vertices[j as usize];
-            Edge::new(
-                Curve::line(a, core::array::from_fn(|k| b[k] - a[k])).unwrap(),
-                ParameterRange::UNIT,
-                VertexId(i),
-                VertexId(j),
-                (),
-            )
-        })
-        .collect();
-    let mut parts = BodyParts {
-        vertices,
-        edges,
-        loops: vec![BoundaryLoop {
-            coedges: (0..4)
-                .map(|i| Coedge {
-                    edge: EdgeId(i),
-                    reversed: false,
-                })
-                .collect(),
-        }],
-        faces: vec![Face {
-            surface: Surface::spline(net),
-            domain: ParameterDomain {
-                u: ParameterRange::UNIT,
-                v: ParameterRange::UNIT,
-            },
-            sense: Sense::Forward,
-            loops: vec![LoopId(0)],
-            role: (),
-        }],
-        ..BodyParts::default()
-    };
+    let mut parts = quadrilateral(net, vertices);
     let policy = ValidationPolicy { max_gap: 1e-9 };
     let body = Body::try_from_parts(parts.clone(), &policy).unwrap();
     let e = body.faces()[0].surface.evaluate([0.25, 0.75]).unwrap();

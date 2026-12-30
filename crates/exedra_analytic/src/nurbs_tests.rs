@@ -631,9 +631,16 @@ fn loose_spline_correspondence_can_be_tightened_for_display() {
     );
     assert!(!r.within_tolerance());
 
-    // A real deviation of 0.005 at the midpoint exceeds the new allowance.
-    // Preserve the first output with its original bound.
+    // Moving into the patch allows a tighter path than the natural
+    // rail, even though the midpoint lies 0.005 from that rail.
     let out = realize(0.01, 0.01);
+    assert!(out.report.within_tolerance());
+    assert!(out.report.max_support_gap < 0.005);
+    assert!(out.mesh.boundary_loops().unwrap().is_empty());
+
+    // Moving out leaves no such path. Preserve the first output with
+    // its original bound when the tighter proof fails.
+    let out = realize(-0.01, 0.01);
     assert!(!out.report.within_tolerance());
     let retry = out.report.curve_refinement.unwrap();
     assert_eq!(retry.initial_deviation, out.report.max_deviation);

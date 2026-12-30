@@ -68,7 +68,8 @@ mass properties remain unsupported for these faces.
 
 For a regular patch without collapsed sides, body admission can also
 project an outer loop of three or more edges and holes into the full
-knot domain. Supply the exterior first. Shared vertices have one chart
+knot domain. A trim can join two natural corners while crossing the
+patch interior. Supply the exterior first. Shared vertices have one chart
 location per loop. Each edge follows a piecewise linear path whose lift
 is bounded against its original traversal. The search can miss valid
 projections. `Body::validate_boundary` checks every segment for winding,
