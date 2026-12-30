@@ -378,3 +378,16 @@ the other border. The same-side hull checks already separate additional
 contacts from this copy. Require monotone angular travel for spline
 pieces reaching a border. If both sides have extra contacts this test
 is inconclusive.
+
+### Rejecting an over-budget boundary schedule
+
+After sampling the boundary, the measured chord bound plus twice the
+validated native gap is a lower bound on the final reported deviation.
+If the gap terms push otherwise acceptable chords over the target, try
+the tighter chord budget before allocating face buffers. Retain the
+same quarter-target allowance for gaps and boundary displacement.
+Release the initial boundary plan and reuse the caller's region values.
+Only return early if the tighter output meets the target. On failure
+or a miss, reconstruct the original schedule and apply the ordinary
+comparison and fallback rules. Fixed schedules cannot request another
+plan. Count mesh attempts separately from preliminary boundary work.
