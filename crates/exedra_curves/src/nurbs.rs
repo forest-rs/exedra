@@ -483,7 +483,7 @@ impl<'a, const N: usize> ValidNurbs<'a, N> {
     /// The weighted Bezier controls of knot span `k`'s piece into `out`:
     /// control `i` is the blossom at `p - i` copies of the span's start and
     /// `i` of its end. `scratch` and `out` are `order` long.
-    fn bezier_span(
+    pub(crate) fn bezier_span(
         &self,
         k: usize,
         out: &mut [WeightedPoint<N>],

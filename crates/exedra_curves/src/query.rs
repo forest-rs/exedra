@@ -71,78 +71,7 @@ impl<const N: usize> PreparedNurbs<N> {
     /// conservative; splitting a range tightens them.
     #[must_use]
     pub fn range_bounds(&self, range: [f64; 2]) -> Option<RangeBounds<N>> {
-        self.bounds_per(range, 1.0)
-    }
-
-    /// As [`Self::range_bounds`], with derivatives taken against a
-    /// parameter `unit` times coarser than the curve's: each span's own
-    /// derivatives are divided by its width over `unit`, and that ratio's
-    /// square ([`per_unit`]), which for a unit near the range's length
-    /// stays representable however long or short the range is.
-    fn bounds_per(&self, range: [f64; 2], unit: f64) -> Option<RangeBounds<N>> {
-        let [start, end] = self.domain();
-        let [a, b] = range;
-        if !(start <= a && a < b && b <= end) {
-            return None;
-        }
-        let order = self.order();
-        // Reuse the same rows across every span. A degree-p polynomial
-        // and its first two derivatives need (p+1) + p + (p-1) slots.
-        // The numerator and its work row take 2p each. Restricting the
-        // weights takes another p+1. Keep through quartics inline.
-        let p = order - 1;
-        const INLINE_DEGREE: usize = 4;
-        with_scratch(2 * order, |points| {
-            with_buffer::<{ 7 * INLINE_DEGREE }, _, _>(7 * p, [0.; N], |vectors| {
-                with_buffer::<{ 4 * INLINE_DEGREE + 1 }, _, _>(4 * p + 1, [0.], |weights| {
-                    self.bounds_with(range, unit, points, vectors, weights)
-                })
-            })
-        })
-    }
-
-    fn bounds_with(
-        &self,
-        [a, b]: [f64; 2],
-        unit: f64,
-        points: &mut [WeightedPoint<N>],
-        vectors: &mut [[f64; N]],
-        weights: &mut [[f64; 1]],
-    ) -> Option<RangeBounds<N>> {
-        let order = self.order();
-        let (piece, scratch) = points.split_at_mut(order);
-        let mut out = RangeBounds {
-            bounds: [[f64::INFINITY; N], [f64::NEG_INFINITY; N]],
-            first: 0.0,
-            second: 0.0,
-        };
-        for span in 0..self.spans() {
-            let [s0, s1] = self.span_domain(span)?;
-            let (from, to) = (a.max(s0), b.min(s1));
-            if from >= to {
-                continue;
-            }
-            let controls = self.span_controls(span)?;
-            let width = s1 - s0;
-            let (u0, u1) = ((from - s0) / width, (to - s0) / width);
-            cut(controls, u0, u1, piece, scratch);
-            let [lo, hi] = bounds_of(piece.iter().map(WeightedPoint::point));
-            for k in 0..N {
-                out.bounds[0][k] = out.bounds[0][k].min(lo[k]);
-                out.bounds[1][k] = out.bounds[1][k].max(hi[k]);
-            }
-            // Derivatives in the span's own `[0, 1]`, which spans `width`
-            // of the curve's parameter.
-            let [first, second] = derivative_bounds(controls, piece, [u0, u1], vectors, weights);
-            let [first, second] = per_unit([first, second], width, unit);
-            out.first = upper(out.first, first);
-            out.second = upper(out.second, second);
-        }
-        // Rounding in the arithmetic above, generously.
-        let slack = 1.0 + 64.0 * f64::EPSILON * order as f64;
-        out.first *= slack;
-        out.second *= slack;
-        Some(out)
+        SpanSource::Prepared(self).bounds_per(range, 1.0)
     }
 
     /// The point of the curve closest to `target`, certified to within
@@ -263,6 +192,100 @@ impl<const N: usize> PreparedNurbs<N> {
     }
 }
 
+// Prepared curves lend their Bernstein rows directly. One-shot chord
+// queries only need one extracted span at a time and can reuse its
+// de Boor scratch when restricting the span to the requested range.
+enum SpanSource<'a, const N: usize> {
+    Prepared(&'a PreparedNurbs<N>),
+    Original(ValidNurbs<'a, N>),
+}
+
+impl<const N: usize> SpanSource<'_, N> {
+    /// As [`PreparedNurbs::range_bounds`], with derivatives taken against a
+    /// parameter `unit` times coarser than the curve's: each span's own
+    /// derivatives are divided by its width over `unit`, and that ratio's
+    /// square ([`per_unit`]), which for a unit near the range's length
+    /// stays representable however long or short the range is.
+    fn bounds_per(&self, range: [f64; 2], unit: f64) -> Option<RangeBounds<N>> {
+        let (order, [start, end], rows) = match self {
+            Self::Prepared(c) => (c.order(), c.domain(), 2),
+            Self::Original(c) => (c.curve().order as usize, c.domain(), 3),
+        };
+        let [a, b] = range;
+        if !(start <= a && a < b && b <= end) {
+            return None;
+        }
+        // Reuse the same rows across every span. A degree-p polynomial
+        // and its first two derivatives need (p+1) + p + (p-1) slots.
+        // The numerator and its work row take 2p each. Restricting the
+        // weights takes another p+1. Keep through quartics inline.
+        let p = order - 1;
+        const INLINE_DEGREE: usize = 4;
+        with_scratch(rows * order, |points| {
+            with_buffer::<{ 7 * INLINE_DEGREE }, _, _>(7 * p, [0.; N], |vectors| {
+                with_buffer::<{ 4 * INLINE_DEGREE + 1 }, _, _>(4 * p + 1, [0.], |weights| {
+                    self.bounds_with(order, range, unit, points, vectors, weights)
+                })
+            })
+        })
+    }
+
+    fn bounds_with(
+        &self,
+        order: usize,
+        [a, b]: [f64; 2],
+        unit: f64,
+        points: &mut [WeightedPoint<N>],
+        vectors: &mut [[f64; N]],
+        weights: &mut [[f64; 1]],
+    ) -> Option<RangeBounds<N>> {
+        let (piece, rest) = points.split_at_mut(order);
+        let (scratch, extracted) = rest.split_at_mut(order);
+        let knots = match self {
+            Self::Prepared(c) => c.bounds(),
+            Self::Original(c) => &c.curve().knots[order - 1..=c.curve().points.len()],
+        };
+        let mut out = RangeBounds {
+            bounds: [[f64::INFINITY; N], [f64::NEG_INFINITY; N]],
+            first: 0.0,
+            second: 0.0,
+        };
+        for (span, pair) in knots.windows(2).enumerate() {
+            let (s0, s1) = (pair[0], pair[1]);
+            let (from, to) = (a.max(s0), b.min(s1));
+            if from >= to {
+                continue;
+            }
+            let controls = match self {
+                Self::Prepared(c) => c.span_controls(span)?,
+                Self::Original(c) => {
+                    c.bezier_span(order - 1 + span, extracted, scratch);
+                    &*extracted
+                }
+            };
+            let width = s1 - s0;
+            let (u0, u1) = ((from - s0) / width, (to - s0) / width);
+            cut(controls, u0, u1, piece, scratch);
+            let [lo, hi] = bounds_of(piece.iter().map(WeightedPoint::point));
+            for k in 0..N {
+                out.bounds[0][k] = out.bounds[0][k].min(lo[k]);
+                out.bounds[1][k] = out.bounds[1][k].max(hi[k]);
+            }
+            // Derivatives in the span's own `[0, 1]`, which spans `width`
+            // of the curve's parameter.
+            let [first, second] = derivative_bounds(controls, piece, [u0, u1], vectors, weights);
+            let [first, second] = per_unit([first, second], width, unit);
+            out.first = upper(out.first, first);
+            out.second = upper(out.second, second);
+        }
+        // Rounding in the arithmetic above, generously.
+        let slack = 1.0 + 64.0 * f64::EPSILON * order as f64;
+        out.first *= slack;
+        out.second *= slack;
+        Some(out)
+    }
+}
+
 impl<const N: usize> ValidNurbs<'_, N> {
     /// The first knot strictly inside `range` that occurs `degree` times
     /// or more, where the curve's tangent may jump: a possible corner.
@@ -285,8 +308,8 @@ impl<const N: usize> ValidNurbs<'_, N> {
     /// jump at either end of the range, samples there are the side within
     /// it, as [`PreparedNurbs::evaluation_in`] gives them.
     ///
-    /// Prepares the curve, which allocates; a caller sampling the same
-    /// range at several step sizes keeps the result.
+    /// Extracts only spans meeting the requested interval, using inline
+    /// scratch through degree four. Reuse the result for different step sizes.
     #[must_use]
     pub fn chord_bound(&self, range: [f64; 2]) -> Option<ChordBound> {
         // A knot repeated `order` times inside the range is a jump, which
@@ -304,7 +327,7 @@ impl<const N: usize> ValidNurbs<'_, N> {
         // Derivatives against the range's own `[0, 1]`, which a range
         // however long or short leaves representable.
         let span = range[1] - range[0];
-        let bounds = self.prepare().bounds_per(range, span)?;
+        let bounds = SpanSource::Original(*self).bounds_per(range, span)?;
         Some(ChordBound {
             span,
             first: bounds.first,
@@ -1051,6 +1074,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(still.view().prepare().lengths(1), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn streamed_chords_match_prepared_bounds_across_knots() {
+        for curve in curves() {
+            let view = curve.view();
+            let prepared = view.prepare();
+            let [a, b] = view.domain();
+            for range in [[a, b], [a.midpoint(b), b], [a, a.midpoint(b)]] {
+                let Some(chords) = view.chord_bound(range) else {
+                    continue;
+                };
+                let expected = super::SpanSource::Prepared(&prepared)
+                    .bounds_per(range, range[1] - range[0])
+                    .unwrap();
+                assert_eq!(chords.first, expected.first);
+                assert_eq!(chords.second, expected.second);
+            }
+        }
     }
 
     #[test]
