@@ -272,6 +272,30 @@ fn enclosure(c: &TrimCurve, gap: f64) -> Option<BezierEnclosure> {
     }
 }
 
+// At a common endpoint a level edge can turn back almost tangent
+// to a projected rim. If every secant has strictly signed pitch,
+// the open rim and its chord both lie strictly on one side of the
+// level. The same holds while interpolating between them. A tilted
+// line, however slightly, would need a different comparison.
+fn leaves_level(
+    a: (&TrimCurve, &BezierEnclosure),
+    b: (&TrimCurve, &BezierEnclosure),
+    gap: f64,
+) -> bool {
+    let (rim, hull, start, end) = match (a, b) {
+        ((TrimCurve::ProjectedRim { rim, .. }, hull), (TrimCurve::Line { start, end }, _))
+        | ((TrimCurve::Line { start, end }, _), (TrimCurve::ProjectedRim { rim, .. }, hull)) => {
+            (rim, hull, start, end)
+        }
+        _ => return false,
+    };
+    let [p, q] = hull.endpoints();
+    start[1] == end[1]
+        && (end[0] - start[0]).abs() > 2. * gap
+        && (p[1] - q[1]).abs() > 2. * gap
+        && rim.pitch.is_some_and(|[lo, hi]| lo > 0. || hi < 0.)
+}
+
 pub(super) fn winding(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option<f64> {
     let n = curves.len();
     if n < 3 {
@@ -298,6 +322,9 @@ pub(super) fn winding(curves: &[TrimCurve], uses: &[Coedge], gap: f64) -> Option
                 // bounds. A chart box also contains the whole graph
                 // and its chord throughout the same straightening.
                 if adjacent {
+                    if leaves_level((&curves[i], h), (&curves[j], k), gap) {
+                        continue;
+                    }
                     return None;
                 }
                 let a = curves[i].bounds()?;
@@ -596,6 +623,23 @@ mod tests {
             .unwrap();
             TrimCurve::from_revolved_nurbs(&cylinder, &c, ParameterRange::UNIT, 1e-8).unwrap()
         };
+        // A very small but strictly positive initial pitch is enough
+        // for an exactly level return. A negative one crosses that
+        // return before reaching the far endpoint.
+        for h in [1e-12, -1e-12] {
+            let rim = project(h);
+            let a = rim.evaluate(0.).unwrap();
+            let b = rim.evaluate(1.).unwrap();
+            let c = [b[0], a[1]];
+            let mut ring = [
+                rim,
+                TrimCurve::Line { start: b, end: c },
+                TrimCurve::Line { start: c, end: a },
+            ];
+            assert_eq!(check(&ring, false), (h > 0.).then_some(-1.));
+            ring.reverse();
+            assert_eq!(check(&ring, true), (h > 0.).then_some(1.));
+        }
         let outline = |h| {
             let rim = project(h);
             let start = rim.evaluate(0.).unwrap();

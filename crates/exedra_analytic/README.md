@@ -1082,6 +1082,11 @@ Queries may arrive in any order. The surface gap, angular direction and
 speed bounds apply to the entire active interval. A successful projection
 alone says nothing about crossings with another boundary.
 
+At an exactly level return, a strictly positive or strictly negative
+bound on every secant slope can establish that the rim meets the line
+only at their shared endpoint. This can resolve a formerly inconclusive
+winding check. Even a slightly tilted line needs an independent proof.
+
 When neighboring clamped splines disagree at a shared vertex,
 `TrimCurve::from_revolved_nurbs_with_vertices` can align the projection.
 It replaces just the two endpoint controls in a private chart copy.
