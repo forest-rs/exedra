@@ -497,13 +497,9 @@ pub(super) fn planar_work<F, E>(
                 _ => None,
             }
         };
-        n.checked_add(span.map_or(1, outlines::pieces) as usize)
+        n.checked_add(span.map_or(1, |s| outlines::pieces(s, uses.len())) as usize)
     })?;
-    Some(if uses.len() >= 3 {
-        count.max(bezier_count)
-    } else {
-        bezier_count
-    })
+    Some(count.max(bezier_count))
 }
 
 pub(super) fn check<F, E>(

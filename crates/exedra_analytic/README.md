@@ -260,8 +260,10 @@ chord. Nonadjacent enclosures must clear one another and adjacent ones
 may share only the exact common endpoint. The chord polygon then gives
 the winding. Overlapping bounds defer to the remaining arrangement checks.
 
-`TrimProof::PlanarEllipses` also covers outlines and holes of three or
-more segments combining elliptic arcs with lines or clamped splines.
+`TrimProof::PlanarEllipses` also covers outlines and holes of two or more
+segments combining elliptic arcs with other arcs, lines or clamped
+splines. In a two-edge loop each arc is split at least once so the
+chord polygon has three or more corners.
 Each spline must cover its full domain, be continuous and have at most
 `exedra_curves::intersect::MAX_ORDER` controls. Their projections must
 advance strictly along the chord with chart clearance. The whole control
