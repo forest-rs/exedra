@@ -389,8 +389,10 @@ weights can differ from the original. To read the full net, call
 `spline_surface()` on the supporting surface entity.
 
 A three-edge loop can omit one side if all its controls coincide exactly
-and its neighbors share a vertex there. The pole occupies a side in the
-report without adding an edge or a vertex to the source tables.
+and its neighbors share a vertex there. The neighbors may cut across the
+patch to a partial opposite rail. The pole occupies a side in the report
+without adding an edge or a vertex to the source tables. See the
+[native strip checks](../exedra_analytic/docs/adr-0001-analytic-head-scope.md#transverse-cuts-on-spline-patches).
 For two closed rims the opposite seam curves must agree. For one closed
 rim the remaining side must also collapse to a pole. The reader checks
 direct 3D B-splines, lines and sub-turn circular or elliptical arcs.

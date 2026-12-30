@@ -86,13 +86,17 @@ pub(super) fn layout<E>(
         if starts.contains(&usize::MAX) {
             continue;
         }
-        // Each chain must advance in its assigned direction. This also
-        // rules out zero-length rails, folded graphs and extra visits.
+        // Each chain must advance in its assigned direction. A rail
+        // with just one vertex needs an exact pole proof below.
         for k in 0..4 {
             let a = starts[k];
             let n = (starts[(k + step) % 4] + uv.len() - a) % uv.len();
             if n == 0 {
-                continue 'axis;
+                let [p, q] = ends(&sides[k]);
+                if k % 2 == across || p != q {
+                    continue 'axis;
+                }
+                continue;
             }
             for j in 0..n {
                 let x = uv[(a + j) % uv.len()][k % 2];
