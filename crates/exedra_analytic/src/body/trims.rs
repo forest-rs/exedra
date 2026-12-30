@@ -193,8 +193,9 @@ impl TrimCurve {
     /// Construct a candidate chart for a circle or ellipse on a plane or
     /// cylinder, a circular parallel of a cone, or a parallel or meridian
     /// of a sphere or ring torus. A spherical meridian may end at either
-    /// pole but must stay on a single longitude. The chart follows the curve's canonical
-    /// angular interval. Each periodic coordinate can be shifted by whole
+    /// pole but must stay on a single longitude. For oblique spherical
+    /// sections use [`Self::from_projected_conic`]. The chart follows the curve's
+    /// canonical angular interval. Each periodic coordinate can be shifted by whole
     /// periods to join adjacent trims.
     ///
     /// Returns `None` for unsupported families or an undefined projection.
@@ -203,6 +204,7 @@ impl TrimCurve {
     #[must_use]
     pub fn from_conic(surface: &Surface, curve: &Curve, range: ParameterRange) -> Option<Self> {
         use crate::geometry::frame_coordinates;
+        const AXIS_EPSILON: f64 = 4. * crate::geometry::FRAME_TOLERANCE;
         let (frame, [a, b]) = curve.harmonic()?;
         let mut axes = surface.frame();
         let center = frame_coordinates(axes, frame.rows.map(|r| r[3]))?;
@@ -249,7 +251,19 @@ impl TrimCurve {
                 Some(Self::Line { start, end })
             }
             Surface::Cone(_) | Surface::Sphere(_) if !matches!(curve, Curve::Circle(_)) => None,
-            Surface::Sphere(_) if libm::hypot(x[2], y[2]) > 0.5 * a => {
+            Surface::Sphere(sphere) if libm::hypot(x[2], y[2]) > AXIS_EPSILON * a => {
+                // An inclined section is a meridian only if its plane
+                // contains the polar axis. A loose distance budget can
+                // otherwise accept a line that misses adjacent chart ends.
+                let normal = frame_coordinates(axes, frame.rows.map(|r| r[2]))?;
+                if normal[2].abs() > AXIS_EPSILON
+                    || center
+                        .iter()
+                        .any(|v| v.abs() > AXIS_EPSILON * sphere.radius())
+                {
+                    return None;
+                }
+
                 // Longitude is undefined at either pole. The midpoint of a
                 // nonempty single-meridian arc lies strictly between them,
                 // even when both endpoints are poles. The axial derivative
@@ -1204,6 +1218,20 @@ pub(crate) mod tests {
             arc(0., TAU, [0., 1.]),
         ] {
             assert_ne!(open.evaluate(0.), open.evaluate(1.));
+        }
+    }
+
+    #[test]
+    fn oblique_and_offset_sections_of_a_sphere_need_projection() {
+        let sphere = Surface::sphere(Placement3::IDENTITY, 5.).unwrap();
+        let arc = ParameterRange::new(-0.25, 0.25).unwrap();
+        // Great circle inclined to the axis, and a smaller circle in a
+        // plane parallel to the axis but offset by three units.
+        let tilted = Placement3::rotate_x_then_translate(1.2, 0., 0., 0.);
+        let offset = Placement3::rotate_x_then_translate(core::f64::consts::FRAC_PI_2, 0., 3., 0.);
+        for (frame, radius) in [(tilted, 5.), (offset, 4.)] {
+            let circle = Curve::circle(frame, radius).unwrap();
+            assert!(TrimCurve::from_conic(&sphere, &circle, arc).is_none());
         }
     }
 
