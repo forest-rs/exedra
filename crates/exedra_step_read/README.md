@@ -235,6 +235,13 @@ concentric arcs with the same directed basis can use the midpoint of the
 smallest and largest radii for their inferred trims. Every arc must meet
 the model gap over its entire interval. The original 3D radii, edge uses
 and angle intervals remain distinct.
+
+For inferred planar loops mixing arcs, lines and clamped splines, the
+reader can place shared corners on a common binary grid when the residual
+is at arithmetic precision. It preserves interior spline controls, weights
+and knots. The whole candidate must meet the model gap on every edge.
+This leaves authored parameter curves and the 3D geometry unchanged.
+
 Ellipses retain the authored major axis. On an oblique cylindrical section
 the height varies sinusoidally with angle. Explicit spline pcurves for such
 sections are outside this subset. Cylinder charts use radians around the axis and metres along it.

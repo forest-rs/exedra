@@ -452,10 +452,14 @@ fn centered_arc(curve: &TrimCurve, a: [f64; 2], b: [f64; 2]) -> Option<TrimCurve
     None
 }
 
-// Only for inferred loops of independently centered conics. Leave
+// Close inferred planar outlines containing elliptic arcs. Leave
 // common bases intact for the validator's directed period check.
 fn centered_outline(uses: &[Coedge], curves: &[TrimCurve]) -> Option<Vec<TrimCurve>> {
-    if curves.len() < 3 {
+    if curves.len() < 3
+        || !curves
+            .iter()
+            .any(|c| matches!(c, TrimCurve::Harmonic { .. }))
+    {
         return None;
     }
     let mut scale = 0_f64;
@@ -463,25 +467,36 @@ fn centered_outline(uses: &[Coedge], curves: &[TrimCurve]) -> Option<Vec<TrimCur
     let corner = |i: usize| curves[i].evaluate(if uses[i].reversed { 1. } else { 0. });
     for (i, curve) in curves.iter().enumerate() {
         let j = (i + 1) % curves.len();
-        let TrimCurve::Harmonic {
-            origin,
-            cosine,
-            sine,
-            ..
-        } = *curve
-        else {
-            return None;
-        };
-        let TrimCurve::Harmonic { origin: next, .. } = curves[j] else {
-            return None;
-        };
-        if origin == next {
-            return None;
+        match *curve {
+            TrimCurve::Harmonic {
+                origin,
+                cosine,
+                sine,
+                ..
+            } => {
+                if matches!(curves[j], TrimCurve::Harmonic { origin: next, .. } if origin == next) {
+                    return None;
+                }
+                for k in 0..2 {
+                    scale = scale.max(origin[k].abs() + cosine[k].abs() + sine[k].abs());
+                }
+            }
+            TrimCurve::Nurbs { ref curve, range } => {
+                let [lo, hi] = range.bounds();
+                if curve.domain() != [lo, hi]
+                    || curve.knots()[0] != lo
+                    || *curve.knots().last()? != hi
+                {
+                    return None;
+                }
+            }
+            TrimCurve::Line { .. } => {}
+            _ => return None,
         }
         let end = curve.evaluate(if uses[i].reversed { 0. } else { 1. })?;
         let start = corner(j)?;
         for k in 0..2 {
-            scale = scale.max(origin[k].abs() + cosine[k].abs() + sine[k].abs());
+            scale = scale.max(end[k].abs()).max(start[k].abs());
             residual = residual.max((end[k] - start[k]).abs());
         }
     }
@@ -505,8 +520,34 @@ fn centered_outline(uses: &[Coedge], curves: &[TrimCurve]) -> Option<Vec<TrimCur
         for (i, curve) in curves.iter().enumerate() {
             let b = rounded((i + 1) % curves.len())?;
             let (start, end) = if uses[i].reversed { (b, a) } else { (a, b) };
-            let Some(piece) = centered_arc(curve, start, end) else {
+            if start == end {
                 break;
+            }
+            let piece = match curve {
+                TrimCurve::Line { .. } => TrimCurve::Line { start, end },
+                TrimCurve::Nurbs { curve, range } => {
+                    // Only the ends of a clamped spline interpolate the
+                    // junctions. Preserve all inner controls and weights.
+                    let mut points = curve.points().to_vec();
+                    points[0] = start;
+                    *points.last_mut()? = end;
+                    TrimCurve::Nurbs {
+                        curve: exedra_analytic::geometry::NurbsCurve::new(
+                            curve.order(),
+                            curve.knots().to_vec(),
+                            points,
+                            curve.weights().map(<[f64]>::to_vec),
+                        )
+                        .ok()?,
+                        range: *range,
+                    }
+                }
+                _ => {
+                    let Some(piece) = centered_arc(curve, start, end) else {
+                        break;
+                    };
+                    piece
+                }
             };
             result.push(piece);
             a = b;
@@ -766,6 +807,9 @@ pub(super) fn join_projected(
     let planar = matches!(surface, Surface::Plane(_));
     if planar {
         join_planar_arcs(uses, curves);
+    }
+    join_conics_to_splines(surface, edges, uses, curves, max_gap);
+    if planar {
         // Replace the entire loop or none of it. Short chords can make
         // the basis solve ill-conditioned even with a tiny residual.
         if let Some(mut candidate) =
@@ -780,7 +824,6 @@ pub(super) fn join_projected(
             return;
         }
     }
-    join_conics_to_splines(surface, edges, uses, curves, max_gap);
     let geometry = |i: usize| edges[uses[i].edge.index()].regular().unwrap().0;
     let projected = |trim: &TrimCurve| {
         matches!(
@@ -1328,6 +1371,65 @@ mod tests {
             reversed: false,
         });
         assert!(split_circle(&plane, &edges, &uses, &original).is_none());
+    }
+
+    #[test]
+    fn inferred_arc_and_spline_share_exact_corners_after_rounding() {
+        use alloc::vec;
+        use exedra_analytic::geometry::NurbsCurve;
+        let arc = TrimCurve::from_conic(
+            &Surface::plane(Placement3::IDENTITY).unwrap(),
+            &Curve::circle(Placement3::IDENTITY, 1.).unwrap(),
+            ParameterRange::new(0., PI / 2.).unwrap(),
+        )
+        .unwrap();
+        let spline = NurbsCurve::new(
+            3,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![[0., 1.], [-0.2, 0.5], [0., 0.]],
+            Some(vec![1., 2., 1.]),
+        )
+        .unwrap();
+        let line = TrimCurve::Line {
+            start: [0., 0.],
+            end: [1., 0.],
+        };
+        let mut curves = [
+            arc,
+            TrimCurve::Nurbs {
+                curve: spline.clone(),
+                range: ParameterRange::UNIT,
+            },
+            line,
+        ];
+        assert_ne!(curves[0].evaluate(1.), curves[1].evaluate(0.));
+        for reversed in [false, true] {
+            let uses = [0, 1, 2].map(|i| Coedge {
+                edge: EdgeId(i),
+                reversed,
+            });
+            let ring = centered_outline(&uses, &curves).unwrap();
+            let t = if reversed { 0. } else { 1. };
+            for i in 0..3 {
+                assert_eq!(ring[i].evaluate(t), ring[(i + 1) % 3].evaluate(1. - t));
+            }
+            let TrimCurve::Nurbs { curve, .. } = &ring[1] else {
+                unreachable!()
+            };
+            assert_eq!(curve.points()[1], spline.points()[1]);
+            assert_eq!(curve.weights(), spline.weights());
+            assert_eq!(curve.knots(), spline.knots());
+            curves.reverse();
+        }
+        curves[2] = TrimCurve::Line {
+            start: [0., 0.],
+            end: [1.000001, 0.],
+        };
+        let uses = [0, 1, 2].map(|i| Coedge {
+            edge: EdgeId(i),
+            reversed: false,
+        });
+        assert!(centered_outline(&uses, &curves).is_none());
     }
 
     #[test]
