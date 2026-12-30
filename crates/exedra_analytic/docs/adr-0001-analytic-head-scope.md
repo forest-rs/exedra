@@ -493,6 +493,15 @@ or a miss, reconstruct the original schedule and apply the ordinary
 comparison and fallback rules. Fixed schedules cannot request another
 plan. Count mesh attempts separately from preliminary boundary work.
 
+### Spherical meridians
+
+A meridian that ends at a pole has a well-defined longitude in its
+interior. Use the middle of the angular interval to recover that longitude
+and the sign of latitude travel. Require a single latitude interval
+between the poles and check the resulting trim against the entire edge.
+Two opposite collapsed rims can bound a sphere. When constructing a seam
+without an existing circle to set the phase, use the frame's X axis.
+
 ### Oblique sections in angular charts
 
 A circle on a sphere or an ellipse on a cone can have a non-affine
