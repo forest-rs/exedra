@@ -35,14 +35,15 @@ pub(super) fn trace<E>(
             let (source, range, error) = if matches!(curve, Curve::Nurbs(_)) {
                 (curve, Some(range), 0.)
             } else {
-                let Some((chords, error)) = curve.conic_chords(range, tol, work.budget) else {
+                let Some((reference, error)) = curve.conic_reference(range, tol, work.budget)
+                else {
                     return Err(if work.budget.refusal.is_some() {
                         Error::Limit
                     } else {
                         Error::Correspondence(co.edge)
                     });
                 };
-                segment = chords;
+                segment = reference;
                 (&segment, None, error)
             };
             let p = gap::prepare(source, range, co.reversed, work)?;

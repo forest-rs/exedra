@@ -416,7 +416,9 @@ Keep the four-side inspection API for rectangles and strips. When a
 regular patch has a different layout, body admission can recover loops
 of directed paths in the original knot domain. A projection is a proposal.
 The kernel bounds every interval against the source edge. For conics this
-includes both the chord error and the error of constructing the chord.
+includes the cubic Hermite interpolation remainder and the error of
+constructing its Bézier controls. A dyadic partition retains the edge
+fraction. The same reference supports radial checks on cylinders.
 The full paths share the same source work limits as a strip.
 
 Use the existing polygon arrangement checker for those paths, charging

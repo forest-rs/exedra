@@ -243,10 +243,13 @@ pub(crate) fn hull_excludes_point(hull: &[[f64; 3]], p: [f64; 3], tolerance: f64
 }
 
 impl super::Curve {
-    // A temporary degree-one reference in edge fractions. The chord error
-    // is bounded by max |P''| / 8 in each subinterval, plus the largest
-    // endpoint error. A dyadic schedule keeps the knot fractions exact.
-    pub(crate) fn conic_chords(
+    // A temporary cubic Hermite reference in edge fractions. For any
+    // unit direction the fourth derivative of the projected conic is
+    // bounded by the sum of the lengths of the two scaled axes. The
+    // Hermite remainder on [0,h] is at most M t²(h-t)²/24, hence
+    // M h⁴/384. This holds in the direction of the error itself.
+    // Dyadic knots preserve the correspondence at every join.
+    pub(crate) fn conic_reference(
         &self,
         range: super::ParameterRange,
         tolerance: f64,
@@ -259,50 +262,68 @@ impl super::Curve {
         let axes = [0, 1].map(|i| frame.rows.map(|r| Enclosure::exact(r[i]).scale(radii[i])));
         let radius = (norm_upper(axes[0])? + norm_upper(axes[1])?).next_up();
         let mut n = 1_u32;
-        let sag = loop {
+        let (third_step, remainder) = loop {
             let step = span.scale(1. / f64::from(n));
-            let bound = step.mul(step).scale(radius).scale(0.125);
-            if bound.finite() && bound.hi <= tolerance * 0.25 {
-                break bound.hi;
+            let h2 = step.mul(step);
+            let bound = h2.mul(h2).scale(radius).div(Enclosure::exact(384.))?;
+            if bound.hi <= tolerance * 0.25 {
+                break (step.div(Enclosure::exact(3.))?, bound.hi);
             }
-            // Match the maximum subdivision depth of a trace.
             if n == 4096 {
                 return None;
             }
             n *= 2;
         };
-        // The preparation pass charges the controls on success.
-        if n as usize >= budget.max_controls.saturating_sub(budget.controls) {
-            budget.admit_controls(n as usize + 1)?;
+        // Each interior join shares a position and has three equal
+        // knots. Check capacity before allocating. Preparation will
+        // charge the controls against the same budget.
+        let count = 3 * n as usize + 1;
+        if count > budget.max_controls.saturating_sub(budget.controls) {
+            budget.admit_controls(count)?;
         }
-        if !budget.enclosures((u64::from(n) + 1) * 128) {
+        if !budget.enclosures((u64::from(n) + 1) * 192) {
             return None;
         }
-        let mut points = Vec::with_capacity(n as usize + 1);
-        let mut knots = Vec::with_capacity(n as usize + 3);
+        let mut points = Vec::with_capacity(count);
+        let mut knots = Vec::with_capacity(count + 4);
         knots.push(0.);
         let mut error = 0_f64;
         for i in 0..=n {
             let t = f64::from(i) / f64::from(n);
             let angle = Enclosure::exact(lo).add(span.scale(t));
-            let x = range.at(t)?;
-            let [c, s] = unit_angle(x)?;
-            let point = self.evaluate(x)?.point;
-            let delta = core::array::from_fn::<_, 3, _>(|k| {
+            let x = angle.lo.midpoint(angle.hi);
+            // Sine and cosine are 1-Lipschitz. Enclose both at the
+            // exact angle before constructing the two tangent controls.
+            let width = angle.sub(Enclosure::exact(x)).magnitude();
+            let [c, s] = unit_angle(x)?.map(|v| v.add(Enclosure::checked(-width, width)));
+            let pos: [_; 3] = core::array::from_fn(|k| {
                 Enclosure::exact(frame.rows[k][3])
                     .add(axes[0][k].mul(c))
                     .add(axes[1][k].mul(s))
-                    .sub(Enclosure::exact(point[k]))
             });
-            // The same radius bounds the angular speed.
-            let offset = angle.sub(Enclosure::exact(x)).scale(radius).magnitude();
-            error = error.max((norm_upper(delta)? + offset).next_up());
-            knots.push(t);
-            points.push(point);
+            let offset: [_; 3] =
+                core::array::from_fn(|k| axes[1][k].mul(c).sub(axes[0][k].mul(s)).mul(third_step));
+            // The Bernstein weights form a convex combination. The
+            // largest control error therefore covers every parameter.
+            let mut push = |p: [Enclosure; 3]| {
+                let v = p.map(|a| a.lo.midpoint(a.hi));
+                let delta = core::array::from_fn::<_, 3, _>(|k| p[k].sub(Enclosure::exact(v[k])));
+                error = error.max(norm_upper(delta)?);
+                points.push(v);
+                Some(())
+            };
+            if i > 0 {
+                push(core::array::from_fn(|k| pos[k].sub(offset[k])))?;
+            }
+            push(pos)?;
+            if i < n {
+                push(core::array::from_fn(|k| pos[k].add(offset[k])))?;
+            }
+            knots.extend([t; 3]);
         }
         knots.push(1.);
-        let curve = super::NurbsCurve::new(2, knots, points, None).ok()?;
-        Some((Self::nurbs(curve).ok()?, (sag + error).next_up()))
+        let curve = super::NurbsCurve::new(4, knots, points, None).ok()?;
+        Some((Self::nurbs(curve).ok()?, (remainder + error).next_up()))
     }
 }
 
@@ -399,6 +420,39 @@ pub(super) fn harmonic_gap(
 mod tests {
     use super::*;
     use core::f64::consts::FRAC_PI_2;
+
+    #[test]
+    fn cubic_reference_bounds_the_same_fraction_of_a_translated_ellipse() {
+        use crate::geometry::{Curve, ParameterRange, SourceBudget};
+        use exedra_math::Placement3;
+
+        let frame =
+            Placement3::from_axes([0., 1., 0.], [0., 0., 1.], [1., 0., 0.], [100., -50., 200.]);
+        let ellipse = Curve::ellipse(frame, 0.04, 0.002).unwrap();
+        let range = ParameterRange::new(-0.3, 4.8).unwrap();
+        let tolerance = 1e-6;
+        let fit = |budget: &mut SourceBudget| ellipse.conic_reference(range, tolerance, budget);
+        let (curve, bound) = fit(&mut SourceBudget::default()).unwrap();
+        let Curve::Nurbs(n) = &curve else {
+            unreachable!()
+        };
+        let count = n.curve().points().len();
+        assert!(count <= 100);
+        assert!(bound <= tolerance);
+        for i in 0..=1024 {
+            let t = f64::from(i) / 1024.;
+            let p = ellipse.evaluate(range.at(t).unwrap()).unwrap().point;
+            let q = curve.evaluate(t).unwrap().point;
+            assert!(exedra_math::norm(exedra_math::sub(p, q)) <= bound);
+        }
+        for mut budget in [
+            SourceBudget::new(count - 1, u64::MAX),
+            SourceBudget::new(count, 1),
+        ] {
+            assert!(fit(&mut budget).is_none());
+            assert!(budget.refusal.is_some());
+        }
+    }
 
     #[test]
     fn scaling_agrees_with_a_singleton_interval_including_overflow() {
