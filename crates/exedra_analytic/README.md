@@ -802,7 +802,10 @@ For two certified faces, add one unit per spline surface control to the
 pair cost. Unless either face is a sphere or torus, also budget one per
 spline face boundary use and the usual outline cost for the other face.
 Boundary uses identify shared features. The geometric bounds use the
-complete positive-weight nets, including interior controls.
+complete positive-weight nets, including interior controls. A patch
+can also clear a surrounding cylinder if the whole expanded net lies
+strictly inside the wall. Controls outside the cylinder cannot establish
+clearance by the same argument because a chord may cross the wall.
 
 A sphere or torus can give `Separated` where earlier
 checks returned `Unresolved`. With no spline surface the cost stays at one unit per pair.
