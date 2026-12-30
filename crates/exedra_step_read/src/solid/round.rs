@@ -863,11 +863,130 @@ pub(super) fn join_projected(
             }
         }
     }
+    if matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) {
+        align_seams(surface, edges, uses, curves, max_gap);
+    }
+}
+
+// A full circle can take its phase from the far end of the seam.
+// Otherwise independently rounded ends can tilt the two copies of
+// a generator and make the chart wider than a turn. Check the entire
+// circle and both seam uses before replacing any inferred trim.
+fn align_seams(
+    surface: &Surface,
+    edges: &[Edge<u64>],
+    uses: &[Coedge],
+    curves: &mut [TrimCurve],
+    max_gap: f64,
+) {
+    let n = uses.len();
+    for (i, co) in uses.iter().enumerate() {
+        let left = (i + n - 1) % n;
+        let right = (i + 1) % n;
+        let rim = &edges[co.edge.index()];
+        let seam = &edges[uses[left].edge.index()];
+        if uses[left].edge != uses[right].edge
+            || uses[left].reversed == uses[right].reversed
+            || rim.start != rim.end
+            || !matches!(rim.regular(), Some((Curve::Circle(_), _)))
+            || !matches!(seam.regular(), Some((Curve::Line(_), _)))
+        {
+            continue;
+        }
+        let TrimCurve::Line { mut start, mut end } = curves[i] else {
+            continue;
+        };
+        let straighten = |j: usize| {
+            let TrimCurve::Line { mut start, mut end } = curves[j] else {
+                return None;
+            };
+            let u = if seam.start == rim.start {
+                end[0]
+            } else {
+                start[0]
+            };
+            start[0] = u;
+            end[0] = u;
+            Some((u, TrimCurve::Line { start, end }))
+        };
+        let (Some((a, first)), Some((b, last))) = (straighten(left), straighten(right)) else {
+            continue;
+        };
+        let [u, v] = if co.reversed { [b, a] } else { [a, b] };
+        if (start[0] == u && end[0] == v)
+            || (start[0] - u).abs() >= PI
+            || (end[0] - v).abs() >= PI
+            || ((v - u) - (end[0] - start[0])).abs() > 256. * f64::EPSILON * TAU
+        {
+            continue;
+        }
+        start[0] = u;
+        end[0] = v;
+        let proposal = [
+            (left, first),
+            (i, TrimCurve::Line { start, end }),
+            (right, last),
+        ];
+        if proposal.iter().all(|(j, t)| {
+            let (edge, range) = edges[uses[*j].edge.index()].regular().unwrap();
+            t.correspondence_bound(surface, edge, range)
+                .is_some_and(|g| g <= max_gap)
+        }) {
+            for (j, t) in proposal {
+                curves[j] = t;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_rim_can_follow_the_seam_only_within_the_gap() {
+        let surface = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        let seam = Curve::line([1., 0., 0.], [0., 0., 1.]).unwrap();
+        let circle = Curve::circle(Placement3::IDENTITY, 1.).unwrap();
+        let edges = [
+            Edge::new(seam, ParameterRange::UNIT, VertexId(0), VertexId(1), 1),
+            Edge::new(
+                circle,
+                ParameterRange::new(0., TAU).unwrap(),
+                VertexId(0),
+                VertexId(0),
+                2,
+            ),
+        ];
+        let line = |start, end| TrimCurve::Line { start, end };
+        let delta = 1e-9;
+        for reversed in [false, true] {
+            let mut uses = [0, 1, 0].map(|i| Coedge {
+                edge: EdgeId(i),
+                reversed,
+            });
+            uses[0].reversed = true;
+            uses[2].reversed = false;
+            let [a, b] = if reversed { [TAU, 0.] } else { [0., TAU] };
+            let original = [
+                line([a, 0.], [a + delta, 1.]),
+                line([0., 0.], [TAU, 0.]),
+                line([b, 0.], [b + delta, 1.]),
+            ];
+            let mut trims = original.clone();
+            align_seams(&surface, &edges, &uses, &mut trims, 1e-12);
+            assert_eq!(trims, original);
+            align_seams(&surface, &edges, &uses, &mut trims, 1e-8);
+            assert_eq!(
+                trims,
+                [
+                    line([a + delta, 0.], [a + delta, 1.]),
+                    line([delta, 0.], [TAU + delta, 0.]),
+                    line([b + delta, 0.], [b + delta, 1.]),
+                ]
+            );
+        }
+    }
 
     #[test]
     fn reversed_projected_rims_share_only_the_mismatched_end() {
