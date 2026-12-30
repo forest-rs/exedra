@@ -268,6 +268,10 @@ the inferred chart segment can follow the projected endpoints. This
 can introduce a small height change in the chart. The full segment
 must still agree with the original circle within the model gap. The
 reader preserves both source edges and the unwrapped angular branch.
+If the other end meets a straight generator, the parallel can instead
+take the spline height at both ends. The inferred circle and generator
+must both pass full correspondence before their shared corner moves.
+This preserves a level return for the [rim check](../exedra_analytic/README.md#projected-spline-rims).
 
 An inferred cylinder line can meet either kind of projected spline.
 Where two angularly ordered splines on a cylinder or cone disagree at

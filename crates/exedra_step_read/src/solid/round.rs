@@ -1164,7 +1164,80 @@ pub(super) fn join_projected(
         }
     }
     if matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) {
+        level_circles(surface, edges, uses, curves, max_gap);
         align_seams(surface, edges, uses, curves, max_gap);
+    }
+}
+
+// A circle between a projected spline and a straight generator can
+// take its height from the spline at both ends. Moving only one end
+// would tilt the parallel and can introduce a second intersection
+// at an almost tangent return. Check both changed trims together.
+fn level_circles(
+    surface: &Surface,
+    edges: &[Edge<u64>],
+    uses: &[Coedge],
+    curves: &mut [TrimCurve],
+    max_gap: f64,
+) {
+    let n = uses.len();
+    let edge = |i: usize| edges[uses[i].edge.index()].regular();
+    for i in 0..n {
+        let TrimCurve::Line { start, end } = curves[i] else {
+            continue;
+        };
+        if start[1] == end[1] {
+            continue;
+        }
+        let prev = (i + n - 1) % n;
+        let next = (i + 1) % n;
+        let (rim, line) = match (&curves[prev], &curves[next]) {
+            (TrimCurve::ProjectedRim { .. }, TrimCurve::Line { .. }) => (prev, next),
+            (TrimCurve::Line { .. }, TrimCurve::ProjectedRim { .. }) => (next, prev),
+            _ => continue,
+        };
+        let (Some((circle @ Curve::Circle(_), span)), Some((generator @ Curve::Line(_), range))) =
+            (edge(i), edge(line))
+        else {
+            continue;
+        };
+        let TrimCurve::Line { start: a, end: b } = curves[line] else {
+            continue;
+        };
+        // Work in canonical edge order. Only the circle-generator
+        // corner moves, so neither neighboring join needs propagation.
+        let mut arc = [start, end];
+        let mut side = [a, b];
+        let fixed = usize::from((rim == next) != uses[i].reversed);
+        let moving = usize::from((line == prev) != uses[line].reversed);
+        let t = if (rim == prev) != uses[rim].reversed {
+            1.
+        } else {
+            0.
+        };
+        let z = arc[fixed][1];
+        let other = side[1 - moving][1];
+        if arc[1 - fixed] != side[moving]
+            || (side[moving][1] - other) * (z - other) <= 0.
+            || curves[rim].evaluate(t) != Some(arc[fixed])
+        {
+            continue;
+        }
+        arc[1 - fixed][1] = z;
+        side[moving][1] = z;
+        let segment = |[start, end]: [[f64; 2]; 2]| TrimCurve::Line { start, end };
+        let level = segment(arc);
+        let side = segment(side);
+        if level
+            .correspondence_bound(surface, circle, span)
+            .is_some_and(|g| g <= max_gap)
+            && side
+                .correspondence_bound(surface, generator, range)
+                .is_some_and(|g| g <= max_gap)
+        {
+            curves[i] = level;
+            curves[line] = side;
+        }
     }
 }
 
@@ -1534,6 +1607,83 @@ mod tests {
             join_projected(&surface, &edges, &uses, &mut curves, 1e-8);
             assert_eq!(curves[0], rim);
             assert_eq!(curves[1], TrimCurve::Line { start: a, end: b });
+        }
+    }
+
+    #[test]
+    fn a_cone_parallel_takes_the_rim_height_at_both_ends_or_neither() {
+        use alloc::vec;
+        use exedra_analytic::geometry::NurbsCurve;
+        let surface = Surface::cone(Placement3::IDENTITY, 1., 1.).unwrap();
+        // The parabolic rim runs from (1,0,0) to (3/4,1,1/4).
+        let spline = Curve::nurbs(
+            NurbsCurve::new(
+                3,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![[1., 0., 0.], [1., 0.5, 0.], [0.75, 1., 0.25]],
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let rim =
+            TrimCurve::from_revolved_nurbs(&surface, &spline, ParameterRange::UNIT, 1e-8).unwrap();
+        let a = rim.evaluate(0.).unwrap();
+        let b = rim.evaluate(1.).unwrap();
+        let c = [b[0], 1e-10];
+        let level = [b[0], a[1]];
+        let circle = Curve::circle(Placement3::IDENTITY, 1.).unwrap();
+        let line = Curve::line([0.6, 0.8, 0.], [0.15, 0.2, 0.25]).unwrap();
+        let edges = [
+            Edge::new(spline, ParameterRange::UNIT, VertexId(0), VertexId(1), 1),
+            Edge::new(line, ParameterRange::UNIT, VertexId(2), VertexId(1), 2),
+            Edge::new(
+                circle,
+                ParameterRange::new(a[0], b[0]).unwrap(),
+                VertexId(0),
+                VertexId(2),
+                3,
+            ),
+        ];
+        let mut uses = [0, 1, 2].map(|i| Coedge {
+            edge: EdgeId(i),
+            reversed: i != 0,
+        });
+        let mut trims = [
+            rim,
+            TrimCurve::Line { start: c, end: b },
+            TrimCurve::Line { start: a, end: c },
+        ];
+        for reverse in [false, true] {
+            let mut candidate = trims.clone();
+            level_circles(&surface, &edges, &uses, &mut candidate, 1e-8);
+            let mut expected = trims.clone();
+            expected[1] = TrimCurve::Line {
+                start: level,
+                end: b,
+            };
+            expected[if reverse { 0 } else { 2 }] = TrimCurve::Line {
+                start: a,
+                end: level,
+            };
+            assert_eq!(candidate, expected);
+            // The circle fits but the spatial generator now misses.
+            let mut displaced = edges.clone();
+            displaced[1] = Edge::new(
+                Curve::line([0.6, 0.8, 0.01], [0.15, 0.2, 0.25]).unwrap(),
+                ParameterRange::UNIT,
+                VertexId(2),
+                VertexId(1),
+                2,
+            );
+            let mut candidate = trims.clone();
+            level_circles(&surface, &displaced, &uses, &mut candidate, 1e-8);
+            assert_eq!(candidate, trims);
+            uses.reverse();
+            trims.reverse();
+            for co in &mut uses {
+                co.reversed = !co.reversed;
+            }
         }
     }
 
