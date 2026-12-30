@@ -1021,6 +1021,20 @@ impl core::fmt::Display for GeometryError {
 }
 impl core::error::Error for GeometryError {}
 
+// Least-squares parameter step in the local tangent plane. A proposal
+// only: callers constrain the chart and check the resulting geometry.
+pub(crate) fn tangent_step(s: &SurfacePartials, r: [f64; 3]) -> Option<[f64; 2]> {
+    use exedra_math::dot;
+    let (x, y, z) = (dot(s.du, s.du), dot(s.du, s.dv), dot(s.dv, s.dv));
+    let (h, k) = (dot(s.du, r), dot(s.dv, r));
+    let det = x * z - y * y;
+    if !det.is_finite() || det <= 0. {
+        return None;
+    }
+    let step = [(h * z - k * y) / det, (k * x - h * y) / det];
+    step.into_iter().all(f64::is_finite).then_some(step)
+}
+
 pub(crate) fn frame_coordinates(frame: Placement3, point: [f64; 3]) -> Option<[f64; 3]> {
     let axis = |i| frame.rows.map(|r| r[i]);
     let delta = exedra_math::sub(point, axis(3));

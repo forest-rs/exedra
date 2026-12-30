@@ -174,6 +174,46 @@ fn interpolate(samples: &[SplineSample], fraction: f64) -> [f64; 2] {
     core::array::from_fn(|k| a.uv[k] + t * (b.uv[k] - a.uv[k]))
 }
 
+// A chart chord can be accurate enough for admission but put a shared
+// boundary sample beyond the first interior grid row. Fit the UV to its
+// actual edge position before building that grid. Keep the best iterate,
+// the knot domain and the traversal order within this span.
+fn fit_graph_sample(
+    net: &NurbsSurface,
+    point: Point,
+    mut uv: [f64; 2],
+    axis: usize,
+    [a, b]: [f64; 2],
+) -> [f64; 2] {
+    let mut best = uv;
+    let mut error = f64::INFINITY;
+    for _ in 0..5 {
+        let Some(e) = net.evaluation(uv) else { break };
+        let residual = sub(point, e.point);
+        let d = dot(residual, residual);
+        if !d.is_finite() || d >= error {
+            break;
+        }
+        error = d;
+        best = uv;
+        let Some([du, dv]) = crate::geometry::tangent_step(&e, residual) else {
+            break;
+        };
+        let next = [uv[0] + du, uv[1] + dv];
+        if next == uv
+            || !(a.min(b) < next[axis] && next[axis] < a.max(b))
+            || !next
+                .into_iter()
+                .zip(net.domain())
+                .all(|(v, [lo, hi])| lo <= v && v <= hi)
+        {
+            break;
+        }
+        uv = next;
+    }
+    best
+}
+
 pub(super) struct Chart<'a> {
     net: &'a NurbsSurface,
     face: FaceId,
@@ -270,6 +310,9 @@ impl<'a> Chart<'a> {
                         if let Some(samples) = samples {
                             let fraction = if reverse { n - k } else { k } as f64 / n as f64;
                             uv = interpolate(samples, fraction);
+                            if k > 0 {
+                                uv = fit_graph_sample(net, p, uv, axis, [prior, b]);
+                            }
                         } else if k > 0 {
                             uv[axis] = a + (b - a) * (k as f64 / n as f64);
                             // A circular edge and a rational conic, for example,
@@ -421,5 +464,25 @@ impl<'a> Chart<'a> {
             bound = bound.max(gap);
         }
         Ok(bound)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fitting_a_graph_sample_cannot_reverse_the_chain_or_leave_the_chart() {
+    use alloc::vec;
+    let net = NurbsSurface::new(
+        [2, 2],
+        [vec![0., 0., 1., 1.], vec![0., 0., 1., 1.]],
+        vec![[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 1., 0.]],
+        None,
+    )
+    .unwrap();
+    let uv = [0.5, 0.125];
+    let fit = |p, range| fit_graph_sample(&net, p, uv, 0, range);
+    for pair in [[0.25, 0.75], [0.75, 0.25]] {
+        assert_eq!(fit([0.625, 0.25, 0.], pair), [0.625, 0.25]);
+        assert_eq!(fit([0.875, 0.25, 0.], pair), uv);
+        assert_eq!(fit([0.625, -0.125, 0.], pair), uv);
     }
 }
