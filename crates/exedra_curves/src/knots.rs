@@ -48,6 +48,53 @@ impl<const N: usize> NurbsCurve<N> {
         Some((full.before(t), full.after(t)))
     }
 
+    /// Move the seam of a closed, continuous, clamped curve to an interior
+    /// parameter `t`, preserving traversal and the knot intervals up to rounding.
+    ///
+    /// For the old domain `[a, b]` the new domain is `[t - b, t - a]`.
+    /// Negative parameters follow the old tail at `u + b`, positive ones the
+    /// old head at `u + a`. Zero is the old seam, kept as a corner.
+    ///
+    /// Returns `None` for a jump, unequal endpoint controls or weights,
+    /// an unclamped end, an invalid cut or a lost knot interval. This does
+    /// not test simplicity or find a parameter from a spatial point.
+    #[must_use]
+    pub fn with_seam(&self, t: f64) -> Option<Self> {
+        let [a, b] = self.domain();
+        let order = self.order as usize;
+        let interior = &self.knots[order..self.points.len()];
+        if self.knots[0] != a
+            || *self.knots.last()? != b
+            || self.points.first() != self.points.last()
+            || self.weights.as_ref().is_some_and(|w| w.first() != w.last())
+            || interior.windows(order).any(|w| w[0] == w[order - 1])
+        {
+            return None;
+        }
+        // Insert once to degree multiplicity. The two halves already
+        // share their cut control, so only the old seam is duplicated.
+        let mut cut = self.insert_knot(t, self.order - 1)?;
+        let first = cut.knots.partition_point(|&u| u < t);
+        let last = cut.points.len() - 1;
+        cut.points[..last].rotate_left(first - 1);
+        cut.points[last] = cut.points[0];
+        if let Some(w) = &mut cut.weights {
+            w[..last].rotate_left(first - 1);
+            w[last] = w[0];
+        }
+        // Place the old seam at zero so nearby knots on either side
+        // do not have to be added to a large parameter origin.
+        let mut knots = Vec::with_capacity(cut.knots.len());
+        knots.push(t - b);
+        knots.extend(cut.knots[first..cut.knots.len() - 1].iter().map(|u| u - b));
+        knots.extend(cut.knots[order..first + order - 1].iter().map(|u| u - a));
+        knots.push(t - a);
+        let result = Self::new(self.order, knots, cut.points, cut.weights).ok()?;
+        // A merged knot can still have legal multiplicity.
+        let spans = |ks: &[f64]| ks.windows(2).filter(|w| w[0] < w[1]).count();
+        (spans(&result.knots) == spans(&cut.knots)).then_some(result)
+    }
+
     /// The piece of the curve over `range`, clamped at both ends, or `None`
     /// unless `range` is an interval inside the domain.
     #[must_use]
@@ -565,6 +612,66 @@ mod tests {
 
     fn weighted_point(curve: &NurbsCurve, i: usize) -> [f64; 3] {
         curve.points()[i]
+    }
+
+    #[test]
+    fn moving_a_seam_preserves_each_span_and_its_direction() {
+        for weights in [None, Some(vec![2., 1., 4., 2.])] {
+            let curve = NurbsCurve::new(
+                3,
+                vec![2., 2., 2., 3., 5., 5., 5.],
+                vec![[0.; 3], [1., 2., 0.], [2., 0., 1.], [0.; 3]],
+                weights,
+            )
+            .unwrap();
+            for t in [2.5, 3., 4.] {
+                let moved = curve.with_seam(t).unwrap();
+                assert_eq!(moved.domain(), [t - 5., t - 2.]);
+                assert_clamped(&moved);
+                assert_traces(
+                    &moved,
+                    &curve,
+                    |u| if u < 0. { u + 5. } else { u + 2. },
+                    "moved seam",
+                );
+                assert_eq!(moved.points().first(), moved.points().last());
+                assert_eq!(moved.view().evaluate(0.), [0.; 3]);
+            }
+            for t in [2., 5., f64::NAN] {
+                assert!(curve.with_seam(t).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn moving_a_seam_requires_an_unbroken_traversal() {
+        let mut c = NurbsCurve::new(
+            2,
+            vec![0., 0., 1., 2., 2.],
+            vec![[0.], [1.], [0.]],
+            Some(vec![1., 1., 2.]),
+        )
+        .unwrap();
+        assert!(c.with_seam(1.).is_none());
+        c.weights = None;
+        c.points[2] = [1e-15];
+        assert!(c.with_seam(1.).is_none());
+        let jump = NurbsCurve::new(
+            2,
+            vec![0., 0., 1., 1., 2., 2.],
+            vec![[0.], [1.], [2.], [0.]],
+            None,
+        )
+        .unwrap();
+        assert!(jump.with_seam(0.5).is_none());
+        let narrow = NurbsCurve::new(
+            2,
+            vec![0., 0., 1., 2., 1e30, 1e30],
+            vec![[0.], [1.], [2.], [0.]],
+            None,
+        )
+        .unwrap();
+        assert!(narrow.with_seam(1.).is_none());
     }
 
     #[test]
