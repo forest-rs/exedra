@@ -225,7 +225,8 @@ fn whole_side<E>(
 /// two turns of zero. Gaps are checked along the entire sides.
 ///
 /// A strip follows opposite natural sides (rails) and crosses between
-/// them along lines or spline edges. All edge junctions must be on the
+/// them along lines, splines or conic arcs. Conics use an auxiliary chord
+/// chain with its own error bound, charged against the same tolerance. All edge junctions must be on the
 /// natural boundary. Transverse cuts advance strictly across the chart
 /// and occupy disjoint ranges along the rails. A cut may follow part
 /// of a natural side. Each linear UV piece is checked against its source

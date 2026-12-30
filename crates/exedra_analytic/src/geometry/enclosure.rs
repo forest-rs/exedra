@@ -223,6 +223,70 @@ pub(super) fn norm_upper<const N: usize>(vector: [Enclosure; N]) -> Option<f64> 
     Some(length)
 }
 
+impl super::Curve {
+    // A temporary degree-one reference in edge fractions. The chord error
+    // is bounded by max |P''| / 8 in each subinterval, plus the largest
+    // endpoint error. A dyadic schedule keeps the knot fractions exact.
+    pub(crate) fn conic_chords(
+        &self,
+        range: super::ParameterRange,
+        tolerance: f64,
+        budget: &mut super::SourceBudget,
+    ) -> Option<(Self, f64)> {
+        use alloc::vec::Vec;
+        let (frame, radii) = self.harmonic()?;
+        let [lo, hi] = range.bounds();
+        let span = Enclosure::exact(hi).sub(Enclosure::exact(lo));
+        let axes = [0, 1].map(|i| frame.rows.map(|r| Enclosure::exact(r[i]).scale(radii[i])));
+        let radius = (norm_upper(axes[0])? + norm_upper(axes[1])?).next_up();
+        let mut n = 1_u32;
+        let sag = loop {
+            let step = span.scale(1. / f64::from(n));
+            let bound = step.mul(step).scale(radius).scale(0.125);
+            if bound.finite() && bound.hi <= tolerance * 0.25 {
+                break bound.hi;
+            }
+            // Match the maximum subdivision depth of a trace.
+            if n == 4096 {
+                return None;
+            }
+            n *= 2;
+        };
+        // The preparation pass charges the controls on success.
+        if n as usize >= budget.max_controls.saturating_sub(budget.controls) {
+            budget.admit_controls(n as usize + 1)?;
+        }
+        if !budget.enclosures((u64::from(n) + 1) * 128) {
+            return None;
+        }
+        let mut points = Vec::with_capacity(n as usize + 1);
+        let mut knots = Vec::with_capacity(n as usize + 3);
+        knots.push(0.);
+        let mut error = 0_f64;
+        for i in 0..=n {
+            let t = f64::from(i) / f64::from(n);
+            let angle = Enclosure::exact(lo).add(span.scale(t));
+            let x = range.at(t)?;
+            let [c, s] = unit_angle(x)?;
+            let point = self.evaluate(x)?.point;
+            let delta = core::array::from_fn::<_, 3, _>(|k| {
+                Enclosure::exact(frame.rows[k][3])
+                    .add(axes[0][k].mul(c))
+                    .add(axes[1][k].mul(s))
+                    .sub(Enclosure::exact(point[k]))
+            });
+            // The same radius bounds the angular speed.
+            let offset = angle.sub(Enclosure::exact(x)).scale(radius).magnitude();
+            error = error.max((norm_upper(delta)? + offset).next_up());
+            knots.push(t);
+            points.push(point);
+        }
+        knots.push(1.);
+        let curve = super::NurbsCurve::new(2, knots, points, None).ok()?;
+        Some((Self::nurbs(curve).ok()?, (sag + error).next_up()))
+    }
+}
+
 /// Bound a full harmonic section in the actual support frame. The two
 /// harmonic coefficients each come from a rounded axis/radius product.
 pub(super) fn harmonic_gap(

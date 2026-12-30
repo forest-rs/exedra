@@ -164,17 +164,37 @@ pub(super) fn trace<E>(
                 endpoint,
             )
         }
-        Curve::Nurbs(_) => {
-            let p = gap::prepare(curve, Some(range), co.reversed, work)?;
+        _ => {
+            let (source, range, error) = if matches!(curve, Curve::Nurbs(_)) {
+                (curve, Some(range), 0.)
+            } else {
+                let Some((chords, error)) = curve.conic_chords(range, tol, work.budget) else {
+                    return Err(if work.budget.refusal.is_some() {
+                        Error::Limit
+                    } else {
+                        Error::Correspondence(co.edge)
+                    });
+                };
+                segment = chords;
+                (&segment, None, error)
+            };
+            let p = gap::prepare(source, range, co.reversed, work)?;
             if co.reversed {
                 ends.reverse();
             }
             let g = work
                 .endpoint_gap(&p, 0., ends[0])?
                 .max(work.endpoint_gap(&p, 1., ends[1])?);
-            (p, 0., g)
+            (
+                p,
+                error,
+                if error == 0. {
+                    g
+                } else {
+                    (g + error).next_up()
+                },
+            )
         }
-        _ => return Err(Error::Correspondence(co.edge)),
     };
     if gap > tol {
         return Err(Error::Corners(co.edge));
