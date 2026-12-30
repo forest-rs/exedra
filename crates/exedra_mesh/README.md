@@ -180,6 +180,12 @@ Use `vertex_labels: Some(weld.remap())` to match endpoints across split indices
 while retaining original geometry and weights. Each face must retain distinct
 labels. Undefined face or group normals return errors with source offsets.
 
+For a half-edge mesh with many authored normals, call
+`op::reserve_corner_normal_overrides(&mut edit, count)` once before streaming
+individual overrides in ascending corner order. This is optional. Existing
+batch calls still reserve automatically. A positive reservation creates
+the sparse layer if needed and leaves missing corners unauthored.
+
 `repair_indexed_winding` reads borrowed `i32` or `u32` face loops and finds the
 fewest faces to reverse for opposite traversal across each shared edge. A tie
 keeps the first face in the connected component as authored. Boundary edges

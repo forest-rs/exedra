@@ -61,6 +61,39 @@ pub fn set_corner_uvs<S: ChangeSink>(
     Ok(())
 }
 
+/// Reserve space for additional authored corner normals before streaming
+/// them with [`super::set_corner_normal_override()`]. Ascending corner
+/// slots append to an empty layer without moving existing entries.
+///
+/// A positive reservation creates the sparse layer if missing. It changes
+/// no values and marks no corners dirty. Zero does nothing.
+///
+/// # Errors
+/// Returns [`CornerBatchError::IncompatibleLayer`] for incompatible storage.
+///
+/// # Panics
+/// Panics if the resulting capacity exceeds the addressable allocation size.
+pub fn reserve_corner_normal_overrides<S: ChangeSink>(
+    session: &mut EditSession<'_, S>,
+    additional: usize,
+) -> Result<(), CornerBatchError> {
+    if additional == 0 {
+        return Ok(());
+    }
+    let key = crate::attr::CORNER_NORMAL_OVERRIDE;
+    let attrs = session.mesh_mut().attrs_mut();
+    if attrs.sparse(key).is_none() {
+        attrs
+            .define_sparse(key)
+            .map_err(|_| CornerBatchError::IncompatibleLayer)?;
+    }
+    attrs
+        .sparse_mut(key)
+        .expect("checked sparse normal layer")
+        .reserve(additional);
+    Ok(())
+}
+
 /// Writes authored corner normals in strictly increasing corner slot order.
 ///
 /// Values are stored verbatim. The sorted batch merges into the sparse layer
@@ -161,6 +194,25 @@ mod tests {
                 .propagation(attr::CORNER_UV1.domain(), attr::CORNER_UV1.name()),
             Some(Propagation::Copy)
         );
+    }
+
+    #[test]
+    fn reserving_normal_storage_preserves_authored_and_missing_corners() {
+        let mut mesh = quad_mesh();
+        let key = attr::CORNER_NORMAL_OVERRIDE;
+        let mut corners = mesh.half_edges();
+        let [a, b, c] = core::array::from_fn(|_| corners.next().unwrap());
+        drop(corners);
+        let mut edit = mesh.edit();
+        reserve_corner_normal_overrides(&mut edit, 0).unwrap();
+        assert!(edit.mesh().attrs().sparse(key).is_none());
+        reserve_corner_normal_overrides(&mut edit, 2).unwrap();
+        op::set_corner_normal_override(&mut edit, a, Some([1.; 3])).unwrap();
+        op::set_corner_normal_override(&mut edit, c, Some([2.; 3])).unwrap();
+        reserve_corner_normal_overrides(&mut edit, 8).unwrap();
+        assert_eq!(edit.corner_normal_override(a), Some([1.; 3]));
+        assert_eq!(edit.corner_normal_override(b), None);
+        assert_eq!(edit.corner_normal_override(c), Some([2.; 3]));
     }
 
     #[test]

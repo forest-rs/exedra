@@ -1700,8 +1700,18 @@ impl<F, E> Body<F, E> {
         // vertex identity and edge sample order remain authoritative.
         let mut mesh = Mesh::from_indexed_triangles(&emitted, &triangles, &BuildParams::default())
             .map_err(RealizationError::Build)?;
-        let vertex_ids: Vec<_> = mesh.vertices().collect();
-        let face_ids: Vec<_> = mesh.faces().collect();
+        let quality_report = if QUALITY {
+            policy
+                .quality
+                .map(|q| quality::report(q, &emitted, &triangles, quality_work))
+        } else {
+            None
+        };
+        let mut vertex_ids = Vec::with_capacity(emitted.len());
+        drop(emitted);
+        vertex_ids.extend(mesh.vertices());
+        let mut face_ids = Vec::with_capacity(triangles.len());
+        face_ids.extend(mesh.faces());
         let mut pole_records = Vec::with_capacity(pole_corners.len());
         for seed in pole_corners {
             let face = face_ids[seed.triangle];
@@ -1734,47 +1744,8 @@ impl<F, E> Body<F, E> {
                 maximum: u32::MAX,
             });
         }
-        let normal_storage_count = normal_count.saturating_add(if normal_count == 0 {
-            0
-        } else {
-            pole_records.len()
-        });
-        check_table_capacity::<(exedra_mesh::CornerId, [f32; 3])>(
-            "trim corner normals",
-            normal_storage_count,
-        )?;
-        let mut trim_corner_normals = Vec::with_capacity(normal_storage_count);
-        for record in &trim_normals {
-            let triangle = record.triangle as usize;
-            let corners = triangles[triangle].map(|i| vertex_ids[i as usize]);
-            for corner in mesh.face_loop(face_ids[triangle]) {
-                let vertex = mesh.to_vertex(corner).expect("new triangle corner");
-                let index = corners
-                    .iter()
-                    .position(|&v| v == vertex)
-                    .expect("triangle vertex preserved by indexed builder");
-                trim_corner_normals.push((corner, record.normals[index]));
-            }
-        }
-        if normal_count > 0 {
-            // Mix pole overrides into the same sorted writes, so a mixed body
-            // never repeatedly inserts pole entries into a large trim layer.
-            for record in &pole_records {
-                let normal =
-                    poles::limit_normal(&self.faces()[record.face.index()], record.uv, placement)
-                        .ok_or(RealizationError::DegenerateFace { face: record.face })?;
-                trim_corner_normals.push((record.corner, narrow(normal)));
-            }
-        }
-        let trim_normal_scratch_bytes = trim_work.normal_scratch_bytes.max(
-            trim_normals.capacity() * size_of::<trimmed::TriangleNormals>()
-                + trim_corner_normals.capacity() * size_of::<(exedra_mesh::CornerId, [f32; 3])>(),
-        );
-        drop(trim_normals);
-        // Sparse writes in ascending corner order append rather than shifting
-        // an already populated layer for every triangle corner.
-        trim_corner_normals.sort_unstable_by_key(|(corner, _)| corner.index());
-
+        let normal_storage_count = normal_count.saturating_add(pole_records.len());
+        check_table_capacity::<(u32, [f32; 3])>("trim corner normals", normal_storage_count)?;
         let edge_updates: Vec<_> = mesh
             .half_edges()
             .filter_map(|edge| {
@@ -1805,19 +1776,45 @@ impl<F, E> Body<F, E> {
             exedra_mesh::op::set_edge_sharpness(&mut edit, edge, value)
                 .expect("newly emitted edge and twin are live");
         }
-        exedra_mesh::op::set_corner_normal_overrides(&mut edit, &trim_corner_normals)
-            .expect("new triangle corners are unique, sorted and live");
-        drop(trim_corner_normals);
-        for record in pole_records.iter().filter(|_| normal_count == 0) {
+        drop(regions);
+        exedra_mesh::op::reserve_corner_normal_overrides(&mut edit, normal_storage_count)
+            .expect("new mesh accepts corner normals");
+        let write_pole = |edit: &mut exedra_mesh::EditSession<'_, _>, record: &PoleCorner| {
             let normal =
                 poles::limit_normal(&self.faces()[record.face.index()], record.uv, placement)
                     .ok_or(RealizationError::DegenerateFace { face: record.face })?;
-            exedra_mesh::op::set_corner_normal_override(
-                &mut edit,
-                record.corner,
-                Some(narrow(normal)),
-            )
-            .expect("newly emitted pole corner is live");
+            exedra_mesh::op::set_corner_normal_override(edit, record.corner, Some(narrow(normal)))
+                .expect("newly emitted pole corner is live");
+            Ok::<_, RealizationError>(())
+        };
+        // Indexed construction inserts each triangle's three corners in
+        // sequence. Merge pole records into that stream, keeping chart
+        // normals attached to their own corner even at shared vertices.
+        let mut poles = pole_records.iter().peekable();
+        for record in trim_normals {
+            let triangle = record.triangle as usize;
+            let corners = triangles[triangle].map(|i| vertex_ids[i as usize]);
+            let mut ring = edit.mesh().face_loop(face_ids[triangle]);
+            let ids: [_; 3] = core::array::from_fn(|_| ring.next().expect("triangle corner"));
+            for corner in ids {
+                while let Some(pole) = poles.next_if(|p| p.corner.index() < corner.index()) {
+                    write_pole(&mut edit, pole)?;
+                }
+                let vertex = edit.mesh().to_vertex(corner).expect("new triangle corner");
+                let index = corners
+                    .iter()
+                    .position(|&v| v == vertex)
+                    .expect("triangle vertex preserved by indexed builder");
+                exedra_mesh::op::set_corner_normal_override(
+                    &mut edit,
+                    corner,
+                    Some(record.normals[index]),
+                )
+                .expect("newly emitted trim corner is live");
+            }
+        }
+        for pole in poles {
+            write_pole(&mut edit, pole)?;
         }
         let _: () = edit.finish();
         let edge_chains = EdgeChains {
@@ -1836,7 +1833,7 @@ impl<F, E> Body<F, E> {
             trim_triangle_tests: trim_work.triangle_tests,
             trim_generated_vertices: trim_work.vertices,
             trim_normal_corners: normal_count,
-            trim_normal_scratch_bytes,
+            trim_normal_scratch_bytes: trim_work.normal_scratch_bytes,
         };
         Ok(ControlFlow::Continue(RealizedBody {
             mesh,
@@ -1860,13 +1857,7 @@ impl<F, E> Body<F, E> {
                 edge_segments: counts,
                 work,
                 curve_refinement: None,
-                quality: if QUALITY {
-                    policy
-                        .quality
-                        .map(|q| quality::report(q, &emitted, &triangles, quality_work))
-                } else {
-                    None
-                },
+                quality: quality_report,
             },
         }))
     }
