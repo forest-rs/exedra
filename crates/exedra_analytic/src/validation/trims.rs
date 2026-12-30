@@ -519,7 +519,12 @@ pub(super) fn check<F, E>(
         let mut separation = f.domain.u.span().min(f.domain.v.span());
         let proof = if let Ok(i) = patches.binary_search_by_key(&face, |&(id, _)| id) {
             match &patches[i].1 {
-                super::SplineCheck::Polygon(rings) => {
+                super::SplineCheck::Polygon { rings, clearance } => {
+                    if *clearance <= policy.chart_separation {
+                        return Ok(TrimValidation::Unsupported(
+                            UnsupportedTrim::SeparationUnresolved,
+                        ));
+                    }
                     let loops = rings.iter().map(|ring| {
                         let points = ring
                             .iter()

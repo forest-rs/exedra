@@ -444,6 +444,12 @@ constructing its Bézier controls. A dyadic partition retains the edge
 fraction. The same reference supports radial checks on cylinders.
 The full paths share the same source work limits as a strip.
 
+On a singly closed patch, require identical clamped control rows and
+weights. Either copy can seed a shared vertex. Check all loops against
+one cut, including holes. At least one copy must be clear by the chart
+separation threshold so that planar checks cannot miss a contact through
+the seam. This excludes trims which require crossing the cut.
+
 Use the existing polygon arrangement checker for those paths, charging
 all segments before pair checks. Realization samples the paths at the
 common edge fractions and bounds its own triangles over the original net.

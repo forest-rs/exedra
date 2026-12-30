@@ -292,7 +292,10 @@ impl BoundaryInspection {
 
 enum SplineCheck {
     Strip(f64),
-    Polygon(Vec<Vec<SplineTrace>>),
+    Polygon {
+        rings: Vec<Vec<SplineTrace>>,
+        clearance: f64,
+    },
 }
 
 struct Admission {
@@ -488,8 +491,8 @@ impl<F, E> Body<F, E> {
                             patches.push((id, SplineCheck::Strip(width)));
                         }
                     }
-                    spline::Patch::Trimmed(rings) => {
-                        patches.push((id, SplineCheck::Polygon(rings)));
+                    spline::Patch::Trimmed { rings, clearance } => {
+                        patches.push((id, SplineCheck::Polygon { rings, clearance }));
                     }
                 },
             )
@@ -519,7 +522,7 @@ impl<F, E> Body<F, E> {
                 .iter()
                 .enumerate()
                 .try_fold(0_usize, |sum, (i, face)| {
-                    if let Some((_, SplineCheck::Polygon(rings))) =
+                    if let Some((_, SplineCheck::Polygon { rings, .. })) =
                         patches.next_if(|(id, _)| id.index() == i)
                     {
                         let n = rings.iter().try_fold(0_usize, |acc, ring| {

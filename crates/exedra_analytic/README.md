@@ -70,7 +70,10 @@ For a regular patch without collapsed sides, body admission can also
 project an outer loop of three or more edges and holes into the full
 knot domain. A trim can join two natural corners while crossing the
 patch interior. Supply the exterior first. Shared vertices have one chart
-location per loop. Each edge follows a piecewise linear path whose lift
+location per loop. On a patch closed in one direction, identical
+opposite control rows and weights allow either copy of the seam. All
+loops together must stay clear of at least one copy by more than the
+requested chart separation. Each edge follows a piecewise linear path whose lift
 is bounded against its original traversal. The search can miss valid
 projections. `Body::validate_boundary` checks every segment for winding,
 simplicity, separation and nesting under the pair budget. Look for
