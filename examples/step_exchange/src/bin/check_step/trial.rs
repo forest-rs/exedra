@@ -29,20 +29,19 @@ fn ray(curve: &TrimCurve, at_end: bool) -> Option<([f64; 2], Option<f64>)> {
         return None;
     };
     let [a, b] = range.bounds();
-    if linear != [0.; 2] || a != -b || b >= std::f64::consts::PI {
+    if linear != [0.; 2] || range.span() >= std::f64::consts::TAU {
         return None;
     }
-    let (s, c) = exedra_math::Real::sin_cos(b);
+    let (s, c) = exedra_math::Real::sin_cos(if at_end { b } else { a });
     let sign = if at_end { -1. } else { 1. };
-    let [x, y]: [f64; 2] = std::array::from_fn(|i| s * cosine[i] + sign * c * sine[i]);
+    let [x, y]: [f64; 2] = std::array::from_fn(|i| sign * (c * sine[i] - s * cosine[i]));
     let length = x.hypot(y);
     if !length.is_normal() {
         return None;
     }
-    Some((
-        [x / length, y / length],
-        Some(2. * s * sine[0].hypot(sine[1])),
-    ))
+    let [a, b] = [curve.evaluate(0.)?, curve.evaluate(1.)?];
+    let chord = (b[0] - a[0]).hypot(b[1] - a[1]);
+    Some(([x / length, y / length], Some(chord)))
 }
 
 fn select(curves: &[TrimCurve], uses: &[Coedge], fraction: f64) -> Vec<bool> {
@@ -68,12 +67,14 @@ fn select(curves: &[TrimCurve], uses: &[Coedge], fraction: f64) -> Vec<bool> {
     selected
 }
 
-// The two ends share origin + cosine*cos(half). Keep that sum and
-// the sine coefficient fixed. Require exact endpoint reproduction.
-fn inset(curve: &TrimCurve, fraction: f64) -> Option<TrimCurve> {
+// Reduce the radial coefficient in the mid-angle basis. In the
+// original parameter t the correction is proportional to
+// cos(half span) - cos(t - middle), zero at both endpoints.
+// Require exact endpoint reproduction after rounding as well.
+fn inset(curve: &TrimCurve, fraction: f64) -> Option<(TrimCurve, f64)> {
     let TrimCurve::Harmonic {
-        mut origin,
-        mut cosine,
+        origin,
+        cosine,
         sine,
         linear,
         range,
@@ -81,25 +82,43 @@ fn inset(curve: &TrimCurve, fraction: f64) -> Option<TrimCurve> {
     else {
         return None;
     };
-    let c = exedra_math::Real::sin_cos(range.bounds()[1]).1;
-    for i in 0..2 {
-        let mid = origin[i] + cosine[i] * c;
-        cosine[i] *= 1. - fraction;
-        origin[i] = mid - cosine[i] * c;
-    }
-    let candidate = TrimCurve::Harmonic {
-        origin,
-        cosine,
-        sine,
-        linear,
-        range,
-    };
-    for t in [0., 1.] {
-        if candidate.evaluate(t)? != curve.evaluate(t)? {
-            return None;
+    let (s, c) = exedra_math::Real::sin_cos(range.at(0.5)?);
+    let half = exedra_math::Real::sin_cos(range.span() * 0.5).1;
+    let radial: [f64; 2] = std::array::from_fn(|i| cosine[i] * c + sine[i] * s);
+    let start = curve.evaluate(0.)?;
+    let end = curve.evaluate(1.)?;
+    // First preserve the midpoint sum. If rounding moves an end,
+    // try adding the displacement directly at the requested fraction,
+    // then at most 64 smaller steps at coefficient precision.
+    let direct = (0..=64).map(|step| (fraction - f64::from(step) * f64::EPSILON, false));
+    for (f, preserve_mid) in std::iter::once((fraction, true)).chain(direct) {
+        if f <= 0. {
+            break;
+        }
+        let adjust = |v: [f64; 2], k: f64| {
+            std::array::from_fn(|i| {
+                if preserve_mid {
+                    (v[i] + radial[i] * k) - radial[i] * (1. - f) * k
+                } else {
+                    v[i] + f * radial[i] * k
+                }
+            })
+        };
+        let candidate = TrimCurve::Harmonic {
+            origin: adjust(origin, half),
+            cosine: adjust(cosine, -c),
+            sine: adjust(sine, -s),
+            linear,
+            range,
+        };
+        if candidate != *curve
+            && candidate.evaluate(0.) == Some(start)
+            && candidate.evaluate(1.) == Some(end)
+        {
+            return Some((candidate, f));
         }
     }
-    (candidate != *curve).then_some(candidate)
+    None
 }
 
 pub(super) fn run(
@@ -135,7 +154,7 @@ pub(super) fn run(
                 continue;
             }
             let edge = &parts.edges[uses[i].edge.index()];
-            let Some(candidate) = inset(curve, fraction) else {
+            let Some((candidate, applied)) = inset(curve, fraction) else {
                 return json!({"fraction":fraction,"status":"refused","code":"endpoint","face":face.role,"edge":edge.role});
             };
             let bound = edge
@@ -144,7 +163,12 @@ pub(super) fn run(
             if !bound.is_some_and(|g| g <= policy.max_gap) {
                 return json!({"fraction":fraction,"status":"refused","code":"gap","face":face.role,"edge":edge.role,"bound_m":bound});
             }
-            edits.push(json!({"face":face.role,"edge":edge.role,"occurrence":i,"bound_m":bound}));
+            let mut edit =
+                json!({"face":face.role,"edge":edge.role,"occurrence":i,"bound_m":bound});
+            if applied != fraction {
+                edit["applied_fraction"] = json!(applied);
+            }
+            edits.push(edit);
             *curve = candidate;
         }
     }
@@ -223,6 +247,30 @@ mod tests {
     }
 
     #[test]
+    fn an_off_center_arc_keeps_its_phase_and_both_corners() {
+        let range = ParameterRange::new(0., std::f64::consts::FRAC_PI_2).unwrap();
+        let arc = TrimCurve::Harmonic {
+            origin: [3., 4.],
+            linear: [0.; 2],
+            cosine: [2., 0.],
+            sine: [0., 1.],
+            range,
+        };
+        let (candidate, f) = inset(&arc, 0.001).unwrap();
+        assert!((0.001 - f).abs() <= 64. * f64::EPSILON);
+        assert!(matches!(candidate, TrimCurve::Harmonic{range:r,..} if r == range));
+        let [a, b] = [0., 1.].map(|t| arc.evaluate(t).unwrap());
+        assert_eq!(candidate.evaluate(0.), Some(a));
+        assert_eq!(candidate.evaluate(1.), Some(b));
+        let mid = arc.evaluate(0.5).unwrap();
+        let moved = candidate.evaluate(0.5).unwrap();
+        for i in 0..2 {
+            let expected = mid[i] + f * (a[i].midpoint(b[i]) - mid[i]);
+            assert!((moved[i] - expected).abs() < 1e-14);
+        }
+    }
+
+    #[test]
     fn nested_arcs_keep_their_corner_and_only_the_short_arc_moves() {
         let half = 0.5;
         let range = ParameterRange::new(-half, half).unwrap();
@@ -248,7 +296,7 @@ mod tests {
         });
         assert_eq!(select(&curves, &uses, 0.001), [false, true]);
         let short = &curves[1];
-        let candidate = inset(short, 0.001).unwrap();
+        let (candidate, _) = inset(short, 0.001).unwrap();
         for t in [0., 1.] {
             assert_eq!(candidate.evaluate(t), short.evaluate(t));
         }
