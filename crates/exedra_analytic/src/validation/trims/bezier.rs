@@ -1,21 +1,20 @@
 // Copyright 2026 the Exedra Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Exact conversion of piecewise Bezier trims to a planar profile.
-//! No knot insertion, fitting or adjustment at a shared vertex.
+//! Decompose clamped trims into rational Bezier spans for the planar profile.
+//! Keep original edge endpoints. No sampling, fitting or gap closure.
 
 use super::*;
 use crate::geometry::{NurbsCurve, ParameterRange};
 use exedra_curves::profile::{Bezier, LoopRef, ProfileError};
 
-// Endpoint knots occur order times. Each interior knot must occur
-// degree times, making adjacent Bezier spans share exactly one control.
+// Count nonempty spans without allocating or extracting controls. A jump
+// at a full-multiplicity interior knot cannot belong to a single edge.
 pub(super) fn pieces<const N: usize>(
     curve: &NurbsCurve<N>,
     range: ParameterRange,
 ) -> Option<usize> {
     let order = curve.order() as usize;
-    let degree = order - 1;
     let knots = curve.knots();
     let [lo, hi] = curve.domain();
     if [lo, hi] != range.bounds()
@@ -25,19 +24,53 @@ pub(super) fn pieces<const N: usize>(
     {
         return None;
     }
-    let runs = knots[order..knots.len() - order].chunks_exact(degree);
-    if !runs.remainder().is_empty() {
-        return None;
-    }
-    let count = runs.len() + 1;
-    let mut last = lo;
-    for run in runs {
-        if run[0] <= last || run[0] != run[degree - 1] || run[0] >= hi {
-            return None;
+    crate::geometry::continuous(curve).ok()?;
+    Some(knots.windows(2).filter(|w| w[0] < w[1]).count())
+}
+
+// The profile needs one shared control at every join. Borrow a curve
+// already in this form. Otherwise use the kernel's homogeneous blossom
+// and require adjacent spans to agree before dropping the duplicate.
+struct Spans<'a> {
+    points: Cow<'a, [[f64; 2]]>,
+    weights: Option<Cow<'a, [f64]>>,
+}
+
+impl<'a> Spans<'a> {
+    fn new(curve: &'a NurbsCurve<2>, count: usize) -> Option<Self> {
+        let len = count
+            .checked_mul(curve.order() as usize - 1)?
+            .checked_add(1)?;
+        if curve.points().len() == len {
+            return Some(Self {
+                points: Cow::Borrowed(curve.points()),
+                weights: curve.weights().map(Cow::Borrowed),
+            });
         }
-        last = run[0];
+        let prepared = curve.view().prepare();
+        let mut points = Vec::with_capacity(len);
+        let mut weights = curve.weights().map(|_| Vec::with_capacity(len));
+        let mut previous = None;
+        for span in prepared.controls().chunks_exact(prepared.order()) {
+            let skip = usize::from(previous.is_some());
+            if previous.is_some_and(|p| p != span[0]) {
+                return None;
+            }
+            previous = span.last().copied();
+            points.extend(span[skip..].iter().map(|p| p.point()));
+            if let Some(w) = &mut weights {
+                w.extend(span[skip..].iter().map(|p| p.weight));
+            }
+        }
+        // Multiplying a clamped endpoint by its weight and dividing
+        // back can move it by an ulp and disconnect the next edge.
+        points[0] = curve.points()[0];
+        points[len - 1] = *curve.points().last()?;
+        Some(Self {
+            points: Cow::Owned(points),
+            weights: weights.map(Cow::Owned),
+        })
     }
-    Some(count)
 }
 
 fn ring(curves: &[TrimCurve], uses: &[Coedge], reverse: bool) -> Option<Loop> {
@@ -63,7 +96,8 @@ fn ring(curves: &[TrimCurve], uses: &[Coedge], reverse: bool) -> Option<Loop> {
             TrimCurve::Nurbs { curve, range } => {
                 let count = pieces(curve, *range)?;
                 let degree = curve.order() as usize - 1;
-                let points = curve.points();
+                let spans = Spans::new(curve, count)?;
+                let points = &spans.points;
                 join(points[if backwards { points.len() - 1 } else { 0 }])?;
                 for j in 0..count {
                     let span = if backwards { count - 1 - j } else { j };
@@ -75,7 +109,7 @@ fn ring(curves: &[TrimCurve], uses: &[Coedge], reverse: bool) -> Option<Loop> {
                         continue;
                     }
                     let mut interior = points[start + 1..end].to_vec();
-                    let mut weights = curve.weights().map(|w| w[start..=end].to_vec());
+                    let mut weights = spans.weights.as_ref().map(|w| w[start..=end].to_vec());
                     if backwards {
                         interior.reverse();
                         if let Some(w) = &mut weights {
@@ -145,7 +179,7 @@ mod tests {
         for (id, r) in [(0, 3.), (1, 1.)] {
             let vertex = VertexId(id);
             parts.vertices.push([r, 0., 0.]);
-            let points = vec![
+            let mut points = vec![
                 [r, 0., 0.],
                 [r, 0.4 * r, 0.],
                 [0.7 * r, 0.7 * r, 0.],
@@ -158,14 +192,16 @@ mod tests {
                 [r, -r, 0.],
                 [r, 0., 0.],
             ];
-            let knots = vec![0., 0., 0., 0.5, 0.5, 1., 1., 2., 2., 3., 3., 4., 4., 4.];
-            let curve = NurbsCurve::new(
-                3,
-                knots,
-                points,
-                Some(vec![1., 0.8, 0.9, 0.8, 1., 0.7, 1., 0.6, 1., 0.9, 1.]),
-            )
-            .unwrap();
+            let mut knots = vec![0., 0., 0., 0.5, 0.5, 1., 1., 2., 2., 3., 3., 4., 4., 4.];
+            let mut weights = vec![1., 0.8, 0.9, 0.8, 1., 0.7, 1., 0.6, 1., 0.9, 1.];
+            // The outer loop stores Bezier pieces directly. The inner
+            // loop has a smooth join at 0.5 and runs backwards.
+            if id == 1 {
+                knots.remove(4);
+                points.remove(2);
+                weights.remove(2);
+            }
+            let curve = NurbsCurve::new(3, knots, points, Some(weights)).unwrap();
             parts.edges.push(Edge::new(
                 Curve::nurbs(curve).unwrap(),
                 range,
@@ -225,14 +261,14 @@ mod tests {
     }
 
     #[test]
-    fn reject_a_smooth_knot_a_jump_or_a_partial_interval() {
+    fn count_smooth_and_corner_knots_but_reject_jumps_and_partial_intervals() {
         let range = ParameterRange::new(0., 2.).unwrap();
         for copies in 1..=3 {
             let mut knots = vec![0.; 3];
             knots.extend(core::iter::repeat_n(1., copies));
             knots.extend([2.; 3]);
             let curve = NurbsCurve::new(3, knots, vec![[0.; 2]; 3 + copies], None).unwrap();
-            assert_eq!(pieces(&curve, range), (copies == 2).then_some(2));
+            assert_eq!(pieces(&curve, range), (copies < 3).then_some(2));
             assert_eq!(pieces(&curve, ParameterRange::UNIT), None);
         }
     }

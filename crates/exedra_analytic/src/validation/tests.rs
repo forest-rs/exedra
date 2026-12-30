@@ -1127,6 +1127,44 @@ mod contacts;
 mod sections;
 
 #[test]
+fn a_smooth_spline_can_cross_a_line_between_its_knots() {
+    use crate::geometry::NurbsCurve;
+    let mut body = double_face(vec![[0., 0.], [2., 0.], [2., 1.], [0., 1.]], vec![]);
+    let (curve, _) = body.parts.edges[0].regular_mut().unwrap();
+    *curve = Curve::nurbs(
+        NurbsCurve::new(
+            3,
+            vec![0., 0., 0., 0.5, 1., 1., 1.],
+            vec![[0., 0., 0.], [0.5, 1.5, 0.], [1.5, 1.5, 0.], [2., 0., 0.]],
+            None,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    // Both spans cross the top edge on their way to the shared peak.
+    let inspect = |limit| {
+        body.validate_boundary(&BoundaryValidationPolicy {
+            max_pair_tests: limit,
+            ..Default::default()
+        })
+    };
+    assert!(matches!(
+        inspect(49),
+        Err(BoundaryValidationError::WorkLimit {
+            required: Some(50),
+            ..
+        })
+    ));
+    assert!(matches!(
+        inspect(50),
+        Err(BoundaryValidationError::PolygonArrangement {
+            error: exedra_curves::profile::ProfileError::Contact { .. },
+            ..
+        })
+    ));
+}
+
+#[test]
 fn whole_hull_separation_precedes_bezier_subdivision_without_hiding_crossings() {
     use crate::geometry::NurbsCurve;
     let inspect = |height| {

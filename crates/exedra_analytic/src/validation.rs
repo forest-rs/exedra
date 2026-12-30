@@ -46,9 +46,10 @@ pub struct BoundaryValidationPolicy {
     /// The combined native-table scratch count is also limited to four times
     /// this value, including detached entries that retain historic identities.
     pub max_coedges: usize,
-    /// Maximum pair work per phase, admitted before arrangement checks or the
-    /// convex certificate's vertex-pair/halfspace checks. Linear chart
-    /// splines charge one segment per consecutive control pair.
+    /// Maximum pair work per phase. Reserve initial arrangements before
+    /// checking faces and charge optional refinements against the remainder.
+    /// Full clamped planar splines charge one segment per nonempty span.
+    /// Also limits the convex certificate's vertex-pair/halfspace checks.
     pub max_pair_tests: usize,
 }
 impl Default for BoundaryValidationPolicy {
