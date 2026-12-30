@@ -504,7 +504,7 @@ fn centered_arc(curve: &TrimCurve, a: [f64; 2], b: [f64; 2]) -> Option<TrimCurve
 // Close inferred planar outlines containing elliptic arcs. Leave
 // common bases intact for the validator's directed period check.
 fn centered_outline(uses: &[Coedge], curves: &[TrimCurve]) -> Option<Vec<TrimCurve>> {
-    if curves.len() < 3
+    if curves.len() < 2
         || !curves
             .iter()
             .any(|c| matches!(c, TrimCurve::Harmonic { .. }))
@@ -1667,6 +1667,30 @@ mod tests {
             reversed: false,
         });
         assert!(split_circle(&plane, &edges, &uses, &original).is_none());
+    }
+
+    #[test]
+    fn a_two_arc_lens_shares_both_corners_after_rounding() {
+        let arc = |x, d| TrimCurve::Harmonic {
+            origin: [x, x],
+            linear: [0.; 2],
+            cosine: [d, 0.],
+            sine: [0., d],
+            range: ParameterRange::new(0., PI / 2.).unwrap(),
+        };
+        let arcs = [arc(0., 1.), arc(1., -1.)];
+        assert_ne!(arcs[0].evaluate(1.), arcs[1].evaluate(0.));
+        for reversed in [false, true] {
+            let uses = [0, 1].map(|i| Coedge {
+                edge: EdgeId(i),
+                reversed,
+            });
+            let ring = centered_outline(&uses, &arcs).unwrap();
+            for f in [0., 1.] {
+                assert_eq!(ring[0].evaluate(f), ring[1].evaluate(1. - f));
+            }
+            assert!(centered_outline(&uses, &[arc(0., 1.), arc(1.001, -1.)]).is_none());
+        }
     }
 
     #[test]
