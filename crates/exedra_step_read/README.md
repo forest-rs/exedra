@@ -457,6 +457,18 @@ the native numeric limits. Descriptive flags do not certify closure,
 simplicity, periodicity or any particular conic form. Reading a curve by
 itself leaves surface and edge checks to the caller.
 
+**Migration for closed edges.** A direct closed B-spline edge can start
+at a vertex inside the source knot domain. If the original start misses
+the vertex, the reader looks for a single run of candidate spans with
+strictly ordered controls along a common coordinate. It uses a bounded
+closest-point search and [moves the seam](../exedra_curves/README.md)
+only on a clamped curve with identical endpoint controls and weights.
+The edge retains its source ID and traversal. Use the reconstructed edge
+interval for evaluation. Zero denotes the old seam after a move.
+The standalone curve and edges with authored parameter curves keep their
+original seam. The search charges the control count plus 64 splits,
+multiplied by order squared, against the reader's spline budget.
+
 For a planar face, `boundary` can retain a whole spline as a shared 3D
 edge. The edge and projected controls are in metres. For an edge opposite
 to the authored curve, the reader reverses the controls and weights and

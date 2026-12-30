@@ -221,6 +221,74 @@ impl<'a> Entity<'a> {
     }
 }
 
+// A closed edge may start away from the first control. Search only when
+// the original clamped ends coincide and fail the vertex check. A failed
+// proposal leaves the original curve for the ordinary endpoint diagnostic.
+pub(super) fn align_seam(
+    source: Entity<'_>,
+    curve: NurbsCurve,
+    vertex: [f64; 3],
+    gap: f64,
+    work: &mut usize,
+) -> Result<NurbsCurve> {
+    const SPLITS: u32 = 64;
+    let [lo, hi] = curve.domain();
+    let first = curve.points()[0];
+    if curve.knots()[0] != lo
+        || curve.knots().last() != Some(&hi)
+        || curve.points().last() != Some(&first)
+        || exedra_math::norm(sub(first, vertex)) <= gap
+        || !vertex.iter().all(|x| x.is_finite())
+        || lo.abs().max(hi.abs()) > f64::MAX / 2.
+    {
+        return Ok(curve);
+    }
+    charge(
+        source,
+        work,
+        curve.points().len().saturating_add(SPLITS as usize),
+        curve.order(),
+    )?;
+    let prepared = curve.view().prepare();
+    // Require a single run of nearby spans and one strictly advancing
+    // coordinate across their control polygons. Do not choose a branch
+    // of a self-intersection just because it sorts first.
+    let mut last = None;
+    let mut increasing = [true; 3];
+    let mut decreasing = [true; 3];
+    for i in 0..prepared.spans() {
+        if prepared
+            .span_distance_lower(i, vertex)
+            .is_some_and(|d| d > gap)
+        {
+            continue;
+        }
+        if last.is_some_and(|j| i != j + 1) {
+            return Ok(curve);
+        }
+        last = Some(i);
+        for pair in prepared.span_controls(i).unwrap().windows(2) {
+            let [a, b] = [pair[0].point(), pair[1].point()];
+            for k in 0..3 {
+                increasing[k] &= a[k] < b[k];
+                decreasing[k] &= a[k] > b[k];
+            }
+        }
+    }
+    if last.is_none() || !increasing.into_iter().chain(decreasing).any(|v| v) {
+        return Ok(curve);
+    }
+    let best = prepared.closest(vertex, gap * 1e-6, SPLITS);
+    if best.certain
+        && best.distance <= gap
+        && let Some(moved) = curve.with_seam(best.parameter)
+        && exedra_math::norm(sub(moved.points()[0], vertex)) <= gap
+    {
+        return Ok(moved);
+    }
+    Ok(curve)
+}
+
 // A degree-sensitive work limit for body construction. Bound each retained
 // curve and each projected or explicit trim, even on repeated edge uses.
 pub(super) fn charge(
@@ -313,4 +381,57 @@ fn explicit_parameter_curve_matches_a_reversed_nonuniform_edge_in_metres() {
             valid
         );
     }
+}
+
+#[test]
+fn only_a_direct_closed_edge_can_move_its_seam() {
+    use crate::{Document, Limits};
+    let text = crate::tests::file(
+        "
+#1=CARTESIAN_POINT('',(0.,0.,0.)); #2=CARTESIAN_POINT('',(2.,0.,0.));
+#3=CARTESIAN_POINT('',(0.,2.,0.)); #4=CARTESIAN_POINT('',(0.5,0.,0.));
+#5=B_SPLINE_CURVE_WITH_KNOTS('',1,(#1,#2,#3,#1),.UNSPECIFIED.,.T.,.F.,
+ (2,1,1,2),(0.,1.,2.,3.),.UNSPECIFIED.);
+#6=VERTEX_POINT('',#4); #7=VERTEX_POINT('',#4);
+#8=EDGE_CURVE('',#6,#6,#5,.T.); #9=EDGE_CURVE('',#6,#7,#5,.T.);",
+    );
+    let doc = Document::parse(&text, &Limits::default()).unwrap();
+    let source = doc.entity(5).unwrap();
+    let read = |id, forward, direct, work| {
+        let mut reader = Reader {
+            unit: 1.,
+            max_gap: 1e-8,
+            spline_work: work,
+            ..Reader::default()
+        };
+        let edge = reader.edge(doc.entity(id).unwrap(), source, forward, direct)?;
+        Ok::<_, DataError>(reader.parts.edges.swap_remove(edge.index()))
+    };
+    for forward in [false, true] {
+        let edge = read(8, forward, true, 1000).unwrap();
+        assert_eq!(edge.start, edge.end);
+        assert_eq!(edge.role, 8);
+        let (c, r) = edge.regular().unwrap();
+        let [a, b] = r.bounds();
+        for t in [a, b] {
+            assert_eq!(c.evaluate(t).unwrap().point, [0.5, 0., 0.]);
+        }
+        let x = c.evaluate(a + 0.125).unwrap().point[0];
+        assert_eq!(x, if forward { 0.75 } else { 0.25 });
+    }
+    for (id, direct) in [(8, false), (9, true)] {
+        let edge = read(id, true, direct, 16).unwrap();
+        assert_eq!(edge.regular().unwrap().1.bounds(), [0., 3.]);
+    }
+    assert!(read(8, true, true, 16).is_err());
+    // Two disjoint parameter intervals pass through the requested point.
+    let crossing = NurbsCurve::new(
+        2,
+        alloc::vec![0., 0., 1., 2., 3., 4., 4.],
+        alloc::vec![[0.; 3], [1., 1., 0.], [0., 1., 0.], [1., 0., 0.], [0.; 3]],
+        None,
+    )
+    .unwrap();
+    let retained = align_seam(source, crossing.clone(), [0.5, 0.5, 0.], 1e-8, &mut 1000).unwrap();
+    assert_eq!(retained, crossing);
 }
