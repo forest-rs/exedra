@@ -525,6 +525,12 @@ The standalone curve and edges with authored parameter curves keep their
 original seam. The search charges the control count plus 64 splits,
 multiplied by order squared, against the reader's spline budget.
 
+For a planar circular edge the chart can encode a full turn as equal-angle
+rational quadratic spans. The reader checks the span joins, every control
+and relative weight, and the traversal direction against the projected
+edge. It uses the edge's angular interval for the resulting trim. This
+preserves the selected arc without assuming rational parameters are angles.
+
 For a planar face, `boundary` can retain a whole spline as a shared 3D
 edge. The edge and projected controls are in metres. For an edge opposite
 to the authored curve, the reader reverses the controls and weights and
