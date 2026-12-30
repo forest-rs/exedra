@@ -417,6 +417,11 @@ impl core::fmt::Display for RealizationError {
 }
 impl core::error::Error for RealizationError {}
 
+struct Retry {
+    policy: RealizationPolicy,
+    curve_tolerance: f64,
+}
+
 #[derive(Copy, Clone, Default)]
 struct Incidence {
     faces: [Option<FaceId>; 2],
@@ -589,6 +594,7 @@ impl<F, E> Body<F, E> {
     /// The region function is evaluated once per native face. If the measured
     /// chords fit the target but adding both native gaps already exceeds it,
     /// planning can choose a tighter schedule before emitting any triangles.
+    /// This can include a tighter correspondence proof for spline faces.
     /// A successful choice produces one mesh and no refinement record.
     /// Otherwise the original schedule remains available as a fallback.
     ///
@@ -631,34 +637,21 @@ impl<F, E> Body<F, E> {
     ) -> RealizedBody {
         let report = &first.report;
         let fixed = report.max_vertex_displacement + report.max_ruling_displacement;
-        let curve_tolerance = 0.5 * policy.tolerance;
-        if report.max_curve_deviation <= 0.0
-            || report.max_surface_deviation > report.max_curve_deviation
+        if report.max_surface_deviation > report.max_curve_deviation
+            || report.max_curve_deviation <= 0.
             || fixed >= 0.25 * policy.tolerance
-            || curve_tolerance <= 0.0
         {
             return first;
         }
-        let mut retry_policy = *policy;
-        // The endpoint check is independent of spline subdivision.
-        // Reserve it once. Only the support proof can get tighter.
-        let reserved = fixed + report.max_endpoint_gap;
-        let mut other = reserved + report.max_support_gap;
-        if other >= curve_tolerance {
-            let available = policy.tolerance - curve_tolerance - reserved;
-            if available < report.max_endpoint_gap
-                || available <= 0.
-                || !self
-                    .faces()
-                    .iter()
-                    .any(|f| matches!(f.surface, Surface::Spline(_)))
-            {
-                return first;
-            }
-            retry_policy.geometry_gap = policy.geometry_gap.min(available);
-            other = reserved + retry_policy.geometry_gap;
-        }
-        let curve_tolerance = self.retry_tolerance(policy, &report.edge_segments, other);
+        let Some(plan) = self.retry_plan(
+            policy,
+            &report.edge_segments,
+            fixed,
+            report.max_endpoint_gap,
+            report.max_support_gap,
+        ) else {
+            return first;
+        };
         // Recover semantic values from the first output only on this rare path.
         // Reusing native correspondence avoids invoking caller code a second time.
         let mut face_regions = alloc::vec![None; self.faces().len()];
@@ -674,14 +667,46 @@ impl<F, E> Body<F, E> {
         if face_regions.iter().any(Option::is_none) {
             return first;
         }
-        let retry = self.realize_once(placement, &retry_policy, Some(curve_tolerance), |id, _| {
-            face_regions[id.index()].expect("complete first-output region mapping")
-        });
-        Self::select_refinement(first, curve_tolerance, retry)
+        let retry = self.realize_once(
+            placement,
+            &plan.policy,
+            Some(plan.curve_tolerance),
+            |id, _| face_regions[id.index()].expect("complete first-output region mapping"),
+        );
+        Self::select_refinement(first, plan.curve_tolerance, retry)
     }
 
-    fn retry_tolerance(&self, policy: &RealizationPolicy, counts: &[u32], other: f64) -> f64 {
+    fn retry_plan(
+        &self,
+        policy: &RealizationPolicy,
+        counts: &[u32],
+        fixed: f64,
+        endpoint: f64,
+        support: f64,
+    ) -> Option<Retry> {
         let curve_tolerance = 0.5 * policy.tolerance;
+        if curve_tolerance <= 0. {
+            return None;
+        }
+        let mut retry = *policy;
+        // The endpoint check is independent of spline subdivision.
+        // Reserve it once. Only the support proof can get tighter.
+        let reserved = fixed + endpoint;
+        let mut other = reserved + support;
+        if other >= curve_tolerance {
+            let available = policy.tolerance - curve_tolerance - reserved;
+            if available < endpoint
+                || available <= 0.
+                || !self
+                    .faces()
+                    .iter()
+                    .any(|f| matches!(f.surface, Surface::Spline(_)))
+            {
+                return None;
+            }
+            retry.geometry_gap = policy.geometry_gap.min(available);
+            other = reserved + retry.geometry_gap;
+        }
         // Halving the chord budget can ask for more segments than allowed,
         // even when there is ample room for a coarser, accurate mesh. Find
         // the tightest affordable circular chord bound. This only schedules
@@ -701,11 +726,15 @@ impl<F, E> Body<F, E> {
             }
         }
         let available = policy.tolerance - other;
-        if floor >= curve_tolerance && floor < available {
+        let curve_tolerance = if floor >= curve_tolerance && floor < available {
             floor.midpoint(available)
         } else {
             curve_tolerance
-        }
+        };
+        Some(Retry {
+            policy: retry,
+            curve_tolerance,
+        })
     }
 
     fn select_refinement(
@@ -759,16 +788,16 @@ impl<F, E> Body<F, E> {
         // Keep optional quality planning/emission out of the ordinary path's
         // generated code. The two schedules share one implementation and all
         // geometric validation; this branch occurs once per attempt.
-        let run = |budget, map: &dyn Fn(FaceId, &Face<F>) -> u32| {
+        let run = |policy: &RealizationPolicy, budget, map: &dyn Fn(FaceId, &Face<F>) -> u32| {
             if policy.quality.is_some() {
                 self.realize_scheduled::<true>(placement, policy, budget, map)
             } else {
                 self.realize_scheduled::<false>(placement, policy, budget, map)
             }
         };
-        let budget = match run(curve_budget, &region)? {
+        let plan = match run(policy, curve_budget, &region)? {
             ControlFlow::Continue(output) => return Ok(output),
-            ControlFlow::Break(budget) => budget,
+            ControlFlow::Break(plan) => plan,
         };
         // Planning stopped before invoking caller code. Drop the first
         // boundary buffers before sampling again and map each face once.
@@ -778,22 +807,26 @@ impl<F, E> Body<F, E> {
             .enumerate()
             .map(|(i, face)| region(FaceId(crate::usize_to_u32(i)), face))
             .collect();
-        let fixed = |tolerance| {
-            run(Some(tolerance), &|id, _| regions[id.index()]).map(|result| {
+        let fixed = |policy, tolerance| {
+            run(policy, Some(tolerance), &|id, _| regions[id.index()]).map(|result| {
                 result
                     .continue_value()
                     .expect("a fixed chord budget cannot reschedule")
             })
         };
-        let candidate = fixed(budget);
+        let candidate = fixed(&plan.policy, plan.curve_tolerance);
         if let Ok(output) = &candidate
             && output.report.within_tolerance()
         {
             return candidate;
         }
         // Only an unsuccessful prediction needs the original mesh.
-        let fallback = fixed(policy.tolerance)?;
-        Ok(Self::select_refinement(fallback, budget, candidate))
+        let fallback = fixed(policy, policy.tolerance)?;
+        Ok(Self::select_refinement(
+            fallback,
+            plan.curve_tolerance,
+            candidate,
+        ))
     }
 
     fn realize_scheduled<const QUALITY: bool>(
@@ -802,7 +835,7 @@ impl<F, E> Body<F, E> {
         policy: &RealizationPolicy,
         curve_budget: Option<f64>,
         region: &dyn Fn(FaceId, &Face<F>) -> u32,
-    ) -> Result<ControlFlow<f64, RealizedBody>, RealizationError> {
+    ) -> Result<ControlFlow<Retry, RealizedBody>, RealizationError> {
         let curve_tolerance = curve_budget.unwrap_or(policy.tolerance);
         if !policy.tolerance.is_finite()
             || policy.tolerance <= 0.0
@@ -1335,13 +1368,16 @@ impl<F, E> Body<F, E> {
         if curve_budget.is_none()
             && curve_deviation <= policy.tolerance
             && curve_deviation + gaps > policy.tolerance
-            && displacement + gaps < policy.tolerance * 0.5
-        {
-            return Ok(ControlFlow::Break(self.retry_tolerance(
+            && curve_deviation > 0.
+            && let Some(plan) = self.retry_plan(
                 policy,
                 &counts,
-                displacement + gaps,
-            )));
+                displacement,
+                validation.max_endpoint_gap,
+                validation.max_support_gap,
+            )
+        {
+            return Ok(ControlFlow::Break(plan));
         }
         let mut triangles = Vec::with_capacity(triangle_count);
         let mut regions = Vec::with_capacity(triangle_count);

@@ -603,12 +603,11 @@ fn loose_spline_correspondence_can_be_tightened_for_display() {
     // stops before it establishes enough accuracy for the display mesh.
     let out = realize(0., policy.tolerance);
     assert!(out.report.within_tolerance(), "{:?}", out.report);
-    assert_eq!(out.report.work.attempts, 2);
+    assert_eq!(out.report.work.attempts, 1);
+    assert_eq!(out.report.work.completed_triangles, out.mesh_faces.len());
     assert!(out.report.max_support_gap <= policy.tolerance / 2.);
     assert!(out.mesh.boundary_loops().unwrap().is_empty());
-    let retry = out.report.curve_refinement.unwrap();
-    assert!(retry.initial_deviation > policy.tolerance);
-    assert_eq!(retry.outcome, CurveRefinementOutcome::Improved);
+    assert!(out.report.curve_refinement.is_none());
 
     // A real midpoint offset above one eighth of the target can
     // still leave half the budget for interpolation.
