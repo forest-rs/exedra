@@ -523,6 +523,7 @@ fn hull_count(curves: &[TrimCurve]) -> Option<usize> {
     let mut count = 0_usize;
     let mut center = None;
     let mut composite = false;
+    let mut spline = false;
     for curve in curves {
         match *curve {
             TrimCurve::Line { .. } => {
@@ -531,6 +532,7 @@ fn hull_count(curves: &[TrimCurve]) -> Option<usize> {
             }
             TrimCurve::Nurbs { ref curve, range } => {
                 composite = true;
+                spline = true;
                 count += bezier::pieces(curve, range)?;
             }
             TrimCurve::Harmonic {
@@ -545,7 +547,7 @@ fn hull_count(curves: &[TrimCurve]) -> Option<usize> {
             _ => return None,
         }
     }
-    (curves.len() >= 2 && center.is_some() && composite).then_some(count)
+    (count >= 3 && composite && (center.is_some() || spline)).then_some(count)
 }
 
 pub(super) fn check<'a>(
