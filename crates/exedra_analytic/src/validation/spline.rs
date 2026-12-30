@@ -485,7 +485,9 @@ pub(crate) fn admit<F, E>(
         &mut work,
     ) {
         Ok(boundary) => (boundary.max_gap, Patch::Natural(boundary)),
-        Err(reason @ (Error::Layout | Error::Corners(_))) if loops[0].coedges.len() >= 3 => {
+        Err(reason @ (Error::Layout | Error::Corners(_) | Error::Correspondence(_)))
+            if loops[0].coedges.len() >= 3 =>
+        {
             // A collapsed side needs a pole correspondence. Projecting its
             // vertex cannot select a unique pair of incident UV endpoints.
             if side_endpoints(net)
