@@ -29,8 +29,8 @@ pub(super) fn shared_line<F, E>(
     }) else {
         return None;
     };
-    crate::geometry::covers_section([a, b], line, range, gap, |i, projection| {
-        super::outline::minimum(body, faces[i], trims, projection)
+    crate::geometry::covers_section([a, b], line, range, gap, |i, limit| {
+        super::outline::covers(body, faces[i], trims, limit).is_some()
     })?;
     Some(SectionContact::SharedEdge(id))
 }

@@ -41,6 +41,30 @@ pub(super) fn minimum<F, E>(
     minimum.is_finite().then_some(minimum)
 }
 
+pub(super) fn covers<F, E>(
+    body: &Body<F, E>,
+    id: FaceId,
+    trims: &[Option<&LoopTrims>],
+    limit: &crate::geometry::SectionLimit,
+) -> Option<()> {
+    let outer = *body.faces()[id.index()].loops.first()?;
+    visit(body, id, outer, trims, |_, curve| {
+        match curve {
+            TrimCurve::Line { start, end } => limit.covers_hull(&[*start, *end]),
+            TrimCurve::Nurbs { curve, .. } => limit.covers_hull(curve.points()),
+            TrimCurve::Harmonic {
+                origin,
+                linear,
+                cosine,
+                sine,
+                range,
+            } if *linear == [0.; 2] => limit.covers_arc(*origin, *cosine, *sine, *range),
+            _ => false,
+        }
+        .then_some(())
+    })
+}
+
 fn visit<F, E>(
     body: &Body<F, E>,
     id: FaceId,
