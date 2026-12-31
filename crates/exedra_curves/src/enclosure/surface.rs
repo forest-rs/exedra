@@ -122,6 +122,72 @@ fn rational_fraction(t: I, a: I, b: I) -> I {
     }
 }
 
+struct Entry<'a> {
+    net: &'a NurbsSurface,
+    first: usize,
+    v: I,
+    result: Control,
+    cost: u64,
+}
+
+// Neighboring rectangles often have the same V range even when their
+// U ranges differ. A row begins at a unique flat control offset for
+// each (U control, V span) in a given net. Keep the full key on a hit.
+const SLOTS: usize = 256;
+fn slot(first: usize, v: I) -> usize {
+    // Mix the mantissa as well as the exponent for adjacent dyadic cuts.
+    let bits = v.lo.to_bits().wrapping_add(v.hi.to_bits().rotate_left(19));
+    let high = bits.wrapping_mul(0x9e37_79b9_7f4a_7c15).to_be_bytes()[0];
+    (usize::from(high) ^ first.wrapping_mul(31)) & (SLOTS - 1)
+}
+
+/// Bounded reuse of control rows across surface enclosure queries.
+///
+/// Create with [`Default::default`]. The first call reserves space for
+/// 256 rows. Further queries can mix borrowed surfaces without growing
+/// the cache. A collision only discards work that could have been reused.
+/// Hit order affects neither the returned bounds nor the work charge.
+#[derive(Default)]
+pub struct SurfaceEnclosureCache<'a> {
+    rows: alloc::vec::Vec<Option<Entry<'a>>>,
+}
+
+impl core::fmt::Debug for SurfaceEnclosureCache<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SurfaceEnclosureCache")
+            .field("capacity_bytes", &self.capacity_bytes())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> SurfaceEnclosureCache<'a> {
+    /// Bytes retained for entries, excluding allocator overhead and
+    /// the borrowed control nets.
+    #[must_use]
+    pub fn capacity_bytes(&self) -> usize {
+        self.rows.capacity() * size_of::<Option<Entry<'a>>>()
+    }
+
+    /// Like [`NurbsSurface::enclose`], retaining intermediate V reductions
+    /// for repeated queries. Each hit repeats all original admission calls.
+    ///
+    /// # Errors
+    /// Returns the same input, numeric, capacity and work errors as
+    /// [`NurbsSurface::enclose`]. No partial row is stored.
+    pub fn enclose(
+        &mut self,
+        net: &'a NurbsSurface,
+        range: [[f64; 2]; 2],
+        scratch: &mut EnclosureScratch,
+        admit: impl FnMut() -> bool,
+    ) -> Result<PointEnclosure, Error> {
+        if self.rows.is_empty() {
+            self.rows.resize_with(SLOTS, || None);
+        }
+        net.enclose_inner(range, scratch, admit, &mut self.rows)
+    }
+}
+
 impl NurbsSurface {
     /// Enclose the exact surface over a closed rectangle of knot parameters
     /// `[[u_min,u_max], [v_min,v_max]]`. Either interval may be a point.
@@ -140,7 +206,17 @@ impl NurbsSurface {
         &self,
         range: [[f64; 2]; 2],
         scratch: &mut EnclosureScratch,
+        admit: impl FnMut() -> bool,
+    ) -> Result<PointEnclosure, Error> {
+        self.enclose_inner(range, scratch, admit, &mut [])
+    }
+
+    fn enclose_inner<'a>(
+        &'a self,
+        range: [[f64; 2]; 2],
+        scratch: &mut EnclosureScratch,
         mut admit: impl FnMut() -> bool,
+        cache: &mut [Option<Entry<'a>>],
     ) -> Result<PointEnclosure, Error> {
         for ([lo, hi], [a, b]) in range.into_iter().zip(self.domain()) {
             if !(a <= lo && lo <= hi && hi <= b) {
@@ -161,6 +237,21 @@ impl NurbsSurface {
             for v in spans_v.clone() {
                 for (i, out) in rows.iter_mut().enumerate() {
                     let start = (u.index + 1 - nu + i) * stride + (v.index + 1 - nv);
+                    let entry = cache.get_mut(slot(start, v.parameter));
+                    if let Some(Some(e)) = entry.as_deref()
+                        && core::ptr::eq(e.net, self)
+                        && e.first == start
+                        && e.v.lo == v.parameter.lo
+                        && e.v.hi == v.parameter.hi
+                    {
+                        for _ in 0..e.cost {
+                            if !admit() {
+                                return Err(Error::WorkLimit);
+                            }
+                        }
+                        *out = e.result;
+                        continue;
+                    }
                     for (j, slot) in row.iter_mut().enumerate() {
                         if !admit() {
                             return Err(Error::WorkLimit);
@@ -170,7 +261,20 @@ impl NurbsSurface {
                             weight: I::p(self.weights().map_or(1., |w| w[start + j])),
                         };
                     }
-                    *out = v.reduce(row, &mut admit)?;
+                    let mut cost = nv as u64;
+                    *out = v.reduce(row, &mut || {
+                        cost += 1;
+                        admit()
+                    })?;
+                    if let Some(slot) = entry {
+                        *slot = Some(Entry {
+                            net: self,
+                            first: start,
+                            v: v.parameter,
+                            result: *out,
+                            cost,
+                        });
+                    }
                 }
                 let point = u.reduce(rows, &mut admit)?.point;
                 bounds = Some(bounds.map_or(point, |prev| {
@@ -188,6 +292,58 @@ impl NurbsSurface {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn cached_rows_keep_their_source_span_and_admission_cost() {
+        let make = |z| {
+            NurbsSurface::new(
+                [2, 2],
+                [vec![0., 0., 1., 1.], vec![0., 0., 1., 1., 2., 2.]],
+                [0., 1.]
+                    .into_iter()
+                    .flat_map(|x| [0., 1., 5., 6.].map(|y| [x, y, z]))
+                    .collect(),
+                Some(vec![1., 2., 3., 4., 2., 3., 4., 5.]),
+            )
+            .unwrap()
+        };
+        let a = make(0.);
+        let b = make(2.);
+        let mut cache = SurfaceEnclosureCache::default();
+        let mut scratch = EnclosureScratch::new(2).unwrap();
+        assert_eq!(cache.capacity_bytes(), 0);
+        for net in [&a, &a, &b, &a] {
+            for v in [[0.25, 0.75], [0.25, 1.], [1., 1.], [0., 2.]] {
+                for u in [[0., 1.], [0.25, 0.5]] {
+                    let mut expected = 0;
+                    let bounds = net
+                        .enclose([u, v], &mut scratch, || {
+                            expected += 1;
+                            true
+                        })
+                        .unwrap()
+                        .bounds();
+                    let mut actual = 0;
+                    let cached = cache
+                        .enclose(net, [u, v], &mut scratch, || {
+                            actual += 1;
+                            true
+                        })
+                        .unwrap();
+                    assert_eq!((cached.bounds(), actual), (bounds, expected));
+                    let mut remaining = expected - 1;
+                    assert!(matches!(
+                        cache.enclose(net, [u, v], &mut scratch, || {
+                            remaining -= 1;
+                            remaining >= 0
+                        }),
+                        Err(Error::WorkLimit)
+                    ));
+                }
+            }
+        }
+        assert!(cache.capacity_bytes() > 0);
+    }
 
     #[test]
     fn rational_fractions_keep_each_weight_on_both_sides_of_the_ratio() {

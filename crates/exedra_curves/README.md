@@ -73,6 +73,12 @@ original net. Allocate `enclosure::EnclosureScratch` for the higher order
 once and reuse it. A rejected work request returns an error without a
 partial answer. Subdividing a rectangle can tighten a broad enclosure.
 
+**Migration.** Existing `surface.enclose` callers need no changes. For
+many neighboring rectangles, create an `enclosure::SurfaceEnclosureCache`
+with `Default::default()` and call `cache.enclose(&surface, rect, scratch, admit)`.
+The cache borrows the surfaces and reuses V reductions across U subdivisions.
+Its storage is bounded and every hit incurs the original work charge.
+
 Use `surface.regularity(scratch, admit)` to check the full knot rectangle
 for independent tangents, including one-sided limits at creases.
 `SurfaceRegularity::Regular` identifies any exactly collapsed clamped sides

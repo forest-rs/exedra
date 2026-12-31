@@ -24,6 +24,7 @@ mod hull;
 mod pitch;
 mod radial;
 mod surface;
+pub use surface::SurfaceEnclosureCache;
 mod torus;
 pub use surface::regularity::SurfaceRegularity;
 pub use torus::TorusSpan;
