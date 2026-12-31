@@ -648,6 +648,49 @@ fn washer_file() -> String {
 }
 
 #[cfg(feature = "analytic")]
+#[test]
+fn open_trim_joins_preserve_both_edge_roles_on_a_reversed_rim() {
+    use exedra_analytic::validation::BoundaryValidationPolicy;
+    let policy = BoundaryValidationPolicy {
+        max_gap: 1e-5,
+        ..Default::default()
+    };
+    let source = washer_file();
+    let doc = Document::parse(&source, &Limits::default()).unwrap();
+    doc.entity(1)
+        .unwrap()
+        .visit_trim_gaps(2, &policy, |_| panic!())
+        .unwrap();
+
+    // Displace the cylindrical chart of the top rim by one micrometre.
+    let shifted = source.replace(
+        "#91=LINE('',#96,#97);",
+        "
+#91=B_SPLINE_CURVE_WITH_KNOTS('',1,(#103,#104),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#103=CARTESIAN_POINT('',(0.,6.001)); #104=CARTESIAN_POINT('',(6.28318530718,6.001));",
+    );
+    let doc = Document::parse(&shifted, &Limits::default()).unwrap();
+    let rep = doc.entity(1).unwrap();
+    let mut gaps = Vec::new();
+    rep.visit_trim_gaps(2, &policy, |gap| gaps.push(gap))
+        .unwrap();
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
+    for gap in &gaps {
+        assert_eq!((gap.face, gap.loop_index), (42, 0));
+        assert!((gap.distance_m.unwrap() - 1e-6).abs() < 1e-14);
+    }
+    assert_eq!((gaps[0].coedge, gaps[0].edges), (1, [29, 28]));
+    assert_eq!((gaps[1].coedge, gaps[1].edges), (2, [28, 29]));
+    assert!(matches!(
+        rep.inspect_boundary(2, &policy),
+        Err(solid::SolidError::Geometry {
+            source: 42,
+            error: exedra_analytic::body::BodyError::TrimClosure { .. }
+        })
+    ));
+}
+
+#[cfg(feature = "analytic")]
 fn two_rim_washer() -> String {
     // No seam edges. The inner wall has opposite sense, and the two
     // bounds of the outer wall are listed top first.

@@ -166,6 +166,14 @@ It records source face numbers, shell Euler characteristics and findings
 with source IDs. It works in representation space without healing or expanding
 assembly instances. Meshing is opt-in.
 
+When chart closure causes a geometry refusal, `trim_gaps` summarizes a
+second reconstruction. It counts open chart joins, measured separations
+above `--gap` (`over_gap`) and unevaluable distances (`unavailable`).
+`worst` identifies the largest measured gap, its source face and edges,
+zero-based loop and coedge, chart endpoints and distance in metres.
+A failed diagnostic reports `error` instead of partial counts. A gap
+can reflect how the reader restricted a curve to an edge.
+
 For shells with many spline faces, `--source-work 16000000` gives each
 geometry check up to sixteen million work units. The default is one
 million. Nondefault limits appear in `source_work_limit` on each replay

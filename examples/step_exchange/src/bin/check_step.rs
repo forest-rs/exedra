@@ -30,7 +30,7 @@ use exedra_analytic::validation::{
 };
 use exedra_step_read::{
     Document, Entity, Limits,
-    solid::{InspectedBoundary, SolidError},
+    solid::{InspectedBoundary, SolidError, TrimGap},
 };
 use serde_json::{Value, json};
 use std::{
@@ -98,6 +98,37 @@ fn evidence(b: &InspectedBoundary) -> Value {
     json!({"status":status, "faces":faces, "findings":findings, "euler":euler})
 }
 
+// Only reconstruct a second time when chart closure blocked admission.
+fn trim_gaps(rep: Entity<'_>, solid: u64, policy: &BoundaryValidationPolicy) -> Value {
+    let mut count = 0_usize;
+    let mut over_gap = 0_usize;
+    let mut unavailable = 0_usize;
+    let mut worst = None::<TrimGap>;
+    if let Err(error) = rep.visit_trim_gaps(solid, policy, |gap| {
+        count += 1;
+        if let Some(distance) = gap.distance_m {
+            over_gap += usize::from(distance > policy.max_gap);
+            if worst
+                .and_then(|g| g.distance_m)
+                .is_none_or(|d| d < distance)
+            {
+                worst = Some(gap);
+            }
+        } else {
+            unavailable += 1;
+        }
+    }) {
+        return json!({"error":error.to_string()});
+    }
+    let worst = worst.map(|g| {
+        json!({
+            "face":g.face, "loop_index":g.loop_index, "coedge":g.coedge, "edges":g.edges,
+            "end":g.join.end, "start":g.join.start, "distance_m":g.distance_m
+        })
+    });
+    json!({"count":count, "over_gap":over_gap, "unavailable":unavailable, "worst":worst})
+}
+
 fn inspect(
     rep: Entity<'_>,
     solid: u64,
@@ -146,6 +177,13 @@ fn inspect(
                 } => {
                     return json!({"status":"refused", "source":source, "code":"source_budget",
                     "resource":resource, "required":required, "maximum":maximum});
+                }
+                SolidError::Geometry {
+                    source,
+                    error: exedra_analytic::body::BodyError::TrimClosure { .. },
+                } => {
+                    return json!({"status":"refused", "source":source, "code":"geometry",
+                    "trim_gaps":trim_gaps(rep, solid, policy)});
                 }
                 SolidError::Geometry { source, .. } => (source, "geometry"),
                 SolidError::Boundary { source, error } => (source, issue_code(&error)),
