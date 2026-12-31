@@ -339,8 +339,8 @@ impl TrimCurve {
     /// curvature error over the full unwrapped span of control angles.
     /// When a circular edge uses a sloping segment on a cone or torus,
     /// the bound includes its travel away from a constant-coordinate arc.
-    /// On a cylinder a single clamped polynomial Bezier span can also
-    /// follow a conic. A bound on the second derivative covers the
+    /// On a cylinder a subinterval of a single clamped polynomial Bezier
+    /// span can also follow a conic. A bound on the second derivative covers the
     /// intervals between residual samples.
     /// A linear spline on a cone or sphere can follow a conic. Its
     /// nonrational spans must cover the full unit interval without jumps.

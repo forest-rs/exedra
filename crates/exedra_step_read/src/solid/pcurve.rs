@@ -242,6 +242,88 @@ fn conic_chart(
     Some(())
 }
 
+// The supporting pcurve may continue beyond either end of the ellipse.
+// A strictly monotone azimuth spanning less than one turn identifies at
+// most one parameter for each vertex. Keep the original knots and poles.
+// Body admission still checks the lifted residual over the entire interval.
+fn restrict_azimuth(
+    source: Entity<'_>,
+    trim: &mut TrimCurve,
+    angles: [f64; 2],
+    work: &mut usize,
+) -> Result<()> {
+    let TrimCurve::Nurbs { curve, range } = trim else {
+        return Ok(());
+    };
+    let order = curve.order();
+    let points = curve.points();
+    let [lo, hi] = curve.domain();
+    if order < 3
+        || order as usize != points.len()
+        || curve.weights().is_some()
+        || !curve.knots()[..points.len()].iter().all(|&t| t == lo)
+        || !curve.knots()[points.len()..].iter().all(|&t| t == hi)
+    {
+        return Ok(());
+    }
+    let start = points[0][0];
+    let end = points[points.len() - 1][0];
+    let increasing = start < end;
+    // Keep an authored endpoint when the inferred angle only differs at
+    // frame precision. Replacing it can open an exactly joined chart.
+    let slack = 8. * exedra_analytic::geometry::FRAME_TOLERANCE;
+    if (end - start).abs() >= TAU - 2. * slack
+        || !points.windows(2).all(|p| {
+            if increasing {
+                p[0][0] < p[1][0]
+            } else {
+                p[0][0] > p[1][0]
+            }
+        })
+    {
+        return Ok(());
+    }
+    let mid = start.midpoint(end);
+    let targets = angles.map(|u| u + TAU * f64::from(round::nearest_copy(mid - u)));
+    let mut limits = [lo, hi];
+    let mut scratch = Vec::new();
+    for (i, target) in targets.into_iter().enumerate() {
+        if (target - [start, end][i]).abs() <= slack
+            || target <= start.min(end)
+            || target >= start.max(end)
+        {
+            continue;
+        }
+        // Bisect in normalized span coordinates. Reuse scalar de Casteljau
+        // storage for both roots, including orders above the stack capacity.
+        const STEPS: usize = 54;
+        spline::charge(source, work, STEPS, order)?;
+        let (mut a, mut b) = (0_f64, 1_f64);
+        for _ in 0..STEPS {
+            let m = a.midpoint(b);
+            scratch.clear();
+            scratch.extend(points.iter().map(|p| p[0]));
+            for n in (1..points.len()).rev() {
+                for j in 0..n {
+                    scratch[j] = (1. - m) * scratch[j] + m * scratch[j + 1];
+                }
+            }
+            if (scratch[0] < target) == increasing {
+                a = m;
+            } else {
+                b = m;
+            }
+        }
+        limits[i] = range
+            .at(a.midpoint(b))
+            .ok_or_else(|| source.problem(Problem::NonFinite))?;
+    }
+    if let Ok(interval) = ParameterRange::new(limits[0], limits[1]) {
+        *range = interval;
+    }
+    Ok(())
+}
+
 impl Chart<'_> {
     pub(super) fn trim(
         self,
@@ -279,7 +361,15 @@ impl Chart<'_> {
             (Self::Explicit(_), Surface::Cylinder(_), Curve::Ellipse(_), _)
                 if chart.find(spline::KNOTS)?.is_some() =>
             {
-                chart.spline_pcurve([1., reader.unit], same, &mut reader.spline_work)
+                let mut trim =
+                    chart.spline_pcurve([1., reader.unit], same, &mut reader.spline_work)?;
+                let e = &reader.parts.edges[edge.index()];
+                if let [Some(a), Some(b)] =
+                    [e.start, e.end].map(|v| surface.parameters(reader.parts.vertices[v.index()]))
+                {
+                    restrict_azimuth(chart, &mut trim, [a[0], b[0]], &mut reader.spline_work)?;
+                }
+                Ok(trim)
             }
 
             (
@@ -574,4 +664,56 @@ fn axial_segments_and_arc_charts_use_radians_and_local_lengths() {
     assert_eq!(trim.evaluate(0.5), Some([5., 0.002]));
     let spline = arc.spline_pcurve([1., 0.001], true, &mut 8).unwrap();
     assert_eq!(spline.evaluate(0.5), Some([5., 0.002]));
+}
+
+#[test]
+fn cut_a_monotone_azimuth_on_either_copy_without_rewriting_controls() {
+    use crate::{Document, Limits};
+    use exedra_analytic::geometry::NurbsCurve;
+    let text = crate::tests::file("#1=CARTESIAN_POINT('',(0.,0.));");
+    let doc = Document::parse(&text, &Limits::default()).unwrap();
+    let source = doc.entity(1).unwrap();
+    let full = ParameterRange::new(2., 6.).unwrap();
+    let make = |angles: [f64; 3]| TrimCurve::Nurbs {
+        curve: NurbsCurve::new(
+            3,
+            alloc::vec![2., 2., 2., 6., 6., 6.],
+            angles.into_iter().map(|u| [u, 0.]).collect(),
+            None,
+        )
+        .unwrap(),
+        range: full,
+    };
+    for sign in [-1., 1.] {
+        let mut trim = make([0., sign, 3. * sign]);
+        let mut work = 1000;
+        // U(t) = sign * (2t + t²) on normalized span coordinates.
+        restrict_azimuth(
+            source,
+            &mut trim,
+            [0.5625, 2.0625].map(|a| sign * (a - TAU)),
+            &mut work,
+        )
+        .unwrap();
+        let TrimCurve::Nurbs { curve, range } = trim else {
+            unreachable!()
+        };
+        assert_eq!(curve.domain(), full.bounds());
+        for (t, e) in range.bounds().into_iter().zip([3., 5.]) {
+            assert!((t - e).abs() < 1e-13);
+        }
+        assert!(work < 1000);
+    }
+    for angles in [[0., 2., 1.], [0., 1., TAU], [0., 1., 2.]] {
+        let mut trim = make(angles);
+        let before = trim.clone();
+        let mut work = 0;
+        restrict_azimuth(source, &mut trim, [1e-13, 2. - 1e-13], &mut work).unwrap();
+        assert_eq!(trim, before);
+    }
+    let mut trim = make([0., 1., 2.]);
+    let before = trim.clone();
+    let mut work = 500;
+    assert!(restrict_azimuth(source, &mut trim, [0.5, 1.5], &mut work).is_err());
+    assert_eq!(trim, before);
 }

@@ -95,8 +95,10 @@ fn cylindrical_bezier(
         return None;
     };
     let order = trim.order() as usize;
-    let [lo, hi] = interval.bounds();
-    if trim.weights().is_some()
+    let [lo, hi] = trim.domain();
+    let domain = ParameterRange::new(lo, hi).ok()?;
+    if !interval.bounds().into_iter().all(|t| domain.contains(t))
+        || trim.weights().is_some()
         || order != trim.points().len()
         || !trim.knots()[..order].iter().all(|&k| k == lo)
         || !trim.knots()[order..].iter().all(|&k| k == hi)
@@ -104,6 +106,13 @@ fn cylindrical_bezier(
         return None;
     }
     let degree = f64::from(trim.order() - 1);
+    // Restricting the span scales derivatives in edge fraction by the
+    // interval ratio and its square. The original control hull still
+    // encloses them everywhere on that subinterval.
+    let scale = interval.span() / domain.span();
+    if !scale.is_normal() {
+        return None;
+    }
     let derivative = |axis: usize| {
         let diff = |p: &[[f64; 2]]| p[1][axis] - p[0][axis];
         let d = trim
@@ -116,7 +125,10 @@ fn cylindrical_bezier(
             .windows(3)
             .map(|w| (diff(&w[1..]) - diff(w)).abs())
             .fold(0., f64::max);
-        (degree * d, degree * (degree - 1.) * dd)
+        (
+            degree * d * scale,
+            degree * (degree - 1.) * dd * scale * scale,
+        )
     };
     let (du, ddu) = derivative(0);
     let (dv, ddv) = derivative(1);
@@ -126,7 +138,7 @@ fn cylindrical_bezier(
     let mut worst = 0_f64;
     const STEPS: u32 = 16;
     let steps = f64::from(STEPS);
-    let samples = trim.view().sample(None, STEPS).ok()?;
+    let samples = trim.view().sample(Some(interval.bounds()), STEPS).ok()?;
     if samples.points.len() != STEPS as usize + 1 {
         return None;
     }
@@ -254,7 +266,22 @@ mod tests {
             },
             _ => unreachable!(),
         };
-        assert_eq!(partial.correspondence_bound(&surface, &edge, range), None);
+        assert!(bound(&partial) > 0.12);
+        let short = ParameterRange::new(0., 0.125).unwrap();
+        assert!(
+            partial
+                .correspondence_bound(&surface, &edge, short)
+                .unwrap()
+                < 2e-5
+        );
+        let TrimCurve::Nurbs { curve, .. } = partial else {
+            unreachable!()
+        };
+        let outside = TrimCurve::Nurbs {
+            curve,
+            range: ParameterRange::new(2., 4.).unwrap(),
+        };
+        assert_eq!(outside.correspondence_bound(&surface, &edge, short), None);
     }
 
     #[test]

@@ -257,8 +257,15 @@ This leaves authored parameter curves and the 3D geometry unchanged.
 
 Ellipses retain the authored major axis. On an oblique cylindrical section
 the height varies sinusoidally with angle. A single polynomial Bézier span
-can represent the corresponding cylinder chart when the complete
-lifted curve stays within the edge gap. Cylinder charts use radians around the axis and metres along it.
+can represent the corresponding cylinder chart. When its angular controls
+are strictly monotone over less than a turn, the reader can restrict it to
+the two edge vertices. It preserves the original controls and knots and
+checks the lifted curve over the entire selected interval. Cylinder charts
+use radians around the axis and metres along it.
+
+**Migration.** An overlong chart can now produce a proper subinterval.
+Use the trim range for evaluation, even on a single span. Chart closure
+and the model gap still apply independently.
 Conical walls require a positive reference radius and a semi-angle strictly
 between zero and π/2 in SI radians. Direct circles and straight generators
 map to angle and axial height. Explicit cone pcurves remain unsupported because
