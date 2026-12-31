@@ -8,6 +8,8 @@ use super::{
     enclosure::{Enclosure as Range, enclosure_dot, norm_upper, project, unit_arc_ends},
 };
 
+mod cap;
+pub(crate) use cap::{cylinder_cap, narrow_cap};
 mod contact;
 pub(crate) use contact::ContactBound;
 mod plane;
@@ -324,47 +326,6 @@ pub(crate) fn sector_slack(
     Some((travel * radius).next_up())
 }
 
-// At a tangent generator the transverse projection has unbounded stretch.
-// Bound the entire circular cap instead. In cylinder coordinates every
-// intersection satisfies x X + y Y = d - z V, with X² + Y² = r².
-// If those points and the known generator project at least h along the
-// same unit direction, each lies within sqrt(2 r (r-h)) of its pole.
-// This includes both branches of a near-tangent cut and every height.
-pub(crate) fn narrow_cap(
-    plane: &super::Plane,
-    cylinder: &super::Cylinder,
-    heights: ParameterRange,
-    angle: f64,
-    allowance: f64,
-) -> Option<()> {
-    if !allowance.is_finite() || allowance <= 0. {
-        return None;
-    }
-    let column = |i: usize| plane.frame().rows.map(|r| Range::exact(r[i]));
-    let normal = super::enclosure::enclosure_cross(column(0), column(1));
-    let frame = cylinder.frame();
-    let [x, y, z] = [0, 1, 2].map(|i| project(normal, frame.rows.map(|r| r[i])));
-    let delta = core::array::from_fn(|i| {
-        Range::exact(plane.frame().rows[i][3]).sub(Range::exact(frame.rows[i][3]))
-    });
-    let cut = enclosure_dot(normal, delta).sub(z.mul(padded(heights)));
-    let [c, s] = super::enclosure::unit_angle(angle)?;
-    let radius = cylinder.radius();
-    let generator = x.mul(c).add(y.mul(s)).scale(radius);
-    if !cut.finite() || !generator.finite() {
-        return None;
-    }
-    let lower = cut.lo.min(generator.lo).max(-cut.hi.max(generator.hi));
-    if lower <= 0. {
-        return None;
-    }
-    let height = Range::exact(lower).div(Range::exact(norm_upper([x, y])?))?;
-    let depth = Range::exact(radius).sub(height);
-    let diameter2 = depth.scale(radius).scale(8.);
-    let local = Range::exact(allowance).div(Range::exact(1. + 8. * super::FRAME_TOLERANCE))?;
-    (diameter2.finite() && diameter2.hi >= 0. && diameter2.hi <= local.mul(local).lo).then_some(())
-}
-
 /// Which wall coordinate a known section trace spans.
 pub(crate) enum Coverage {
     Latitude(f64),
@@ -568,46 +529,6 @@ pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> boo
 mod tests {
     use super::*;
     use exedra_math::{Placement3, dot};
-
-    #[test]
-    fn tangent_cap_includes_both_roots_and_the_full_height_interval() {
-        let wall = |x| {
-            let Surface::Cylinder(c) =
-                Surface::cylinder(Placement3::translate(x, 0., 0.), 1.).unwrap()
-            else {
-                unreachable!()
-            };
-            c
-        };
-        let plane = |x, tilt: f64| {
-            let (s, c) = libm::sincos(tilt);
-            let frame = Placement3::from_axes([0., 1., 0.], [-s, 0., c], [c, 0., s], [x, 0., 0.]);
-            let Surface::Plane(p) = Surface::plane(frame).unwrap() else {
-                unreachable!()
-            };
-            p
-        };
-        let h = ParameterRange::UNIT;
-        for datum in [0., 1e8, -1e8] {
-            let w = wall(datum);
-            assert!(narrow_cap(&plane(datum + 1., 0.), &w, h, 0., 1e-5).is_some());
-            assert!(
-                narrow_cap(&plane(datum - 1., 0.), &w, h, core::f64::consts::PI, 1e-5).is_some()
-            );
-            assert!(narrow_cap(&plane(datum - 1., 0.), &w, h, 0., 1e-5).is_none());
-        }
-        // A plane meets the generator at the bottom, then cuts two
-        // distinct branches higher up. Neither may be lost to tangency.
-        let w = wall(0.);
-        assert!(narrow_cap(&plane(1., 1e-6), &w, h, 0., 1e-5).is_none());
-        assert!(narrow_cap(&plane(1., 0.), &w, h, 0., 1e-12).is_none());
-        for theta in [0.0001, 0.001, 0.01, 0.1] {
-            let secant = plane(libm::cos(theta), 0.);
-            let chord = 2. * libm::sin(theta);
-            assert!(narrow_cap(&secant, &w, h, theta, chord * 0.999).is_none());
-            assert!(narrow_cap(&secant, &w, h, theta, chord * 1.01).is_some());
-        }
-    }
 
     #[test]
     fn skew_strips_can_separate_only_along_a_common_normal() {

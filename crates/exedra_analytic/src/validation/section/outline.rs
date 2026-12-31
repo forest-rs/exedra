@@ -144,7 +144,9 @@ impl OutlineQuery {
                 SectionContact::SharedVertex(id)
             }
             Feature::Edge(e) => {
-                if let Some(contact) = super::planar::shared_line(body, faces, trims, e, gap) {
+                if let Some(contact) = super::planar::shared_line(body, faces, trims, e, gap)
+                    .or_else(|| super::trace::shared_generator(body, faces, trims, e, gap))
+                {
                     return Some(contact);
                 }
                 let edge = body.edge(e)?;

@@ -87,6 +87,55 @@ pub(super) fn prepare<F, E>(
     traces
 }
 
+// Either chart can supply the generator. A chart need not have a
+// rectangular outline, but the shared use must cover its height range
+// up to the remaining distance budget.
+pub(super) fn shared_generator<F, E>(
+    body: &Body<F, E>,
+    faces: [FaceId; 2],
+    trims: &[Option<&LoopTrims>],
+    edge: EdgeId,
+    gap: f64,
+) -> Option<SectionContact> {
+    let [a, b] = faces.map(|id| &body.faces()[id.index()]);
+    let (Surface::Cylinder(x), Surface::Cylinder(y)) = (&a.surface, &b.surface) else {
+        return None;
+    };
+    let (curve @ Curve::Line(_), range) = body.edge(edge)?.regular()? else {
+        return None;
+    };
+    let walls = [(x, a.domain.v), (y, b.domain.v)];
+    for (slot, face) in [a, b].into_iter().enumerate() {
+        let Some(trim @ TrimCurve::Line { start, end }) = face.loops.iter().find_map(|l| {
+            let i = body.loops()[l.index()]
+                .coedges
+                .iter()
+                .position(|co| co.edge == edge)?;
+            trims[l.index()]?.curves.get(i)
+        }) else {
+            continue;
+        };
+        if start[0] != end[0] || start[1] == end[1] {
+            continue;
+        }
+        let [lo, hi] = face.domain.v.bounds();
+        let pad = 256. * f64::EPSILON * lo.abs().max(hi.abs()).max(1.);
+        let missing = (start[1].min(end[1]) - lo)
+            .max(hi - start[1].max(end[1]))
+            .max(0.);
+        let travel = 2. * (missing.next_up() + pad).next_up();
+        let error = trim.correspondence_bound(&face.surface, curve, range)?;
+        let allowance = ((gap - error).next_down() - travel).next_down();
+        if allowance > 0.
+            && crate::geometry::cylinder_cap([walls[slot], walls[1 - slot]], start[0], allowance)
+                .is_some()
+        {
+            return Some(SectionContact::SharedEdge(edge));
+        }
+    }
+    None
+}
+
 // Endpoints prove coverage by continuity. Charge for any uncovered
 // domain slack in physical units before applying the projection bound.
 fn slack(x: f64, y: f64, range: ParameterRange) -> Option<f64> {

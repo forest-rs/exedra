@@ -620,3 +620,10 @@ in one circular cap. Include the full supported height range, both roots
 and any uncovered end travel. Only report the existing shared edge if
 the diameter and correspondence error fit the model gap. A tangent
 direction or a single coincident point cannot establish that result.
+
+For two cylinders use the same cap test after projecting both radial
+frames onto one cross section. Bound the projected radii with the full
+Gram matrices and allow the axis points to vary independently across both
+finite height intervals. This covers internal and external tangency
+without treating a small angle as exact parallelism. Require one shared
+straight edge with sufficient height coverage on at least one chart.
