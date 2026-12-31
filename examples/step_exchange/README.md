@@ -323,6 +323,16 @@ with certified trims, add one per planar edge, one per wall use beyond the
 first four on each wall, and one per spline control on either boundary,
 including projected rim sources.
 
+**Migration.** `--contact-tests` now also tries native surface subdivision
+when the cheaper checks are inconclusive and both trims are certified.
+Allow 1,024 additional tests per such search, or 8,705 for an edge shared
+by the faces. Small limits may now produce `section_budget`. The checker
+prints the remaining section work separately from the polygon budget.
+If subdivision cannot prove clearance or confine all possible contact
+to shared geometry, the pair stays in `unsupported` with its original
+STEP face IDs available through `--unresolved-pairs`. The checks leave
+the geometry, model gap and source-work allowance unchanged.
+
 A face pair counts once in `shared_vertices` when every contact lies
 within the model gap of a shared vertex, even if there are several.
 A straight section counts in `shared_edges` when one shared edge covers

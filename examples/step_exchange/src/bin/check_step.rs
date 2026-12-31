@@ -473,11 +473,19 @@ mod tests {
     }
 
     #[test]
+    fn insufficient_refinement_work_refuses_the_summary() {
+        let row = sector(-1., true, 1000);
+        let summary = &row["face_pairs"]["contacts"];
+        assert_eq!(summary["code"], "section_budget");
+        assert!(summary.get("unresolved_pairs").is_none());
+    }
+
+    #[test]
     fn unresolved_pairs_point_back_to_their_step_faces() {
         // A three-quarter turn also contains the opposite generator of
         // each radial end plane. Shared incidence cannot settle the pair.
         for (sections, key) in [(false, "polygons"), (true, "contacts")] {
-            let row = sector(-1., sections, 1000);
+            let row = sector(-1., sections, 20_000);
             let summary = &row["face_pairs"][key];
             assert_eq!(summary["status"], "incomplete", "{row}");
             let groups = summary["unresolved_pairs"].as_array().unwrap();

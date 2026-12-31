@@ -165,7 +165,7 @@ pub(super) fn check(
     let mut unresolved = check.unresolved_pairs.then(Unresolved::default);
     let mut error = None;
     let mut sections = if let Some(n) = check.tests.filter(|_| check.sections) {
-        match SectionContacts::prepare(&b.body, policy, n) {
+        match SectionContacts::prepare_refined(&b.body, policy, n) {
             Ok(q) => Some(q),
             Err(e) => {
                 eprintln!("solid #{} {e}", b.solid);
@@ -243,6 +243,13 @@ pub(super) fn check(
                 work.box_tests
             );
             let mut row = json!({"status":"complete", "candidates":work.candidates, "examples":examples.into_sorted_vec()});
+            if let Some(q) = sections {
+                eprintln!(
+                    "solid #{} section tests remaining {}",
+                    b.solid,
+                    q.remaining()
+                );
+            }
             if let Some(q) = query {
                 eprintln!(
                     "solid #{} corner pairs remaining {}",
