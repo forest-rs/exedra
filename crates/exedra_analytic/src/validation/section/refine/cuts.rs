@@ -122,7 +122,10 @@ impl Cuts {
         }
         // Include the chart closure tolerance between consecutive trims.
         let pad = r.map(|[a, b]| 1024. * f64::EPSILON * a.abs().max(b.abs()).max(1.));
-        for axis in 0..2 {
+        // The span can only grow as we inspect more trim pieces. Once
+        // it covers the other interval, this pass cannot narrow it.
+        // The perpendicular pass can still clip the rectangle.
+        'slab: for axis in 0..2 {
             let other = 1 - axis;
             let lo = (r[axis][0] - pad[axis]).next_down();
             let hi = (r[axis][1] + pad[axis]).next_up();
@@ -132,6 +135,9 @@ impl Cuts {
                 if bounds[axis][1] >= lo && bounds[axis][0] <= hi {
                     low = low.min(bounds[other][0]);
                     high = high.max(bounds[other][1]);
+                    if low <= r[other][0] && high >= r[other][1] {
+                        continue 'slab;
+                    }
                 }
             }
             for &[p, q] in &self.segments {
@@ -140,6 +146,9 @@ impl Cuts {
                     continue;
                 }
                 let (min, max) = (a[other].min(b[other]), a[other].max(b[other]));
+                if min >= low && max <= high {
+                    continue;
+                }
                 let at = |x: f64, upper: bool| {
                     // This endpoint is strictly inside the segment.
                     // Both differences are positive. Round the fraction
@@ -181,6 +190,9 @@ impl Cuts {
                 } else {
                     max
                 });
+                if low <= r[other][0] && high >= r[other][1] {
+                    continue 'slab;
+                }
             }
             r[other] = [
                 (low - pad[other]).next_down().max(r[other][0]),
@@ -215,6 +227,22 @@ mod tests {
             e.reverse();
         }
         assert_eq!(cuts.clip(input), Some([u, [low, high]]));
+    }
+
+    #[test]
+    fn covering_one_axis_still_allows_the_perpendicular_cut() {
+        let mut cuts = Cuts::default();
+        let r = [[-2., 2.], [-0.25, 0.25]];
+        let expected = [[-1., 1.], [-1., 1.]];
+        cuts.boxes.push(expected);
+        let [x, y] = cuts.clip(r).unwrap();
+        assert_eq!(y, r[1]);
+        assert!((-1.001..=-1.).contains(&x[0]));
+        assert!((1.0..=1.001).contains(&x[1]));
+        cuts.boxes.clear();
+        let ring = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.], [-1., -1.]];
+        cuts.segments.extend(ring.windows(2).map(|w| [w[0], w[1]]));
+        assert_eq!(cuts.clip(r), Some([x, y]));
     }
 
     #[test]
