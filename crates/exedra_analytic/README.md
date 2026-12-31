@@ -22,7 +22,11 @@ These additions require no changes to existing callers.
 
 For a clamped spline surface, `validation::validate_spline_boundary`
 checks correspondence to a parameter rectangle or strip before building
-a body. Supply a loop or closed rims in face order. A three-edge
+a body. Supply a loop or closed rims in face order. A complete strip
+may alternate closed rims with opposite uses of one seam. Both copies
+must follow the same edge and agree throughout. A full circular or
+elliptic rim requires exact closure and one proven turn in the requested
+direction. Existing callers can keep supplying separate rim loops. A three-edge
 loop is supported when the fourth side collapses exactly to a point
 within tolerance of the shared vertex. The report lists the edge uses,
 implicit seams and collapsed sides in chart order. A split rectangle must have one vertex at each corner within

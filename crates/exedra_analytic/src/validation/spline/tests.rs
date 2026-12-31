@@ -1070,3 +1070,88 @@ fn trimmed_patches_can_use_either_copy_of_a_closed_seam() {
         .is_err()
     );
 }
+
+#[test]
+fn a_closed_conic_side_must_traverse_the_rim_once_in_order() {
+    let profile = NurbsCurve::line([1., 0., 0.], [1., 0., 2.]).unwrap();
+    let net = NurbsSurface::revolution(&profile, [0.; 3], [0., 0., 1.]).unwrap();
+    let rim = net.iso_v(0.).unwrap();
+    let check = |side, reverse, phase| {
+        gap::edge(
+            &Curve::nurbs(side).unwrap(),
+            reverse,
+            &Curve::circle(Placement3::IDENTITY, 1.).unwrap(),
+            ParameterRange::new(phase, phase + TAU).unwrap(),
+            [[1., 0., 0.]; 2],
+            1e-6,
+            &mut Work::new(&mut SourceBudget::default()),
+        )
+        .unwrap()
+        .is_some_and(|gap| gap <= 1e-6)
+    };
+    assert!(check(rim.clone(), false, 0.));
+    assert!(!check(rim.clone(), true, 0.));
+    assert!(!check(rim.clone(), false, FRAC_PI_2));
+    let mut points = rim.points().to_vec();
+    points.extend_from_slice(&rim.points()[1..]);
+    let weights = rim.weights().unwrap();
+    let mut twice = weights.to_vec();
+    twice.extend_from_slice(&weights[1..]);
+    let mut knots = vec![0.; 3];
+    for i in 1..8 {
+        knots.extend([f64::from(i); 2]);
+    }
+    knots.extend([8.; 3]);
+    assert!(!check(
+        NurbsCurve::new(3, knots, points, Some(twice)).unwrap(),
+        false,
+        0.
+    ));
+}
+
+#[test]
+fn a_named_strip_seam_matches_both_sides_in_either_loop_rotation() {
+    let net = strip(1., 1.);
+    let edges = [
+        closed(net.iso_v(0.).unwrap(), 0),
+        closed(net.iso_v(1.).unwrap(), 1),
+        Edge::new(
+            Curve::nurbs(net.iso_u(0.).unwrap()).unwrap(),
+            ParameterRange::UNIT,
+            VertexId(0),
+            VertexId(1),
+            (),
+        ),
+    ];
+    let mut ring = BoundaryLoop {
+        coedges: [(0, false), (2, false), (1, true), (2, true)]
+            .map(|(i, reversed)| Coedge {
+                edge: EdgeId(i),
+                reversed,
+            })
+            .to_vec(),
+    };
+    let check = |s: &NurbsSurface, l: &BoundaryLoop| {
+        validate_spline_boundary(
+            s,
+            Sense::Forward,
+            &[[1., 0., 0.], [1., 0., 2.]],
+            &edges,
+            core::slice::from_ref(l),
+            &BoundaryValidationPolicy::default(),
+        )
+    };
+    for _ in 0..4 {
+        let proof = check(&net, &ring).unwrap();
+        assert!(
+            proof
+                .sides
+                .iter()
+                .all(|side| matches!(side, SplineSide::Edge(_)))
+        );
+        ring.coedges.rotate_left(1);
+    }
+    assert!(check(&strip(1.1, 1.), &ring).is_err());
+    ring.coedges[3].reversed = false;
+    assert!(check(&net, &ring).is_err());
+}

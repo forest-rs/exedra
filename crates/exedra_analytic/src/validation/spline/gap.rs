@@ -291,7 +291,7 @@ fn arc(
     let mut admit = || work.budget.enclosure();
     let [lo, hi] = range.bounds();
     let (frame, [major, minor]) = edge.harmonic().ok_or(Error::Input)?;
-    if range.span() >= TAU || lo.abs().max(hi.abs()) > 2. * TAU {
+    if range.span() > TAU || lo.abs().max(hi.abs()) > 2. * TAU {
         return Ok(None);
     }
     // Positive scaling of Y preserves strict angular orientation
@@ -299,7 +299,11 @@ fn arc(
     let Some(travel) = source.angular_traversal(frame, scratch, &mut admit)? else {
         return Ok(None);
     };
-    if travel.direction != AngularDirection::Increasing || travel.complete_turns != Some(0) {
+    let full = range.span() == TAU;
+    if travel.direction != AngularDirection::Increasing
+        || travel.complete_turns != Some(usize::from(full))
+        || (full && !exact_ends.is_some_and(|[a, b]| a == b))
+    {
         return Ok(None);
     }
     let radial =
@@ -342,10 +346,15 @@ fn arc(
     // The radial bound keeps both projected endpoints off the axis.
     // Guard subtraction in a translated frame and the angle branch.
     let guard = 1024. * f64::EPSILON * (scale / minor) + 4. * uncertainty / minor;
-    let sweep = if b < a { b - a + TAU } else { b - a };
-    if sweep <= guard || TAU - sweep <= guard {
-        return Ok(None);
-    }
+    let sweep = if full {
+        TAU
+    } else {
+        let sweep = if b < a { b - a + TAU } else { b - a };
+        if sweep <= guard || TAU - sweep <= guard {
+            return Ok(None);
+        }
+        sweep
+    };
     let start = a + TAU * libm::round((lo - a) / TAU);
     let correction = (start - lo).abs().max((start + sweep - hi).abs()) + guard;
     // The column dot products of the checked frame A differ from
