@@ -372,6 +372,7 @@ impl<F, E> Body<F, E> {
         } = self.admit_boundary(
             policy,
             &mut crate::geometry::SourceBudget::with_work(policy.max_source_work),
+            |_, _| {},
         )?;
         let mut violations = Vec::new();
         let shells = topology::check(self, |issue| {
@@ -405,11 +406,20 @@ impl<F, E> Body<F, E> {
         policy: &BoundaryValidationPolicy,
         source_budget: &mut crate::geometry::SourceBudget,
     ) -> Result<IndexedBoundary<'_>, BoundaryValidationError> {
+        self.indexed_boundary_with_sides(policy, source_budget, |_, _| {})
+    }
+
+    fn indexed_boundary_with_sides(
+        &self,
+        policy: &BoundaryValidationPolicy,
+        source_budget: &mut crate::geometry::SourceBudget,
+        sides: impl FnMut(FaceId, Option<&SplineBoundary>),
+    ) -> Result<IndexedBoundary<'_>, BoundaryValidationError> {
         let Admission {
             geometry,
             coedges,
             patches,
-        } = self.admit_boundary(policy, source_budget)?;
+        } = self.admit_boundary(policy, source_budget, sides)?;
         let shells = topology::check(self, Err)?;
         let mut checks = self.arrangement_checks(policy, &patches)?;
         let face_trims = (0..self.faces().len())
@@ -440,6 +450,7 @@ impl<F, E> Body<F, E> {
         &self,
         policy: &BoundaryValidationPolicy,
         source_budget: &mut crate::geometry::SourceBudget,
+        mut sides: impl FnMut(FaceId, Option<&SplineBoundary>),
     ) -> Result<Admission, BoundaryValidationError> {
         use BoundaryValidationError as Error;
         if !policy.max_gap.is_finite()
@@ -492,6 +503,7 @@ impl<F, E> Body<F, E> {
                 source_budget,
                 |id, patch| match patch {
                     spline::Patch::Natural(boundary) => {
+                        sides(id, Some(&boundary));
                         if let crate::geometry::Surface::Spline(net) =
                             &self.faces()[id.index()].surface
                             && let Some(width) = boundary.strip_separation(net)
@@ -500,6 +512,7 @@ impl<F, E> Body<F, E> {
                         }
                     }
                     spline::Patch::Trimmed { rings, clearance } => {
+                        sides(id, None);
                         patches.push((id, SplineCheck::Polygon { rings, clearance }));
                     }
                 },

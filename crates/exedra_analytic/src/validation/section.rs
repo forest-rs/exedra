@@ -32,8 +32,9 @@ pub enum SectionContact {
     /// All contact is confined to the model-gap neighborhoods of
     /// multiple shared native vertices. No connecting edge is implied.
     MultipleSharedVertices,
-    /// The section over the wall agrees with this shared curved edge within
-    /// policy. A rim can be a projected spline on a cone or cylinder.
+    /// All contact lies within the model gap of this shared curved edge.
+    /// A rim can be a projected curve on a cone or cylinder or a complete
+    /// side of a spline patch.
     SharedRim(EdgeId),
     /// The shared straight boundary edge covers the complete common section
     /// within the model gap. This does not guarantee constructible endpoints.
@@ -68,7 +69,12 @@ enum Region {
     Plane(PlanarRegion),
     // These patches may bulge beyond their entire outlines.
     ChartOnly,
-    Spline { edges: usize, controls: usize },
+    Spline {
+        edges: usize,
+        controls: usize,
+        sides: [Option<EdgeId>; 4],
+        error: f64,
+    },
     Cone(CircularRegion),
     // Every certified cylinder has a bounding chart. Only some have
     // the two ordered rims required to establish a crossing.
@@ -101,7 +107,9 @@ impl Region {
                 .edge_count
                 .saturating_sub(4)
                 .saturating_add(w.spline_controls),
-            Self::Spline { edges, controls } => edges.saturating_add(*controls),
+            Self::Spline {
+                edges, controls, ..
+            } => edges.saturating_add(*controls),
             Self::ChartOnly | Self::Other => 0,
         }
     }
@@ -234,8 +242,13 @@ impl Wall {
 /// For a spline, project every control in the original net, including
 /// interior controls. A spline and a cylinder or cone can also share
 /// a level circular rim when the net confines every possible contact
-/// to the rim in both height and azimuth. A torus uses only projection. A spherical parallel
-/// shared with a plane can cover the section when it spans the chart
+/// to the rim in both height and azimuth. A single edge covering a
+/// complete natural side of a spline can also bound the contact when
+/// all other controls project strictly beyond the neighboring chart.
+/// This uses the side correspondence from local validation. Split sides
+/// and interior cuts cannot supply that correspondence.
+/// A torus uses only projection. A spherical parallel shared with a
+/// plane can cover the section when it spans the chart
 /// in longitude and every meridian chord from it is transverse to the plane.
 /// Otherwise, the spline nets and lifted outlines of ruled patches
 /// can also separate unrelated faces or confine all
@@ -272,57 +285,74 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         policy: &BoundaryValidationPolicy,
         max_tests: usize,
     ) -> Result<Self, BoundaryValidationError> {
-        let boundary = body.indexed_boundary(
+        // Reuse the whole-side correspondence established at admission.
+        // Do not retain sampled traces or scan the edge tables a second time.
+        let mut regions = Vec::new();
+        let boundary = body.indexed_boundary_with_sides(
             policy,
             &mut crate::geometry::SourceBudget::with_work(policy.max_source_work),
-        )?;
-        let regions: Vec<_> = body
-            .faces()
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                if !matches!(boundary.report.face_trims[i], TrimValidation::Certified(_)) {
-                    return Region::Other;
-                }
-                let id = FaceId(crate::usize_to_u32(i));
-                let circular = || {
-                    let uses = || {
-                        f.loops
-                            .iter()
-                            .flat_map(|l| body.loops()[l.index()].coedges.iter())
-                    };
-                    let spline_controls = uses()
-                        .filter_map(|co| match body.edges()[co.edge.index()].regular()? {
-                            (crate::geometry::Curve::Nurbs(n), _) => Some(n.curve().points().len()),
-                            _ => None,
-                        })
-                        .fold(0_usize, usize::saturating_add);
-                    CircularRegion {
-                        band: Wall::prepare(body, id, &boundary.trims, policy.max_gap)
-                            .map(Box::new),
-                        edge_count: uses().count(),
-                        spline_controls,
-                    }
+            |id, boundary| {
+                let face = &body.faces()[id.index()];
+                let Surface::Spline(net) = &face.surface else {
+                    unreachable!()
                 };
-                match &f.surface {
-                    Surface::Plane(_) => {
-                        Region::Plane(PlanarRegion::prepare(body, id, &boundary.trims))
+                let mut sides = [None; 4];
+                if let Some(b) = boundary {
+                    for (slot, side) in sides.iter_mut().zip(&b.sides) {
+                        if let super::SplineSide::Edge(co) = side {
+                            *slot = Some(co.edge);
+                        }
                     }
-                    Surface::Cylinder(_) => Region::Cylinder(circular()),
-                    Surface::Cone(_) => Region::Cone(circular()),
-                    Surface::Sphere(_) | Surface::Torus(_) => Region::ChartOnly,
-                    Surface::Spline(net) => Region::Spline {
-                        edges: f
-                            .loops
-                            .iter()
-                            .map(|id| body.loops()[id.index()].coedges.len())
-                            .sum(),
-                        controls: net.points().len(),
-                    },
-                    _ => Region::Other,
                 }
-            })
-            .collect();
+                regions.resize_with(body.faces().len(), || Region::Other);
+                regions[id.index()] = Region::Spline {
+                    edges: face
+                        .loops
+                        .iter()
+                        .map(|l| body.loops()[l.index()].coedges.len())
+                        .sum(),
+                    controls: net.points().len(),
+                    sides,
+                    error: boundary.map_or(0., |b| b.max_gap),
+                };
+            },
+        )?;
+        regions.resize_with(body.faces().len(), || Region::Other);
+        for (i, (f, region)) in body.faces().iter().zip(&mut regions).enumerate() {
+            if !matches!(boundary.report.face_trims[i], TrimValidation::Certified(_)) {
+                *region = Region::Other;
+                continue;
+            }
+            let id = FaceId(crate::usize_to_u32(i));
+            let circular = || {
+                let uses = || {
+                    f.loops
+                        .iter()
+                        .flat_map(|l| body.loops()[l.index()].coedges.iter())
+                };
+                let spline_controls = uses()
+                    .filter_map(|co| match body.edges()[co.edge.index()].regular()? {
+                        (crate::geometry::Curve::Nurbs(n), _) => Some(n.curve().points().len()),
+                        _ => None,
+                    })
+                    .fold(0_usize, usize::saturating_add);
+                CircularRegion {
+                    band: Wall::prepare(body, id, &boundary.trims, policy.max_gap).map(Box::new),
+                    edge_count: uses().count(),
+                    spline_controls,
+                }
+            };
+            *region = match &f.surface {
+                Surface::Plane(_) => {
+                    Region::Plane(PlanarRegion::prepare(body, id, &boundary.trims))
+                }
+                Surface::Cylinder(_) => Region::Cylinder(circular()),
+                Surface::Cone(_) => Region::Cone(circular()),
+                Surface::Sphere(_) | Surface::Torus(_) => Region::ChartOnly,
+                Surface::Spline(_) => continue,
+                _ => Region::Other,
+            };
+        }
         let traces = trace::prepare(body, &regions, &boundary.trims, policy.max_gap);
         Ok(Self {
             traces,
@@ -521,9 +551,13 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         if let Some(c) = contact {
             return Ok(c);
         }
-        let contact =
-            self.outline
-                .classify(self.body, smaller_first, &self.trims, self.policy.max_gap);
+        let contact = self.outline.classify(
+            self.body,
+            smaller_first,
+            &self.trims,
+            &self.regions,
+            self.policy.max_gap,
+        );
         Ok(self.remember([a, b], contact))
     }
 
