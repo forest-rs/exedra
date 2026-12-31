@@ -39,6 +39,7 @@ mod profile_geometry;
 pub mod query;
 pub mod realize;
 pub mod rectilinear;
+pub mod repair;
 pub mod revolve;
 pub mod split;
 pub mod sweep;
