@@ -87,10 +87,8 @@ pub(super) fn prepare<F, E>(
     traces
 }
 
-// Either chart can supply the generator. A chart need not have a
-// rectangular outline, but the shared use must cover its height range
-// up to the remaining distance budget.
-pub(super) fn shared_generator<F, E>(
+// Called only after charging for both boundaries and all spline controls.
+pub(super) fn shared_wall_edge<F, E>(
     body: &Body<F, E>,
     faces: [FaceId; 2],
     trims: &[Option<&LoopTrims>],
@@ -98,21 +96,44 @@ pub(super) fn shared_generator<F, E>(
     gap: f64,
 ) -> Option<SectionContact> {
     let [a, b] = faces.map(|id| &body.faces()[id.index()]);
-    let (Surface::Cylinder(x), Surface::Cylinder(y)) = (&a.surface, &b.surface) else {
-        return None;
-    };
-    let (curve @ Curve::Line(_), range) = body.edge(edge)?.regular()? else {
-        return None;
-    };
-    let walls = [(x, a.domain.v), (y, b.domain.v)];
-    for (slot, face) in [a, b].into_iter().enumerate() {
-        let Some(trim @ TrimCurve::Line { start, end }) = face.loops.iter().find_map(|l| {
+    let wall_trim = |face: &'_ crate::body::Face<F>| {
+        face.loops.iter().find_map(|l| {
             let i = body.loops()[l.index()]
                 .coedges
                 .iter()
                 .position(|co| co.edge == edge)?;
             trims[l.index()]?.curves.get(i)
-        }) else {
+        })
+    };
+    let (curve, range) = body.edge(edge)?.regular()?;
+    if matches!(curve, Curve::Circle(_)) {
+        let (patch, wall) = match (&a.surface, &b.surface) {
+            (Surface::Spline(_), Surface::Cylinder(_) | Surface::Cone(_)) => (a, b),
+            (Surface::Cylinder(_) | Surface::Cone(_), Surface::Spline(_)) => (b, a),
+            _ => return None,
+        };
+        let trim @ TrimCurve::Line { start, end } = wall_trim(wall)? else {
+            return None;
+        };
+        let error = trim.correspondence_bound(&wall.surface, curve, range)?;
+        let travel = crate::geometry::rim_distance(
+            (&patch.surface, patch.domain),
+            (&wall.surface, wall.domain),
+            [*start, *end],
+        )?;
+        return ((error + travel).next_up() <= gap).then_some(SectionContact::SharedRim(edge));
+    }
+    // Either chart can supply the generator. A chart need not have a
+    // rectangular outline, but the shared use must cover its height range.
+    let (Surface::Cylinder(x), Surface::Cylinder(y)) = (&a.surface, &b.surface) else {
+        return None;
+    };
+    let Curve::Line(_) = curve else {
+        return None;
+    };
+    let walls = [(x, a.domain.v), (y, b.domain.v)];
+    for (slot, face) in [a, b].into_iter().enumerate() {
+        let Some(trim @ TrimCurve::Line { start, end }) = wall_trim(face) else {
             continue;
         };
         if start[0] != end[0] || start[1] == end[1] {

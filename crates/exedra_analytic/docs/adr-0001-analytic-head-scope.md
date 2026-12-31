@@ -651,3 +651,10 @@ scale the derivative bounds by its fraction of the original span, once
 per derivative. The original controls still bound the whole restricted
 span. This permits readers to propose a range by inverting a monotone
 azimuth without accepting endpoint agreement as a proof of correspondence.
+
+For a cylinder or cone sharing a level circular rim with a spline,
+project the complete spline control net into the dual wall frame.
+Intersect the possible heights and bound angular overrun at both rim
+ends. Charge travel along the generator and the chord back to the rim
+against the gap left after wall correspondence. Run this test during
+pair classification so each net scan is covered by the pair budget.

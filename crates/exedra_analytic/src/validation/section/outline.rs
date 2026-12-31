@@ -165,7 +165,7 @@ impl OutlineQuery {
             }
             Feature::Edge(e) => {
                 if let Some(contact) = super::planar::shared_line(body, faces, trims, e, gap)
-                    .or_else(|| super::trace::shared_generator(body, faces, trims, e, gap))
+                    .or_else(|| super::trace::shared_wall_edge(body, faces, trims, e, gap))
                 {
                     return Some(contact);
                 }
