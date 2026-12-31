@@ -644,3 +644,10 @@ model space and still break the chart. The lifted endpoint distance helps
 locate problems with curve ranges. It neither bounds the intervening curves
 nor licenses a repair. Readers can inspect joins on reconstructed parts
 without exposing unchecked bodies. Existing validation callers need no changes.
+
+A clamped polynomial span on a cylinder may extend before or after its
+conic edge. Evaluate residuals over the selected parameter interval and
+scale the derivative bounds by its fraction of the original span, once
+per derivative. The original controls still bound the whole restricted
+span. This permits readers to propose a range by inverting a monotone
+azimuth without accepting endpoint agreement as a proof of correspondence.
