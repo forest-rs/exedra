@@ -141,8 +141,30 @@ impl Cuts {
                 }
                 let (min, max) = (a[other].min(b[other]), a[other].max(b[other]));
                 let at = |x: f64, upper: bool| {
-                    crate::geometry::segment_ordinate([a[axis], b[axis]], [a[other], b[other]], x)
-                        .unwrap_or([min, max])[usize::from(upper)]
+                    // This endpoint is strictly inside the segment.
+                    // Both differences are positive. Round the fraction
+                    // toward the requested ordinate, reversing the
+                    // direction for a descending segment.
+                    let num = x - a[axis];
+                    let den = b[axis] - a[axis];
+                    let delta = b[other] - a[other];
+                    let t = if upper == (delta >= 0.) {
+                        (num.next_up() / den.next_down()).next_up().min(1.)
+                    } else {
+                        (num.next_down() / den.next_up()).next_down().max(0.)
+                    };
+                    if !den.is_finite() || delta.abs() >= f64::MAX {
+                        return if upper { max } else { min };
+                    }
+                    if upper {
+                        (a[other] + (t * delta.next_up()).next_up())
+                            .next_up()
+                            .min(max)
+                    } else {
+                        (a[other] + (t * delta.next_down()).next_down())
+                            .next_down()
+                            .max(min)
+                    }
                 };
                 let [left, right] = if a[other] <= b[other] {
                     [lo, hi]
@@ -193,6 +215,19 @@ mod tests {
             e.reverse();
         }
         assert_eq!(cuts.clip(input), Some([u, [low, high]]));
+    }
+
+    #[test]
+    fn an_overflowing_span_keeps_both_end_ordinates() {
+        let mut cuts = Cuts::default();
+        let m = f64::MAX;
+        cuts.segments.extend([
+            [[-m, -2.], [m, 3.]],
+            [[m, 3.], [m, -2.]],
+            [[m, -2.], [-m, -2.]],
+        ]);
+        let input = [[-0.5, 0.5], [-2., 3.]];
+        assert_eq!(cuts.clip(input), Some(input));
     }
 
     #[test]

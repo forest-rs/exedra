@@ -14,7 +14,7 @@ use crate::geometry::{Curve, NurbsSurface, ParameterDomain, ParameterRange};
 use crate::validation::spline::Patch;
 use alloc::vec::Vec;
 use cuts::Cuts;
-use exedra_curves::enclosure::EnclosureScratch;
+use exedra_curves::enclosure::{EnclosureScratch, SurfaceEnclosureCache};
 use sites::Sites;
 
 const EDGE_TESTS: u16 = 8192;
@@ -32,34 +32,37 @@ struct Cell {
     child: usize,
 }
 
-struct PatchView<'a> {
+struct PatchView<'a, 'b> {
     surface: &'a Surface,
-    cuts: Option<&'a Cuts>,
+    cuts: Option<&'b Cuts>,
     speed: [f64; 2],
+    boxes: crate::geometry::ChartBoxes<'a>,
 }
 
-impl PatchView<'_> {
+impl<'a> PatchView<'a, '_> {
     fn cell(
-        &self,
+        &mut self,
         mut rect: Rect,
         rows: &mut Option<EnclosureScratch>,
         work: &mut usize,
+        cache: &mut SurfaceEnclosureCache<'a>,
     ) -> Option<Cell> {
         if let Some(cuts) = self.cuts {
             rect = cuts.clip(rect).unwrap_or(rect);
         }
         let bounds = if let Surface::Spline(net) = self.surface {
             let scratch = rows.as_mut()?;
-            net.enclose(rect, scratch, || {
-                let permitted = *work > 0;
-                *work = work.saturating_sub(1);
-                permitted
-            })
-            .ok()?
-            .bounds()
+            cache
+                .enclose(net, rect, scratch, || {
+                    let permitted = *work > 0;
+                    *work = work.saturating_sub(1);
+                    permitted
+                })
+                .ok()?
+                .bounds()
         } else {
             let [u, v] = rect.map(|[a, b]| ParameterRange::new(a, b).ok());
-            crate::geometry::chart_box(self.surface, ParameterDomain { u: u?, v: v? })?
+            self.boxes.bounds(ParameterDomain { u: u?, v: v? })?
         };
         Some(Cell {
             child: 0,
@@ -70,7 +73,8 @@ impl PatchView<'_> {
 }
 
 #[derive(Default, Debug)]
-pub(super) struct Search {
+pub(super) struct Search<'a> {
+    cache: SurfaceEnclosureCache<'a>,
     splines: Vec<(FaceId, Cuts)>,
     ids: Vec<(VertexId, Option<EdgeId>)>,
     rows: Option<EnclosureScratch>,
@@ -81,7 +85,7 @@ pub(super) struct Search {
     sites: Sites,
 }
 
-impl Search {
+impl<'a> Search<'a> {
     pub(super) fn retain(&mut self, id: FaceId, net: &NurbsSurface, patch: &Patch) {
         if let Some(cuts) = Cuts::spline(net, patch) {
             // Admission walks faces in table order.
@@ -95,7 +99,7 @@ impl Search {
 
     pub(super) fn classify<F, E>(
         &mut self,
-        body: &Body<F, E>,
+        body: &'a Body<F, E>,
         faces: [FaceId; 2],
         records: &[Option<&crate::body::LoopTrims>],
         gap: f64,
@@ -128,7 +132,7 @@ impl Search {
 
     fn prove<F, E>(
         &mut self,
-        body: &Body<F, E>,
+        body: &'a Body<F, E>,
         faces: [FaceId; 2],
         feature: Feature,
         records: &[Option<&crate::body::LoopTrims>],
@@ -200,12 +204,13 @@ impl Search {
             };
             let sample = f.surface.evaluate(root.map(|[a, b]| a.midpoint(b)))?;
             let speed = [sample.du, sample.dv].map(exedra_math::norm);
-            let view = PatchView {
+            let mut view = PatchView {
+                boxes: crate::geometry::ChartBoxes::new(&f.surface),
                 surface: &f.surface,
                 cuts,
                 speed,
             };
-            let cell = view.cell(root, &mut self.rows, &mut work)?;
+            let cell = view.cell(root, &mut self.rows, &mut work, &mut self.cache)?;
             Some((view, cell))
         }) else {
             return None;
@@ -213,7 +218,7 @@ impl Search {
         // Pending pairs cover everything that has not been proved yet.
         // Either reject a complete pair of cells or replace it by both
         // halves. Only an empty stack after rejection permits a result.
-        let views = [first.0, second.0];
+        let mut views = [first.0, second.0];
         self.nodes.clear();
         self.nodes.extend([first.1, second.1]);
         let mut pair = [0, 1];
@@ -256,8 +261,12 @@ impl Search {
                 self.nodes[pair[i]].child = child;
                 for half in [[x, mid], [mid, y]] {
                     r[j] = half;
-                    self.nodes
-                        .push(views[i].cell(r, &mut self.rows, &mut work)?);
+                    self.nodes.push(views[i].cell(
+                        r,
+                        &mut self.rows,
+                        &mut work,
+                        &mut self.cache,
+                    )?);
                 }
             }
             pair[i] = child + 1;
