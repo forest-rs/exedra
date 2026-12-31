@@ -690,3 +690,11 @@ the transverse bound fails. Express the plane in meridian coordinates
 over the entire azimuth interval and bound the diameter of the circular
 cap containing both the cut and the trace. This also covers spheres with
 zero major radius. Use the torus minor radius for travel along a meridian.
+
+For cylinder contact with a sphere or torus, project the full finite
+cylinder into the dual radial coordinates of the round chart. Keep the
+two circular components correlated when bounding the radius. Charge
+the center offset over all heights. Use the radial strip to bound the
+meridian chord or the entire tangent cap. For a torus meridian, intersect
+both projections normal to its plane and exclude the opposite ray before
+converting the remaining width into a chord distance.

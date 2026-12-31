@@ -6,7 +6,7 @@
 
 use super::{Region, SectionContact};
 use crate::{
-    body::{Body, EdgeId, FaceId, LoopTrims, TrimCurve},
+    body::{Body, EdgeId, Face, FaceId, LoopTrims, TrimCurve},
     geometry::{Coverage, Curve, ParameterRange, Surface, section_stretch},
 };
 use alloc::{vec, vec::Vec};
@@ -26,9 +26,9 @@ pub(super) fn prepare<F, E>(
     use Region::{ChartOnly, Cone, Cylinder, Plane};
     let wall = |i: usize| matches!(regions[i], Cone(_) | Cylinder(_) | ChartOnly);
     let plane_wall = regions.iter().any(|r| matches!(r, Plane(_))) && (0..regions.len()).any(wall);
-    let cone_cylinder = regions.iter().any(|r| matches!(r, Cone(_)))
+    let cylinder_support = regions.iter().any(|r| matches!(r, Cone(_) | ChartOnly))
         && regions.iter().any(|r| matches!(r, Cylinder(_)));
-    if !plane_wall && !cone_cylinder {
+    if !plane_wall && !cylinder_support {
         return Vec::new();
     }
     // Local validation guarantees exactly two uses per regular edge.
@@ -48,6 +48,8 @@ pub(super) fn prepare<F, E>(
                 *owner = match (&regions[first.index()], region) {
                     (Plane(_), _) if wall(i) => Some(first),
                     (_, Plane(_)) if wall(first.index()) => Some(id),
+                    (Cylinder(_), ChartOnly) => Some(first),
+                    (ChartOnly, Cylinder(_)) => Some(id),
                     (Cone(_), Cylinder(_)) => Some(first),
                     (Cylinder(_), Cone(_)) => Some(id),
                     _ => None,
@@ -92,7 +94,7 @@ pub(super) fn shared_wall_edge<F, E>(
     gap: f64,
 ) -> Option<SectionContact> {
     let [a, b] = faces.map(|id| &body.faces()[id.index()]);
-    let wall_trim = |face: &'_ crate::body::Face<F>| {
+    let wall_trim = |face: &'_ Face<F>| {
         face.loops.iter().find_map(|l| {
             let i = body.loops()[l.index()]
                 .coedges
@@ -220,6 +222,63 @@ fn outline_slack(
     overrun.is_finite().then_some(overrun)
 }
 
+// A meridian and a parallel exchange the roles of the two angles.
+// Compare at equal V or U respectively, charging uncovered angle in
+// physical units. The cap tests need only the round trim's own gap.
+fn round_rim<F>(
+    face: &Face<F>,
+    neighbor: &Face<F>,
+    [a, b]: [[f64; 2]; 2],
+    radius: f64,
+    remaining: f64,
+    accepts: impl Fn(f64, f64) -> bool,
+) -> Option<()> {
+    use crate::geometry::{cylinder_parallel, meridian_distance, parallel_cap};
+    let wall = &face.surface;
+    let domain = face.domain;
+    if let Surface::Torus(t) = wall
+        && a[0] == b[0]
+    {
+        let travel = slack(a[1], b[1], domain.v)? * t.minor_radius();
+        return match &neighbor.surface {
+            Surface::Plane(p) => {
+                let stretch = section_stretch(
+                    p,
+                    wall,
+                    domain,
+                    Coverage::Height {
+                        angles: [a[0]; 2],
+                        plane_domain: neighbor.domain,
+                    },
+                )?;
+                accepts(stretch, travel).then_some(())
+            }
+            Surface::Cylinder(_) => {
+                let distance =
+                    meridian_distance((wall, domain), (&neighbor.surface, neighbor.domain), a[0])?;
+                (distance <= (remaining - 2. * travel).next_down()).then_some(())
+            }
+            _ => None,
+        };
+    }
+    let travel = slack(a[0], b[0], domain.u)? * radius;
+    let allowance = (remaining - 2. * travel).next_down();
+    match &neighbor.surface {
+        Surface::Plane(p) => {
+            if section_stretch(p, wall, domain, Coverage::Latitude(a[1]))
+                .is_some_and(|stretch| accepts(stretch, travel))
+            {
+                return Some(());
+            }
+            parallel_cap(p, wall, domain, a[1], allowance)
+        }
+        Surface::Cylinder(c) => {
+            cylinder_parallel(wall, domain, c, neighbor.domain.v, a[1], allowance)
+        }
+        _ => None,
+    }
+}
+
 fn trace<F, E>(
     body: &Body<F, E>,
     other: FaceId,
@@ -306,6 +365,17 @@ fn trace<F, E>(
     let residual = support_gap + wall_gap + roundoff;
     let accepts =
         |stretch: f64, travel: f64| ((residual + 2. * travel) * stretch <= gap).then_some(contact);
+    if matches!(face.surface, Surface::Sphere(_) | Surface::Torus(_)) {
+        return round_rim(
+            face,
+            neighbor,
+            [a, b],
+            radius,
+            (gap - wall_gap).next_down(),
+            |stretch, travel| accepts(stretch, travel).is_some(),
+        )
+        .map(|()| contact);
+    }
     match &neighbor.surface {
         Surface::Cone(cone) => {
             let Surface::Cylinder(cylinder) = &face.surface else {
@@ -315,46 +385,6 @@ fn trace<F, E>(
             accepts(crate::geometry::cone_stretch(cone, cylinder)?, du * radius)
         }
         Surface::Plane(support) => {
-            if let Surface::Torus(t) = &face.surface
-                && a[0] == b[0]
-            {
-                // Along a meridian, V is an angle. At the same V the
-                // azimuthal chord has the same direction as on a cylinder.
-                let dv = slack(a[1], b[1], face.domain.v)?;
-                let stretch = section_stretch(
-                    support,
-                    &face.surface,
-                    face.domain,
-                    Coverage::Height {
-                        angles: [a[0]; 2],
-                        plane_domain: neighbor.domain,
-                    },
-                )?;
-                return accepts(stretch, dv * t.minor_radius());
-            }
-            if matches!(face.surface, Surface::Sphere(_) | Surface::Torus(_)) {
-                let du = slack(a[0], b[0], face.domain.u)?;
-                let travel = du * radius;
-                if let Some(hit) = section_stretch(
-                    support,
-                    &face.surface,
-                    face.domain,
-                    Coverage::Latitude(a[1]),
-                )
-                .and_then(|s| accepts(s, travel))
-                {
-                    return Some(hit);
-                }
-                let allowance = ((gap - wall_gap).next_down() - 2. * travel).next_down();
-                crate::geometry::parallel_cap(
-                    support,
-                    &face.surface,
-                    face.domain,
-                    a[1],
-                    allowance,
-                )?;
-                return Some(contact);
-            }
             // At equal azimuth compare along a generator. If the trace
             // ends early, either the planar outline or the finite height
             // of the wall may exclude the remaining generators.
