@@ -191,13 +191,23 @@ impl ContactBound {
     pub(crate) fn separated(&self, gap: f64) -> Option<()> {
         let (a, b) = self.controls.split_at(self.split);
         let start = normalize(add(a.first()?.offset, b.first()?.offset))?;
+        // Search on the expanded hulls. A direction separating the bare
+        // controls can still cut their error balls or the clearance box.
+        // Only the outward projections below can accept a direction.
         let axis = Self::search(start, 0., |n| {
             let support = |ps: &[Control]| {
-                ps.iter()
-                    .map(|p| p.offset)
-                    .min_by(|&x, &y| dot(n, x).total_cmp(&dot(n, y)))
+                let score = |p: &Control| dot(n, p.offset) - p.error;
+                let p = ps.iter().min_by(|x, y| score(x).total_cmp(&score(y)))?;
+                Some(sub(p.offset, scale(n, p.error)))
             };
-            normalize(add(support(a)?, support(b)?))
+            let margin = n.map(|x| {
+                if x == 0. {
+                    0.
+                } else {
+                    super::CLEARANCE_FACTOR * gap * x.signum()
+                }
+            });
+            normalize(sub(add(support(a)?, support(b)?), margin))
         })?;
         let n = axis.map(Range::exact);
         let length = Range::exact(norm_upper(n)?);
@@ -281,6 +291,22 @@ mod tests {
     use alloc::vec;
     use core::f64::consts::{FRAC_PI_2, PI};
     use exedra_math::Placement3;
+
+    #[test]
+    fn a_diagonal_gap_can_need_a_different_axis_after_expansion() {
+        let mut q = ContactBound::default();
+        q.begin([0.; 3], None);
+        q.control([0., 0., 0.].map(Range::exact), false, 0.)
+            .unwrap();
+        q.control([0.1, 1., 0.].map(Range::exact), true, 0.01)
+            .unwrap();
+        // On the center line the clearance box reaches beyond the point.
+        // A horizontal separating line still fits until its upper edge
+        // touches the error ball at y = 0.99.
+        assert!(q.separated(0.19).is_some());
+        assert!(q.separated(0.198).is_none());
+        assert!(q.separated(0.2).is_none());
+    }
 
     #[test]
     fn a_line_contact_must_fit_between_both_ends_of_the_actual_segment() {
