@@ -220,21 +220,25 @@ fn whole_side<E>(
 /// clamped, continuous spline surface. Coordinates and `policy.max_gap`
 /// must have the same units. No input geometry is moved or healed.
 ///
-/// Supply a loop of distinct edges in face order. On a rectangle each
+/// Supply a loop of edges in face order. On a rectangle each
 /// corner must match a unique loop vertex. Consecutive edges
 /// may divide a side at interior knots or within spans. The search for
 /// split parameters is approximate. Acceptance requires ordered cuts,
 /// vertex agreement and whole-interval bounds on every piece. A three-edge
 /// loop is also accepted if every control on the missing side coincides
 /// exactly at a pole. Its two neighbors must share the same vertex ID.
+/// A four-use loop can alternate two distinct closed rims with opposite
+/// uses of one seam. Both copies must match the seam and each other.
+/// Otherwise the edges in the loop must be distinct.
 /// Alternatively, supply one or two single-edge loops on closed rims.
 /// These require matching seam curves. A missing second rim must collapse
 /// to a pole within the gap allowance. Edge directions
 /// follow the face sense relative to U cross V. Spline edges are compared
 /// by increasing piecewise linear correspondence, lines by affine
 /// traversal and circular or elliptical arcs by monotone angle. Conic
-/// intervals must span less than one turn with both endpoints within
-/// two turns of zero. Gaps are checked along the entire sides.
+/// intervals are limited to one turn with both endpoints within two turns
+/// of zero. A full turn requires exact endpoint closure and a proof of one
+/// revolution. Gaps are checked along the entire sides.
 ///
 /// A strip follows opposite natural sides (rails) and crosses between
 /// them along lines, splines or conic arcs. Conics use an auxiliary chord
@@ -320,6 +324,21 @@ fn check<E>(
         [_] | [_, _] if loops.iter().all(|l| l.coedges.len() == 1) => true,
         _ => return Err(Error::Layout),
     };
+    // A four-edge strip can name its seam twice. Only opposite,
+    // oppositely directed uses of a single open edge qualify. The other
+    // two edges must be distinct closed rims on different vertices.
+    let seam = match loops {
+        [l] if l.coedges.len() == 4 => (0..2).find_map(|i| {
+            let [a, b, c, d] = core::array::from_fn(|j| l.coedges[(i + j) % 4]);
+            (a.edge == c.edge
+                && a.reversed != c.reversed
+                && b.edge != d.edge
+                && b.edge != a.edge
+                && d.edge != a.edge)
+                .then_some(a.edge)
+        }),
+        _ => None,
+    };
     let endpoints = side_endpoints(surface)?;
     let mut sides = [const { Seam }; 4];
     let mut corners = [None; 4];
@@ -340,9 +359,9 @@ fn check<E>(
                 other.start
             };
             if end != start
-                || corners.contains(&Some(end))
-                || (edge.start == edge.end) != rims
-                || sides.iter().any(|s| matches!(s, Use(c) if c.edge == id))
+                || (seam.is_none() && corners.contains(&Some(end)))
+                || (edge.start == edge.end) != (rims || seam.is_some_and(|s| s != id))
+                || (seam != Some(id) && sides.iter().any(|s| matches!(s, Use(c) if c.edge == id)))
             {
                 return Err(Error::Edge(id));
             }
@@ -390,7 +409,7 @@ fn check<E>(
         )?;
         max_gap = max_gap.max(gap);
     }
-    if rims {
+    let seam_side = if rims {
         // The high bit selects the opposite side. The low bit
         // switches between the rim and seam directions.
         let k = sides
@@ -414,7 +433,17 @@ fn check<E>(
         } else if sides[opposite] == Seam {
             return Err(Error::Closure);
         }
-        let a = k ^ 1;
+        Some(k ^ 1)
+    } else if let Some(id) = seam {
+        let k = sides
+            .iter()
+            .position(|s| matches!(s, Use(c) if c.edge == id))
+            .ok_or(Error::Layout)?;
+        Some(k)
+    } else {
+        None
+    };
+    if let Some(a) = seam_side {
         let gap = gap::seam(&curves[a], &curves[a ^ 2], tol, work)?;
         if gap > tol {
             return Err(Error::Closure);

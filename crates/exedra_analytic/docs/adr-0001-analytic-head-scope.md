@@ -583,3 +583,18 @@ common edge fractions and bounds its own triangles over the original net.
 Neither the paths nor a retessellation change the stored surface or edges.
 The checks concern the recovered chart and give no global injectivity
 guarantee.
+
+### Full revolutions and explicit spline seams
+
+Use the tensor product of a rational circle and the generating profile
+for a full revolution. This preserves the profile parameter and the
+spatial locus. The angular parameter changes within each quarter turn,
+so importers must translate or refuse authored angular trims. Both copies
+of the profile retain the same controls and weights.
+
+For a rectangular strip, allow opposite uses of the same open edge
+between distinct closed rims. Match both uses against their complete
+sides and check the sides against each other. Keep the shared edge ID
+and sample chain. A full conic rim needs a strict angular traversal,
+exact endpoint closure and exactly one turn in the requested direction.
+These checks also apply to native spline surfaces.
