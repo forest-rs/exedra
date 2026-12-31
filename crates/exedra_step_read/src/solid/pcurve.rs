@@ -51,8 +51,10 @@ impl<'a> Entity<'a> {
         mut ends: [[f64; 2]; 2],
         fixed: usize,
         work: &mut usize,
-    ) -> Result<TrimCurve> {
-        let [a, b] = self.segment([1., unit], same, work)?;
+    ) -> Result<(TrimCurve, f64)> {
+        let spline = self.read_spline([1., unit], same, Some(work))?;
+        let points = spline.points();
+        let (a, b) = (points[0], points[points.len() - 1]);
         let moving = 1 - fixed;
         let [lo, hi] = ends.map(|p| p[moving]);
         let (x, y) = (a[moving], b[moving]);
@@ -63,9 +65,22 @@ impl<'a> Entity<'a> {
             0.
         };
         let invalid = || self.problem(Problem::Expected("directed cylinder segment"));
-        if a[fixed] != b[fixed] || (hi - lo) * (y - x) <= 0. {
+        // Interior multiplicities are below the order by construction.
+        // Ordered controls and positive weights traverse the moving
+        // coordinate once. The convex hull bounds drift on the other.
+        let knots = spline.knots();
+        if a[fixed] != b[fixed]
+            || spline.domain() != [knots[0], knots[knots.len() - 1]]
+            || !points
+                .windows(2)
+                .all(|w| (hi - lo) * (w[1][moving] - w[0][moving]) > 0.)
+        {
             return Err(invalid());
         }
+        let drift = points
+            .iter()
+            .map(|p| (p[fixed] - a[fixed]).abs())
+            .fold(0., f64::max);
         for p in &mut ends {
             p[fixed] = a[fixed];
             p[moving] = (p[moving] + shift).clamp(x.min(y), x.max(y));
@@ -73,10 +88,13 @@ impl<'a> Entity<'a> {
         if ends[0] == ends[1] {
             return Err(invalid());
         }
-        Ok(TrimCurve::Line {
-            start: ends[0],
-            end: ends[1],
-        })
+        Ok((
+            TrimCurve::Line {
+                start: ends[0],
+                end: ends[1],
+            },
+            drift,
+        ))
     }
 
     // A finite linear pcurve can extend beyond either edge vertex.
@@ -152,10 +170,10 @@ impl<'a> Entity<'a> {
 }
 
 // A closed chain of equal-angle rational quadratic spans is another
-// encoding of a complete circle. Verify its whole control polygon, not
+// encoding of a complete circle or ellipse. Verify its whole control polygon, not
 // just points sampled on the trimmed interval. Its phase is independent
 // of the 3D edge and rational parameters do not advance at unit speed.
-fn circular_chart(
+fn conic_chart(
     spline: &exedra_analytic::geometry::NurbsCurve<2>,
     origin: [f64; 2],
     cosine: [f64; 2],
@@ -182,9 +200,15 @@ fn circular_chart(
     let det = x * v - y * u;
     let [c, s, _] = normalize([(dx * v - dy * u) / det, (dy * x - dx * y) / det, 0.])?;
     let half = TAU / (2 * spans) as f64;
-    let middle = exedra_math::Real::sin_cos(half).1;
+    let (sin_half, middle) = exedra_math::Real::sin_cos(half);
     let radius = exedra_math::norm([x, y, 0.]).max(exedra_math::norm([u, v, 0.]));
-    let allowance = (1e-8 * radius).min(gap * 0.125);
+    // Each ideal middle weight is at least one half. Keep the perturbed
+    // denominator away from zero and reserve the model-space residual
+    // of the projected trim before comparing the two rational blends.
+    // Also keep the perturbation small compared to a span on the
+    // short axis, even for a very flat ellipse or a loose policy.
+    let short = det.abs() / (2. * radius);
+    let allowance = (short * sin_half).min(gap) * 0.125;
     for (i, (&point, &weight)) in points.iter().zip(weights).enumerate() {
         let w = if i % 2 == 0 { 1. } else { middle };
         let (sin, cos) = exedra_math::Real::sin_cos(i as f64 * half);
@@ -219,6 +243,12 @@ impl Chart<'_> {
         let invalid = || chart.problem(Problem::Expected("compatible face pcurve"));
         let (curve, range) = reader.parts.edges[edge.index()].regular().unwrap();
         match (self, surface, curve, projected) {
+            (Self::Explicit(_), Surface::Cylinder(_), Curve::Ellipse(_), _)
+                if chart.find(spline::KNOTS)?.is_some() =>
+            {
+                chart.spline_pcurve([1., reader.unit], same, &mut reader.spline_work)
+            }
+
             (
                 Self::Explicit(_),
                 Surface::Plane(_),
@@ -228,7 +258,7 @@ impl Chart<'_> {
             (
                 Self::Explicit(_),
                 Surface::Plane(_),
-                Curve::Circle(_),
+                Curve::Circle(_) | Curve::Ellipse(_),
                 projected @ TrimCurve::Harmonic {
                     origin,
                     cosine,
@@ -239,13 +269,18 @@ impl Chart<'_> {
                 if chart.find(spline::KNOTS)?.is_some() {
                     let spline =
                         chart.read_spline([reader.unit; 2], same, Some(&mut reader.spline_work))?;
-                    circular_chart(&spline, origin, cosine, sine, reader.max_gap)
+                    let residual = projected
+                        .correspondence_bound(surface, curve, range)
+                        .ok_or_else(invalid)?;
+                    conic_chart(&spline, origin, cosine, sine, reader.max_gap - residual)
                         .ok_or_else(invalid)?;
                     return Ok(projected);
                 }
                 // A 2D circle is positive around +Z. Rephase it at the
                 // projected start without changing its center or radius.
-                let axis = chart.follow("CIRCLE", 1)?;
+                let ellipse = matches!(curve, Curve::Ellipse(_));
+                let kind = if ellipse { "ELLIPSE" } else { "CIRCLE" };
+                let axis = chart.follow(kind, 1)?;
                 let center = axis
                     .follow("AXIS2_PLACEMENT_2D", 1)?
                     .coordinates::<2>("CARTESIAN_POINT")?
@@ -256,7 +291,27 @@ impl Chart<'_> {
                 if dir == [0.; 2] {
                     return Err(axis.problem(Problem::Axes));
                 }
-                let radius = chart.radius("CIRCLE", reader.unit)?;
+                let radius = chart.radius(kind, reader.unit)?;
+                if ellipse {
+                    let [x, y, _] = normalize([dir[0], dir[1], 0.]).ok_or_else(invalid)?;
+                    let minor = chart
+                        .arg(kind, 3)?
+                        .text()
+                        .parse::<f64>()
+                        .map_err(|_| invalid())?
+                        * reader.unit;
+                    if !(minor > 0. && minor <= radius) {
+                        return Err(invalid());
+                    }
+                    let b = if same { minor } else { -minor };
+                    return Ok(TrimCurve::Harmonic {
+                        origin: center,
+                        linear: [0.; 2],
+                        cosine: [x * radius, y * radius],
+                        sine: [-y * b, x * b],
+                        range,
+                    });
+                }
                 let [x, y, _] = normalize([
                     origin[0] - center[0] + cosine[0],
                     origin[1] - center[1] + cosine[1],
@@ -274,16 +329,28 @@ impl Chart<'_> {
             }
             (
                 Self::Explicit(_),
-                Surface::Cylinder(_),
+                Surface::Cylinder(c),
                 Curve::Circle(_) | Curve::Line(_),
                 TrimCurve::Line { start, end },
-            ) if chart.find(spline::KNOTS)?.is_some() => chart.cylinder_segment(
-                reader.unit,
-                same,
-                [start, end],
-                usize::from(matches!(curve, Curve::Circle(_))),
-                &mut reader.spline_work,
-            ),
+            ) if chart.find(spline::KNOTS)?.is_some() => {
+                let rim = matches!(curve, Curve::Circle(_));
+                let (trim, drift) = chart.cylinder_segment(
+                    reader.unit,
+                    same,
+                    [start, end],
+                    usize::from(rim),
+                    &mut reader.spline_work,
+                )?;
+                let scale = if rim { 1. } else { c.radius() };
+                if drift > 0.
+                    && !trim
+                        .correspondence_bound(surface, curve, range)
+                        .is_some_and(|gap| gap + 2. * scale * drift <= reader.max_gap)
+                {
+                    return Err(invalid());
+                }
+                Ok(trim)
+            }
             (
                 Self::Explicit(_),
                 Surface::Cylinder(_),
@@ -401,10 +468,10 @@ fn finite_planar_pcurves_keep_their_extent_offset_and_direction() {
 }
 
 #[test]
-fn circular_pcurves_require_a_full_turn_in_the_edge_direction() {
+fn conic_pcurves_require_a_full_turn_in_the_edge_direction() {
     use exedra_analytic::geometry::NurbsCurve;
-    let matches = |middle: f64, weight: f64, sign: f64| {
-        let h = exedra_math::Real::sqrt(3.);
+    let matches = |middle: f64, weight: f64, sign: f64, height: f64| {
+        let h = height * exedra_math::Real::sqrt(3.);
         let spline = NurbsCurve::new(
             3,
             alloc::vec![-1., 0., 0., 1., 1., 2., 2., 3., 3., 4.],
@@ -420,13 +487,15 @@ fn circular_pcurves_require_a_full_turn_in_the_edge_direction() {
             Some(alloc::vec![1., 0.5, 1., weight, 1., 0.5, 1.]),
         )
         .unwrap();
-        // The 3D edge starts at a different phase on the same circle.
-        circular_chart(&spline, [0.; 2], [0., 1.], [sign, 0.], 1e-6).is_some()
+        // The 3D edge starts at a different phase on the same conic.
+        conic_chart(&spline, [0.; 2], [0., height], [sign, 0.], 1e-6).is_some()
     };
-    assert!(matches(-2., 0.5, -1.));
-    assert!(!matches(-2., 0.5, 1.));
-    assert!(!matches(-1.99, 0.5, -1.));
-    assert!(!matches(-2., 0.51, -1.));
+    for height in [1., 0.25] {
+        assert!(matches(-2., 0.5, -1., height));
+        assert!(!matches(-2., 0.5, 1., height));
+        assert!(!matches(-1.99, 0.5, -1., height));
+        assert!(!matches(-2., 0.51, -1., height));
+    }
 }
 
 #[test]
@@ -436,13 +505,17 @@ fn axial_segments_and_arc_charts_use_radians_and_local_lengths() {
 #1=B_SPLINE_CURVE_WITH_KNOTS('',1,(#2,#3),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
 #2=CARTESIAN_POINT('',(4.,2.)); #3=CARTESIAN_POINT('',(4.,6.));
 #4=B_SPLINE_CURVE_WITH_KNOTS('',1,(#2,#5),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
-#5=CARTESIAN_POINT('',(6.,2.));",
+#5=CARTESIAN_POINT('',(6.,2.));
+#6=B_SPLINE_CURVE_WITH_KNOTS('',2,(#2,#7,#3),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.);
+#7=CARTESIAN_POINT('',(4.00001,4.));
+#8=B_SPLINE_CURVE_WITH_KNOTS('',2,(#2,#9,#3),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.);
+#9=CARTESIAN_POINT('',(4.,9.));",
     );
     let doc = crate::Document::parse(&text, &crate::Limits::default()).unwrap();
     let axial = doc.entity(1).unwrap();
     let arc = doc.entity(4).unwrap();
     let height = [[4. - TAU, 0.005], [4. - TAU, 0.003]];
-    let trim = axial
+    let (trim, _) = axial
         .cylinder_segment(0.001, false, height, 0, &mut 8)
         .unwrap();
     assert_eq!(trim.evaluate(0.), Some([4., 0.005]));
@@ -450,8 +523,21 @@ fn axial_segments_and_arc_charts_use_radians_and_local_lengths() {
         arc.cylinder_segment(0.001, false, height, 0, &mut 8)
             .is_err()
     );
+    let (curved, drift) = doc
+        .entity(6)
+        .unwrap()
+        .cylinder_segment(0.001, false, height, 0, &mut 27)
+        .unwrap();
+    assert_eq!(curved.evaluate(0.5), trim.evaluate(0.5));
+    assert!((drift - 1e-5).abs() < 1e-15);
+    assert!(
+        doc.entity(8)
+            .unwrap()
+            .cylinder_segment(0.001, false, height, 0, &mut 27)
+            .is_err()
+    );
     let ends = [[4.5 - TAU, 0.002], [5.5 - TAU, 0.002]];
-    let trim = arc.cylinder_segment(0.001, true, ends, 1, &mut 8).unwrap();
+    let (trim, _) = arc.cylinder_segment(0.001, true, ends, 1, &mut 8).unwrap();
     assert_eq!(trim.evaluate(0.5), Some([5., 0.002]));
     let spline = arc.spline_pcurve([1., 0.001], true, &mut 8).unwrap();
     assert_eq!(spline.evaluate(0.5), Some([5., 0.002]));

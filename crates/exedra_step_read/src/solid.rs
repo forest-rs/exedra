@@ -975,10 +975,14 @@ impl Reader {
 
         let mut seams = [None; 2];
         let mut projected_only = true;
+        let mut cylinder_lines = matches!(surface, Surface::Cylinder(_));
         for item in list.children() {
             let oriented = boundary.resolve(item)?;
             let (co, curve, chart, same) = self.edge_use(oriented, support, forward)?;
             projected_only &= matches!(chart, Chart::Projected);
+            if cylinder_lines && let Chart::Explicit(p) = chart {
+                cylinder_lines = p.find("LINE")?.is_some();
+            }
             let edge = co.edge;
             coedges.push(co);
             self.angular_chart |=
@@ -1107,8 +1111,8 @@ impl Reader {
                     round::unwrap_loop(&mut curves, &coedges, boundary, axis)?;
                 }
             }
-            if matches!(surface, Surface::Torus(_)) {
-                round::join_torus_circles(&coedges, &mut curves);
+            if matches!(surface, Surface::Torus(_)) || (cylinder_lines && !projected_only) {
+                round::join_coordinate_lines(&coedges, &mut curves);
             }
             if projected_only {
                 round::join_projected(

@@ -694,13 +694,14 @@ fn fit_arc_end(curve: &mut TrimCurve, reversed: bool, target: [f64; 2]) {
     adjust(sine, [0.; 2]);
 }
 
-// Resolve circle pairs before fitting a circle to an adjacent
-// projected spline, which may change both endpoint coordinates.
-pub(super) fn join_torus_circles(uses: &[Coedge], curves: &mut [TrimCurve]) {
+// Intersect unbounded chart lines before fitting adjacent splines.
+// A cylinder can mix linear and angular units, a torus has two angles.
+// Restrict both adjustments to the same branch and keep traversal order.
+pub(super) fn join_coordinate_lines(uses: &[Coedge], curves: &mut [TrimCurve]) {
     for i in 0..uses.len() {
         let j = (i + 1) % uses.len();
 
-        // At a corner, one circle fixes U and the other fixes V.
+        // At a corner, one line fixes U and the other fixes V.
         // Do not change the branch or close a missing turn.
         let TrimCurve::Line { start: a, end: b } = curves[i] else {
             continue;
@@ -720,12 +721,14 @@ pub(super) fn join_torus_circles(uses: &[Coedge], curves: &mut [TrimCurve]) {
                 _ => continue,
             };
             if let TrimCurve::Line { start, end } = &mut curves[k] {
-                let corner = if (k == j) != uses[k].reversed {
-                    start
+                let (corner, other) = if (k == j) != uses[k].reversed {
+                    (start, end)
                 } else {
-                    end
+                    (end, start)
                 };
-                corner[axis] = fixed;
+                if (fixed - other[axis]) * (corner[axis] - other[axis]) > 0. {
+                    corner[axis] = fixed;
+                }
             }
         }
     }
@@ -1448,6 +1451,35 @@ fn align_seams(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perpendicular_chart_lines_share_one_corner_without_reversing_a_short_rim() {
+        let uses = [
+            Coedge {
+                edge: EdgeId(0),
+                reversed: true,
+            },
+            Coedge {
+                edge: EdgeId(1),
+                reversed: false,
+            },
+        ];
+        let rim = TrimCurve::Line {
+            start: [1., 0.],
+            end: [0., 0.],
+        };
+        let mut curves = [
+            rim.clone(),
+            TrimCurve::Line {
+                start: [1. + 3e-13, 1e-16],
+                end: [1. + 3e-13, 1.],
+            },
+        ];
+        join_coordinate_lines(&uses, &mut curves);
+        assert_eq!(curves[0].evaluate(0.), Some([1. + 3e-13, 0.]));
+        assert_eq!(curves[1].evaluate(0.), curves[0].evaluate(0.));
+        assert_eq!(curves[0].evaluate(1.), rim.evaluate(1.));
+    }
 
     #[test]
     fn section_phase_preserves_a_corner_smaller_than_the_angular_offset() {
