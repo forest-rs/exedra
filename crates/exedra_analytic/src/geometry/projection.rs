@@ -174,6 +174,19 @@ impl<'a> Chart<'a> {
         })
     }
 
+    // Seed a projected control hull with opposite corners. Visiting
+    // the remaining controls can only enlarge it. A partial hull may
+    // rule out a separating direction, never establish separation.
+    fn initial_projection(&self, direction: [Range; 3]) -> (Range, &'a [Axis]) {
+        if let Patch::Spline([first, inner @ .., last]) = self.patch {
+            let a = project(direction, *first);
+            let b = project(direction, *last);
+            (Range::checked(a.lo.min(b.lo), a.hi.max(b.hi)), inner)
+        } else {
+            (self.project(direction), &[])
+        }
+    }
+
     fn project(&self, direction: [Range; 3]) -> Range {
         self.project_with(|col| project(direction, col))
     }
@@ -670,9 +683,18 @@ pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> boo
             return false;
         };
         let direction = axis.map(Range::exact);
-        let x = a.project(direction);
-        let y = b.project(direction);
-        x.sub(y).lo > margin.hi || y.sub(x).lo > margin.hi
+        let (mut x, xs) = a.initial_projection(direction);
+        let (mut y, ys) = b.initial_projection(direction);
+        let clear = |x: Range, y: Range| x.sub(y).lo > margin.hi || y.sub(x).lo > margin.hi;
+        let extend = |span: &mut Range, points: &[Axis], other: Range| {
+            points.iter().all(|&point| {
+                let v = project(direction, point);
+                span.lo = span.lo.min(v.lo);
+                span.hi = span.hi.max(v.hi);
+                clear(*span, other)
+            })
+        };
+        clear(x, y) && extend(&mut x, xs, y) && extend(&mut y, ys, x)
     };
     if a.axes.into_iter().chain(b.axes).any(apart) {
         return true;
@@ -815,11 +837,11 @@ mod tests {
             v: ParameterRange::UNIT,
         };
         let plane = Surface::plane(Placement3::IDENTITY).unwrap();
-        let patch = |middle| {
+        let patch = |height, middle| {
             let mut points = alloc::vec::Vec::new();
             for x in [0., 0.5, 1.] {
                 for y in [0., 0.5, 1.] {
-                    let z = if x == 0.5 && y == 0.5 { middle } else { 1. };
+                    let z = if x == 0.5 && y == 0.5 { middle } else { height };
                     points.push([x, y, z]);
                 }
             }
@@ -836,11 +858,21 @@ mod tests {
             )
         };
         let clear = |s: &Surface| separated([(&plane, domain), (s, domain)], 1e-6);
-        assert!(clear(&patch(0.01)));
-        assert!(!clear(&patch(1e-6)));
-        let bowed = patch(-1.);
+        assert!(clear(&patch(1., 0.01)));
+        assert!(!clear(&patch(1., 1e-6)));
+        let bowed = patch(1., -1.);
         assert!(bowed.evaluate([0.5; 2]).unwrap().point[2] < 0.);
         assert!(!clear(&bowed));
+
+        // Neither center reaches the other net's corners. Only after
+        // extending both projected hulls do we see them overlap.
+        let low = patch(0., 0.95);
+        let high = patch(1., 0.05);
+        for (a, b) in [(&low, &high), (&high, &low)] {
+            assert!(!separated([(a, domain), (b, domain)], 1e-6));
+        }
+        let above = patch(2., 1.25);
+        assert!(separated([(&low, domain), (&above, domain)], 1e-6));
     }
 
     #[test]
