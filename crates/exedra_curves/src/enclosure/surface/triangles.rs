@@ -34,12 +34,23 @@ impl Piece<'_> {
     ) -> Result<(), Error> {
         let n = prefix.len();
         let work = &mut work[..n];
-        for r in 1..n {
-            for j in r - 1..n {
-                charge(admit)?;
-                work[j] = prefix[j];
+        // A constant restriction has one blossom. Its outward
+        // evaluation encloses every choice in the common interval.
+        if a.lo == b.lo && a.hi == b.hi {
+            let point = Self {
+                parameter: a,
+                ..self
             }
-            for level in r..n {
+            .reduce(prefix, admit)?;
+            for i in 0..n {
+                charge(admit)?;
+                emit(i, point);
+            }
+            return Ok(());
+        }
+        for r in 1..n {
+            self.reduce_from(Some(prefix), work, r, b, admit)?;
+            for level in r + 1..n {
                 self.reduce_level(work, level, b, admit)?;
             }
             emit(n - r, work[n - 1]);
@@ -362,6 +373,49 @@ mod tests {
             assert_eq!(bounds(control), bounds(reference[3]));
         }
         assert!(shared < separate);
+    }
+
+    #[test]
+    fn a_fixed_coordinate_reuses_a_single_outward_evaluation() {
+        let knots = [0., 0., 0., 1., 1., 1.];
+        let span = pieces(&knots, 3, [0.5, 0.5]).next().unwrap();
+        let row = [1., 2., 3.].map(|x| Control {
+            point: [I::p(x); 3],
+            weight: I::p(x),
+        });
+        let mut cost = 0;
+        let mut output = [Control::ZERO; 3];
+        let mut prefix = row;
+        span.bezier_row(
+            &mut prefix,
+            &mut [Control::ZERO; 3],
+            [span.parameter; 2],
+            |i, p| output[i] = p,
+            &mut || {
+                cost += 1;
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(cost, 9); // Both interval ends for three rational blends, then three writes.
+        let mut prefix = row;
+        for c in output {
+            assert!(c.point[0].contains(I::p(2.25)));
+            assert!(c.weight.contains(I::p(2.)));
+        }
+        assert_eq!(
+            span.bezier_row(
+                &mut prefix,
+                &mut [Control::ZERO; 3],
+                [span.parameter; 2],
+                |_, _| {},
+                &mut || {
+                    cost -= 1;
+                    cost > 0
+                }
+            ),
+            Err(Error::WorkLimit)
+        );
     }
 
     #[test]

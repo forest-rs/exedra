@@ -57,9 +57,23 @@ impl Piece<'_> {
         parameter: I,
         admit: &mut impl FnMut() -> bool,
     ) -> Result<(), Error> {
+        self.reduce_from(None, d, r, parameter, admit)
+    }
+
+    // The first level of a separate branch can read the shared prefix
+    // directly. Later levels reduce the scratch row in place.
+    fn reduce_from(
+        self,
+        prefix: Option<&[Control]>,
+        d: &mut [Control],
+        r: usize,
+        parameter: I,
+        admit: &mut impl FnMut() -> bool,
+    ) -> Result<(), Error> {
         let n = d.len();
         for j in (r..n).rev() {
-            let (a, b) = (d[j - 1], d[j]);
+            let src = prefix.unwrap_or(d);
+            let (a, b) = (src[j - 1], src[j]);
             let t = alpha(
                 parameter,
                 self.knots[j + self.index + 1 - n],
