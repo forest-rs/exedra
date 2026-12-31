@@ -722,8 +722,10 @@ A search starts with both full parameter domains. Restrict a rectangle
 only by bounds on the actual trim, then enclose its complete surface
 image. Every split must cover both children. For unrelated faces require
 clearance on every pair of boxes. For incident faces any remaining
-overlap must fit inside one model-gap ball about a shared vertex or an
-enclosed point of the shared edge. Point samples can supply these witnesses
-but cannot rule out an intersection between samples. Failure to finish
+overlap must fit inside the model gap of a shared feature. For a straight
+edge the neighborhood of the finite segment is convex, so it suffices
+to cover all eight corners of the overlap. For a curved edge or isolated
+vertices require one enclosed source point to cover the entire box.
+Point samples alone cannot rule out an intersection between samples. Failure to finish
 the cover leaves the pair unresolved. This evidence neither constructs an
 intersection curve nor certifies global solid validity.

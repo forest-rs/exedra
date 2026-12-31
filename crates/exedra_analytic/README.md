@@ -692,7 +692,8 @@ over successively smaller rectangles, including any overlap between
 edge samples. It never welds, moves or tessellates the input.
 
 Budget an additional 1,024 tests per subdivision search, or 8,705 for
-a shared edge including point enclosures on the source curve. An incomplete
+a shared edge. Straight segments can cover a whole overlap by convexity.
+Curved edges require an enclosed source point for each overlap. An incomplete
 cover returns `Unresolved`. Insufficient query budget returns `WorkLimit`
 and leaves the initial pair charge in effect.
 

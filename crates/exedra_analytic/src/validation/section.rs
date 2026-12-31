@@ -338,7 +338,10 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
     /// Enclose both surface interiors on progressively smaller parameter
     /// rectangles. For unrelated faces every candidate must clear five
     /// model gaps. For incident faces every possible intersection must lie
-    /// within the model gap of a shared vertex or a point on a shared edge.
+    /// within the model gap of a shared vertex or a shared edge. For a
+    /// straight edge each corner of the overlap may use a different
+    /// point on the finite segment. For a curved edge one enclosed
+    /// source point must cover the whole overlap of each cell pair.
     /// This can prove separation or confine contact, never establish a crossing.
     /// Missing trim proofs, unsupported features and exhausted subdivision
     /// limits leave the pair [`SectionContact::Unresolved`].
