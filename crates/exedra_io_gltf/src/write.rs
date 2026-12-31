@@ -61,7 +61,7 @@ pub struct GltfStats {
     /// groups and lower-level nodes, and the optional coordinate-conversion
     /// root.
     pub nodes: u64,
-    /// Distinct glTF meshes emitted (shared across matching items).
+    /// glTF mesh records emitted, including any per-node copies.
     pub meshes: u64,
     /// Primitives emitted across all meshes.
     pub primitives: u64,
@@ -108,9 +108,8 @@ pub struct GltfStats {
     pub unbatched_unrepresentable_instances: u64,
     /// Placement-set placements folded into instanced nodes.
     pub batched_placements: u64,
-    /// Placement-set placements written as their own node: every placement
-    /// under [`GltfInstancing::Nodes`], and mirrored or sheared placements
-    /// under [`GltfInstancing::GpuInstancing`].
+    /// Placement-set placements written as their own node, including
+    /// placements that cannot be batched under [`GltfInstancing::GpuInstancing`].
     pub placement_nodes: u64,
     /// Placements kept as their own node under
     /// [`GltfInstancing::GpuInstancing`] because they are reflections.
@@ -169,6 +168,11 @@ pub enum GltfInstancing {
     /// all `u64`) and tint in `extras`.
     #[default]
     Nodes,
+    /// Like [`Self::Nodes`], with a separate mesh record for each drawable
+    /// node. Matching records still reference the same accessors and buffers.
+    /// Use this for viewers that hide repeated placements of a shared mesh.
+    /// Mesh and primitive counts include each copy.
+    NodesWithUniqueMeshes,
     /// Leaf instances of one part, with the same material resolution and the
     /// same parent, become one node per body carrying
     /// `EXT_mesh_gpu_instancing` `TRANSLATION`, `ROTATION` and `SCALE`
@@ -490,6 +494,7 @@ fn build_export(
         meshes: Vec::new(),
         materials: Vec::new(),
         material_index: HashMap::new(),
+        per_node_meshes: options.instancing == GltfInstancing::NodesWithUniqueMeshes,
         mesh_index: HashMap::new(),
         geometry_index: HashMap::new(),
         stats: GltfStats::default(),
@@ -744,6 +749,11 @@ fn logical_node(input: &GltfNode, children: &[usize]) -> Value {
     node
 }
 
+struct CachedMesh {
+    index: usize,
+    normal_maps_without_tangents: u64,
+}
+
 /// Growing export state shared by instance and batch nodes.
 struct Emitter<'a> {
     attributes: &'a [GltfAttribute],
@@ -756,7 +766,8 @@ struct Emitter<'a> {
     material_index: HashMap<String, usize>,
     // Content sharing is independent of local PartId assignment. Different
     // material resolutions reuse the same immutable vertex and index buffers.
-    mesh_index: HashMap<(PartFingerprint, usize, Vec<Option<String>>), usize>,
+    per_node_meshes: bool,
+    mesh_index: HashMap<(PartFingerprint, usize, Vec<Option<String>>), CachedMesh>,
     geometry_index: HashMap<(PartFingerprint, usize), GeometryAccessors>,
     stats: GltfStats,
 }
@@ -785,7 +796,16 @@ impl Emitter<'_> {
             .collect();
         let resolution = regions.iter().map(|r| r.material.clone()).collect();
         let key = (fingerprint, body_index, resolution);
-        if let Some(&index) = self.mesh_index.get(&key) {
+        if let Some(cached) = self.mesh_index.get(&key) {
+            if !self.per_node_meshes {
+                return Ok(cached.index);
+            }
+            // Copy only the JSON wrapper, including its existing index accessor IDs.
+            let index = self.meshes.len();
+            self.meshes.push(self.meshes[cached.index].clone());
+            self.stats.meshes += 1;
+            self.stats.primitives += regions.len() as u64;
+            self.stats.normal_maps_without_tangents += cached.normal_maps_without_tangents;
             return Ok(index);
         }
         let geometry = match self.geometry_index.entry((fingerprint, body_index)) {
@@ -805,6 +825,7 @@ impl Emitter<'_> {
                 )?)
                 .clone(),
         };
+        let previous = self.stats.normal_maps_without_tangents;
         let mesh = emit_mesh(
             &geometry,
             &regions,
@@ -819,7 +840,13 @@ impl Emitter<'_> {
         )?;
         let index = self.meshes.len();
         self.meshes.push(mesh);
-        self.mesh_index.insert(key, index);
+        self.mesh_index.insert(
+            key,
+            CachedMesh {
+                index,
+                normal_maps_without_tangents: self.stats.normal_maps_without_tangents - previous,
+            },
+        );
         self.stats.meshes += 1;
         Ok(index)
     }

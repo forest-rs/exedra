@@ -512,7 +512,11 @@ fn textures_on_unexported_uv_sets_are_refused() {
 
 #[test]
 fn normal_maps_without_tangents_are_exported_and_counted() {
-    let assembly = layered_assembly();
+    let mut assembly = layered_assembly();
+    let part = assembly.part_by_key("bark").unwrap();
+    assembly
+        .add_instance(None, "second", part, Placement3::translate(2., 0., 0.))
+        .unwrap();
     let compiled = PartCompiler::new()
         .compile_parts(&assembly, &layered_policy(false))
         .unwrap();
@@ -530,6 +534,36 @@ fn normal_maps_without_tangents_are_exported_and_counted() {
     assert_eq!(export.stats.normal_maps_without_tangents, 1);
     let doc = GlbDocument::parse(&export.bytes).unwrap();
     assert!(!doc.attribute_semantics().contains(&"TANGENT"));
+    assert_eq!(export.stats.meshes, 1);
+
+    let separate = export_glb_with_materials(
+        &assembly,
+        &compiled,
+        &resources,
+        GltfExportOptions::default().with_instancing(GltfInstancing::NodesWithUniqueMeshes),
+    )
+    .unwrap();
+    let copy = GlbDocument::parse(&separate.bytes).unwrap();
+    assert_eq!(copy.bin(), doc.bin());
+    for field in [
+        "accessors",
+        "bufferViews",
+        "materials",
+        "textures",
+        "images",
+    ] {
+        assert_eq!(copy.json()[field], doc.json()[field], "{field}");
+    }
+    assert_eq!(copy.json()["meshes"][0], copy.json()["meshes"][1]);
+    assert_eq!(
+        separate.stats,
+        GltfStats {
+            meshes: 2,
+            primitives: 2,
+            normal_maps_without_tangents: 2,
+            ..export.stats
+        }
+    );
 }
 
 /// Samples base color from `TEXCOORD_1` only.

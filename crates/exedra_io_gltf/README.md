@@ -98,6 +98,21 @@ Export rejects error-level partial evaluations, retaining the complete
 `GeometryReport` in its error. Equal compiled content shares geometry buffers;
 different resolved materials can require separate glTF meshes.
 
+### Repeated meshes in desktop viewers
+
+Some viewers can hide individual placements when multiple nodes reference
+the same mesh. For display copies, use
+`GltfExportOptions::default().with_instancing(GltfInstancing::NodesWithUniqueMeshes)`.
+Each drawable node gets its own mesh record. Matching records reuse vertex
+and index accessors, materials and buffers. Node transforms stay intact.
+Large placement sets can add substantial JSON, especially for parts with
+many material regions.
+
+Existing callers need no migration. The default `GltfInstancing::Nodes`
+still shares matching mesh records. When opting in, expect mesh, primitive
+and `GlbDocument::triangle_count` totals to include each repeated record.
+See [ADR-0005](docs/adr-0005-gpu-instancing.md).
+
 ## Facade features
 
 Facade `gltf` selects `compile,std`; `serde` selects `constructive,std`.

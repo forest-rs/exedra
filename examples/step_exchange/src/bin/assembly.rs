@@ -9,7 +9,7 @@ use exedra_assembly::{
     PartCompiler, PartId, SurfaceClearanceLimits,
 };
 use exedra_compile::{NativeSource, rigid_inverse};
-use exedra_io_gltf::{GlbDocument, GltfExportOptions, export_glb_with_materials};
+use exedra_io_gltf::{GlbDocument, GltfExportOptions, GltfInstancing, export_glb_with_materials};
 use exedra_math::Placement3;
 use exedra_step_read::solid::SolidError;
 use exedra_step_read::{
@@ -419,7 +419,9 @@ fn convert(doc: &Document<'_>, inspection: Inspection, output: Output) -> Result
         &scene.assembly,
         fine.compiled(),
         &|key: &str| scene.materials.get(key).cloned(),
-        GltfExportOptions::z_up_to_y_up(),
+        // Preview can hide occurrences that share a mesh record. Keep the
+        // placement hierarchy and share the underlying geometry instead.
+        GltfExportOptions::z_up_to_y_up().with_instancing(GltfInstancing::NodesWithUniqueMeshes),
     )?;
     let glb = GlbDocument::parse(&asset.bytes)?;
     let validation = match inspection.check {

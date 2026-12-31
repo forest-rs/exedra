@@ -46,6 +46,13 @@ large, and slow for engines that must rediscover the repetition. The
    extension is listed in both `extensionsUsed` and `extensionsRequired`.
 8. **Precision.** The extension stores transforms as `FLOAT` accessors, so
    batched translations have `f32` precision, unlike matrix nodes.
+9. **Separate mesh records for display.** In macOS Preview, individual
+   placements disappeared while viewing a STEP assembly with shared meshes.
+   Giving each node a distinct mesh record improved visibility with the
+   same matrices and binary data. `GltfInstancing::NodesWithUniqueMeshes`
+   preserves the node layout of `Nodes` and copies only the mesh record
+   on reuse. This keeps geometry accessors shared and requires no extension.
+   Keep it opt-in because JSON size and primitive counts grow with placements.
 
 ## Consequences
 
