@@ -65,6 +65,26 @@ pub(super) fn covers<F, E>(
     })
 }
 
+pub(super) fn rim<F, E>(
+    body: &Body<F, E>,
+    id: FaceId,
+    trims: &[Option<&LoopTrims>],
+    limit: &crate::geometry::RimLimit,
+) -> Option<()> {
+    let outer = *body.faces()[id.index()].loops.first()?;
+    visit(body, id, outer, trims, |_, curve| match *curve {
+        TrimCurve::Line { start, end } => limit.line(start, end).then_some(()),
+        TrimCurve::Harmonic {
+            origin,
+            linear,
+            cosine,
+            sine,
+            range,
+        } if linear == [0.; 2] => limit.arc(origin, cosine, sine, range),
+        _ => None,
+    })
+}
+
 fn visit<F, E>(
     body: &Body<F, E>,
     id: FaceId,

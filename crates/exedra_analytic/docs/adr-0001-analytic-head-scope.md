@@ -627,3 +627,10 @@ Gram matrices and allow the axis points to vary independently across both
 finite height intervals. This covers internal and external tangency
 without treating a small angle as exact parallelism. Require one shared
 straight edge with sufficient height coverage on at least one chart.
+
+A shared circular rim can bound the contact even when a planar outline
+extends beyond the rim sector. For each excluded half-plane, a point on
+the wall would have a point on the outer loop at least as far from the
+axis at the same signed margin. Use convex bounds on complete line and
+elliptic arc spans to show the overhang is strictly inside the cylinder.
+Keep ambiguous spans unresolved when the fixed refinement budget runs out.
