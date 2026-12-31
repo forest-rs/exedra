@@ -546,7 +546,7 @@ impl Reader {
         } else {
             Sense::Reverse
         };
-        if support.is_spline_surface()? {
+        if support.is_spline_surface()? || support.find("SURFACE_OF_REVOLUTION")?.is_some() {
             return self.spline_solid_face(source, support, sense);
         }
         let surface = if support.find("CYLINDRICAL_SURFACE")?.is_some() {

@@ -21,6 +21,33 @@ fn is_knot_type(v: Value<'_>) -> bool {
 }
 
 impl<'a> Entity<'a> {
+    pub(super) fn revolution(
+        self,
+        unit: f64,
+        work: &mut usize,
+    ) -> Result<exedra_analytic::geometry::NurbsSurface> {
+        let axis = self.follow("SURFACE_OF_REVOLUTION", 2)?;
+        let origin = axis
+            .follow("AXIS1_PLACEMENT", 1)?
+            .coordinates("CARTESIAN_POINT")?;
+        let dir = axis
+            .follow("AXIS1_PLACEMENT", 2)?
+            .coordinates("DIRECTION")?;
+        let profile =
+            self.follow("SURFACE_OF_REVOLUTION", 1)?
+                .read_spline([unit; 3], true, Some(work))?;
+        let count = profile.points().len().saturating_mul(9);
+        for order in [3, profile.order()] {
+            charge(self, work, count, order)?;
+        }
+        exedra_analytic::geometry::NurbsSurface::revolution(&profile, scale(origin, unit), dir)
+            .ok_or_else(|| {
+                self.problem(Problem::Expected(
+                    "finite spline revolution about a nonzero axis",
+                ))
+            })
+    }
+
     fn spline_list(self, value: Value<'_>) -> Result<()> {
         if value.kind() != Kind::List {
             return Err(self.problem(Problem::Expected("spline list")));

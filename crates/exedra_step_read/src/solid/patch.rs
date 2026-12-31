@@ -78,6 +78,7 @@ impl Reader {
         }
         let start = self.parts.loops.len();
         let mut outer = None;
+        let revolution = support.find("SURFACE_OF_REVOLUTION")?.is_some();
         let mut patch = None;
         for v in bounds.children() {
             let bound = source.resolve(v)?;
@@ -95,7 +96,7 @@ impl Reader {
                     error: Error::Layout,
                 });
             }
-            if n >= 4 && bounds.children().len() == 1 {
+            if !revolution && n >= 4 && bounds.children().len() == 1 {
                 if n > self.spline_work / 4 {
                     return Err(SplineFaceError::Boundary {
                         source: chain.number(),
@@ -139,6 +140,7 @@ impl Reader {
         }
         match patch {
             Some(net) => Ok(net),
+            None if revolution => Ok(support.revolution(self.unit, &mut self.spline_work)?),
             None => Ok(support.read_spline_surface(self.unit, Some(&mut self.spline_work))?),
         }
     }
@@ -185,6 +187,9 @@ impl Reader {
 
 impl Entity<'_> {
     /// Inspect a spline-supported `ADVANCED_FACE` in source coordinates.
+    /// A full `SURFACE_OF_REVOLUTION` of a spline profile is represented
+    /// by a rational surface with the profile along V. Its U coordinate
+    /// is proportional to angle only at the quarter-turn knots.
     /// Supply `policy.max_gap` in file length units. No representation
     /// context, scale conversion or shell is required.
     ///
