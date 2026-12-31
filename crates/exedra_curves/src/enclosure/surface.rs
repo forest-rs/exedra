@@ -83,26 +83,71 @@ impl Piece<'_> {
             if !admit() {
                 return Err(Error::WorkLimit);
             }
-            if weights.lo == weights.hi || t.lo == t.hi {
+            if t.lo == t.hi {
                 d[j] = rational_blend(a, b, t, weights)?;
                 continue;
             }
-            if !admit() {
-                return Err(Error::WorkLimit);
-            }
-            // Keep the two endpoint charges. Once their effective
-            // fractions are known we only need one coordinate blend.
-            let beta = rational_fraction(t, a.weight, b.weight);
-            let weight = checked(a.weight.lerp(b.weight, t))?
-                .intersect(weights)
-                .ok_or(Error::NumericLimit)?;
+            let (weight, beta) = if weights.lo == weights.hi {
+                (weights, t)
+            } else {
+                if !admit() {
+                    return Err(Error::WorkLimit);
+                }
+                // Keep both endpoint charges even with a single coordinate blend.
+                let beta = rational_fraction(t, a.weight, b.weight);
+                let weight = checked(a.weight.lerp(b.weight, t))?
+                    .intersect(weights)
+                    .ok_or(Error::NumericLimit)?;
+                (weight, beta)
+            };
             let mut point = [I::ZERO; 3];
             for (k, p) in point.iter_mut().enumerate() {
-                *p = checked(a.point[k].lerp(b.point[k], beta))?;
+                *p = checked(span_blend(a.point[k], b.point[k], beta))?;
             }
             d[j] = Control { point, weight };
         }
         Ok(())
+    }
+}
+
+// Coordinate hull for a span of a surface. Both controls have already
+// been validated and the weight fraction is constrained to [0, 1].
+// Use a single forward error bound here. Keep the tighter per-operation
+// rounding of I::lerp for weights, where error feeds the next ratio.
+fn span_blend(a: I, b: I, t: I) -> I {
+    debug_assert!(
+        a.valid() && b.valid() && t.valid() && I::UNIT.contains(t),
+        "surface reduction requires finite controls and a convex fraction"
+    );
+    #[inline(always)]
+    fn lower(a: f64, b: f64, t: I) -> f64 {
+        // Increasing in both controls, affine in the fraction.
+        let t = if a <= b { t.lo } else { t.hi };
+        if t == 0. {
+            return a;
+        }
+        if t == 1. {
+            return b;
+        }
+        let x = (1. - t) * a;
+        let y = t * b;
+        let sum = x + y;
+        if !sum.is_finite() {
+            return a.min(b);
+        }
+        // Let u = 2^-53, h be the smallest subnormal, M = max(|x|,|y|).
+        // Each finite rounding costs <= u*|exact| + h/2. The complement
+        // is normal. In terms of the rounded products, the two products
+        // (including 1-t), sum and final subtraction together cost
+        // <= (2+1+2+2)*u*M/(1-u)^8 + 4*h, even under cancellation.
+        // The allowance 8*u*M + 8*h still covers this after rounding
+        // the allowance itself. The convex hull gives a second bound.
+        let error = x.abs().max(y.abs()) * (4. * f64::EPSILON) + 8. * f64::from_bits(1);
+        (sum - error).max(a.min(b))
+    }
+    I {
+        lo: lower(a.lo, b.lo, t),
+        hi: -lower(-a.hi, -b.hi, t),
     }
 }
 
@@ -343,6 +388,33 @@ mod tests {
             }
         }
         assert!(cache.capacity_bytes() > 0);
+    }
+
+    #[test]
+    fn span_blends_cover_cancellation_and_gradual_underflow() {
+        let tiny = f64::from_bits(1);
+        for scale in [tiny, f64::MIN_POSITIVE, 1., 1e200, f64::MAX] {
+            let a = I::p(-scale);
+            let b = I::p(scale);
+            for (x, y) in [(a, b), (b, a)] {
+                let half = span_blend(x, y, I::p(0.5));
+                assert!(half.valid() && half.contains(I::ZERO));
+                let middle = span_blend(x, y, I { lo: 0.25, hi: 0.75 });
+                let radius = if scale == tiny { tiny } else { scale * 0.5 };
+                assert!(
+                    middle.valid()
+                        && middle.contains(I {
+                            lo: -radius,
+                            hi: radius
+                        })
+                );
+                assert!(a.union(b).contains(middle));
+            }
+        }
+        // At this fraction 1 - t rounds to one. The exact result
+        // 1 - 2^-54 lies between one and its predecessor.
+        let near = span_blend(I::ONE, I::ZERO, I::p(f64::EPSILON * 0.25));
+        assert!(near.lo < 1. && near.hi == 1.);
     }
 
     #[test]
