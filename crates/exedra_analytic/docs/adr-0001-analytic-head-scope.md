@@ -698,3 +698,9 @@ the center offset over all heights. Use the radial strip to bound the
 meridian chord or the entire tangent cap. For a torus meridian, intersect
 both projections normal to its plane and exclude the opposite ray before
 converting the remaining width into a chord distance.
+
+Materialize round sweep wall trims on demand. The sweep knows the
+profile direction, path kind and canonical coedge order, so no inverse
+projection is needed. Explicit correspondence has its own storage cost
+and numerical bound. Validate it with a caller-supplied policy while
+keeping the original construction tolerance and geometry unchanged.
