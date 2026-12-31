@@ -1153,16 +1153,19 @@ fn proved_chords(
     // concerns the curves, so it holds for every part of them: only pairs
     // that failed, and pieces that become neighbours by halving, are
     // tested again.
-    let mut pending: Vec<(usize, usize)> = (0..pieces.len())
-        .flat_map(|i| (i + 1..pieces.len()).map(move |j| (i, j)))
-        .filter(|&(i, j)| curved(&pieces[i]) || curved(&pieces[j]))
-        .collect();
+    // Stream the initial pair set. Only unresolved pairs need storage.
+    // Reuse the work lists across refinements.
+    let mut pending = Vec::new();
+    let mut failing = Vec::new();
+    let mut offsets = Vec::new();
+    let mut halve = Vec::new();
     let mut unproved: Vec<usize> = (0..pieces.len()).filter(|&i| curved(&pieces[i])).collect();
     let mut culprit = Culprit::default();
-    for _ in 0..64 {
+    for round in 0..64 {
         // Each piece to halve, and whether only to bring it within a
         // corner, which the budget does not count.
-        let mut halve = alloc::vec![None::<bool>; pieces.len()];
+        halve.clear();
+        halve.resize(pieces.len(), None);
         culprit = Culprit::default();
         for &i in &unproved {
             if !pieces[i].enclosure.is_monotone() {
@@ -1178,8 +1181,12 @@ fn proved_chords(
             }
         }
         let (first, last) = loop_ends(&pieces, loops.len());
-        let mut failing = Vec::new();
-        for &(i, j) in &pending {
+        failing.clear();
+        let n = if round == 0 { pieces.len() } else { 0 };
+        let initial = (0..n)
+            .flat_map(|i| (i + 1..n).map(move |j| (i, j)))
+            .filter(|&(i, j)| curved(&pieces[i]) || curved(&pieces[j]));
+        for (i, j) in initial.chain(pending.drain(..)) {
             let (a, b) = (&pieces[i], &pieces[j]);
             let (p, q) = (a.enclosure.bounds(), b.enclosure.bounds());
             let scale = [p, q]
@@ -1306,6 +1313,7 @@ fn proved_chords(
             );
         }
         let Some((first_failed, second_failed)) = culprit.pieces else {
+            drop((offsets, halve, failing, pending, unproved));
             return chords(&pieces, &loops);
         };
         let unresolved = ProfileError::Unresolved {
@@ -1321,42 +1329,46 @@ fn proved_chords(
         }
         // Halve, remembering where each old piece's parts went.
         let more = halve.iter().filter(|h| h.is_some()).count();
-        let mut parts = Vec::with_capacity(pieces.len());
-        let mut refined = Vec::with_capacity(pieces.len() + more);
-        for (piece, halve) in pieces.into_iter().zip(&halve) {
-            let at = refined.len();
-            if halve.is_none() {
-                refined.push(piece);
-                parts.push(at..at + 1);
-                continue;
+        offsets.clear();
+        offsets.reserve(pieces.len() + 1);
+        // The queue owns the original allocation. Consume exactly the
+        // old generation, appending each replacement in traversal order.
+        let mut queue = alloc::collections::VecDeque::from(pieces);
+        queue.reserve_exact(more);
+        offsets.push(0);
+        for (i, split) in halve.iter().enumerate() {
+            let piece = queue.pop_front().expect("one decision per old piece");
+            if split.is_none() {
+                queue.push_back(piece);
+            } else {
+                let (left, right) = piece.enclosure.into_halves().map_err(|_| unresolved)?;
+                for enclosure in [left, right] {
+                    queue.push_back(Proved { enclosure, ..piece });
+                }
             }
-            let (left, right) = piece.enclosure.into_halves().map_err(|_| unresolved)?;
-            for enclosure in [left, right] {
-                refined.push(Proved { enclosure, ..piece });
-            }
-            parts.push(at..at + 2);
+            offsets.push(queue.len() - (halve.len() - i - 1));
         }
-        pieces = refined;
+        pieces = queue.into();
         // Again: the parts of failed pairs, each halved piece's two parts
         // and its parts beside its old neighbours, which may no longer be
         // their neighbours; but never two pieces of lines and arcs.
         let (first, last) = loop_ends(&pieces, loops.len());
-        let mut next = Vec::new();
-        for (i, j) in failing {
-            for a in parts[i].clone() {
-                for b in parts[j].clone() {
-                    next.push((a.min(b), a.max(b)));
+        for (i, j) in failing.drain(..) {
+            for a in offsets[i]..offsets[i + 1] {
+                for b in offsets[j]..offsets[j + 1] {
+                    pending.push((a.min(b), a.max(b)));
                 }
             }
         }
         unproved.clear();
-        for part in &parts {
+        for pair in offsets.windows(2) {
+            let part = pair[0]..pair[1];
             if part.len() < 2 {
                 continue;
             }
             if curved(&pieces[part.start]) {
                 unproved.extend(part.clone());
-                next.push((part.start, part.start + 1));
+                pending.push((part.start, part.start + 1));
             }
             let loop_index = pieces[part.start].loop_index;
             let before = if part.start == first[loop_index] {
@@ -1372,15 +1384,14 @@ fn proved_chords(
             for a in part.clone() {
                 for b in [before, after] {
                     if a != b {
-                        next.push((a.min(b), a.max(b)));
+                        pending.push((a.min(b), a.max(b)));
                     }
                 }
             }
         }
-        next.retain(|&(i, j)| curved(&pieces[i]) || curved(&pieces[j]));
-        next.sort_unstable();
-        next.dedup();
-        pending = next;
+        pending.retain(|&(i, j)| curved(&pieces[i]) || curved(&pieces[j]));
+        pending.sort_unstable();
+        pending.dedup();
     }
     Err(culprit.error(&pieces, reference))
 }
@@ -1550,22 +1561,29 @@ fn segment_enclosures(from: [f64; 2], segment: &Segment) -> Option<(Vec<BezierEn
 /// the ends of their proved pieces, in order; its lines and arcs as they
 /// are.
 fn chords(pieces: &[Proved], loops: &[&Loop]) -> Result<Vec<Loop>, ProfileError> {
+    // Refinement preserves loop and segment order. Consume each run
+    // just once, including lines and arcs split for contact tests.
+    let mut remaining = pieces;
     loops
         .iter()
         .enumerate()
         .map(|(loop_index, loop_)| {
-            let mut segments = Vec::new();
+            let n = remaining.partition_point(|p| p.loop_index == loop_index);
+            let (mut ring, tail) = remaining.split_at(n);
+            remaining = tail;
+            let mut segments = Vec::with_capacity(n);
             for (segment, s) in loop_.segments.iter().enumerate() {
-                if !matches!(s.curve, Curve::Bezier(_)) {
+                let count = ring.partition_point(|p| p.segment == segment);
+                let (run, tail) = ring.split_at(count);
+                ring = tail;
+                if matches!(s.curve, Curve::Bezier(_)) {
+                    segments.extend(
+                        run.iter()
+                            .map(|p| Segment::line(p.enclosure.endpoints()[1])),
+                    );
+                } else {
                     segments.push(s.clone());
-                    continue;
                 }
-                segments.extend(
-                    pieces
-                        .iter()
-                        .filter(|p| p.loop_index == loop_index && p.segment == segment)
-                        .map(|p| Segment::line(p.enclosure.endpoints()[1])),
-                );
             }
             Loop::new(segments).map_err(|_| ProfileError::Unresolved {
                 first: SegmentRef {
@@ -1730,6 +1748,30 @@ mod tests {
         )
         .unwrap();
         close(panel.area(), 40.0 - PI - 4.0 - 0.25 * PI);
+    }
+
+    #[test]
+    fn chord_refinement_preserves_segment_and_hole_order() {
+        let cap = |x: f64| {
+            Loop::new(vec![
+                Segment::line([x + 2., 1.]),
+                Segment::bezier([x + 2., 3.], Bezier::new(vec![[x + 3., 2.]], None)),
+                Segment::line([x, 3.]),
+                Segment::line([x, 1.]),
+            ])
+            .unwrap()
+        };
+        let outer = rect([0., 0.], [10., 5.]);
+        let holes = [cap(1.).reversed(), cap(6.).reversed()];
+        let result = proved_chords(&outer, &holes, &POLICY).unwrap();
+        assert_eq!(result.len(), 3);
+        for (ring, source) in result.iter().zip(core::iter::once(&outer).chain(&holes)) {
+            let mut ends = ring.segments.iter().map(|s| s.to);
+            for expected in &source.segments {
+                assert!(ends.any(|p| p == expected.to));
+            }
+        }
+        assert!(result[1].segments.len() > holes[0].segments.len());
     }
 
     #[test]
