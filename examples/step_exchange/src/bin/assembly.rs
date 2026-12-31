@@ -3,7 +3,11 @@
 
 //! Inspect placed STEP solids and their closest faces, then export a display copy.
 
-use exedra_analytic::validation::{BoundaryValidationPolicy, TrimValidation};
+use exedra_analytic::{
+    body::{Body, FaceId},
+    repair::{AdjustmentError, ArcAdjustment},
+    validation::{BoundaryStatus, BoundaryValidationPolicy, TrimValidation, UnsupportedTrim},
+};
 use exedra_assembly::{
     Assembly, ClearanceIndex, ClearanceWitness, CompilePolicy, EvaluationSnapshot, InstanceId,
     PartCompiler, PartId, SurfaceClearanceLimits,
@@ -30,6 +34,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 struct Inspection {
     check: Check,
     policy: BoundaryValidationPolicy,
+    adjustment: Option<ArcAdjustment>,
 }
 
 #[derive(Clone, Copy)]
@@ -72,7 +77,13 @@ struct Item {
     part: Option<(PartId, exedra_analytic::realize::MeshFrame)>,
 }
 
+struct DisplaySolid {
+    body: Body<u64, u64>,
+    adjustment: Option<Value>,
+}
+
 struct Part {
+    adjusted: bool,
     solid: u64,
     faces: Vec<u64>,
 }
@@ -83,6 +94,7 @@ struct Scene {
     parts: BTreeMap<PartId, Part>,
     materials: BTreeMap<String, Value>,
     omissions: Vec<Value>,
+    adjustments: Vec<Value>,
     omitted_styles: Vec<Value>,
     omitted_uses: usize,
 }
@@ -144,7 +156,7 @@ fn install(
         } else {
             format!("part-{definition}-{solid}")
         };
-        let body = match read_solid(rep, solid, inspection) {
+        let DisplaySolid { body, adjustment } = match read_solid(rep, solid, inspection) {
             Ok(body) => body,
             Err(issue) if partial => {
                 let components: Vec<_> = doc
@@ -169,7 +181,19 @@ fn install(
             NativeSource::from_body(body.map_roles(|_| Vec::new(), |_| ()), frame.body_to_mesh())?;
         let id = scene.assembly.add_native_part(&key, source, &["finish"])?;
         scene.assembly.bind_region_slot(id, 0, "finish")?;
-        scene.parts.insert(id, Part { solid, faces });
+        scene.parts.insert(
+            id,
+            Part {
+                solid,
+                faces,
+                adjusted: adjustment.is_some(),
+            },
+        );
+        if let Some(mut record) = adjustment {
+            record["definition"] = json!(definition);
+            record["solid"] = json!(solid);
+            scene.adjustments.push(record);
+        }
         items.push(Item {
             solid,
             part: Some((id, frame)),
@@ -182,12 +206,23 @@ fn read_solid(
     rep: Entity<'_>,
     solid: u64,
     inspection: Inspection,
-) -> std::result::Result<exedra_analytic::body::Body<u64, u64>, Refusal> {
-    let Inspection { check, policy } = inspection;
+) -> std::result::Result<DisplaySolid, Refusal> {
+    let Inspection {
+        check,
+        policy,
+        adjustment,
+    } = inspection;
     let body = match check {
         Check::Convex => rep.convex_solid(solid, &policy)?.body,
         Check::Boundary => {
             let boundary = rep.boundary(solid, &policy)?;
+            if let Some(mode) = adjustment
+                && !boundary.report.all_trims_checked()
+                && let Some(adjusted) =
+                    adjust_preview(&boundary.body, &boundary.report.face_trims, mode, &policy)?
+            {
+                return Ok(adjusted);
+            }
             for (face, status) in boundary
                 .body
                 .faces()
@@ -205,7 +240,73 @@ fn read_solid(
             boundary.body
         }
     };
-    Ok(body)
+    Ok(DisplaySolid {
+        body,
+        adjustment: None,
+    })
+}
+
+// Keep the admitted source on the strict path. A display candidate must
+// close every outstanding local check before any occurrence can use it.
+fn adjust_preview(
+    body: &Body<u64, u64>,
+    trims: &[TrimValidation],
+    mode: ArcAdjustment,
+    policy: &BoundaryValidationPolicy,
+) -> std::result::Result<Option<DisplaySolid>, Refusal> {
+    let mut faces = Vec::new();
+    for (i, status) in trims.iter().enumerate() {
+        match status {
+            TrimValidation::Certified(_) => {}
+            TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved) => {
+                faces.push(FaceId(u32::try_from(i).expect("native face ID")));
+            }
+            _ => return Ok(None),
+        }
+    }
+    let Some(first) = faces.first() else {
+        return Ok(None);
+    };
+    let role = |id: FaceId| body.faces()[id.index()].role;
+    let candidate = body
+        .adjust_planar_returns(&faces, mode, policy)
+        .map_err(|error| {
+            let source = match error {
+                AdjustmentError::Endpoint(_, e) | AdjustmentError::Gap(_, e, _) => {
+                    body.edges()[e.index()].role
+                }
+                AdjustmentError::Conflict(f) => role(f),
+                _ => role(*first),
+            };
+            Refusal {
+                source,
+                stage: "adjustment",
+                detail: error.to_string(),
+            }
+        })?;
+    let Some(candidate) = candidate else {
+        return Ok(None);
+    };
+    if candidate.report.status() != BoundaryStatus::Verified || candidate.report.shells.len() != 1 {
+        return Ok(None);
+    }
+    let edits: Vec<_> = candidate
+        .edits
+        .iter()
+        .map(|e| {
+            json!({
+                "face":role(e.face),"edge":body.edges()[e.edge.index()].role,
+                "occurrence":e.occurrence,"applied_fraction":e.applied_fraction,
+                "bound_m":e.edge_gap,"displacement_bound_m":e.displacement
+            })
+        })
+        .collect();
+    Ok(Some(DisplaySolid {
+        body: candidate.body,
+        adjustment: Some(
+            json!({"source":"separation_unresolved", "fraction":mode.fraction(), "edits":edits}),
+        ),
+    }))
 }
 
 fn scene(doc: &Document<'_>, inspection: Inspection, partial: bool) -> Result<Scene> {
@@ -316,6 +417,13 @@ fn scene(doc: &Document<'_>, inspection: Inspection, partial: bool) -> Result<Sc
             scene
                 .assembly
                 .set_metadata(child, "stepSolid", &item.solid.to_string())?;
+            if let Some((id, _)) = item.part
+                && scene.parts[&id].adjusted
+            {
+                scene
+                    .assembly
+                    .set_metadata(child, "stepAdjusted", "planar_returns")?;
+            }
             if item.part.is_none() {
                 scene.assembly.set_metadata(child, "stepOmitted", "true")?;
                 scene.omitted_uses += 1;
@@ -351,6 +459,7 @@ fn main() -> Result<()> {
     let mut check = Check::Convex;
     let mut policy = BoundaryValidationPolicy::default();
     let mut output_mode = Output::Measure;
+    let mut adjustment = None;
     while let Some(arg) = args.peek() {
         if arg == "--boundary" {
             check = Check::Boundary;
@@ -361,6 +470,15 @@ fn main() -> Result<()> {
                 .and_then(|v| v.to_str()?.parse().ok())
                 .filter(|gap: &f64| gap.is_finite() && *gap >= 0.)
                 .ok_or("expected a finite non-negative gap in metres")?;
+            continue;
+        } else if arg == "--adjust-returns" {
+            args.next();
+            let fraction = args
+                .next()
+                .and_then(|v| v.to_str()?.parse::<f64>().ok())
+                .filter(|&f| 0. < f && f < 1.)
+                .ok_or("expected a fraction between zero and one")?;
+            adjustment = Some(ArcAdjustment::Offset(fraction));
             continue;
         } else if arg == "--export-only" {
             if output_mode != Output::Partial {
@@ -375,7 +493,7 @@ fn main() -> Result<()> {
     }
     let (Some(input), Some(output), None) = (args.next(), args.next(), args.next()) else {
         return Err(
-            "expected [--boundary] [--gap METRES] [--export-only | --partial] INPUT.step OUTPUT.glb".into(),
+            "expected [--boundary] [--gap METRES] [--export-only | --partial [--adjust-returns F]] INPUT.step OUTPUT.glb".into(),
         );
     };
     let limits = Limits::default();
@@ -384,13 +502,26 @@ fn main() -> Result<()> {
         .take(limits.bytes as u64 + 1)
         .read_to_string(&mut text)?;
     let doc = Document::parse(&text, &limits)?;
-    let (bytes, report) = convert(&doc, Inspection { check, policy }, output_mode)?;
+    let (bytes, report) = convert(
+        &doc,
+        Inspection {
+            check,
+            policy,
+            adjustment,
+        },
+        output_mode,
+    )?;
     File::create_new(output)?.write_all(&bytes)?;
     println!("{report}");
     Ok(())
 }
 
 fn convert(doc: &Document<'_>, inspection: Inspection, output: Output) -> Result<(Vec<u8>, Value)> {
+    if inspection.adjustment.is_some()
+        && (!matches!(inspection.check, Check::Boundary) || output != Output::Partial)
+    {
+        return Err("--adjust-returns requires --boundary --partial".into());
+    }
     let measure = output == Output::Measure;
     let scene = scene(doc, inspection, output == Output::Partial)?;
     let mut compiler = PartCompiler::new();
@@ -428,7 +559,7 @@ fn convert(doc: &Document<'_>, inspection: Inspection, output: Output) -> Result
         Check::Convex => "convex_solid",
         Check::Boundary => "boundary_and_face_trims",
     };
-    let result = json!({
+    let mut result = json!({
         "validation":validation,
         "gap_m":inspection.policy.max_gap,
         "complete":scene.omissions.is_empty() && scene.omitted_styles.is_empty(),
@@ -446,6 +577,9 @@ fn convert(doc: &Document<'_>, inspection: Inspection, output: Output) -> Result
         "glb_triangles":glb.triangle_count(),
         "within_12mm":gaps,
     });
+    if inspection.adjustment.is_some() {
+        result["adjustments"] = Value::Array(scene.adjustments);
+    }
     Ok((asset.bytes, result))
 }
 

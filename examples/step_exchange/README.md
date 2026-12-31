@@ -464,3 +464,25 @@ Broken references, placement failures, unsupported item types, empty leaves,
 unreadable style chains, compilation failures and inputs with no exportable
 solids still fail the command. Without `--partial`, even a single refused
 solid or unmapped assignment stops export.
+
+### Preview adjusted planar returns
+
+```sh
+cargo run --release -p step_exchange --features assembly --bin assembly -- \
+  --boundary --partial --gap 1e-5 --adjust-returns 0.001 input.step adjusted.glb > adjusted.json
+```
+
+This opts into the same direction choice as `check_step --trial-arc-offset`.
+Only unresolved separation findings are eligible. A new single-shell
+inspection must verify every face before the candidate can enter the
+display assembly. The source and the strict export path stay unchanged.
+Measurement and full export reject the option.
+
+Each accepted candidate has one `adjustments` entry per definition and
+solid. It records the source finding, requested fraction and changed face,
+edge and zero-based coedge. Each edit reports the signed applied fraction,
+the whole-edge gap bound and the displacement bound from the source trim
+in metres. All its placements carry `stepAdjusted="planar_returns"`.
+`complete` describes display coverage. Global analytic contacts and mesh
+orientation require the separate checks in `check_step`. See the
+[native trim adjustment decision](../../crates/exedra_analytic/docs/adr-0001-analytic-head-scope.md).
