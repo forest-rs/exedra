@@ -10,6 +10,7 @@ fn inspection(check: Check) -> Inspection {
     Inspection {
         check,
         policy: BoundaryValidationPolicy::default(),
+        adjustment: None,
     }
 }
 
@@ -322,5 +323,24 @@ fn partial_export_preserves_failed_siblings_and_repeated_uses() -> Result<()> {
     let unresolved = broken.replace(&format!("{marker}#904"), &format!("{marker}#999"));
     let doc = Document::parse(&unresolved, &Limits::default())?;
     assert!(convert(&doc, inspection(Check::Boundary), Output::Partial).is_err());
+    Ok(())
+}
+
+#[test]
+fn trim_adjustments_are_opt_in_and_skip_checked_placements() -> Result<()> {
+    let text = pair(vec![])?;
+    let doc = Document::parse(&text, &Limits::default())?;
+    let mut check = inspection(Check::Boundary);
+    let (strict, report) = convert(&doc, check, Output::Partial)?;
+    assert!(report.get("adjustments").is_none());
+    check.adjustment = Some(ArcAdjustment::Offset(0.001));
+    for output in [Output::Measure, Output::Export] {
+        assert!(convert(&doc, check, output).is_err());
+    }
+    let (preview, adjusted) = convert(&doc, check, Output::Partial)?;
+    assert_eq!(preview, strict);
+    assert_eq!(adjusted["adjustments"], json!([]));
+    check.check = Check::Convex;
+    assert!(convert(&doc, check, Output::Partial).is_err());
     Ok(())
 }
