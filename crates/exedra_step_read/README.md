@@ -231,6 +231,14 @@ A reader or budget error stops inspection of that solid. It does not
 establish that the source geometry is invalid. See the
 [analytic validation scope](../exedra_analytic/docs/adr-0001-analytic-head-scope.md).
 
+When an open chart prevents admission, use
+`representation.visit_trim_gaps(item_id, &policy, visit)` to inspect all
+open joins on reconstructed trim loops. Each callback identifies the source
+face and edge roles, the zero-based loop and incoming coedge, the chart
+endpoints and their separation in metres when evaluable. Discard partial
+results on error. This optional second reconstruction leaves the original
+refusal intact. Existing callers need no changes.
+
 Direct circles and ellipses use increasing angular intervals along the edge
 sense, including major arcs. Only a repeated vertex identity denotes a full
 turn. Split circular arcs now share a basis derived from the directed normal.

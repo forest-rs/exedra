@@ -180,7 +180,24 @@ fn boundary_source(
     }
 }
 
-impl Entity<'_> {
+/// One open parameter-space join on a reconstructed face, before body admission.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrimGap {
+    /// Source face number.
+    pub face: u64,
+    /// Zero-based loop index on the reconstructed face.
+    pub loop_index: usize,
+    /// Incoming coedge index in the reconstructed loop, starting at zero.
+    pub coedge: usize,
+    /// Incoming and outgoing edge roles as in [`Boundary::body`].
+    pub edges: [u64; 2],
+    /// Parameters in the face chart, with no angular wrapping.
+    pub join: exedra_analytic::body::TrimJoin,
+    /// Measured endpoint separation after lifting to 3D, when evaluable.
+    pub distance_m: Option<f64>,
+}
+
+impl<'a> Entity<'a> {
     /// Inspect a direct solid with the same reader and limits as [`Self::boundary`].
     ///
     /// An open boundary can still have useful face diagnostics. Successful
@@ -328,11 +345,63 @@ impl Entity<'_> {
         })
     }
 
-    fn read_body(
+    /// Visit every open join on reconstructed explicit chart loops, including
+    /// when the first such join prevents [`Self::inspect_boundary`] from
+    /// admitting a body. The callback receives source face and edge numbers
+    /// in face, loop and coedge order. No endpoints are moved.
+    ///
+    /// These findings describe the chosen parameter ranges. An overlong
+    /// range can produce a large apparent gap on otherwise sound input.
+    /// A small lifted gap alone does not authorize chart repair.
+    ///
+    /// # Errors
+    /// Returns a reconstruction or endpoint evaluation error. Discard any
+    /// partial findings if traversal fails.
+    pub fn visit_trim_gaps(
         self,
         solid: u64,
         policy: &BoundaryValidationPolicy,
-    ) -> core::result::Result<(Body<u64, u64>, Vec<u64>), SolidError> {
+        mut visit: impl FnMut(TrimGap),
+    ) -> core::result::Result<(), SolidError> {
+        let (reader, _) = self.read_parts(solid, policy)?;
+        let parts = &reader.parts;
+        let mut charts = alloc::vec![None;parts.loops.len()];
+        for chart in &parts.trims {
+            charts[chart.loop_id.index()] = Some(chart);
+        }
+        for face in &parts.faces {
+            for (loop_index, id) in face.loops.iter().enumerate() {
+                let Some(chart) = charts[id.index()] else {
+                    continue;
+                };
+                let ring = &parts.loops[id.index()];
+                for i in 0..ring.coedges.len() {
+                    let join = chart.join(ring, i).ok_or_else(|| {
+                        self.problem(Problem::Expected("evaluable trim endpoints"))
+                    })?;
+                    if !join.is_closed() {
+                        let edges = [i, (i + 1) % ring.coedges.len()]
+                            .map(|k| parts.edges[ring.coedges[k].edge.index()].role);
+                        visit(TrimGap {
+                            face: face.role,
+                            loop_index,
+                            coedge: i,
+                            edges,
+                            join,
+                            distance_m: join.distance(&face.surface),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read_parts(
+        self,
+        solid: u64,
+        policy: &BoundaryValidationPolicy,
+    ) -> core::result::Result<(Reader, crate::Value<'a>), SolidError> {
         let kind = self.shape_kind()?;
         let context = self.follow(kind, 2)?;
         let unit = context.metres_per_unit()?;
@@ -365,6 +434,15 @@ impl Entity<'_> {
         if reader.angular_chart {
             context.require_radians()?;
         }
+        Ok((reader, faces))
+    }
+
+    fn read_body(
+        self,
+        solid: u64,
+        policy: &BoundaryValidationPolicy,
+    ) -> core::result::Result<(Body<u64, u64>, Vec<u64>), SolidError> {
+        let (reader, faces) = self.read_parts(solid, policy)?;
         // Faces follow shell order. Recover file IDs on
         // failure without keeping a second copy of all the edge roles.
         let face_source = |index| {

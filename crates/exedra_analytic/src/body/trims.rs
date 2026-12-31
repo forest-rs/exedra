@@ -731,6 +731,62 @@ pub struct LoopTrims {
     pub curves: Vec<TrimCurve>,
 }
 
+/// Consecutive parameter endpoints in traversal order, before periodic wrapping.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrimJoin {
+    /// End of the incoming coedge.
+    pub end: [f64; 2],
+    /// Beginning of its successor.
+    pub start: [f64; 2],
+}
+
+impl TrimJoin {
+    /// The chart closure test used by [`Body::validate`]. A whole-turn
+    /// discrepancy remains open even when the lifted points coincide.
+    #[must_use]
+    pub fn is_closed(self) -> bool {
+        self.end.into_iter().zip(self.start).all(|(x, y)| {
+            x.is_finite()
+                && y.is_finite()
+                && (x - y).abs() <= 256. * f64::EPSILON * x.abs().max(y.abs()).max(1.)
+        })
+    }
+
+    /// Euclidean distance between the two lifted endpoints in model units.
+    /// This is a measurement, not a correspondence bound on either curve.
+    /// Returns `None` when either point or the distance cannot be evaluated.
+    #[must_use]
+    pub fn distance(self, surface: &Surface) -> Option<f64> {
+        let [x, y, z] = sub(
+            surface.evaluate(self.end)?.point,
+            surface.evaluate(self.start)?.point,
+        );
+        let d = libm::hypot(libm::hypot(x, y), z);
+        d.is_finite().then_some(d)
+    }
+}
+
+impl LoopTrims {
+    /// Inspect the join after a zero-based coedge of the corresponding loop.
+    /// Includes the last-to-first join. Returns `None` for mismatched counts,
+    /// an absent coedge or an endpoint that cannot be evaluated.
+    #[must_use]
+    pub fn join(&self, ring: &super::BoundaryLoop, coedge: usize) -> Option<TrimJoin> {
+        if ring.coedges.len() != self.curves.len() || coedge >= self.curves.len() {
+            return None;
+        }
+        let next = (coedge + 1) % self.curves.len();
+        Some(TrimJoin {
+            end: self.curves[coedge].evaluate(if ring.coedges[coedge].reversed {
+                0.
+            } else {
+                1.
+            })?,
+            start: self.curves[next].evaluate(if ring.coedges[next].reversed { 1. } else { 0. })?,
+        })
+    }
+}
+
 impl<F, E> Body<F, E> {
     pub(super) fn validate_trims(
         &self,
@@ -821,23 +877,7 @@ impl<F, E> Body<F, E> {
                 }
                 report.max_trim_gap = report.max_trim_gap.max(bound);
                 report.trimmed_coedges += 1;
-                let next = (i + 1) % ring.coedges.len();
-                let end = trim
-                    .evaluate(if coedge.reversed { 0.0 } else { 1.0 })
-                    .ok_or_else(bad_domain)?;
-                let start = trims.curves[next]
-                    .evaluate(if ring.coedges[next].reversed {
-                        1.0
-                    } else {
-                        0.0
-                    })
-                    .ok_or_else(bad_domain)?;
-                // Chart closure is strict up to floating arithmetic, independent
-                // of model-space healing tolerances and periodic identification.
-                if (0..2).any(|axis| {
-                    (end[axis] - start[axis]).abs()
-                        > 256.0 * f64::EPSILON * end[axis].abs().max(start[axis].abs()).max(1.0)
-                }) {
+                if !trims.join(ring, i).ok_or_else(bad_domain)?.is_closed() {
                     return Err(BodyError::TrimClosure {
                         face: face_id,
                         loop_id: id,
@@ -1393,6 +1433,31 @@ pub(crate) mod tests {
             },
         ];
         parts
+    }
+
+    #[test]
+    fn join_diagnostics_preserve_traversal_and_periodic_copies() {
+        let mut parts = cylinder_parts();
+        let ring = &parts.loops[0];
+        let chart = &mut parts.trims[0];
+        let surface = &parts.faces[0].surface;
+        for i in 0..4 {
+            let j = chart.join(ring, i).unwrap();
+            assert!(j.is_closed());
+            assert_eq!(j.distance(surface), Some(0.));
+        }
+        assert!(chart.join(ring, 4).is_none());
+        let TrimCurve::Line { start, .. } = &mut chart.curves[3] else {
+            panic!()
+        };
+        *start = [TAU, 0.];
+        let join = chart.join(ring, 3).unwrap();
+        assert_eq!(join.end, [TAU, 0.]);
+        assert_eq!(join.start, [0., 0.]);
+        assert!(!join.is_closed());
+        assert!(join.distance(surface).unwrap() < 1e-14);
+        chart.curves.pop();
+        assert!(chart.join(ring, 0).is_none());
     }
 
     pub(crate) fn split_seam_cylinder() -> Body {

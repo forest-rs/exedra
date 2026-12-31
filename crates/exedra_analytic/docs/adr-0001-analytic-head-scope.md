@@ -634,3 +634,13 @@ the wall would have a point on the outer loop at least as far from the
 axis at the same signed margin. Use convex bounds on complete line and
 elliptic arc spans to show the overhang is strictly inside the cylinder.
 Keep ambiguous spans unresolved when the fixed refinement budget runs out.
+
+### Inspect chart joins before body admission
+
+Use `LoopTrims::join` in traversal order for both validation and diagnostics.
+`TrimJoin::is_closed` compares unwrapped chart coordinates, including the
+closing join of each loop. A jump by one period can have zero length in
+model space and still break the chart. The lifted endpoint distance helps
+locate problems with curve ranges. It neither bounds the intervening curves
+nor licenses a repair. Readers can inspect joins on reconstructed parts
+without exposing unchecked bodies. Existing validation callers need no changes.
