@@ -111,6 +111,7 @@ impl I {
         // bounds it is affine in t, so one end of t gives the minimum.
         // Using that same fraction for both terms avoids magnifying a
         // common translation by the width of t.
+        #[inline(always)]
         fn lower(a: f64, b: f64, t: I) -> f64 {
             let t = if a <= b { t.lo } else { t.hi };
             if t == 0.0 {

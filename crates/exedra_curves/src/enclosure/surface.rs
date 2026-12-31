@@ -4,7 +4,7 @@
 //! Bound the original tensor product directly in source knot coordinates.
 
 use super::{
-    EnclosureError as Error, EnclosureScratch, I, PointEnclosure, RationalControl, alpha,
+    EnclosureError as Error, EnclosureScratch, I, PointEnclosure, RationalControl, alpha, checked,
     rational_blend,
 };
 use crate::{NurbsSurface, nurbs::span_at};
@@ -80,27 +80,45 @@ impl Piece<'_> {
                 self.knots[j + self.index + 1 - r],
             )?;
             let weights = a.weight.union(b.weight);
-            let mut blend = |u| {
-                if !admit() {
-                    return Err(Error::WorkLimit);
-                }
-                rational_blend(a, b, u, weights)
-            };
-            // Equal weights reduce to a linear blend, which already
-            // bounds both endpoints in one pass.
+            if !admit() {
+                return Err(Error::WorkLimit);
+            }
             if weights.lo == weights.hi || t.lo == t.hi {
-                d[j] = blend(t)?;
+                d[j] = rational_blend(a, b, t, weights)?;
                 continue;
             }
-            // For any fixed positive weights each coordinate is monotone
-            // in t. Bound the two endpoint ratios independently.
-            let mut c = blend(I::p(t.lo))?;
-            let other = blend(I::p(t.hi))?;
-            c.weight = c.weight.union(other.weight);
-            c.point = core::array::from_fn(|i| c.point[i].union(other.point[i]));
-            d[j] = c;
+            if !admit() {
+                return Err(Error::WorkLimit);
+            }
+            // Keep the two endpoint charges. Once their effective
+            // fractions are known we only need one coordinate blend.
+            let beta = rational_fraction(t, a.weight, b.weight);
+            let weight = checked(a.weight.lerp(b.weight, t))?
+                .intersect(weights)
+                .ok_or(Error::NumericLimit)?;
+            let mut point = [I::ZERO; 3];
+            for (k, p) in point.iter_mut().enumerate() {
+                *p = checked(a.point[k].lerp(b.point[k], beta))?;
+            }
+            d[j] = Control { point, weight };
         }
         Ok(())
+    }
+}
+
+// For positive weights the fraction t*b / ((1-t)*a + t*b) grows
+// with t and b and decreases with a. Write it as y/(x+y). Since
+// this increases with y, use the SAME bound on y in both places.
+// This avoids treating the numerator and denominator as independent.
+// Validated weights lie in [2^-256, 2^256], so sums stay finite.
+fn rational_fraction(t: I, a: I, b: I) -> I {
+    let lo = (t.lo * b.lo).next_down().max(0.);
+    let hi = (t.hi * b.hi).next_up();
+    let x = ((1. - t.lo).next_up() * a.hi).next_up();
+    let y = ((1. - t.hi).next_down().max(0.) * a.lo).next_down().max(0.);
+    I {
+        lo: (lo / (lo + x).next_up()).next_down().max(0.),
+        hi: (hi / (hi + y).next_down()).next_up().min(1.),
     }
 }
 
@@ -170,6 +188,21 @@ impl NurbsSurface {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn rational_fractions_keep_each_weight_on_both_sides_of_the_ratio() {
+        let t = I { lo: 0.25, hi: 0.5 };
+        let f = rational_fraction(t, I { lo: 1., hi: 2. }, I { lo: 2., hi: 4. });
+        assert!(f.lo <= 0.25 && f.lo > 0.24999);
+        assert!(f.hi >= 0.8 && f.hi < 0.80001);
+        let tiny = I::p(f64::from_bits(1));
+        let small = I::p(2.0_f64.powi(-256));
+        let large = I::p(2.0_f64.powi(256));
+        let near_zero = rational_fraction(tiny, large, small);
+        assert!(near_zero.valid() && near_zero.lo == 0. && near_zero.hi > 0.);
+        let whole = rational_fraction(I::UNIT, small, large);
+        assert_eq!([whole.lo, whole.hi], [0., 1.]);
+    }
 
     #[test]
     fn a_point_uses_its_own_side_of_a_break_and_a_box_visits_both() {
