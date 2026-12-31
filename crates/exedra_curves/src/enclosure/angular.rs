@@ -268,6 +268,21 @@ impl PreparedNurbsEnclosure<'_, 3> {
             }
             Ok(())
         })?;
+        // For the complete clamped curve the first and last controls
+        // are exact endpoints. Identical points and strict travel force
+        // a positive even count of half turns. Rounded projections alone
+        // cannot distinguish closure from either side of the starting ray.
+        let points = self.source.curve().points;
+        if resolved
+            && self.range == self.source.domain()
+            && self.range[0] == knots[0]
+            && knots.last() == Some(&self.range[1])
+            && points.first() == points.last()
+        {
+            least = (least + least % 2).max(2);
+            most -= most % 2;
+            resolved = least <= most;
+        }
         Ok(sense
             .filter(|_| resolved)
             .map(|direction| AngularTraversal {
@@ -330,6 +345,34 @@ mod tests {
         assert!((1.0..1.1).contains(&slope));
         assert_eq!(query(0.1, cost - 1).1, Err(EnclosureError::WorkLimit));
         assert_eq!(query(-0.1, 1000).1, Ok(None));
+    }
+
+    #[test]
+    fn exact_closure_resolves_one_or_more_turns_in_either_direction() {
+        let mut scratch = EnclosureScratch::new(2).unwrap();
+        for turns in [1, 2] {
+            let n = 4 * turns;
+            let mut knots = vec![0.];
+            knots.extend((0..=n).map(|i| i as f64));
+            knots.push(n as f64);
+            let quarter = [[1., 0., 0.], [0., 1., 0.], [-1., 0., 0.], [0., -1., 0.]];
+            let c =
+                NurbsCurve::new(2, knots, (0..=n).map(|i| quarter[i % 4]).collect(), None).unwrap();
+            for reversed in [false, true] {
+                let source = prepare(
+                    &c,
+                    SourceRange {
+                        parameters: [0., n as f64],
+                        reversed,
+                    },
+                );
+                let proof = source
+                    .angular_traversal(Placement3::IDENTITY, &mut scratch, || true)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(proof.complete_turns, Some(turns));
+            }
+        }
     }
 
     #[test]
