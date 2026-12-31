@@ -117,6 +117,83 @@ pub(super) fn layout<E>(
 }
 
 impl SplineBoundary {
+    // Over either graph the maximum slope from its rail endpoint occurs
+    // at a sample because each segment is affine. Ignore inward travel.
+    pub(in crate::validation) fn rail_factor(
+        &self,
+        net: &NurbsSurface,
+        side: usize,
+        ends: [f64; 2],
+    ) -> Option<f64> {
+        let along = side % 2;
+        let across = 1 - along;
+        let full = net.domain()[along];
+        let fixed = net.domain()[across][usize::from(side == 1 || side == 2)];
+        let mut slope = 0_f64;
+        for (k, cut) in [ends[0].min(ends[1]), ends[0].max(ends[1])]
+            .into_iter()
+            .enumerate()
+        {
+            if cut == full[k] {
+                continue;
+            }
+            let index = if along == 0 { [3, 1] } else { [0, 2] };
+            let SplineSide::Graph(traces) = &self.sides[index[k]] else {
+                return None;
+            };
+            for p in traces.iter().flat_map(|t| &t.samples) {
+                let dy = if k == 0 {
+                    cut - p.uv[along]
+                } else {
+                    p.uv[along] - cut
+                };
+                if dy > 0. {
+                    let dx = (p.uv[across] - fixed).abs().next_down();
+                    if dx <= 0. {
+                        return None;
+                    }
+                    slope = slope.max((dy.next_up() / dx).next_up());
+                }
+            }
+        }
+        if slope == 0. {
+            return Some(1.);
+        }
+        // If the off-rail rational basis weight is t, the point is at
+        // most t * weight_ratio * width from the clamped rail in parameter
+        // space. The endpoint basis is (1-x/width)^degree in the first
+        // span and vanishes elsewhere. The full domain width is a safe
+        // upper bound on the first span length at either end.
+        let ratio = if let Some(w) = net.weights() {
+            let min = w.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = w.iter().copied().fold(0., f64::max);
+            (max / min).next_up()
+        } else {
+            1.
+        };
+        let [u, v] = net.domain()[across];
+        let width = (v - u).next_up();
+        // Bound the speed of the rational side in hull diameters per
+        // parameter unit via the derivative control differences. Each
+        // weighted offset from the curve point is bounded by the largest
+        // weight times the diameter. Each difference has two terms, and
+        // the rational denominator is at least the smallest weight.
+        let step = net.knots()[along]
+            .windows(2)
+            .filter(|k| k[1] > k[0])
+            .map(|k| (k[1] - k[0]).next_down())
+            .fold(f64::INFINITY, f64::min);
+        if step <= 0. {
+            return None;
+        }
+        let degree = f64::from(net.orders()[along] - 1);
+        let scale = [slope, ratio, ratio, 2. * degree]
+            .into_iter()
+            .fold((width / step).next_up(), |s, x| (s * x).next_up());
+        let factor = (1. + scale).next_up();
+        factor.is_finite().then_some(factor)
+    }
+
     // Since each transverse edge is a strict graph and its UV pieces
     // are affine, extrema occur at samples. Disjoint ordinate ranges
     // prove both nonintersection and a lower bound on chart separation.
