@@ -232,7 +232,9 @@ impl Wall {
 /// For certified planes, cylinders, cones, spheres and tori, disjoint
 /// projections of the complete parameter domains can establish separation.
 /// For a spline, project every control in the original net, including
-/// interior controls. A torus uses only this test. A spherical parallel
+/// interior controls. A spline and a cylinder or cone can also share
+/// a level circular rim when the net confines every possible contact
+/// to the rim in both height and azimuth. A torus uses only projection. A spherical parallel
 /// shared with a plane can cover the section when it spans the chart
 /// in longitude and every meridian chord from it is transverse to the plane.
 /// Otherwise, the spline nets and lifted outlines of ruled patches

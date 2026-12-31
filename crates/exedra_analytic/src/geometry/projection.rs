@@ -13,7 +13,9 @@ pub(crate) use cap::{cylinder_cap, narrow_cap};
 mod contact;
 pub(crate) use contact::ContactBound;
 mod plane;
-pub(crate) use plane::{PlaneProjection, RimLimit, SectionLimit, angular_slack, covers_section};
+pub(crate) use plane::{
+    PlaneProjection, RimLimit, SectionLimit, angular_slack, covers_section, rim_distance,
+};
 
 type Axis = [f64; 3];
 
@@ -228,23 +230,23 @@ impl<'a> Chart<'a> {
 /// Project onto the dual height direction. The stored Z column alone
 /// need not be perpendicular to every radial displacement.
 pub(crate) fn common_heights(
-    plane: (&Surface, ParameterDomain),
+    patch: (&Surface, ParameterDomain),
     wall: (&Surface, ParameterDomain),
     trace: [[f64; 2]; 2],
 ) -> Option<[f64; 2]> {
     let column = |i: usize| wall.0.frame().rows.map(|r| Range::exact(r[i]));
     let n = super::enclosure::enclosure_cross(column(0), column(1));
-    let chart = Chart::new(plane.0, plane.1)?;
+    let chart = Chart::new(patch.0, patch.1)?;
     let offset = |d| chart.project(d).sub(enclosure_dot(d, column(3)));
     let heights = offset(n).div(enclosure_dot(n, column(2)))?;
     let range = padded(wall.1.v);
     let mut lo = heights.lo.max(range.lo);
     let mut hi = heights.hi.min(range.hi);
     if let Surface::Cone(c) = wall.0 {
-        // The plane may extend past the trace where the cone is too
+        // The patch may extend past the trace where the cone is too
         // narrow to reach it. Use the smaller-radius end to suggest a
         // direction only. The inequality covers every azimuth at h:
-        // min(plane) <= h * dot(d, z) + reach * (radius + slope * h).
+        // min(patch) <= h * dot(d, z) + reach * (radius + slope * h).
         let [a, b] = trace;
         let u = if c.radius_at(a[1])? <= c.radius_at(b[1])? {
             a[0]

@@ -113,12 +113,8 @@ impl PlaneProjection {
     // the end of the trace. Use the dual basis so the axis contributes
     // exactly zero even when the stored frame isn't quite orthogonal.
     fn radial(plane: &Plane, wall: &Surface, end: f64, sign: f64) -> Option<Self> {
+        let (n, o, scale) = radial_basis(wall, end, sign)?;
         let column = |s: exedra_math::Placement3, i: usize| s.rows.map(|r| Range::exact(r[i]));
-        let [x, y, z, o] = [0, 1, 2, 3].map(|i| column(wall.frame(), i));
-        let [c, s] = unit_angle(end)?;
-        let radial = core::array::from_fn(|i| x[i].mul(c).add(y[i].mul(s)));
-        let n = enclosure_cross(z, radial);
-        let scale = Range::exact(sign).div(enclosure_dot(enclosure_cross(x, y), z))?;
         let dot = |i| enclosure_dot(n, column(plane.frame(), i));
         Some(Self {
             origin: dot(3).sub(enclosure_dot(n, o)).mul(scale),
@@ -126,6 +122,50 @@ impl PlaneProjection {
             v: dot(1).mul(scale),
         })
     }
+}
+
+fn radial_basis(wall: &Surface, end: f64, sign: f64) -> Option<([Range; 3], [Range; 3], Range)> {
+    let column = |s: exedra_math::Placement3, i: usize| s.rows.map(|r| Range::exact(r[i]));
+    let [x, y, z, o] = [0, 1, 2, 3].map(|i| column(wall.frame(), i));
+    let [c, s] = unit_angle(end)?;
+    let radial = core::array::from_fn(|i| x[i].mul(c).add(y[i].mul(s)));
+    let n = enclosure_cross(z, radial);
+    let scale = Range::exact(sign).div(enclosure_dot(enclosure_cross(x, y), z))?;
+    Some((n, o, scale))
+}
+
+// A level rim on a cylinder or cone can meet a curved patch. First
+// enclose all common heights in the wall frame. Then bound the distance
+// outside the two radial planes of the rim using the complete patch.
+pub(crate) fn rim_distance(
+    patch: (&Surface, ParameterDomain),
+    wall: (&Surface, ParameterDomain),
+    ends: [[f64; 2]; 2],
+) -> Option<f64> {
+    let [[a, h], [b, k]] = ends;
+    if h != k || a == b {
+        return None;
+    }
+    let slope = match wall.0 {
+        Surface::Cylinder(_) => 0.,
+        Surface::Cone(c) => c.slope().abs(),
+        _ => return None,
+    };
+    let [lo, hi] = super::common_heights(patch, wall, ends)?;
+    let dz = Range::checked(lo, hi).sub(Range::exact(h)).magnitude();
+    let chart = Chart::new(patch.0, patch.1)?;
+    let travel = lateral_travel(wall.0, wall.1, [a, b], |end, sign| {
+        let (n, o, scale) = radial_basis(wall.0, end, sign)?;
+        let distance = chart.project(n).sub(enclosure_dot(n, o)).mul(scale);
+        distance.finite().then_some(distance.lo)
+    })?;
+    // Follow the generator to the level of the rim, then the chord
+    // to its nearest end. Include the allowed frame distortion.
+    let distance = Range::exact(dz)
+        .mul(Range::exact(1.).add(Range::exact(slope)))
+        .add(Range::exact(travel))
+        .scale(1. + 8. * crate::geometry::FRAME_TOLERANCE);
+    distance.finite().then_some(distance.hi)
 }
 
 /// Maximum lateral travel at the trace radius needed to reach any
@@ -137,6 +177,17 @@ pub(crate) fn angular_slack(
     domain: ParameterDomain,
     angles: [f64; 2],
     minimum: impl Fn(&PlaneProjection) -> Option<f64>,
+) -> Option<f64> {
+    lateral_travel(wall, domain, angles, |end, sign| {
+        minimum(&PlaneProjection::radial(plane, wall, end, sign)?)
+    })
+}
+
+fn lateral_travel(
+    wall: &Surface,
+    domain: ParameterDomain,
+    angles: [f64; 2],
+    minimum: impl Fn(f64, f64) -> Option<f64>,
 ) -> Option<f64> {
     let radius = match wall {
         Surface::Cylinder(c) => Range::exact(c.radius()),
@@ -184,7 +235,7 @@ pub(crate) fn angular_slack(
             return None;
         }
         let [cos, _] = unit_angle(half)?;
-        let limit = minimum(&PlaneProjection::radial(plane, wall, end, sign)?)?;
+        let limit = minimum(end, sign)?;
         let travel = Range::exact((-limit).max(0.))
             .mul(Range::exact(radius.hi))
             .div(Range::exact(radius.lo).mul(cos))?;
@@ -471,6 +522,60 @@ mod tests {
     use super::*;
     use core::f64::consts::{FRAC_PI_2, PI, TAU};
     use exedra_math::Placement3;
+
+    #[test]
+    fn the_entire_net_must_stay_on_the_rim_side_of_both_cuts() {
+        use crate::geometry::NurbsSurface;
+        let domain = ParameterDomain {
+            u: ParameterRange::UNIT,
+            v: ParameterRange::UNIT,
+        };
+        let sector = ParameterDomain {
+            u: ParameterRange::new(-0.4, 2.).unwrap(),
+            ..domain
+        };
+        // A rational quarter circle at height zero continues down the wall.
+        // The wall extends past both ends. A middle control can bring the
+        // patch back above zero, or across the radial cut at either end.
+        let patch = |mid| {
+            let mut controls = alloc::vec::Vec::new();
+            let mut weights = alloc::vec::Vec::new();
+            for [x, y, w] in [
+                [1., 0., 1.],
+                [1., 1., core::f64::consts::FRAC_1_SQRT_2],
+                [0., 1., 1.],
+            ] {
+                for z in [0., -0.5, -1.] {
+                    controls.push([x, y, z]);
+                    weights.push(w);
+                }
+            }
+            controls[4] = mid;
+            Surface::spline(
+                NurbsSurface::new(
+                    [3, 3],
+                    core::array::from_fn(|_| alloc::vec![0., 0., 0., 1., 1., 1.]),
+                    controls,
+                    Some(weights),
+                )
+                .unwrap(),
+            )
+        };
+        for wall in [
+            Surface::cylinder(Placement3::IDENTITY, 1.).unwrap(),
+            Surface::cone(Placement3::IDENTITY, 1., 0.25).unwrap(),
+        ] {
+            let bound = |mid, ends| rim_distance((&patch(mid), domain), (&wall, sector), ends);
+            let ends = [[0., 0.], [FRAC_PI_2, 0.]];
+            let good = [1., 1., -0.5];
+            assert!(bound(good, ends).unwrap() < 1e-10);
+            assert!(bound(good, [ends[1], ends[0]]).unwrap() < 1e-10);
+            for mid in [[1., 1., 0.1], [-0.2, 1., -0.5], [1., -0.2, -0.5]] {
+                assert!(bound(mid, ends).is_none_or(|d| d > 0.01));
+            }
+            assert!(bound(good, [[0., 0.], [FRAC_PI_2, 0.1]]).is_none());
+        }
+    }
 
     #[test]
     fn trim_overhang_must_be_strictly_inside_the_cylinder() {
