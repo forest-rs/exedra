@@ -248,8 +248,9 @@ and knots. The whole candidate must meet the model gap on every edge.
 This leaves authored parameter curves and the 3D geometry unchanged.
 
 Ellipses retain the authored major axis. On an oblique cylindrical section
-the height varies sinusoidally with angle. Explicit spline pcurves for such
-sections are outside this subset. Cylinder charts use radians around the axis and metres along it.
+the height varies sinusoidally with angle. A single polynomial Bézier span
+can represent the corresponding cylinder chart when the complete
+lifted curve stays within the edge gap. Cylinder charts use radians around the axis and metres along it.
 Conical walls require a positive reference radius and a semi-angle strictly
 between zero and π/2 in SI radians. Direct circles and straight generators
 map to angle and axial height. Explicit cone pcurves remain unsupported because
@@ -526,10 +527,11 @@ The standalone curve and edges with authored parameter curves keep their
 original seam. The search charges the control count plus 64 splits,
 multiplied by order squared, against the reader's spline budget.
 
-For a planar circular edge the chart can encode a full turn as equal-angle
+For a planar circle or ellipse the chart can encode a full turn as equal-angle
 rational quadratic spans. The reader checks the span joins, every control
 and relative weight, and the traversal direction against the projected
-edge. It uses the edge's angular interval for the resulting trim. This
+edge within the remaining correspondence budget. It uses the edge's
+angular interval for the resulting trim. This
 preserves the selected arc without assuming rational parameters are angles.
 
 For a planar face, `boundary` can retain a whole spline as a shared 3D
@@ -587,8 +589,10 @@ trims. Check `report.face_trims` separately for the arrangement result.
 Cylindrical bands can include such rims when their full height bounds
 establish separation. Cylinders also accept explicit spline pcurves
 with the same knots, weights and parameter interval as the spatial spline.
-Only the axial coordinate is scaled to metres. A finite affine segment can
-also select part of a generator or a circular rim. Explicit spline pcurves
+Only the axial coordinate is scaled to metres. Unbounded axial and circumferential
+lines can meet at their chart intersection. A clamped spline with strictly
+ordered controls along one coordinate can also select part of a generator
+or a circular rim. Drift in the other coordinate counts against the gap. Explicit spline pcurves
 on cones remain unsupported. Callers matching native trims must handle the new
 `TrimCurve::ProjectedRim` variant.
 
