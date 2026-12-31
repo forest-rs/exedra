@@ -14,6 +14,12 @@ At a collapsed boundary it may evaluate to a single point throughout.
 At a clamped endpoint the section copies the original points and weights
 exactly. Interior sections generally incur rounding.
 
+`NurbsSurface::revolution(&profile, origin, axis)` adds a full turn around
+a directed axis. V keeps the original rational profile. U follows a
+rational circle with knots at quarter turns. Existing callers need no
+changes. When migrating from an angle-based evaluation, convert the angle
+within each quarter to a rational parameter before evaluating the net.
+
 Use `surface.restrict([[u0, u1], [v0, v1]])` to keep a rectangle in the
 original parameter space. It clamps the resulting net at all four ends
 by knot insertion in homogeneous coordinates. Cuts at jumps retain the

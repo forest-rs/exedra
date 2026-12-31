@@ -14,6 +14,7 @@ use core::fmt;
 type H = WeightedPoint<3>;
 
 mod restrict;
+mod revolution;
 
 /// A checked tensor-product B-spline in 3D. Controls and optional weights
 /// run along V first, at offset `u * dimensions()[1] + v`.
