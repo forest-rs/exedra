@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Bound contact near the extremum of a circular cross-section.
-use super::{Range, enclosure_dot, norm_upper, padded, project};
+use super::{Arc, Range, enclosure_dot, norm_upper, padded, project};
 use crate::geometry::{
-    Cylinder, FRAME_TOLERANCE, ParameterRange, Plane,
+    Cylinder, FRAME_TOLERANCE, ParameterDomain, ParameterRange, Plane, Surface,
     enclosure::{enclosure_cross, unit_angle},
 };
 
@@ -21,15 +21,40 @@ pub(crate) fn narrow_cap(
     angle: f64,
     allowance: f64,
 ) -> Option<()> {
+    let ([x, y, z], offset) = plane_in_frame(plane, cylinder.frame());
+    let cut = offset.sub(z.mul(padded(heights)));
+    contains_cut([x, y], cut, cylinder.radius(), angle, allowance)
+}
+
+// At azimuth u, a torus cuts the radial plane in a circle about
+// R (cos u, sin u, 0). A sphere has R = 0. Project the cutting plane
+// onto that circle for every azimuth, retaining the center offset.
+pub(crate) fn parallel_cap(
+    plane: &Plane,
+    wall: &Surface,
+    domain: ParameterDomain,
+    latitude: f64,
+    allowance: f64,
+) -> Option<()> {
+    let (major, minor) = match wall {
+        Surface::Sphere(s) => (0., s.radius()),
+        Surface::Torus(t) => (t.major_radius(), t.minor_radius()),
+        _ => return None,
+    };
+    let ([x, y, z], offset) = plane_in_frame(plane, wall.frame());
+    let radial = Arc::new(padded(domain.u)).project(x, y);
+    let cut = offset.sub(radial.scale(major));
+    contains_cut([radial, z], cut, minor, latitude, allowance)
+}
+
+fn plane_in_frame(plane: &Plane, frame: exedra_math::Placement3) -> ([Range; 3], Range) {
     let column = |i: usize| plane.frame().rows.map(|r| Range::exact(r[i]));
     let normal = enclosure_cross(column(0), column(1));
-    let frame = cylinder.frame();
     let [x, y, z] = [0, 1, 2].map(|i| project(normal, frame.rows.map(|r| r[i])));
     let delta = core::array::from_fn(|i| {
         Range::exact(plane.frame().rows[i][3]).sub(Range::exact(frame.rows[i][3]))
     });
-    let cut = enclosure_dot(normal, delta).sub(z.mul(padded(heights)));
-    contains_cut([x, y], cut, cylinder.radius(), angle, allowance)
+    ([x, y, z], enclosure_dot(normal, delta))
 }
 
 // Project both cylinders onto the first radial frame. At a common point
@@ -106,6 +131,32 @@ mod tests {
     use super::*;
     use crate::geometry::Surface;
     use exedra_math::Placement3;
+
+    #[test]
+    fn a_tangent_parallel_must_cover_both_returns_at_every_azimuth() {
+        use core::f64::consts::{FRAC_PI_2, TAU};
+        let torus = Surface::torus(Placement3::IDENTITY, 3., 1.).unwrap();
+        let domain = ParameterDomain {
+            u: ParameterRange::new(0., TAU).unwrap(),
+            v: ParameterRange::new(0., TAU).unwrap(),
+        };
+        let check = |tilt, h, v| {
+            let Surface::Plane(p) =
+                Surface::plane(Placement3::rotate_x_then_translate(tilt, 0., 0., h)).unwrap()
+            else {
+                unreachable!()
+            };
+            parallel_cap(&p, &torus, domain, v, 1e-5)
+        };
+        assert!(check(0., 1., FRAC_PI_2).is_some());
+        assert!(check(0., -1., -FRAC_PI_2).is_some());
+        assert!(check(0., 1., -FRAC_PI_2).is_none());
+        // A plane offset of only 1e-8 gives two circles more than
+        // 1e-4 from the top. A small tilt produces the same problem.
+        assert!(check(0., 1. - 1e-8, FRAC_PI_2).is_none());
+        assert!(check(1e-8, 1., FRAC_PI_2).is_none());
+    }
+
     #[test]
     fn nested_and_external_tangencies_need_an_isolated_generator() {
         use core::f64::consts::PI;

@@ -9,7 +9,7 @@ use super::{
 };
 
 mod cap;
-pub(crate) use cap::{cylinder_cap, narrow_cap};
+pub(crate) use cap::{cylinder_cap, narrow_cap, parallel_cap};
 mod contact;
 pub(crate) use contact::ContactBound;
 mod plane;
@@ -425,7 +425,7 @@ pub(crate) fn section_stretch(
     let distance_from_zero = |r: Range| r.lo.max(-r.hi);
     let (component, length) = match coverage {
         Coverage::Latitude(v) => {
-            if !matches!(wall, Surface::Sphere(_)) {
+            if !matches!(wall, Surface::Sphere(_) | Surface::Torus(_)) {
                 return None;
             }
             // At the same azimuth the chord to any other latitude is
@@ -456,7 +456,9 @@ pub(crate) fn section_stretch(
             plane_domain,
         } => {
             match wall {
-                Surface::Cylinder(_) => {}
+                // At a fixed meridian parameter the major circle of
+                // a ring torus also has strictly positive radius.
+                Surface::Cylinder(_) | Surface::Torus(_) => {}
                 Surface::Cone(c) => {
                     for v in domain.v.bounds() {
                         c.radius_at(v)?;
@@ -772,6 +774,36 @@ mod tests {
         assert!((core::f64::consts::SQRT_2..1.415).contains(&bound));
         // Tilting the plane can put that chord in the plane.
         assert_eq!(stretch(FRAC_PI_2 * 0.5), None);
+    }
+
+    #[test]
+    fn a_meridian_cut_can_meet_the_opposite_side_of_a_torus() {
+        use core::f64::consts::{FRAC_PI_2, PI};
+        let torus = Surface::torus(Placement3::IDENTITY, 3., 1.).unwrap();
+        let Surface::Plane(plane) =
+            Surface::plane(Placement3::rotate_x_then_translate(FRAC_PI_2, 0., 0., 0.)).unwrap()
+        else {
+            unreachable!()
+        };
+        let stretch = |end| {
+            section_stretch(
+                &plane,
+                &torus,
+                ParameterDomain {
+                    u: ParameterRange::new(0., end).unwrap(),
+                    v: ParameterRange::UNIT,
+                },
+                Coverage::Height {
+                    angles: [0.; 2],
+                    plane_domain: ParameterDomain {
+                        u: ParameterRange::new(-5., 5.).unwrap(),
+                        v: ParameterRange::UNIT,
+                    },
+                },
+            )
+        };
+        assert!(stretch(FRAC_PI_2).unwrap() < 1.415);
+        assert_eq!(stretch(PI), None);
     }
 
     #[test]

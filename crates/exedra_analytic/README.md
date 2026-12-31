@@ -849,7 +849,13 @@ A sphere or torus can give `Separated` where earlier
 checks returned `Unresolved`. With no spline surface the cost stays at one unit per pair.
 The query projects the complete surface patch, including interior extrema
 in both azimuth and the meridian. An outline alone cannot enclose a
-spherical cap or toroidal bend. A possible intersection stays unresolved.
+spherical cap or toroidal bend.
+
+**Migration.** A plane sharing a parallel with a sphere or torus can
+also return `SharedRim` at tangency. The test bounds both possible
+branches across every azimuth. Moving a plane by less than the model
+gap can still put the two intersections too far from the rim. A plane
+sharing a torus meridian must exclude the opposite branch.
 
 For parallel cylinders the same query tests the transverse profiles and
 projects both walls onto a common axis. Different radii can separate nested

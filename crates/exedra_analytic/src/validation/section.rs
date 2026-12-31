@@ -287,9 +287,10 @@ impl Wall {
 /// beyond the neighboring chart. On a strip, the transverse cuts bound
 /// travel back to the retained part of that side. A single piece of a
 /// multi-edge side cannot stand in for its neighbors.
-/// A torus uses only projection. A spherical parallel shared with a
-/// plane can cover the section when it spans the chart
-/// in longitude and every meridian chord from it is transverse to the plane.
+/// A plane can meet a sphere or torus along a parallel spanning the
+/// chart in longitude. Check the meridian chords or bound the entire
+/// circular cap at a tangency. A plane can also share a torus meridian
+/// when the opposite branch is excluded.
 /// Otherwise, the spline nets and lifted outlines of ruled patches
 /// can also separate unrelated faces or confine all
 /// contact within the model gap of one shared vertex or straight edge.

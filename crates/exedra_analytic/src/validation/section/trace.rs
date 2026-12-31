@@ -24,11 +24,7 @@ pub(super) fn prepare<F, E>(
     gap: f64,
 ) -> Vec<Trace> {
     use Region::{ChartOnly, Cone, Cylinder, Plane};
-    let wall = |i: usize| {
-        matches!(regions[i], Cone(_) | Cylinder(_))
-            || (matches!(regions[i], ChartOnly)
-                && matches!(body.faces()[i].surface, Surface::Sphere(_)))
-    };
+    let wall = |i: usize| matches!(regions[i], Cone(_) | Cylinder(_) | ChartOnly);
     let plane_wall = regions.iter().any(|r| matches!(r, Plane(_))) && (0..regions.len()).any(wall);
     let cone_cylinder = regions.iter().any(|r| matches!(r, Cone(_)))
         && regions.iter().any(|r| matches!(r, Cylinder(_)));
@@ -263,6 +259,13 @@ fn trace<F, E>(
         {
             (s.radius(), 0.)
         }
+        Surface::Torus(t)
+            if matches!(trim, TrimCurve::Line { .. })
+                && matches!(curve, Curve::Circle(_))
+                && (a[1] == b[1] || a[0] == b[0]) =>
+        {
+            ((t.major_radius() + t.minor_radius()).next_up(), 0.)
+        }
         _ => return None,
     };
     let contact = if matches!(curve, Curve::Line(_)) {
@@ -312,15 +315,45 @@ fn trace<F, E>(
             accepts(crate::geometry::cone_stretch(cone, cylinder)?, du * radius)
         }
         Surface::Plane(support) => {
-            if matches!(face.surface, Surface::Sphere(_)) {
-                let du = slack(a[0], b[0], face.domain.u)?;
+            if let Surface::Torus(t) = &face.surface
+                && a[0] == b[0]
+            {
+                // Along a meridian, V is an angle. At the same V the
+                // azimuthal chord has the same direction as on a cylinder.
+                let dv = slack(a[1], b[1], face.domain.v)?;
                 let stretch = section_stretch(
                     support,
                     &face.surface,
                     face.domain,
-                    Coverage::Latitude(a[1]),
+                    Coverage::Height {
+                        angles: [a[0]; 2],
+                        plane_domain: neighbor.domain,
+                    },
                 )?;
-                return accepts(stretch, du * radius);
+                return accepts(stretch, dv * t.minor_radius());
+            }
+            if matches!(face.surface, Surface::Sphere(_) | Surface::Torus(_)) {
+                let du = slack(a[0], b[0], face.domain.u)?;
+                let travel = du * radius;
+                if let Some(hit) = section_stretch(
+                    support,
+                    &face.surface,
+                    face.domain,
+                    Coverage::Latitude(a[1]),
+                )
+                .and_then(|s| accepts(s, travel))
+                {
+                    return Some(hit);
+                }
+                let allowance = ((gap - wall_gap).next_down() - 2. * travel).next_down();
+                crate::geometry::parallel_cap(
+                    support,
+                    &face.surface,
+                    face.domain,
+                    a[1],
+                    allowance,
+                )?;
+                return Some(contact);
             }
             // At equal azimuth compare along a generator. If the trace
             // ends early, either the planar outline or the finite height

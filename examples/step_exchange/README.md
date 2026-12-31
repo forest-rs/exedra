@@ -318,7 +318,7 @@ These tests require certified trims on both faces. Unresolved pairs
 count as unsupported.
 The supplied limit applies independently to polygon corner pairs and
 section work. Each section attempt costs one unit. Pairs involving a
-sphere or torus use only the chart test. For two other supported faces
+sphere or torus use chart tests and precomputed rim evidence. For two other supported faces
 with certified trims, add one per planar edge, one per wall use beyond the
 first four on each wall, and one per spline control on either boundary,
 including projected rim sources.
