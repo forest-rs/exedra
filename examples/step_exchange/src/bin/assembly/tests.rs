@@ -98,10 +98,16 @@ fn repeated_part_keeps_both_paths_and_clearance_faces() -> Result<()> {
         );
     }
     let glb = GlbDocument::parse(&bytes)?;
-    let nodes = glb.json()["nodes"].as_array().unwrap();
-    let meshes: Vec<_> = nodes.iter().filter_map(|n| n.get("mesh")).collect();
+    let json = glb.json();
+    let nodes = json["nodes"].as_array().unwrap();
+    let uses: Vec<_> = nodes.iter().filter(|n| n.get("mesh").is_some()).collect();
+    assert_eq!(uses.len(), 2);
+    assert_ne!(uses[0]["mesh"], uses[1]["mesh"]);
+    assert_ne!(uses[0]["matrix"], uses[1]["matrix"]);
+    let meshes = json["meshes"].as_array().unwrap();
     assert_eq!(meshes.len(), 2);
     assert_eq!(meshes[0], meshes[1]);
+    assert_eq!(report["glb_triangles"], 24);
     Ok(())
 }
 
@@ -124,7 +130,7 @@ fn distant_geometry_keeps_local_mesh_precision_and_world_clearance() -> Result<(
     let glb = GlbDocument::parse(&bytes)?;
     let json = glb.json();
     let meshes = json["meshes"].as_array().unwrap();
-    assert_eq!(meshes.len(), 1);
+    assert_eq!(meshes.len(), 2);
     let pos = usize::try_from(
         meshes[0]["primitives"][0]["attributes"]["POSITION"]
             .as_u64()

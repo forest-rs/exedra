@@ -420,8 +420,12 @@ to coverage of parts and styles.
 
 The example treats the input as Z up and maps RGB triples directly to
 linear display colors. It recognizes the eight basic draughting colors.
-It binds whole-solid finishes to individual occurrences. Material variants
-can share geometry accessors in the GLB while using distinct mesh records.
+It binds whole-solid finishes to individual occurrences. Each drawable
+node gets a separate mesh record to avoid disappearing placements in macOS
+Preview. Repeated uses still share geometry buffers and retain their local
+transforms. `glb_triangles` now counts each placed copy of a repeated mesh.
+Earlier reports counted matching mesh records once. See the
+[glTF instancing decision](../../crates/exedra_io_gltf/docs/adr-0005-gpu-instancing.md).
 The display file omits analytic topology and other STEP-specific metadata.
 
 The JSON report gives mesh clearances within 12 mm at a display tolerance
