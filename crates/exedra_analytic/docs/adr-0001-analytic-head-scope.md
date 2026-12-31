@@ -668,3 +668,11 @@ project strictly past the neighboring chart, the signed projection bounds
 their total weight. Multiply by the net diameter and add the boundary error
 before identifying the shared edge. A fitted plane through side controls
 only proposes a direction. Both complete nets participate in the bound.
+
+For a trimmed strip, the point at the same running parameter may lie
+past a retained endpoint. Bound that overrun from the outward slopes
+of both piecewise linear cuts. Clamping bounds transverse parameter
+travel by the off-side weight times the domain width and weight ratio.
+A derivative bound converts the overrun into distance along the side.
+Prepare the resulting distance allowance once per rail. Refuse the
+proof when a clipped end lacks a certified transverse graph.

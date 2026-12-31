@@ -167,7 +167,7 @@ impl OutlineQuery {
             Feature::Edge(e) => {
                 if let Some(contact) = super::planar::shared_line(body, faces, trims, e, gap)
                     .or_else(|| super::trace::shared_wall_edge(body, faces, trims, e, gap))
-                    .or_else(|| spline_side(body, faces, regions, e, gap))
+                    .or_else(|| spline_side(body, faces, regions, e))
                 {
                     return Some(contact);
                 }
@@ -213,14 +213,13 @@ fn spline_side<F, E>(
     faces: [FaceId; 2],
     regions: &[super::Region],
     edge: EdgeId,
-    gap: f64,
 ) -> Option<SectionContact> {
     use crate::geometry::Surface;
     for [a, b] in [faces, [faces[1], faces[0]]] {
-        let super::Region::Spline { sides, error, .. } = &regions[a.index()] else {
+        let super::Region::Spline { sides, .. } = &regions[a.index()] else {
             continue;
         };
-        let Some(side) = sides.iter().position(|e| *e == Some(edge)) else {
+        let Some(side) = sides.iter().position(|s| s.edge == Some(edge)) else {
             continue;
         };
         let Surface::Spline(net) = &body.faces()[a.index()].surface else {
@@ -229,7 +228,7 @@ fn spline_side<F, E>(
         let other = &body.faces()[b.index()];
         if let Some(travel) =
             crate::geometry::side_distance((&other.surface, other.domain), net, side)
-            && (travel + error).next_up() <= gap
+            && travel <= sides[side].allowance
         {
             return Some(if matches!(body.edge(edge)?.regular()?.0, Curve::Line(_)) {
                 SectionContact::SharedEdge(edge)

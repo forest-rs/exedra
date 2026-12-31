@@ -33,8 +33,8 @@ pub enum SectionContact {
     /// multiple shared native vertices. No connecting edge is implied.
     MultipleSharedVertices,
     /// All contact lies within the model gap of this shared curved edge.
-    /// A rim can be a projected curve on a cone or cylinder or a complete
-    /// side of a spline patch.
+    /// A rim can be a projected curve on a cone or cylinder or the
+    /// retained portion of a natural spline side.
     SharedRim(EdgeId),
     /// The shared straight boundary edge covers the complete common section
     /// within the model gap. This does not guarantee constructible endpoints.
@@ -72,14 +72,46 @@ enum Region {
     Spline {
         edges: usize,
         controls: usize,
-        sides: [Option<EdgeId>; 4],
-        error: f64,
+        sides: [Rail; 4],
     },
     Cone(CircularRegion),
     // Every certified cylinder has a bounding chart. Only some have
     // the two ordered rims required to establish a crossing.
     Cylinder(CircularRegion),
     Other,
+}
+
+// Maximum distance from the complete natural side that still leaves
+// room for travel to the retained interval and its correspondence error.
+#[derive(Clone, Copy, Debug, Default)]
+struct Rail {
+    edge: Option<EdgeId>,
+    allowance: f64,
+}
+
+impl Rail {
+    fn prepare(
+        boundary: &super::SplineBoundary,
+        net: &crate::geometry::NurbsSurface,
+        index: usize,
+        gap: f64,
+    ) -> Self {
+        let (edge, factor) = match &boundary.sides[index] {
+            super::SplineSide::Edge(co) => (co.edge, 1.),
+            super::SplineSide::Split(spans) if spans.len() == 1 => {
+                let Some(factor) = boundary.rail_factor(net, index, spans[0].parameters) else {
+                    return Self::default();
+                };
+                (spans[0].coedge.edge, factor)
+            }
+            _ => return Self::default(),
+        };
+        let allowance = ((gap - boundary.max_gap).next_down() / factor).next_down();
+        Self {
+            edge: Some(edge),
+            allowance,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -242,11 +274,11 @@ impl Wall {
 /// For a spline, project every control in the original net, including
 /// interior controls. A spline and a cylinder or cone can also share
 /// a level circular rim when the net confines every possible contact
-/// to the rim in both height and azimuth. A single edge covering a
-/// complete natural side of a spline can also bound the contact when
-/// all other controls project strictly beyond the neighboring chart.
-/// This uses the side correspondence from local validation. Split sides
-/// and interior cuts cannot supply that correspondence.
+/// to the rim in both height and azimuth. A single edge on a natural
+/// spline side can bound contact when all other controls project strictly
+/// beyond the neighboring chart. On a strip, the transverse cuts bound
+/// travel back to the retained part of that side. A single piece of a
+/// multi-edge side cannot stand in for its neighbors.
 /// A torus uses only projection. A spherical parallel shared with a
 /// plane can cover the section when it spans the chart
 /// in longitude and every meridian chord from it is transverse to the plane.
@@ -285,7 +317,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         policy: &BoundaryValidationPolicy,
         max_tests: usize,
     ) -> Result<Self, BoundaryValidationError> {
-        // Reuse the whole-side correspondence established at admission.
+        // Reuse the side correspondence established at admission.
         // Do not retain sampled traces or scan the edge tables a second time.
         let mut regions = Vec::new();
         let boundary = body.indexed_boundary_with_sides(
@@ -296,14 +328,10 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                 let Surface::Spline(net) = &face.surface else {
                     unreachable!()
                 };
-                let mut sides = [None; 4];
-                if let Some(b) = boundary {
-                    for (slot, side) in sides.iter_mut().zip(&b.sides) {
-                        if let super::SplineSide::Edge(co) = side {
-                            *slot = Some(co.edge);
-                        }
-                    }
-                }
+                let sides = core::array::from_fn(|i| {
+                    boundary
+                        .map_or_else(Rail::default, |b| Rail::prepare(b, net, i, policy.max_gap))
+                });
                 regions.resize_with(body.faces().len(), || Region::Other);
                 regions[id.index()] = Region::Spline {
                     edges: face
@@ -313,7 +341,6 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                         .sum(),
                     controls: net.points().len(),
                     sides,
-                    error: boundary.map_or(0., |b| b.max_gap),
                 };
             },
         )?;

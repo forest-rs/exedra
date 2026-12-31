@@ -696,6 +696,33 @@ fn transverse_graphs_retain_each_use_and_check_between_vertices() {
         assert_eq!(samples.last().unwrap().fraction, 1.);
         assert!(samples.windows(2).all(|s| s[0].fraction < s[1].fraction
             && s[0].uv[usize::from(transpose)] < s[1].uv[usize::from(transpose)]));
+        // Both transverse graphs can extend beyond a rail. On the left
+        // the straight top rises by 0.1. On the right the curved bottom
+        // departs faster than its endpoint chord suggests.
+        let Surface::Spline(net) = &parts.faces[0].surface else {
+            unreachable!()
+        };
+        let factor = |net: &NurbsSurface, i: usize| {
+            let SplineSide::Split(spans) = &boundary.sides[i] else {
+                panic!()
+            };
+            assert_eq!(spans.len(), 1);
+            boundary.rail_factor(net, i, spans[0].parameters).unwrap()
+        };
+        let left = if transpose { 0 } else { 3 };
+        assert!((factor(net, left) - 1.2).abs() < 1e-12);
+        assert!(factor(net, left ^ 2) > 1. + 2. * 0.2 / 0.75);
+        // Weight variation affects both the transverse parameter
+        // bound and the speed along the rail.
+        let weighted = NurbsSurface::new(
+            net.orders(),
+            net.knots().map(<[f64]>::to_vec),
+            net.points().to_vec(),
+            Some(vec![1., 2., 1., 1.]),
+        )
+        .unwrap();
+        assert!((factor(&weighted, left) - 1.8).abs() < 1e-12);
+
         let body = Body::try_from_parts(
             parts,
             &ValidationPolicy {

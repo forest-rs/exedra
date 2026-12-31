@@ -682,6 +682,10 @@ whose opposite end is the apex. On a sphere every chord along a meridian
 from the rim must cross the plane transversely with enough clearance
 to bound the displacement within the model gap.
 
+A spline rim may cover only the retained interval of a natural side.
+Use the reported native edge's own range. The proof charges travel past
+either end of that interval against the same model gap.
+
 A plane can share an entire section with a cone or cylinder. Preparation
 looks for a common edge spanning the wall in angle or height. The height
 test can restrict the wall to the range reachable by the planar face.
