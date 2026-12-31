@@ -1451,10 +1451,13 @@ fn a_curved_spline_side_keeps_its_edge_identity_against_a_plane() {
     let id = EdgeId(crate::usize_to_u32(i));
     let edge = &mut body.parts.edges[i];
     let [a, b] = [edge.start, edge.end].map(|id| body.parts.vertices[id.index()]);
-    let curve =
-        NurbsCurve::new(3, vec![0., 0., 0., 1., 1., 1.], vec![a, points[2], b], None).unwrap();
+    let mid = points[2];
+    let curve = |a, m, b| {
+        let span = NurbsCurve::new(3, vec![0., 0., 0., 1., 1., 1.], vec![a, m, b], None).unwrap();
+        Curve::nurbs(span).unwrap()
+    };
     let (support, range) = edge.regular_mut().unwrap();
-    *support = Curve::nurbs(curve).unwrap();
+    *support = curve(a, mid, b);
     *range = ParameterRange::UNIT;
     let knots = [
         vec![u[0], u[0], u[0], u[1], u[1], u[1]],
@@ -1479,5 +1482,43 @@ fn a_curved_spline_side_keeps_its_edge_identity_against_a_plane() {
     let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 512).unwrap();
     for pair in [[cap, other], [other, cap]] {
         assert_eq!(q.classify(pair), Ok(Contact::SharedRim(id)));
+    }
+
+    // Split the exact same quadratic in half and start each loop at
+    // the new vertex. Neither native edge alone covers the section.
+    let left = exedra_math::lerp(a, mid, 0.5);
+    let right = exedra_math::lerp(mid, b, 0.5);
+    let split = exedra_math::lerp(left, right, 0.5);
+    let vertex = VertexId(crate::usize_to_u32(body.parts.vertices.len()));
+    body.parts.vertices.push(split);
+    let tail = EdgeId(crate::usize_to_u32(body.parts.edges.len()));
+    let edge = &mut body.parts.edges[i];
+    let end = edge.end;
+    edge.end = vertex;
+    *edge.regular_mut().unwrap().0 = curve(a, left, split);
+    body.parts.edges.push(Edge::new(
+        curve(split, right, b),
+        ParameterRange::UNIT,
+        vertex,
+        end,
+        (),
+    ));
+    for f in [cap, other] {
+        let l = body.parts.faces[f.index()].loops[0];
+        let uses = &mut body.parts.loops[l.index()].coedges;
+        let k = uses.iter().position(|c| c.edge == id).unwrap();
+        let reversed = uses[k].reversed;
+        uses.insert(
+            k + usize::from(!reversed),
+            Coedge {
+                edge: tail,
+                reversed,
+            },
+        );
+        uses.rotate_left(k + 1);
+    }
+    let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 512).unwrap();
+    for pair in [[cap, other], [other, cap]] {
+        assert_eq!(q.classify(pair), Ok(Contact::SharedChain));
     }
 }

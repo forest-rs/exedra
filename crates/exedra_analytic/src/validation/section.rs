@@ -36,6 +36,10 @@ pub enum SectionContact {
     /// A rim can be a projected curve on a cone or cylinder or the
     /// retained portion of a natural spline side.
     SharedRim(EdgeId),
+    /// All shared edges form one open chain traversed in opposite directions.
+    /// All contact lies within the model gap of their union. No single edge
+    /// is guaranteed to cover the section.
+    SharedChain,
     /// The shared straight boundary edge covers the complete common section
     /// within the model gap. This does not guarantee constructible endpoints.
     SharedEdge(EdgeId),
@@ -72,7 +76,7 @@ enum Region {
     Spline {
         edges: usize,
         controls: usize,
-        sides: [Rail; 4],
+        sides: [Option<Rail>; 4],
     },
     Cone(CircularRegion),
     // Every certified cylinder has a bounding chart. Only some have
@@ -83,9 +87,10 @@ enum Region {
 
 // Maximum distance from the complete natural side that still leaves
 // room for travel to the retained interval and its correspondence error.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct Rail {
-    edge: Option<EdgeId>,
+    first: EdgeId,
+    count: core::num::NonZeroU32,
     allowance: f64,
 }
 
@@ -95,22 +100,25 @@ impl Rail {
         net: &crate::geometry::NurbsSurface,
         index: usize,
         gap: f64,
-    ) -> Self {
-        let (edge, factor) = match &boundary.sides[index] {
-            super::SplineSide::Edge(co) => (co.edge, 1.),
-            super::SplineSide::Split(spans) if spans.len() == 1 => {
-                let Some(factor) = boundary.rail_factor(net, index, spans[0].parameters) else {
-                    return Self::default();
-                };
-                (spans[0].coedge.edge, factor)
+    ) -> Option<Self> {
+        let (first, count, factor) = match &boundary.sides[index] {
+            super::SplineSide::Edge(co) => (co.edge, 1, 1.),
+            super::SplineSide::Split(spans) => {
+                let first = spans.first()?;
+                let ends = [first.parameters[0], spans.last()?.parameters[1]];
+                (
+                    first.coedge.edge,
+                    spans.len(),
+                    boundary.rail_factor(net, index, ends)?,
+                )
             }
-            _ => return Self::default(),
+            _ => return None,
         };
-        let allowance = ((gap - boundary.max_gap).next_down() / factor).next_down();
-        Self {
-            edge: Some(edge),
-            allowance,
-        }
+        Some(Self {
+            first,
+            count: core::num::NonZeroU32::new(u32::try_from(count).ok()?)?,
+            allowance: ((gap - boundary.max_gap).next_down() / factor).next_down(),
+        })
     }
 }
 
@@ -274,8 +282,8 @@ impl Wall {
 /// For a spline, project every control in the original net, including
 /// interior controls. A spline and a cylinder or cone can also share
 /// a level circular rim when the net confines every possible contact
-/// to the rim in both height and azimuth. A single edge on a natural
-/// spline side can bound contact when all other controls project strictly
+/// to the rim in both height and azimuth. A complete chain of one or more
+/// edges on a spline side can bound contact when other controls project strictly
 /// beyond the neighboring chart. On a strip, the transverse cuts bound
 /// travel back to the retained part of that side. A single piece of a
 /// multi-edge side cannot stand in for its neighbors.
@@ -329,8 +337,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
                     unreachable!()
                 };
                 let sides = core::array::from_fn(|i| {
-                    boundary
-                        .map_or_else(Rail::default, |b| Rail::prepare(b, net, i, policy.max_gap))
+                    boundary.and_then(|b| Rail::prepare(b, net, i, policy.max_gap))
                 });
                 regions.resize_with(body.faces().len(), || Region::Other);
                 regions[id.index()] = Region::Spline {

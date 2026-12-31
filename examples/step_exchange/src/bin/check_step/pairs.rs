@@ -83,6 +83,7 @@ struct Summary {
     separated: usize,
     edges: usize,
     rims: usize,
+    chains: usize,
     vertices: usize,
     unsupported: usize,
     crossings: usize,
@@ -138,6 +139,9 @@ impl Summary {
             "overlaps":self.overlaps, "touches":self.touches, "examples":examples});
         if sections {
             row["shared_rims"] = json!(self.rims);
+            if self.chains != 0 {
+                row["shared_chains"] = json!(self.chains);
+            }
         }
         row
     }
@@ -183,6 +187,10 @@ pub(super) fn check(
                 && let Some(s) = &mut sections
             {
                 match s.classify(pair) {
+                    Ok(SectionContact::SharedChain) => {
+                        summary.chains += 1;
+                        return;
+                    }
                     Ok(SectionContact::SharedRim(_)) => {
                         summary.rims += 1;
                         return;

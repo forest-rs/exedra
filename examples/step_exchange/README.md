@@ -309,7 +309,9 @@ angular limits of either face can rule out contact even on a cylinder
 with a split seam. Crossings still require two complete bands. A washer
 can therefore pass with four shared rims and one separated pair of walls.
 A shared rim can be a circle, ellipse, arc or projected spline on a
-cylinder or cone. The checker requires evidence covering the whole
+cylinder or cone, or a retained spline side. When several common edges
+cover one spline side, the checker reports the pair once under
+`shared_chains` (omitted when zero). It requires evidence covering the whole
 section. Disjoint projections of complete charts can also rule out
 contact between planes, cones, cylinders, spheres and tori.
 These tests require certified trims on both faces. Unresolved pairs
