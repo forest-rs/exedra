@@ -416,6 +416,16 @@ Use `surface.evaluate([u, v])` for a position and `surface.evaluation([u, v])`
 for the position and derivatives through order two. A pole may have
 dependent partials. Descriptive closure flags do not certify a shared seam.
 
+A `SURFACE_OF_REVOLUTION` with an explicit axis and a B-spline profile
+can also supply a full spline strip. The reader builds four rational
+quarter turns around the directed axis. V keeps the profile's parameters.
+U agrees with radians at quarter turns and varies nonlinearly between
+them. Only direct spatial edges are supported. The same seam edge may
+occur twice in opposite directions, alternating with the two closed
+rims. Both copies and both complete rim curves must pass correspondence.
+Callers that inspect a face can use `spline_face` for this form. The
+`spline_surface` query still reads explicit control nets only.
+
 On an `ADVANCED_FACE`, call `entity.spline_face(&policy)` to check a
 rectangle or strip. Set `policy.max_gap` in **source length units**.
 A loop of four or more edges can follow the clamped knot rectangle

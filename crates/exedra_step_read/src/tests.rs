@@ -1932,3 +1932,57 @@ fn a_spherical_octant_can_be_cut_obliquely_to_both_chart_axes() {
         assert!(result.mesh.boundary_loops().unwrap().is_empty());
     }
 }
+
+#[cfg(feature = "analytic")]
+#[test]
+fn a_revolved_spline_wall_keeps_both_uses_of_the_original_seam() {
+    use exedra_analytic::{
+        realize::RealizationPolicy,
+        validation::{BoundaryValidationPolicy, SplineSide},
+    };
+    let text = washer_file().replace("CYLINDRICAL_SURFACE('',#12,2.);","
+SURFACE_OF_REVOLUTION('',#111,#112);
+#111=B_SPLINE_CURVE_WITH_KNOTS('',2,(#30,#113,#31),.UNSPECIFIED.,.F.,.F.,(3,3),(7.,9.),.UNSPECIFIED.);
+#112=AXIS1_PLACEMENT('',#10,#7);
+#113=CARTESIAN_POINT('',(2.,0.,3.));");
+    let policy = BoundaryValidationPolicy {
+        max_gap: 1e-6,
+        ..Default::default()
+    };
+    let doc = Document::parse(&text, &Limits::default()).unwrap();
+    let wall = doc.entity(43).unwrap().spline_face(&policy).unwrap();
+    assert_eq!(wall.surface.domain()[1], [7., 9.]);
+    let seam = |k: usize| {
+        let SplineSide::Edge(co) = wall.boundary.sides[k] else {
+            panic!()
+        };
+        assert_eq!(wall.edges[co.edge.index()].role, 39);
+        co
+    };
+    assert_eq!(seam(1).edge, seam(3).edge);
+    assert_ne!(seam(1).reversed, seam(3).reversed);
+    let b = doc.entity(1).unwrap().boundary(2, &policy).unwrap();
+    assert!(b.report.all_trims_checked());
+    assert_eq!(b.body.edges().len(), 6);
+    let result = b
+        .body
+        .realize(
+            exedra_math::Placement3::IDENTITY,
+            &RealizationPolicy {
+                geometry_gap: policy.max_gap,
+                tolerance: 5e-5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(result.report.within_tolerance());
+    assert!(result.mesh.boundary_loops().unwrap().is_empty());
+    for invalid in [
+        text.replace("(2.,0.,3.)", "(2.5,0.,3.)"),
+        text.replace("#39,.F.", "#39,.T."),
+        text.replace("#10,#7);", "#10,#8);"),
+    ] {
+        let doc = Document::parse(&invalid, &Limits::default()).unwrap();
+        assert!(doc.entity(43).unwrap().spline_face(&policy).is_err());
+    }
+}
