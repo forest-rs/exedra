@@ -479,6 +479,13 @@ The section datum and initial direction are explicit. Sharp corners, closed
 paths, cubic spans, nonregular toroidal walls and local bend-axis contact are
 typed refusals. Distant self-intersection remains the caller's responsibility.
 
+**Migration.** For section checks on a swept pipe, call
+`sweep.with_round_wall_trims(&policy)?` before preparing `SectionContacts`
+on its body. This opt-in step validates four parameter curves per wall
+swept from a profile arc. It preserves native IDs, including on reversed
+hole boundaries. Ordinary construction keeps its original cost and
+tolerance. Caps and straight profile segments can still lack trim evidence.
+
 `Sweep::realize_with_uvs` supplies `(profile_distance, centerline_distance)` on
 walls and source profile coordinates on caps. Distances are measured on the
 authored curves. The constructive `SurfaceChart::Sweep` applies texture scale

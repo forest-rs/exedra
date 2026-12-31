@@ -6,8 +6,8 @@
 use super::{EdgeRole, FaceRole, Sweep, SweepError};
 use crate::End;
 use crate::body::{
-    Body, BodyParts, BoundaryLoop, Coedge, Edge, EdgeId, Face, LoopId, Sense, ValidationPolicy,
-    VertexId,
+    Body, BodyParts, BoundaryLoop, Coedge, Edge, EdgeId, Face, LoopId, LoopTrims, Sense, TrimCurve,
+    ValidationPolicy, VertexId,
 };
 use crate::geometry::{Curve, ParameterDomain, ParameterRange, Surface};
 use alloc::{vec, vec::Vec};
@@ -653,6 +653,40 @@ pub(super) fn construct(
         volume,
     })
 }
+
+pub(super) fn round_wall_trims(parts: &mut BodyParts<FaceRole, EdgeRole>, path: &[PathSegment3]) {
+    for face in &parts.faces {
+        let FaceRole::Wall { path_segment, .. } = face.role else {
+            continue;
+        };
+        let bend = match (&face.surface, &path[path_segment]) {
+            (Surface::Cylinder(_), PathSegment3::Line { .. }) => false,
+            (Surface::Torus(_), PathSegment3::Arc { .. }) => true,
+            _ => continue,
+        };
+        // The profile follows U on runs and V on bends. The bend
+        // frame also reverses the profile angle. Return uses keep
+        // canonical edge direction, independent of loop traversal.
+        let [u, v] = [face.domain.u, face.domain.v].map(|axis| axis.bounds());
+        let (mut angles, [lo, hi]) = if bend { (v, u) } else { (u, v) };
+        if (face.sense == Sense::Reverse) != bend {
+            angles.reverse();
+        }
+        let uv = |a, s| if bend { [s, a] } else { [a, s] };
+        let [a, b] = angles;
+        let [p, q, r, s] = [uv(a, lo), uv(b, lo), uv(b, hi), uv(a, hi)];
+        parts.trims.push(LoopTrims {
+            loop_id: face.loops[0],
+            curves: vec![
+                TrimCurve::Line { start: p, end: q },
+                TrimCurve::Line { start: q, end: r },
+                TrimCurve::Line { start: s, end: r },
+                TrimCurve::Line { start: p, end: s },
+            ],
+        });
+    }
+}
+
 fn place_surface(surface: Surface, frame: Placement3) -> Result<Surface, SweepError> {
     let placement = frame * surface.frame();
     match surface {

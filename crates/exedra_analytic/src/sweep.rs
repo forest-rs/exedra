@@ -193,6 +193,28 @@ impl Sweep {
         .map_err(ProfileSweepError::Sweep)
     }
 
+    /// Retain explicit parameter curves on walls made from profile arcs.
+    ///
+    /// Each such wall gets four affine trims in canonical edge direction.
+    /// This lets [section queries](crate::validation::SectionContacts) check
+    /// a straight run against a round bend without fitting a new curve.
+    /// Caps and walls swept from straight segments are unchanged. Repeated
+    /// calls validate the existing records without duplicating them.
+    ///
+    /// # Errors
+    /// Returns the [body validation](Body::validate) error if the requested
+    /// gap cannot cover the geometry or a complete trim correspondence.
+    pub fn with_round_wall_trims(
+        mut self,
+        policy: &crate::body::ValidationPolicy,
+    ) -> Result<Self, BodyError> {
+        if self.body.trims().is_empty() {
+            build::round_wall_trims(&mut self.body.parts, &self.path_segments);
+        }
+        self.body.validate(policy)?;
+        Ok(self)
+    }
+
     /// Independent native boundary geometry in path-local coordinates.
     #[must_use]
     pub fn body(&self) -> &Body<FaceRole, EdgeRole> {
@@ -558,6 +580,66 @@ mod tests {
     }
 
     #[test]
+    fn a_round_bend_meets_the_straight_run_only_at_their_shared_rims() {
+        use crate::body::ValidationPolicy;
+        use crate::geometry::Surface;
+        use crate::validation::{BoundaryValidationPolicy, SectionContact, SectionContacts};
+
+        let disk = Loop::new(vec![
+            Segment::arc([-10., 0.], 1.),
+            Segment::arc([10., 0.], 1.),
+        ])
+        .unwrap();
+        let profile = Profile::new(disk, vec![], &ProfilePolicy::new(1e-9)).unwrap();
+        let sweep = Sweep::new(profile, &view(&rail()), Placement3::IDENTITY).unwrap();
+        assert!(sweep.body().trims().is_empty());
+        let policy = ValidationPolicy { max_gap: 1e-9 };
+        let sweep = sweep.with_round_wall_trims(&policy).unwrap();
+        // Recheck the requested tolerance even when trims already exist.
+        assert!(
+            sweep
+                .clone()
+                .with_round_wall_trims(&ValidationPolicy { max_gap: 0. })
+                .is_err()
+        );
+        let sweep = sweep.with_round_wall_trims(&policy).unwrap();
+        assert_eq!(sweep.body().trims().len(), 6);
+        let body = sweep.body();
+        let mut sections =
+            SectionContacts::prepare(body, &BoundaryValidationPolicy::default(), 4).unwrap();
+        let uses = |i: usize| {
+            body.faces()[i]
+                .loops
+                .iter()
+                .flat_map(|l| &body.loops()[l.index()].coedges)
+        };
+        let mut rims = 0;
+        for (i, bend) in body.faces().iter().enumerate() {
+            if !matches!(bend.surface, Surface::Torus(_)) {
+                continue;
+            }
+            for (j, run) in body.faces().iter().enumerate() {
+                if !matches!(run.surface, Surface::Cylinder(_)) {
+                    continue;
+                }
+                let Some(shared) = uses(i).find(|a| uses(j).any(|b| a.edge == b.edge)) else {
+                    continue;
+                };
+                let [a, b] = [i, j].map(|k| FaceId(crate::usize_to_u32(k)));
+                for pair in [[a, b], [b, a]] {
+                    assert_eq!(
+                        sections.classify(pair),
+                        Ok(SectionContact::SharedRim(shared.edge))
+                    );
+                }
+                rims += 1;
+            }
+        }
+        assert_eq!(rims, 2);
+        assert_eq!(sections.remaining(), 0);
+    }
+
+    #[test]
     fn rounded_sections_share_toroidal_bends_cylindrical_runs_and_hole_boundaries() {
         let disk = |r: f64| {
             Loop::new(vec![
@@ -580,6 +662,9 @@ mod tests {
                     .any(|f| matches!(f.surface, crate::geometry::Surface::Torus(_)))
             );
             assert_realizes(&sweep);
+            let sweep = sweep
+                .with_round_wall_trims(&crate::body::ValidationPolicy { max_gap: 1e-9 })
+                .unwrap();
             let mapped = sweep
                 .realize_with_uvs(
                     &RealizationPolicy {
