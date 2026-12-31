@@ -351,8 +351,21 @@ fn trace<F, E>(
                         angles,
                         plane_domain: neighbor.domain,
                     },
-                )?;
-                accepts(stretch, dv * (1. + slope))
+                );
+                if let Some(hit) = stretch.and_then(|s| accepts(s, dv * (1. + slope))) {
+                    return Some(hit);
+                }
+                // A straight generator covers this height interval. Charge
+                // for the uncovered ends and edge agreement independently.
+                let Surface::Cylinder(cylinder) = &face.surface else {
+                    return None;
+                };
+                if a[0] != b[0] || !matches!(trim, TrimCurve::Line { .. }) {
+                    return None;
+                }
+                let allowance = ((gap - residual).next_down() - 2. * dv).next_down();
+                crate::geometry::narrow_cap(support, cylinder, face.domain.v, a[0], allowance)?;
+                Some(contact)
             })
         }
         _ => None,
@@ -365,6 +378,37 @@ mod tests {
     use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
     use exedra_curves::NurbsCurve;
     use exedra_math::Placement3;
+
+    #[test]
+    fn a_tangent_generator_is_shared_only_within_the_distance_budget() {
+        use crate::extrusion::Extrusion;
+        use exedra_curves::profile::{Loop, Profile, ProfilePolicy, Segment};
+        // Extrude a line ending tangentially at a major arc.
+        let outline = Loop::new(vec![
+            Segment::line([1., -1.]),
+            Segment::line([1., 0.]),
+            Segment::arc_centered([0., -1.], [0., 0.], false),
+        ])
+        .unwrap();
+        let profile = Profile::new(outline, vec![], &ProfilePolicy::new(1e-9)).unwrap();
+        let body = Extrusion::new(profile, Placement3::IDENTITY, 2.)
+            .unwrap()
+            .body()
+            .clone()
+            .map_roles(|_| (), |_| ());
+        let wall = FaceId(4);
+        let domain = body.faces()[wall.index()].domain;
+        let u = domain.u.bounds()[0];
+        let [lo, hi] = domain.v.bounds();
+        let trim = TrimCurve::Line {
+            start: [u, lo],
+            end: [u, hi],
+        };
+        let edge = body.loops()[body.faces()[4].loops[0].index()].coedges[3].edge;
+        let classify = |gap| trace(&body, FaceId(3), wall, edge, &trim, &[], gap);
+        assert_eq!(classify(1e-5), Some(SectionContact::SharedEdge(edge)));
+        assert_eq!(classify(1e-10), None);
+    }
 
     #[test]
     fn height_strip_bounds_both_flanks_of_a_flared_wall() {

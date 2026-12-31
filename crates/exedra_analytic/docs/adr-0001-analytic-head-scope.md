@@ -611,3 +611,12 @@ establish a valid arrangement or settle global contacts.
 
 This API is additive and requires no migration. Callers own face selection,
 source correspondence and acceptance of the new inspection.
+
+### Contact at nearly tangent generators
+
+Transverse projection loses its distance bound at tangency. For a
+shared generator, enclose both the entire possible cut and the generator
+in one circular cap. Include the full supported height range, both roots
+and any uncovered end travel. Only report the existing shared edge if
+the diameter and correspondence error fit the model gap. A tangent
+direction or a single coincident point cannot establish that result.
