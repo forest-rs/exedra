@@ -683,3 +683,10 @@ in opposite directions and require exactly the vertices of that open
 chain. Report coverage by the union separately from coverage by one
 edge. Choosing a representative edge would give a caller the wrong
 range when extracting the common section.
+
+For a plane cutting a ring torus at a fixed longitude or latitude,
+use the chord direction on each circular section. At a tangent parallel
+the transverse bound fails. Express the plane in meridian coordinates
+over the entire azimuth interval and bound the diameter of the circular
+cap containing both the cut and the trace. This also covers spheres with
+zero major radius. Use the torus minor radius for travel along a meridian.
