@@ -658,3 +658,13 @@ Intersect the possible heights and bound angular overrun at both rim
 ends. Charge travel along the generator and the chord back to the rim
 against the gap left after wall correspondence. Run this test during
 pair classification so each net scan is covered by the pair budget.
+
+Retain whole natural spline side identities and the admitted boundary error
+only for section queries. A contact point is a convex combination of the
+point on the natural side at the same running parameter and the remaining
+control hull. This follows by grouping the positive rational tensor weights
+and cancelling the common transverse basis factor. When the other controls
+project strictly past the neighboring chart, the signed projection bounds
+their total weight. Multiply by the net diameter and add the boundary error
+before identifying the shared edge. A fitted plane through side controls
+only proposes a direction. Both complete nets participate in the bound.

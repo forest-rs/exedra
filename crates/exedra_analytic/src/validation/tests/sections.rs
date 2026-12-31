@@ -1423,3 +1423,61 @@ fn the_control_net_and_a_side_plane_meet_only_at_the_shared_edge() {
         }
     }
 }
+
+#[test]
+fn a_curved_spline_side_keeps_its_edge_identity_against_a_plane() {
+    use crate::geometry::{NurbsCurve, NurbsSurface};
+    let mut body = cube([0.; 3], 2.);
+    let cap = FaceId(0);
+    let face = &body.faces()[cap.index()];
+    let [u, v] = [face.domain.u, face.domain.v].map(|axis| axis.bounds());
+    let mut points = Vec::new();
+    for x in [u[0], u[0].midpoint(u[1]), u[1]] {
+        for y in v {
+            points.push(face.surface.evaluate([x, y]).unwrap().point);
+        }
+    }
+    // Bow the middle control of the V-minimum side up the adjacent wall.
+    // The opposite side of the cap stays straight.
+    points[2][2] = 0.25;
+    let i = body
+        .edges()
+        .iter()
+        .position(|edge| {
+            let [a, b] = [edge.start, edge.end].map(|id| body.vertices()[id.index()]);
+            [a, b] == [points[0], points[4]] || [b, a] == [points[0], points[4]]
+        })
+        .unwrap();
+    let id = EdgeId(crate::usize_to_u32(i));
+    let edge = &mut body.parts.edges[i];
+    let [a, b] = [edge.start, edge.end].map(|id| body.parts.vertices[id.index()]);
+    let curve =
+        NurbsCurve::new(3, vec![0., 0., 0., 1., 1., 1.], vec![a, points[2], b], None).unwrap();
+    let (support, range) = edge.regular_mut().unwrap();
+    *support = Curve::nurbs(curve).unwrap();
+    *range = ParameterRange::UNIT;
+    let knots = [
+        vec![u[0], u[0], u[0], u[1], u[1], u[1]],
+        vec![v[0], v[0], v[1], v[1]],
+    ];
+    body.parts.faces[cap.index()].surface =
+        Surface::spline(NurbsSurface::new([3, 2], knots, points, None).unwrap());
+    let other = body
+        .faces()
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, f)| {
+            body.loops()[f.loops[0].index()]
+                .coedges
+                .iter()
+                .any(|co| co.edge == id)
+        })
+        .unwrap()
+        .0;
+    let other = FaceId(crate::usize_to_u32(other));
+    let mut q = SectionContacts::prepare(&body, &BoundaryValidationPolicy::default(), 512).unwrap();
+    for pair in [[cap, other], [other, cap]] {
+        assert_eq!(q.classify(pair), Ok(Contact::SharedRim(id)));
+    }
+}

@@ -226,6 +226,77 @@ impl<'a> Chart<'a> {
     }
 }
 
+// For any point on a clamped tensor patch, group its positive rational
+// basis weights into the selected side and all other controls. After
+// normalization the side group is exactly the natural boundary curve at
+// the same running parameter. The other group's weight times the hull
+// diameter bounds how far the surface point can leave that curve.
+pub(crate) fn side_distance(
+    neighbor: (&Surface, ParameterDomain),
+    net: &super::NurbsSurface,
+    side: usize,
+) -> Option<f64> {
+    let [nu, nv] = net.dimensions();
+    let (normal, base) = if let Surface::Plane(plane) = neighbor.0 {
+        let column = |i: usize| plane.frame().rows.map(|r| Range::exact(r[i]));
+        let normal = super::enclosure::enclosure_cross(column(0), column(1));
+        (normal, enclosure_dot(normal, column(3)))
+    } else {
+        // Three side controls suggest a direction only. Project the
+        // entire neighboring chart and both groups of this net.
+        use exedra_math::{cross, sub};
+        let (start, stride, count) = match side {
+            0 => (0, nv, nu),
+            1 => ((nu - 1) * nv, 1, nv),
+            2 => (nv - 1, nv, nu),
+            3 => (0, 1, nv),
+            _ => return None,
+        };
+        let [a, b, c] = [0, count / 2, count - 1].map(|i| net.points()[start + i * stride]);
+        let dir = cross(sub(b, a), sub(c, a));
+        if dir == [0.; 3] || !dir.into_iter().all(f64::is_finite) {
+            return None;
+        }
+        let n = dir.map(Range::exact);
+        (n, Chart::new(neighbor.0, neighbor.1)?.project(n))
+    };
+    let mut bounds = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
+    let mut heights = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    for (i, &point) in net.points().iter().enumerate() {
+        let on_side = match side {
+            0 => i % nv == 0,
+            1 => i / nv == nu - 1,
+            2 => i % nv == nv - 1,
+            3 => i / nv == 0,
+            _ => return None,
+        };
+        let height = project(normal, point).sub(base);
+        if !height.finite() {
+            return None;
+        }
+        let h = &mut heights[usize::from(on_side)];
+        h[0] = h[0].min(height.lo);
+        h[1] = h[1].max(height.hi);
+        for (b, p) in bounds.iter_mut().zip(point) {
+            b[0] = b[0].min(p);
+            b[1] = b[1].max(p);
+        }
+    }
+    let [[lo, hi], [a, b]] = heights;
+    let (sep, overrun) = if lo > 0. {
+        (lo, -a)
+    } else if hi < 0. {
+        (-hi, b)
+    } else {
+        return None;
+    };
+    let diameter = norm_upper(bounds.map(|[x, y]| Range::exact(y).sub(Range::exact(x))))?;
+    // At a common point the signed projection is zero. If the other
+    // controls carry weight t, then t * sep <= (1-t) * overrun.
+    let fraction = Range::exact(overrun.max(0.)).div(Range::exact(sep))?;
+    Some(fraction.scale(diameter).hi)
+}
+
 /// Heights in the wall frame that both bounded supports can reach.
 /// Project onto the dual height direction. The stored Z column alone
 /// need not be perpendicular to every radial displacement.
@@ -565,6 +636,45 @@ mod tests {
         assert!(separated([pair[1], pair[0]], 1e-6));
         assert!(!separated(pair, 0.1));
         assert!(!separated([pair[0], (&crossing, domain)], 1e-6));
+    }
+
+    #[test]
+    fn a_bowed_side_needs_clearance_from_every_other_control() {
+        use crate::geometry::NurbsSurface;
+        let domain = ParameterDomain {
+            u: ParameterRange::UNIT,
+            v: ParameterRange::UNIT,
+        };
+        let patch = |height: f64, middle: f64| {
+            let mut points = alloc::vec::Vec::new();
+            for [x, y] in [[0., 0.], [0.5, 1.], [1., 0.]] {
+                for z in [0., height / 2., height] {
+                    points.push([x, y, z]);
+                }
+            }
+            points[4][2] = middle;
+            let mut weights = alloc::vec![1.;9];
+            weights[4] = 12.;
+            NurbsSurface::new(
+                [3, 3],
+                core::array::from_fn(|_| alloc::vec![0., 0., 0., 1., 1., 1.]),
+                points,
+                Some(weights),
+            )
+            .unwrap()
+        };
+        let top = patch(1., 0.5);
+        let bottom = Surface::spline(patch(-1., -0.5));
+        let plane = Surface::plane(Placement3::IDENTITY).unwrap();
+        for other in [&plane, &bottom] {
+            assert!(side_distance((other, domain), &top, 0).unwrap() < 1e-12);
+            // A heavy interior control bends the patch back across the
+            // plane. All four boundary curves remain unchanged.
+            assert!(side_distance((other, domain), &patch(1., -1.), 0).is_none());
+            assert!(side_distance((other, domain), &top, 2).is_none());
+        }
+        let rising = Surface::spline(patch(-1., 0.1));
+        assert!(side_distance((&rising, domain), &top, 0).unwrap() > 0.1);
     }
 
     #[test]
