@@ -682,6 +682,11 @@ whose opposite end is the apex. On a sphere every chord along a meridian
 from the rim must cross the plane transversely with enough clearance
 to bound the displacement within the model gap.
 
+**Migration.** Add a `SectionContact::SharedChain` arm to exhaustive
+matches. This result covers the union of the edges common to both
+face loops, in opposite traversal order. Use all of them when extracting
+the contact. A caller requiring one native edge can decline this case.
+
 A spline rim may cover only the retained interval of a natural side.
 Use the reported native edge's own range. The proof charges travel past
 either end of that interval against the same model gap.

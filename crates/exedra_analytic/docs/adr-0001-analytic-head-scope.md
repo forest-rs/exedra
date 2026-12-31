@@ -676,3 +676,10 @@ travel by the off-side weight times the domain width and weight ratio.
 A derivative bound converts the overrun into distance along the side.
 Prepare the resulting distance allowance once per rail. Refuse the
 proof when a clipped end lacks a certified transverse graph.
+
+A face loop can split a spline side into several native edges. Store its
+first edge and span count in loop order. Check both loops cyclically
+in opposite directions and require exactly the vertices of that open
+chain. Report coverage by the union separately from coverage by one
+edge. Choosing a representative edge would give a caller the wrong
+range when extracting the common section.

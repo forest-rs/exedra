@@ -164,10 +164,11 @@ impl OutlineQuery {
                 self.bound.begin(body.vertices()[id.index()], None);
                 SectionContact::SharedVertex(id)
             }
+            Feature::Chain(_) => return spline_side(body, faces, regions, feature),
             Feature::Edge(e) => {
                 if let Some(contact) = super::planar::shared_line(body, faces, trims, e, gap)
                     .or_else(|| super::trace::shared_wall_edge(body, faces, trims, e, gap))
-                    .or_else(|| spline_side(body, faces, regions, e))
+                    .or_else(|| spline_side(body, faces, regions, feature))
                 {
                     return Some(contact);
                 }
@@ -212,32 +213,61 @@ fn spline_side<F, E>(
     body: &Body<F, E>,
     faces: [FaceId; 2],
     regions: &[super::Region],
-    edge: EdgeId,
+    feature: Feature,
 ) -> Option<SectionContact> {
     use crate::geometry::Surface;
     for [a, b] in [faces, [faces[1], faces[0]]] {
         let super::Region::Spline { sides, .. } = &regions[a.index()] else {
             continue;
         };
-        let Some(side) = sides.iter().position(|s| s.edge == Some(edge)) else {
-            continue;
-        };
         let Surface::Spline(net) = &body.faces()[a.index()].surface else {
             return None;
         };
         let other = &body.faces()[b.index()];
-        if let Some(travel) =
-            crate::geometry::side_distance((&other.surface, other.domain), net, side)
-            && travel <= sides[side].allowance
-        {
-            return Some(if matches!(body.edge(edge)?.regular()?.0, Curve::Line(_)) {
-                SectionContact::SharedEdge(edge)
-            } else {
-                SectionContact::SharedRim(edge)
-            });
+        for (side, rail) in sides.iter().enumerate() {
+            let Some(rail) = rail else { continue };
+            let count = rail.count.get() as usize;
+            match feature {
+                Feature::Edge(e) if count == 1 && e == rail.first => {}
+                Feature::Chain(n) if count == n && paired_chain(body, [a, b], rail.first, n) => {}
+                _ => continue,
+            }
+            if let Some(travel) =
+                crate::geometry::side_distance((&other.surface, other.domain), net, side)
+                && travel <= rail.allowance
+            {
+                return Some(if count > 1 {
+                    SectionContact::SharedChain
+                } else if matches!(body.edge(rail.first)?.regular()?.0, Curve::Line(_)) {
+                    SectionContact::SharedEdge(rail.first)
+                } else {
+                    SectionContact::SharedRim(rail.first)
+                });
+            }
         }
     }
     None
+}
+
+// Admission keeps the rail in loop order. Its first edge and span count
+// identify it without storing a second copy of either face loop.
+fn paired_chain<F, E>(body: &Body<F, E>, faces: [FaceId; 2], first: EdgeId, count: usize) -> bool {
+    let locate = |id: FaceId| {
+        body.faces()[id.index()].loops.iter().find_map(|l| {
+            let uses = &body.loops()[l.index()].coedges;
+            let start = uses.iter().position(|co| co.edge == first)?;
+            (count < uses.len()).then_some((uses, start))
+        })
+    };
+    let [Some((a, i)), Some((b, j))] = faces.map(locate) else {
+        return false;
+    };
+    a.iter()
+        .cycle()
+        .skip(i)
+        .take(count)
+        .zip(b.iter().rev().cycle().skip(b.len() - 1 - j))
+        .all(|(x, y)| x.edge == y.edge && x.reversed != y.reversed)
 }
 
 #[derive(Clone, Copy)]
@@ -246,6 +276,7 @@ enum Feature {
     Vertex(VertexId),
     Vertices,
     Edge(EdgeId),
+    Chain(usize),
 }
 
 // Look at starts on one face and ends on the other. A shared edge
@@ -271,6 +302,7 @@ fn shared_feature<F, E>(
     scratch.sort_unstable();
     let mut matched = false;
     let mut shared = None;
+    let mut count = 0;
     for (v, edge) in uses(faces[1], true) {
         let i = scratch.partition_point(|&(u, _)| u < v);
         let Some(&(a, b)) = scratch.get(i) else {
@@ -287,14 +319,20 @@ fn shared_feature<F, E>(
         let b = b?;
         scratch[i].1 = None;
         matched = true;
-        if b == edge && shared.replace(edge).is_some() {
-            return None;
+        if b == edge {
+            shared = Some(edge);
+            count += 1;
         }
     }
     if !matched {
         return Some(Feature::NoVertex);
     }
     scratch.retain(|(_, edge)| edge.is_none());
+    if count > 1 {
+        // An open chain with no extra shared vertices. The ordered edge
+        // comparison still has to establish connectivity.
+        return (scratch.len() == count + 1).then_some(Feature::Chain(count));
+    }
     match (scratch.as_slice(), shared) {
         ([(id, _)], None) => Some(Feature::Vertex(*id)),
         (_, None) => Some(Feature::Vertices),
