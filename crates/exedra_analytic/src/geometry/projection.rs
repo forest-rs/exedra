@@ -462,17 +462,19 @@ pub(crate) fn cone_stretch(cone: &super::Cone, cylinder: &super::Cylinder) -> Op
     Some(ratio.hi)
 }
 
+// One gap per trim-to-edge and edge-to-vertex comparison on each
+// face, plus the requested clearance.
+const CLEARANCE_FACTOR: f64 = 5.;
+
 fn clearance(axis: Axis, gap: f64) -> Option<Range> {
-    // Allow one gap per trim-to-edge and edge-to-vertex comparison
-    // on each face, plus the requested clearance. The L1 norm bounds
-    // the projection without assuming a unit frame.
+    // The L1 norm projects the clearance box without assuming a unit frame.
     if axis == [0.; 3] || !axis.into_iter().all(f64::is_finite) {
         return None;
     }
     let margin = axis
         .into_iter()
         .fold(Range::exact(0.), |sum, x| sum.add(Range::exact(x.abs())))
-        .mul(Range::exact(5.))
+        .mul(Range::exact(CLEARANCE_FACTOR))
         .mul(Range::exact(gap));
     Some(margin)
 }
@@ -516,7 +518,7 @@ pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> boo
     };
     let residual = super::enclosure::cylinder_residual(wall);
     let origin = wall.frame().rows.map(|row| Range::exact(row[3]));
-    let margin = (5. * gap).next_up();
+    let margin = (CLEARANCE_FACTOR * gap).next_up();
     net.points().iter().all(|p| {
         let delta = core::array::from_fn(|i| {
             Range::exact(p[i])
