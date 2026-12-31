@@ -313,7 +313,10 @@ same sphere can bound a zone with the same rim splitting rules. The reader
 uses a great-circle arc as the seam and checks the full trim correspondence.
 For inferred trims the first circle supplies the polar axis and longitude
 origin, even when the file uses a transverse axis. The sphere keeps its
-center and radius. Authored spherical pcurves remain unsupported.
+center and radius. A spherical sector can also have
+two authored linear spline meridians meeting at a pole and a straight
+chart line on a parallel. The two distinct pole longitudes become the
+ends of one collapsed edge.
 
 When an explicit meridian goes from a full circular rim to a pole and
 back, the reader retains the meridian and restores only the collapsed

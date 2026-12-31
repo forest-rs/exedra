@@ -121,6 +121,64 @@ impl Reader {
         Ok(true)
     }
 
+    // Two meridians can end at the same pole with distinct longitudes.
+    // Their other ends bound an oriented parallel on the same chart copy.
+    pub(super) fn polar_corner(
+        &mut self,
+        face: Entity<'_>,
+        uses: &mut Vec<Coedge>,
+        curves: &mut Vec<TrimCurve>,
+    ) -> Result<()> {
+        if uses.len() != 3 {
+            return Ok(());
+        }
+        let side = |i: usize| {
+            let TrimCurve::Line { start, end } = curves[i] else {
+                return None;
+            };
+            Some(if uses[i].reversed {
+                [end, start]
+            } else {
+                [start, end]
+            })
+        };
+        for k in 0..3 {
+            let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+            let (Some([a, b]), Some([c, d]), Some([e, f])) = (side(k), side(i), side(j)) else {
+                return Ok(());
+            };
+            if a[1] != b[1]
+                || c[0] != d[0]
+                || e[0] != f[0]
+                || d[1] != e[1]
+                || d[1].abs() != FRAC_PI_2
+                || c[1] != b[1]
+                || f[1] != a[1]
+            {
+                continue;
+            }
+            // Choose copies at the two ends of the parallel independently.
+            // Never unwrap across the discontinuous longitude at the pole.
+            let u = f[0] + TAU * f64::from(round::nearest_copy(a[0] - f[0]));
+            let v = c[0] + TAU * f64::from(round::nearest_copy(b[0] - c[0]));
+            if (u - v) * (a[0] - b[0]) <= 0. || (u - v).abs() >= TAU {
+                return Err(face.problem(Problem::Expected("directed spherical parallel")));
+            }
+            for (slot, mut start, mut end) in [
+                (k, [u, a[1]], [v, b[1]]),
+                (i, [v, c[1]], [v, d[1]]),
+                (j, [u, e[1]], [u, f[1]]),
+            ] {
+                if uses[slot].reversed {
+                    core::mem::swap(&mut start, &mut end);
+                }
+                curves[slot] = TrimCurve::Line { start, end };
+            }
+            return self.insert_pole(face, uses, curves, i, [v, u], d[1]);
+        }
+        Ok(())
+    }
+
     fn insert_pole(
         &mut self,
         face: Entity<'_>,

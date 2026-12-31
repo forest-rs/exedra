@@ -975,6 +975,7 @@ impl Reader {
 
         let mut seams = [None; 2];
         let mut projected_only = true;
+        let mut projected_lines = true;
         let mut cylinder_lines = matches!(surface, Surface::Cylinder(_));
         for item in list.children() {
             let oriented = boundary.resolve(item)?;
@@ -988,6 +989,9 @@ impl Reader {
             self.angular_chart |=
                 surface.periods()[0].is_some() && !matches!(chart, Chart::Projected);
             let e = &self.parts.edges[edge.index()];
+            if matches!(e.regular(), Some((Curve::Line(_), _))) {
+                projected_lines &= matches!(chart, Chart::Projected);
+            }
             if let Some((source @ Curve::Nurbs(n), range)) = e.regular() {
                 if let Surface::Plane(plane) = surface {
                     curves.push(chart.spline_trim(
@@ -1058,6 +1062,13 @@ impl Reader {
                 curves.push(trim);
                 continue;
             }
+            if let (Surface::Sphere(_), Chart::Explicit(p), Some((Curve::Circle(_), _))) =
+                (surface, chart, e.regular())
+                && p.find(spline::KNOTS)?.is_some()
+            {
+                curves.push(p.sphere_meridian(same, &mut self.spline_work)?);
+                continue;
+            }
             let projected = if matches!(chart, Chart::Projected)
                 && let Some((conic, range)) = e.regular()
                 && matches!(
@@ -1113,6 +1124,18 @@ impl Reader {
             }
             if matches!(surface, Surface::Torus(_)) || (cylinder_lines && !projected_only) {
                 round::join_coordinate_lines(&coedges, &mut curves);
+            }
+            if matches!(surface, Surface::Sphere(_)) && !projected_only {
+                self.polar_corner(face, &mut coedges, &mut curves)?;
+            }
+            if !projected_only && projected_lines && matches!(surface, Surface::Plane(_)) {
+                round::join_line_ends(
+                    surface,
+                    &self.parts.edges,
+                    &coedges,
+                    &mut curves,
+                    self.max_gap,
+                );
             }
             if projected_only {
                 round::join_projected(
