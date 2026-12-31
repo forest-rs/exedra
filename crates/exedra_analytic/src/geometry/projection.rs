@@ -175,14 +175,18 @@ impl<'a> Chart<'a> {
     }
 
     fn project(&self, direction: [Range; 3]) -> Range {
-        let [x, y, z, origin] = self.columns.map(|col| project(direction, col));
+        self.project_with(|col| project(direction, col))
+    }
+
+    fn project_with(&self, component: impl Fn(Axis) -> Range) -> Range {
+        let [x, y, z, origin] = self.columns.map(&component);
         match &self.patch {
             Patch::Spline(points) => {
                 // Positive rational weights make each surface point a
                 // convex combination in Euclidean control coordinates.
-                let mut hull = project(direction, points[0]);
+                let mut hull = component(points[0]);
                 for &p in &points[1..] {
-                    let q = project(direction, p);
+                    let q = component(p);
                     hull.lo = hull.lo.min(q.lo);
                     hull.hi = hull.hi.max(q.hi);
                 }
@@ -228,16 +232,6 @@ impl<'a> Chart<'a> {
     }
 }
 
-// Outward ordinate at an interior slab cut. The caller falls back to
-// the whole segment if division cannot be certified.
-pub(crate) fn segment_ordinate([a, b]: [f64; 2], [c, d]: [f64; 2], x: f64) -> Option<[f64; 2]> {
-    let t = Range::exact(x)
-        .sub(Range::exact(a))
-        .div(Range::exact(b).sub(Range::exact(a)))?;
-    let y = Range::exact(c).add(t.mul(Range::exact(d).sub(Range::exact(c))));
-    y.finite().then_some([y.lo, y.hi])
-}
-
 pub(crate) fn conic_site(curve: &super::Curve, t: f64) -> Option<[[f64; 3]; 2]> {
     let (frame, [a, b]) = curve.harmonic()?;
     let [x, y] = super::enclosure::unit_angle(t)?;
@@ -251,20 +245,60 @@ pub(crate) fn conic_site(curve: &super::Curve, t: f64) -> Option<[[f64; 3]; 2]> 
         .then(|| [p.map(|v| v.lo), p.map(|v| v.hi)])
 }
 
-pub(crate) fn chart_box(surface: &Surface, domain: ParameterDomain) -> Option<[[f64; 3]; 2]> {
-    let chart = Chart::new(surface, domain)?;
-    let mut bounds = [[0.; 3]; 2];
-    for i in 0..3 {
-        let mut axis = [Range::exact(0.); 3];
-        axis[i] = Range::exact(1.);
-        let r = chart.project(axis);
-        if !r.finite() {
-            return None;
+// Subdivision across a cylinder's height revisits the same bounded
+// arcs. Each entry holds the entire displacement from the axis.
+pub(crate) struct ChartBoxes<'a> {
+    surface: &'a Surface,
+    arcs: [Option<(ParameterRange, [Range; 3])>; 32],
+}
+
+impl<'a> ChartBoxes<'a> {
+    pub(crate) fn new(surface: &'a Surface) -> Self {
+        Self {
+            surface,
+            arcs: [None; 32],
         }
-        bounds[0][i] = r.lo;
-        bounds[1][i] = r.hi;
     }
-    Some(bounds)
+
+    pub(crate) fn bounds(&mut self, domain: ParameterDomain) -> Option<[[f64; 3]; 2]> {
+        let rows = self.surface.frame().rows;
+        let [u, v] = [domain.u, domain.v].map(padded);
+        let xyz = match self.surface {
+            Surface::Plane(_) => {
+                rows.map(|[x, y, _, o]| Range::exact(o).add(u.scale(x)).add(v.scale(y)))
+            }
+            Surface::Cylinder(c) => {
+                // Mix both ends so dyadic intervals with a common
+                // endpoint can coexist. Only exact matches are reused.
+                let bits = u.lo.to_bits().wrapping_add(u.hi.to_bits().rotate_left(19));
+                let high = bits.wrapping_mul(0x9e37_79b9_7f4a_7c15).to_be_bytes()[0];
+                let slot = &mut self.arcs[usize::from(high >> 3)];
+                let base = if let Some((range, base)) = *slot
+                    && range == domain.u
+                {
+                    base
+                } else {
+                    let arc = Arc::new(u);
+                    let base = rows.map(|[x, y, _, o]| {
+                        Range::exact(o).add(
+                            arc.project(Range::exact(x), Range::exact(y))
+                                .scale(c.radius()),
+                        )
+                    });
+                    *slot = Some((domain.u, base));
+                    base
+                };
+                core::array::from_fn(|i| base[i].add(v.scale(rows[i][2])))
+            }
+            _ => {
+                let chart = Chart::new(self.surface, domain)?;
+                core::array::from_fn(|i| chart.project_with(|p| Range::exact(p[i])))
+            }
+        };
+        xyz.iter()
+            .all(|r| r.finite())
+            .then(|| [xyz.map(|r| r.lo), xyz.map(|r| r.hi)])
+    }
 }
 
 // For any point on a clamped tensor patch, group its positive rational
@@ -647,6 +681,25 @@ pub(crate) fn separated(pair: [(&Surface, ParameterDomain); 2], gap: f64) -> boo
 mod tests {
     use super::*;
     use exedra_math::{Placement3, dot};
+
+    #[test]
+    fn cylindrical_boxes_reuse_only_the_angular_part() {
+        let frame = Placement3::from_axes([1., 0., 0.], [0., 0., 1.], [0., -1., 0.], [4., 3., 2.]);
+        let surface = Surface::cylinder(frame, 2.).unwrap();
+        let mut boxes = ChartBoxes::new(&surface);
+        for (start, height) in [(0., 0.), (0., 2.), (2., 2.), (0., -1.)] {
+            let u = ParameterRange::new(start, start + 1.).unwrap();
+            let v = ParameterRange::new(height, height + 1.).unwrap();
+            let [lo, hi] = boxes.bounds(ParameterDomain { u, v }).unwrap();
+            assert!(lo[1] <= 2. - height && hi[1] >= 3. - height && hi[1] - lo[1] < 1.0001);
+            for t in [0., 0.25, 0.5, 0.75, 1.] {
+                for h in v.bounds() {
+                    let p = surface.evaluate([start + t, h]).unwrap().point;
+                    assert!((0..3).all(|i| lo[i] <= p[i] && p[i] <= hi[i]));
+                }
+            }
+        }
+    }
 
     #[test]
     fn skew_strips_can_separate_only_along_a_common_normal() {

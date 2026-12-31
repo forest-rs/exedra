@@ -711,6 +711,13 @@ once per body so the search can retain certified spline trim segments at
 admission and reuse enclosure scratch across pairs. Reserve the same work
 for a cached pair in either order. The cheaper query keeps its old budget.
 
+Cache the reusable parts of a bound. A split in U can leave the V
+reductions unchanged, so the query borrows the nets in a bounded
+`exedra_curves::enclosure::SurfaceEnclosureCache`. A split in cylinder
+height can reuse the arc projections for that face. Both require exact
+key matches. The search still visits the same parameter rectangles and
+charges the same work whether those entries are present or absent.
+
 A search starts with both full parameter domains. Restrict a rectangle
 only by bounds on the actual trim, then enclose its complete surface
 image. Every split must cover both children. For unrelated faces require

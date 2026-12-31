@@ -312,7 +312,7 @@ pub struct SectionContacts<'a, F = (), E = ()> {
     sweep: Sweep,
     outline: outline::OutlineQuery,
     traces: Vec<trace::Trace>,
-    refinement: Option<Box<refine::Search>>,
+    refinement: Option<Box<refine::Search<'a>>>,
     retained: BTreeMap<[FaceId; 2], (SectionContact, u16)>,
     policy: BoundaryValidationPolicy,
     remaining: usize,
@@ -364,7 +364,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         max_tests: usize,
         refined: bool,
     ) -> Result<Self, BoundaryValidationError> {
-        let mut refinement = refined.then(Box::<refine::Search>::default);
+        let mut refinement = refined.then(Box::<refine::Search<'_>>::default);
         let mut regions = Vec::new();
         let boundary = body.indexed_boundary_with_sides(
             policy,
