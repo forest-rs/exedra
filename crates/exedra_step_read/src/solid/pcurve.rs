@@ -44,6 +44,21 @@ impl<'a> Entity<'a> {
             .map_err(|_| self.problem(Problem::Expected("two linear pcurve controls")))
     }
 
+    pub(super) fn sphere_meridian(self, same: bool, work: &mut usize) -> Result<TrimCurve> {
+        use core::f64::consts::FRAC_PI_2;
+        let [mut start, mut end] = self.segment([1.; 2], same, work)?;
+        for p in [&mut start, &mut end] {
+            if (p[1].abs() - FRAC_PI_2).abs() <= 1e-12 {
+                p[1] = p[1].signum() * FRAC_PI_2;
+            }
+        }
+        if start[0] != end[0] || start[1] == end[1] || start[1].abs().max(end[1].abs()) > FRAC_PI_2
+        {
+            return Err(self.problem(Problem::Expected("spherical meridian")));
+        }
+        Ok(TrimCurve::Line { start, end })
+    }
+
     fn cylinder_segment(
         self,
         unit: f64,
@@ -243,6 +258,24 @@ impl Chart<'_> {
         let invalid = || chart.problem(Problem::Expected("compatible face pcurve"));
         let (curve, range) = reader.parts.edges[edge.index()].regular().unwrap();
         match (self, surface, curve, projected) {
+            (
+                Self::Explicit(_),
+                Surface::Sphere(_),
+                Curve::Circle(_),
+                TrimCurve::Line { mut start, mut end },
+            ) => {
+                let ([_, v, _], [du, dv, _]) = chart.line::<2>(1., same)?;
+                if dv != 0.
+                    || (end[0] - start[0]) * du <= 0.
+                    || v.abs() > core::f64::consts::FRAC_PI_2
+                {
+                    return Err(invalid());
+                }
+                start[1] = v;
+                end[1] = v;
+                Ok(TrimCurve::Line { start, end })
+            }
+
             (Self::Explicit(_), Surface::Cylinder(_), Curve::Ellipse(_), _)
                 if chart.find(spline::KNOTS)?.is_some() =>
             {

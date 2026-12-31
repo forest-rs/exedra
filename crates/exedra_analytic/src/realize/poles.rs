@@ -301,9 +301,9 @@ impl PolePatch {
             }
             if valid {
                 let sides = sides.map(|s| s.expect("four matched boundary slots"));
-                if (!sides[0].pole && !sides[2].pole)
-                    || (!full && !(sides[0].pole && sides[2].pole))
-                {
+                // Distinct meridians may meet at just one pole. In that
+                // case the opposite side is the checked partial parallel.
+                if !sides[0].pole && !sides[2].pole {
                     continue;
                 }
                 found = Some((sides, alignment));

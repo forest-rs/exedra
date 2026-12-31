@@ -392,7 +392,8 @@ Partial turns and trims with linear travel retain their previous evaluation.
 `Body::realize` keeps bounded specialized paths for planar trims, cylindrical/conical
 strips, toroidal and spherical rectangles, bounded ruled rectangles and
 supported pole patches. A spherical lune can now use two distinct
-pole-to-pole meridians. The two boundary chains share a sample count
+pole-to-pole meridians. A sector of a cap can also use distinct meridians
+from one pole to a partial parallel. The two boundary chains share a sample count
 with their neighboring faces and keep their own edge identities.
 Only full spheres can use the reduced radial sampling schedule.
 Monotone collinear line-edge chains on strip boundaries retain every native

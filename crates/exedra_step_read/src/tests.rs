@@ -1848,6 +1848,55 @@ fn a_spherical_octant_can_be_cut_obliquely_to_both_chart_axes() {
     // The ordinary XYZ frame puts a corner exactly on the north pole.
     // Its two incident edges have no common longitude in that chart.
     let polar = source.replace("#70,#74,#75", "#70,#73,#71");
+    // The three authored curves pin the chart. The two meridians reach
+    // the same vertex at distinct longitudes, so we need one pole edge.
+    let explicit = polar
+        .replace("#81,.T.", "#101,.T.")
+        .replace("#82,.T.", "#102,.T.")
+        .replace("#83,.T.", "#103,.T.")
+        .replace("DATA;", "DATA;
+#101=SURFACE_CURVE('',#81,(#111,#121),.PCURVE_S1.);
+#102=SURFACE_CURVE('',#82,(#112,#122),.PCURVE_S1.);
+#103=SURFACE_CURVE('',#83,(#113,#123),.PCURVE_S1.);
+#111=PCURVE('',#15,#131); #112=PCURVE('',#15,#132); #113=PCURVE('',#15,#133);
+#121=PCURVE('',#16,#134); #122=PCURVE('',#17,#134); #123=PCURVE('',#18,#134);
+#131=DEFINITIONAL_REPRESENTATION('',(#141),#150);
+#132=DEFINITIONAL_REPRESENTATION('',(#142),#150);
+#133=DEFINITIONAL_REPRESENTATION('',(#143),#150);
+#134=DEFINITIONAL_REPRESENTATION('',(#144),#150);
+#141=LINE('',#151,#156);
+#142=B_SPLINE_CURVE_WITH_KNOTS('',1,(#152,#153),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#143=B_SPLINE_CURVE_WITH_KNOTS('',1,(#154,#151),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#144=CIRCLE('',#157,1.);
+#150=(GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT() REPRESENTATION_CONTEXT('',''));
+#151=CARTESIAN_POINT('',(0.,0.)); #152=CARTESIAN_POINT('',(1.570796326795,0.));
+#153=CARTESIAN_POINT('',(1.570796326795,1.570796326795));
+#154=CARTESIAN_POINT('',(0.,1.570796326795));
+#155=DIRECTION('',(1.,0.)); #156=VECTOR('',#155,1.);
+#157=AXIS2_PLACEMENT_2D('',#151,#155);
+");
+    let doc = Document::parse(&explicit, &Limits::default()).unwrap();
+    let policy = BoundaryValidationPolicy::default();
+    let b = doc.entity(1).unwrap().boundary(2, &policy).unwrap();
+    assert_eq!(b.body.edges().len(), 7);
+    assert!(b.report.all_trims_checked(), "{:?}", b.report.face_trims);
+    let result = b
+        .body
+        .realize(
+            exedra_math::Placement3::IDENTITY,
+            &RealizationPolicy {
+                tolerance: 1e-5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(result.report.within_tolerance());
+    assert!(result.mesh.boundary_loops().unwrap().is_empty());
+    assert!(!result.pole_corners.is_empty());
+    let tilted_side = explicit.replace("(0.,1.570796326795)", "(0.1,1.570796326795)");
+    let doc = Document::parse(&tilted_side, &Limits::default()).unwrap();
+    assert!(doc.entity(1).unwrap().boundary(2, &policy).is_err());
+
     // A loose model-space gap can admit a constant-longitude approximation
     // of an oblique circle. Its chart endpoints would miss both neighbors.
     let tilted = source.replace("(1.,-1.,0.)", "(1.,2.,-5.)");

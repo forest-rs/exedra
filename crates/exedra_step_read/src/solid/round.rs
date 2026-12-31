@@ -1217,6 +1217,19 @@ pub(super) fn join_projected(
             return;
         }
     }
+    join_line_ends(surface, edges, uses, curves, max_gap);
+}
+
+// On planes this updates only projected lines. Their neighbors can
+// supply exact corners even when their charts were authored.
+pub(super) fn join_line_ends(
+    surface: &Surface,
+    edges: &[Edge<u64>],
+    uses: &[Coedge],
+    curves: &mut [TrimCurve],
+    max_gap: f64,
+) {
+    let planar = matches!(surface, Surface::Plane(_));
     let geometry = |i: usize| edges[uses[i].edge.index()].regular().unwrap().0;
     let projected = |trim: &TrimCurve| {
         matches!(
