@@ -683,6 +683,19 @@ Grazing cuts, vertex hits, coincident rims and ambiguous order can return
 The query uses the model gap and chart separation. It can supplement the
 exact polygon checks without changing existing callers.
 
+**Migration.** Existing callers can keep `SectionContacts::prepare` with
+the same work limits. Choose `SectionContacts::prepare_refined` for a
+deeper check of inconclusive pairs with certified trims. For example,
+a spline control hull may reach through a neighboring face while the
+actual patch bends clear of it. The search bounds both face interiors
+over successively smaller rectangles, including any overlap between
+edge samples. It never welds, moves or tessellates the input.
+
+Budget an additional 1,024 tests per subdivision search, or 8,705 for
+a shared edge including point enclosures on the source curve. An incomplete
+cover returns `Unresolved`. Insufficient query budget returns `WorkLimit`
+and leaves the initial pair charge in effect.
+
 **Migration.** `SectionContacts::classify` can now establish `SharedRim`
 for a spherical parallel spanning the face in longitude, or for a cone
 whose opposite end is the apex. On a sphere every chord along a meridian

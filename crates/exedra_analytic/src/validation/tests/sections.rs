@@ -1522,3 +1522,74 @@ fn a_curved_spline_side_keeps_its_edge_identity_against_a_plane() {
         assert_eq!(q.classify(pair), Ok(Contact::SharedChain));
     }
 }
+
+#[test]
+fn refinement_checks_the_interior_of_a_bowed_cap_and_charges_cache_hits() {
+    use crate::geometry::NurbsSurface;
+
+    // The center control contributes at most 1/4 to this biquadratic.
+    // Even with identical straight outlines, the lower face can miss,
+    // touch or cross the opposite face at z = 2.
+    let policy = BoundaryValidationPolicy::default();
+    for (height, result) in [
+        (4., Contact::Separated),
+        (8., Contact::Unresolved),
+        (12., Contact::Unresolved),
+    ] {
+        let (mut body, [a, b]) = spline_caps();
+        let face = &mut body.parts.faces[a.index()];
+        let [u, v] = [face.domain.u, face.domain.v].map(|axis| axis.bounds());
+        let knots = [u, v].map(|[x, y]| vec![x, x, x, y, y, y]);
+        let sites = |[x, y]: [f64; 2]| [x, x.midpoint(y), y];
+        let mut points = Vec::new();
+        for x in sites(u) {
+            for y in sites(v) {
+                points.push(face.surface.evaluate([x, y]).unwrap().point);
+            }
+        }
+        assert_eq!(points[4][2], 0.);
+        points[4][2] = height;
+        face.surface = Surface::spline(NurbsSurface::new([3, 3], knots, points, None).unwrap());
+        let base = 1 + 8 + 9 + 4;
+        let mut fast = SectionContacts::prepare(&body, &policy, base).unwrap();
+        assert_eq!(fast.classify([a, b]), Ok(Contact::Unresolved));
+        assert_eq!(fast.remaining(), 0);
+        let cost = base + 1024;
+        let mut q = SectionContacts::prepare_refined(&body, &policy, 3 * cost - 1).unwrap();
+        assert_eq!(q.classify([b, a]), Ok(result));
+        assert_eq!(q.classify([a, b]), Ok(result));
+        assert_eq!(q.remaining(), cost - 1);
+        assert_eq!(q.classify([b, a]), Err(Error::WorkLimit));
+        assert_eq!(q.remaining(), 1023);
+        let mut short = SectionContacts::prepare_refined(&body, &policy, cost - 1).unwrap();
+        assert_eq!(short.classify([a, b]), Err(Error::WorkLimit));
+        assert_eq!(short.remaining(), q.remaining());
+    }
+}
+
+#[test]
+fn refinement_confines_a_major_sector_to_each_shared_generator() {
+    // Both generators of the supporting plane occur on the cylindrical
+    // chart. Only one is on the finite radial wall.
+    let body = disk_sector([0., -1.]);
+    let policy = BoundaryValidationPolicy {
+        max_gap: 0.02,
+        ..Default::default()
+    };
+    let wall = FaceId(4);
+    let ring = &body.loops()[body.faces()[wall.index()].loops[0].index()].coedges;
+    let mut fast = SectionContacts::prepare(&body, &policy, 100).unwrap();
+    let mut q = SectionContacts::prepare_refined(&body, &policy, 40_000).unwrap();
+    for side in [FaceId(2), FaceId(3)] {
+        let edges = &body.loops()[body.faces()[side.index()].loops[0].index()].coedges;
+        let shared = ring
+            .iter()
+            .find(|c| edges.iter().any(|d| c.edge == d.edge))
+            .unwrap()
+            .edge;
+        assert_eq!(fast.classify([side, wall]), Ok(Contact::Unresolved));
+        for pair in [[side, wall], [wall, side]] {
+            assert_eq!(q.classify(pair), Ok(Contact::SharedEdge(shared)));
+        }
+    }
+}

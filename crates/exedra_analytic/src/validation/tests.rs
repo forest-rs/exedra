@@ -331,6 +331,12 @@ fn all_arc_outlines_charge_every_piece_and_require_exact_joins() {
         body.validate_boundary(&policy).unwrap().face_trims,
         [TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved); 2]
     );
+    let mut q = SectionContacts::prepare_refined(&body, &policy, 1).unwrap();
+    assert_eq!(
+        q.classify([FaceId(0), FaceId(1)]),
+        Ok(SectionContact::Unresolved)
+    );
+    assert_eq!(q.remaining(), 0);
 }
 
 #[test]

@@ -704,3 +704,19 @@ profile direction, path kind and canonical coedge order, so no inverse
 projection is needed. Explicit correspondence has its own storage cost
 and numerical bound. Validate it with a caller-supplied policy while
 keeping the original construction tolerance and geometry unchanged.
+
+Keep bounded face subdivision in the native section query. Callers can opt
+in when a whole-chart or outline test leaves an inconclusive pair. Prepare
+once per body so the search can retain certified spline trim segments at
+admission and reuse enclosure scratch across pairs. Reserve the same work
+for a cached pair in either order. The cheaper query keeps its old budget.
+
+A search starts with both full parameter domains. Restrict a rectangle
+only by bounds on the actual trim, then enclose its complete surface
+image. Every split must cover both children. For unrelated faces require
+clearance on every pair of boxes. For incident faces any remaining
+overlap must fit inside one model-gap ball about a shared vertex or an
+enclosed point of the shared edge. Point samples can supply these witnesses
+but cannot rule out an intersection between samples. Failure to finish
+the cover leaves the pair unresolved. This evidence neither constructs an
+intersection curve nor certifies global solid validity.
