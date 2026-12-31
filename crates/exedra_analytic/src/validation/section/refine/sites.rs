@@ -4,7 +4,7 @@
 //! Enclosed source points that can witness contact at a native feature.
 
 use super::{Bounds, Point};
-use crate::geometry::{Curve, ParameterRange};
+use crate::geometry::{Curve, Line, ParameterRange};
 use alloc::vec::Vec;
 use exedra_curves::enclosure::EnclosureScratch;
 
@@ -12,12 +12,14 @@ use exedra_curves::enclosure::EnclosureScratch;
 pub(super) struct Sites {
     points: Vec<Bounds>,
     axis: usize,
+    segment: Option<(Line, ParameterRange)>,
 }
 
 pub(super) const MAX_INTERVALS: u16 = 512;
 
 impl Sites {
     pub(super) fn vertices(&mut self, points: impl Iterator<Item = Point>) {
+        self.segment = None;
         self.axis = 0;
         self.points.clear();
         self.points.extend(points.map(|p| [p; 2]));
@@ -38,13 +40,16 @@ impl Sites {
         rows: &mut Option<EnclosureScratch>,
         order: &mut usize,
     ) -> Option<()> {
-        use exedra_curves::enclosure::{
-            PreparationLimits, PreparedNurbsEnclosure, SourceRange, line_enclosure,
-        };
+        use exedra_curves::enclosure::{PreparationLimits, PreparedNurbsEnclosure, SourceRange};
         let source = SourceRange {
             parameters: range.bounds(),
             reversed: false,
         };
+        self.segment = None;
+        if let Curve::Line(line) = curve {
+            self.segment = Some((line.clone(), range));
+            return Some(());
+        }
         if let Curve::Nurbs(n) = curve
             && (n.curve().points().len() > 1024 || n.curve().order() > 16)
         {
@@ -91,21 +96,15 @@ impl Sites {
         self.points.reserve((count + 1) as usize);
         for i in 0..=count {
             let t = f64::from(i) / f64::from(count);
-            let p = match curve {
-                Curve::Line(l) => line_enclosure(l.origin(), l.direction(), source, [t, t])
-                    .ok()?
-                    .bounds(),
-                Curve::Nurbs(_) => prepared
-                    .as_ref()?
-                    .enclose([t, t], rows.as_mut()?, || true)
-                    .ok()?
-                    .bounds(),
-                _ => crate::geometry::conic_site(
+            let p = if let Some(q) = &prepared {
+                q.enclose([t, t], rows.as_mut()?, || true).ok()?.bounds()
+            } else {
+                crate::geometry::conic_site(
                     curve,
                     range
                         .at(t)?
                         .clamp(source.parameters[0], source.parameters[1]),
-                )?,
+                )?
             };
             self.points.push(p);
         }
@@ -113,11 +112,14 @@ impl Sites {
         Some(())
     }
 
-    // Require one witness to cover the farthest possible corner of
+    // For curved edges and vertices, require one witness to cover the farthest possible corner of
     // the entire overlap, allowing for uncertainty in the witness too.
     // Never interpolate across gaps between sites.
     pub(super) fn contains(&self, lo: Point, hi: Point, gap: f64) -> bool {
         let k = self.axis;
+        if let Some((line, range)) = &self.segment {
+            return line.covers_box(*range, lo, hi, gap);
+        }
         if self.points.is_empty() || (0..3).any(|i| hi[i] - lo[i] > 2. * gap) {
             return false;
         }
@@ -143,6 +145,29 @@ impl Sites {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finite_segment_covers_its_middle_but_stops_at_both_ends() {
+        let mut sites = Sites::default();
+        let line = Curve::line([6., 2., 0.], [-2., 0., 0.]).unwrap();
+        sites
+            .generate(
+                &line,
+                ParameterRange::new(-1., 2.).unwrap(),
+                0.01,
+                &mut None,
+                &mut 0,
+            )
+            .unwrap();
+        // A single point cannot cover this box. Its entire length is
+        // within the closed segment from (8,2,0) to (2,2,0).
+        assert!(sites.contains([2., 1.995, 0.], [8., 2.005, 0.], 0.01));
+        assert!(!sites.contains([1.98, 2., 0.], [8., 2., 0.], 0.01));
+        assert!(!sites.contains([2., 2., 0.], [8.02, 2., 0.], 0.01));
+        assert!(!sites.contains([2., 2., 0.], [8., 2.008, 0.008], 0.01));
+        sites.vertices(core::iter::once([2., 2., 0.]));
+        assert!(!sites.contains([2., 2., 0.], [8., 2., 0.], 0.01));
+    }
 
     #[test]
     fn an_overlap_must_fit_one_ball_including_witness_uncertainty() {

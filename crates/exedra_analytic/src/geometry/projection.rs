@@ -232,6 +232,40 @@ impl<'a> Chart<'a> {
     }
 }
 
+impl super::Line {
+    // The gap neighborhood of a finite segment is convex. Cover each
+    // corner by a point on the segment, possibly a different one for
+    // each corner. This covers the entire box between them.
+    pub(crate) fn covers_box(&self, range: ParameterRange, lo: Axis, hi: Axis, gap: f64) -> bool {
+        use exedra_math::{dot, sub};
+        let d = self.direction();
+        let size = dot(d, d);
+        let [start, end] = range.bounds();
+        let origin = self.origin();
+        let r2 = (gap * gap).next_down();
+        for mask in 0..8 {
+            let p = core::array::from_fn(|i| if mask & (1 << i) == 0 { lo[i] } else { hi[i] });
+            let delta = sub(p, origin);
+            let t = (dot(delta, d) / size).clamp(start, end);
+            if !t.is_finite() {
+                return false;
+            }
+            let mut sum = 0.;
+            for i in 0..3 {
+                let err = Range::exact(p[i])
+                    .sub(Range::exact(origin[i]))
+                    .sub(Range::rounded_product(t * d[i]))
+                    .magnitude();
+                sum = (sum + (err * err).next_up()).next_up();
+                if sum > r2 || !sum.is_finite() {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
 pub(crate) fn conic_site(curve: &super::Curve, t: f64) -> Option<[[f64; 3]; 2]> {
     let (frame, [a, b]) = curve.harmonic()?;
     let [x, y] = super::enclosure::unit_angle(t)?;
