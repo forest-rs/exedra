@@ -583,6 +583,38 @@ fn monotone_spline_cut_preserves_the_source_edge_and_charges_its_controls() {
 }
 
 #[test]
+fn two_tangent_arc_walls_share_only_their_common_generator() {
+    let outline = Loop::new(vec![
+        Segment::line([0., -1.]),
+        Segment::arc_centered([1., 0.], [0., 0.], false),
+        Segment::arc_centered([0.5, 0.5], [0.5, 0.], false),
+        Segment::line([0., 0.5]),
+    ])
+    .unwrap();
+    let profile = Profile::new(outline, vec![], &ProfilePolicy::new(1e-9)).unwrap();
+    let mut body = Extrusion::new(profile, Placement3::IDENTITY, 2.)
+        .unwrap()
+        .body()
+        .clone()
+        .map_roles(|_| (), |_| ());
+    let walls = [FaceId(3), FaceId(4)];
+    for id in walls {
+        trim_rectangle(&mut body, id);
+    }
+    let common = body.loops()[body.faces()[3].loops[0].index()].coedges[1].edge;
+    let policy = BoundaryValidationPolicy {
+        max_gap: 1e-5,
+        ..Default::default()
+    };
+    let mut query = SectionContacts::prepare(&body, &policy, 100).unwrap();
+    assert_eq!(query.classify(walls), Ok(Contact::SharedEdge(common)));
+    assert_eq!(
+        query.classify([walls[1], walls[0]]),
+        Ok(Contact::SharedEdge(common))
+    );
+}
+
+#[test]
 fn a_shared_ruling_requires_a_single_branch_over_the_wall() {
     // Both radial end planes also contain the opposite generator of
     // the cylinder. The other generator lies outside the quarter turn,

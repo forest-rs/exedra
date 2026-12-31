@@ -26,7 +26,7 @@ pub mod intersection;
 mod projection;
 pub(crate) use projection::{
     ContactBound, Coverage, PlaneProjection, SectionLimit, angular_slack, common_heights,
-    cone_stretch, covers_section, narrow_cap, section_stretch, sector_slack,
+    cone_stretch, covers_section, cylinder_cap, narrow_cap, section_stretch, sector_slack,
     separated as separated_charts,
 };
 mod ruled;
