@@ -9,7 +9,9 @@ use super::{
 };
 
 mod cap;
-pub(crate) use cap::{cylinder_cap, narrow_cap, parallel_cap};
+pub(crate) use cap::{
+    cylinder_cap, cylinder_parallel, meridian_distance, narrow_cap, parallel_cap,
+};
 mod contact;
 pub(crate) use contact::ContactBound;
 mod plane;

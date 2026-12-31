@@ -857,6 +857,12 @@ branches across every azimuth. Moving a plane by less than the model
 gap can still put the two intersections too far from the rim. A plane
 sharing a torus meridian must exclude the opposite branch.
 
+A cylinder can also share a parallel with a torus or sphere. The
+test bounds radial displacement from the entire cylinder, including
+axis tilt and offset. A straight run meeting a toroidal bend can
+share a meridian when the bounded charts constrain contact to the
+forward half of its plane and within the model gap of the curve.
+
 For parallel cylinders the same query tests the transverse profiles and
 projects both walls onto a common axis. Different radii can separate nested
 walls even when their boxes overlap. A crossing needs both a strict radial

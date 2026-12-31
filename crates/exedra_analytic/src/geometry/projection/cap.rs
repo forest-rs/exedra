@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Bound contact near the extremum of a circular cross-section.
-use super::{Arc, Range, enclosure_dot, norm_upper, padded, project};
+use super::{Arc, Chart, Range, enclosure_dot, norm_upper, padded, project};
 use crate::geometry::{
     Cylinder, FRAME_TOLERANCE, ParameterDomain, ParameterRange, Plane, Surface,
     enclosure::{enclosure_cross, unit_angle},
@@ -81,23 +81,124 @@ pub(crate) fn cylinder_cap(
             .sub(project(v, axis(a, 2)).mul(padded(ha)))
     });
     let matrix = |wall: &Cylinder| [0, 1].map(|i| basis.map(|v| project(v, axis(wall, i))));
-    let dot = |v: [Range; 2], w: [Range; 2]| v[0].mul(w[0]).add(v[1].mul(w[1]));
-    let radius2 = |[u, v]: [[Range; 2]; 2], r: f64| {
-        let x = dot(u, u);
-        let y = dot(v, v);
-        // cos² + sin² = 1 and |2 sin cos| <= 1.
-        let skew = dot(u, v).magnitude();
-        Range::checked(x.lo.min(y.lo), x.hi.max(y.hi))
-            .add(Range::checked(-skew, skew))
-            .scale(r)
-            .scale(r)
-    };
     let m = matrix(a);
     let cut = radius2(m, a.radius())
         .add(dot(d, d))
         .sub(radius2(matrix(b), b.radius()))
         .scale(0.5);
     contains_cut(m.map(|v| dot(v, d)), cut, a.radius(), angle, allowance)
+}
+
+fn dot(v: [Range; 2], w: [Range; 2]) -> Range {
+    v[0].mul(w[0]).add(v[1].mul(w[1]))
+}
+
+// Squared length of a projected circle vector. Keep the two basis
+// columns correlated even for frames slightly out of alignment.
+fn radius2([u, v]: [[Range; 2]; 2], r: f64) -> Range {
+    let x = dot(u, u);
+    let y = dot(v, v);
+    // cos² + sin² = 1 and |2 sin cos| <= 1.
+    let skew = dot(u, v).magnitude();
+    Range::checked(x.lo.min(y.lo), x.hi.max(y.hi))
+        .add(Range::checked(-skew, skew))
+        .scale(r)
+        .scale(r)
+}
+
+// Dual coordinates measure true radial components in the stored
+// frame. A dot product with a frame column can leak axial travel.
+fn radial_axes(wall: &Surface) -> Option<[[Range; 3]; 2]> {
+    let [x, y, z] = [0, 1, 2].map(|i| wall.frame().rows.map(|r| Range::exact(r[i])));
+    let inverse = Range::exact(1.).div(enclosure_dot(enclosure_cross(x, y), z))?;
+    Some([enclosure_cross(y, z), enclosure_cross(z, x)].map(|n| n.map(|v| v.mul(inverse))))
+}
+
+// A neighboring chart ending at a meridian can confine the section
+// even when the two surfaces meet tangentially. Intersect both full
+// projections along the meridian normal. The opposite ray also has
+// zero projection, so independently exclude the rear half-plane.
+pub(crate) fn meridian_distance(
+    wall: (&Surface, ParameterDomain),
+    other: (&Surface, ParameterDomain),
+    angle: f64,
+) -> Option<f64> {
+    let Surface::Torus(_) = wall.0 else {
+        return None;
+    };
+    let [x, y] = radial_axes(wall.0)?;
+    let [c, s] = unit_angle(angle)?;
+    let radial = core::array::from_fn(|i| x[i].mul(c).add(y[i].mul(s)));
+    let tangent = core::array::from_fn(|i| y[i].mul(c).sub(x[i].mul(s)));
+    let a = Chart::new(wall.0, wall.1)?;
+    let b = Chart::new(other.0, other.1)?;
+    let common = |n| {
+        let u = a.project(n);
+        let v = b.project(n);
+        let lo = u.lo.max(v.lo);
+        let hi = u.hi.min(v.hi);
+        (lo <= hi).then(|| Range::checked(lo, hi).sub(project(n, a.columns[3])))
+    };
+    // For |delta| <= pi/2, chord / |tangent projection| =
+    // 1 / cos(delta/2) <= sqrt(2).
+    if common(radial)?.lo < 0. {
+        return None;
+    }
+    let reach = common(tangent)?
+        .scale(core::f64::consts::SQRT_2.next_up())
+        .scale(1. + 8. * FRAME_TOLERANCE);
+    reach.finite().then(|| reach.magnitude())
+}
+
+// At any common point the radius rho in the round chart equals the
+// length of the projected cylinder vector plus its projected axis
+// offset. Bound the former using both columns, then pay the offset
+// using the reverse triangle inequality over the full cylinder height.
+pub(crate) fn cylinder_parallel(
+    wall: &Surface,
+    domain: ParameterDomain,
+    cylinder: &Cylinder,
+    heights: ParameterRange,
+    latitude: f64,
+    allowance: f64,
+) -> Option<()> {
+    let (major, minor) = match wall {
+        Surface::Sphere(s) => (0., s.radius()),
+        Surface::Torus(t) => (t.major_radius(), t.minor_radius()),
+        _ => return None,
+    };
+    let dual = radial_axes(wall)?;
+    let o = wall.frame().rows.map(|r| Range::exact(r[3]));
+    let axis = |i: usize| cylinder.frame().rows.map(|r| r[i]);
+    let matrix = [0, 1].map(|i| dual.map(|n| project(n, axis(i))));
+    let delta = core::array::from_fn(|i| Range::exact(axis(3)[i]).sub(o[i]));
+    let offset =
+        dual.map(|n| enclosure_dot(n, delta).add(project(n, axis(2)).mul(padded(heights))));
+    // Coincident axes leave only rounding noise. Its square may
+    // underflow even though the sum safely bounds the offset.
+    let shift = (offset[0].magnitude() + offset[1].magnitude()).next_up();
+    // |p| - r = (|p|² - r²) / (|p| + r), with denominator at least r.
+    let r = Range::exact(cylinder.radius());
+    let distortion = radius2(matrix, cylinder.radius())
+        .sub(r.mul(r))
+        .div(r)?
+        .magnitude();
+    let error = (shift + distortion).next_up();
+    let cut = r
+        .sub(Range::exact(major))
+        .add(Range::checked(-error, error));
+    let [c, _] = unit_angle(latitude)?;
+    // At equal azimuth the radial component of the meridian chord is
+    // its length times minus the sine of the mean latitude.
+    let middle = padded(domain.v).add(Range::exact(latitude)).scale(0.5);
+    let [one, zero] = [1., 0.].map(Range::exact);
+    let sine = Arc::new(middle).project(zero, one);
+    if let Some(length) = cut.sub(c.scale(minor)).div(sine)
+        && length.scale(1. + 8. * FRAME_TOLERANCE).magnitude() <= allowance
+    {
+        return Some(());
+    }
+    contains_cut([one, zero], cut, minor, latitude, allowance)
 }
 
 fn contains_cut(
@@ -131,6 +232,61 @@ mod tests {
     use super::*;
     use crate::geometry::Surface;
     use exedra_math::Placement3;
+
+    #[test]
+    fn cylinder_radius_distinguishes_the_two_equators_and_both_returns() {
+        use core::f64::consts::{FRAC_PI_2, PI, TAU};
+        let frame = Placement3::translate(0., 0., 100.);
+        let torus = Surface::torus(frame, 3., 1.).unwrap();
+        let test = |r, tilt, latitude, end| {
+            let Surface::Cylinder(c) =
+                Surface::cylinder(Placement3::rotate_y_then_translate(tilt, 0., 0., 100.), r)
+                    .unwrap()
+            else {
+                unreachable!()
+            };
+            let domain = ParameterDomain {
+                u: ParameterRange::new(0., TAU).unwrap(),
+                v: ParameterRange::new(0., end).unwrap(),
+            };
+            cylinder_parallel(&torus, domain, &c, ParameterRange::UNIT, latitude, 1e-5)
+        };
+        assert!(test(4., 0., 0., TAU).is_some());
+        assert!(test(2., 0., PI, TAU).is_some());
+        assert!(test(2., 0., 0., TAU).is_none());
+        assert!(test(4. - 1e-8, 0., 0., TAU).is_none());
+        assert!(test(4., 1e-6, 0., TAU).is_none());
+        // At the tube center radius the latitude is unique only
+        // when the chart excludes the lower hemisphere.
+        assert!(test(3., 0., FRAC_PI_2, PI).is_some());
+        assert!(test(3., 0., FRAC_PI_2, TAU).is_none());
+    }
+
+    #[test]
+    fn the_meridian_plane_alone_does_not_select_the_forward_ray() {
+        use core::f64::consts::{FRAC_PI_2, PI};
+        let torus = Surface::torus(Placement3::IDENTITY, 3., 1.).unwrap();
+        let domain = ParameterDomain {
+            u: ParameterRange::new(0., PI).unwrap(),
+            v: ParameterRange::new(0., PI).unwrap(),
+        };
+        let test = |x, overrun: f64| {
+            let cylinder = Surface::cylinder(
+                Placement3::rotate_x_then_translate(FRAC_PI_2, x, 0., 0.),
+                1.,
+            )
+            .unwrap();
+            let other = ParameterDomain {
+                u: domain.u,
+                v: ParameterRange::new(-overrun, 1.).unwrap(),
+            };
+            meridian_distance((&torus, domain), (&cylinder, other), 0.)
+        };
+        let reach = test(3., 0.).unwrap();
+        assert!(reach < 2e-12, "{reach}");
+        assert!(test(3., 0.1).unwrap() >= 0.1);
+        assert!(test(-3., 0.).is_none());
+    }
 
     #[test]
     fn a_tangent_parallel_must_cover_both_returns_at_every_azimuth() {

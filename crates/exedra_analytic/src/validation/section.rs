@@ -290,7 +290,9 @@ impl Wall {
 /// A plane can meet a sphere or torus along a parallel spanning the
 /// chart in longitude. Check the meridian chords or bound the entire
 /// circular cap at a tangency. A plane can also share a torus meridian
-/// when the opposite branch is excluded.
+/// when the opposite branch is excluded. For a cylinder, bound the
+/// radius in the round chart over the full height or confine contact
+/// to one meridian using both bounded projections.
 /// Otherwise, the spline nets and lifted outlines of ruled patches
 /// can also separate unrelated faces or confine all
 /// contact within the model gap of one shared vertex or straight edge.
