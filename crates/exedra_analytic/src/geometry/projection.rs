@@ -13,7 +13,7 @@ pub(crate) use cap::{cylinder_cap, narrow_cap};
 mod contact;
 pub(crate) use contact::ContactBound;
 mod plane;
-pub(crate) use plane::{PlaneProjection, SectionLimit, angular_slack, covers_section};
+pub(crate) use plane::{PlaneProjection, RimLimit, SectionLimit, angular_slack, covers_section};
 
 type Axis = [f64; 3];
 

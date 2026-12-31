@@ -364,7 +364,16 @@ fn trace<F, E>(
                     angles,
                     allowance,
                     residual,
-                )?;
+                )
+                .or_else(|| {
+                    if !matches!(curve, Curve::Circle(_)) {
+                        return None;
+                    }
+                    let (limit, travel) =
+                        crate::geometry::RimLimit::new(support, &face.surface, angles, allowance)?;
+                    super::outline::rim(body, other, trims, &limit)?;
+                    Some(travel)
+                })?;
                 accepts(stretch, travel)
             };
             azimuth().or_else(|| {

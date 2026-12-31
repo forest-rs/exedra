@@ -193,6 +193,133 @@ pub(crate) fn angular_slack(
     Some(slack)
 }
 
+// To bound a shared minor rim, expand the covered sector by a known
+// angular allowance. For either excluded half-plane a point on the
+// cylinder would imply an outer boundary point at least as far from
+// the axis: follow the line of constant signed margin in the plane.
+// Squared radial distance is convex on that line. Thus it suffices to
+// cover the outer boundary by the sector and the OPEN cylinder interior.
+pub(crate) struct RimLimit {
+    sides: [PlaneProjection; 2],
+    radial: [PlaneProjection; 2],
+    radius2: f64,
+}
+
+impl RimLimit {
+    pub(crate) fn new(
+        plane: &Plane,
+        wall: &Surface,
+        angles: [f64; 2],
+        allowance: f64,
+    ) -> Option<(Self, f64)> {
+        let Surface::Cylinder(cylinder) = wall else {
+            return None;
+        };
+        let radius = cylinder.radius();
+        let [a, b] = angles;
+        let delta = allowance / radius;
+        let lo = (a.min(b) - delta).next_down();
+        let hi = (a.max(b) + delta).next_up();
+        if !(delta > 0. && (hi - lo).next_up() < core::f64::consts::PI.next_down()) {
+            return None;
+        }
+        let travel = Range::exact((a.min(b) - lo).max(hi - a.max(b)).next_up())
+            .scale(radius)
+            .hi;
+        let sides = [
+            PlaneProjection::radial(plane, wall, lo, 1.)?,
+            PlaneProjection::radial(plane, wall, hi, -1.)?,
+        ];
+        let axis = |i| wall.frame().rows.map(|r| Range::exact(r[i]));
+        let [x, y, z] = [0, 1, 2].map(axis);
+        let determinant = enclosure_dot(enclosure_cross(x, y), z);
+        let coordinate = |n| {
+            let dot = |i| super::project(n, plane.frame().rows.map(|r| r[i]));
+            Some(PlaneProjection {
+                origin: dot(3).sub(enclosure_dot(n, axis(3))).div(determinant)?,
+                u: dot(0).div(determinant)?,
+                v: dot(1).div(determinant)?,
+            })
+        };
+        let radial = [
+            coordinate(enclosure_cross(y, z))?,
+            coordinate(enclosure_cross(z, x))?,
+        ];
+        Some((
+            Self {
+                sides,
+                radial,
+                radius2: (radius * radius).next_down(),
+            },
+            travel,
+        ))
+    }
+
+    fn contains(&self, hull: &[[Range; 2]]) -> bool {
+        let project =
+            |p: &PlaneProjection, uv: [Range; 2]| p.origin.add(p.u.mul(uv[0])).add(p.v.mul(uv[1]));
+        self.sides
+            .iter()
+            .all(|side| hull.iter().all(|&uv| project(side, uv).lo >= 0.))
+            || hull.iter().all(|&uv| {
+                let [x, y] = self.radial.each_ref().map(|p| project(p, uv));
+                x.mul(x).add(y.mul(y)).hi < self.radius2
+            })
+    }
+
+    pub(crate) fn line(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        self.contains(&[a.map(Range::exact), b.map(Range::exact)])
+    }
+
+    pub(crate) fn arc(
+        &self,
+        center: [f64; 2],
+        cosine: [f64; 2],
+        sine: [f64; 2],
+        range: ParameterRange,
+    ) -> Option<()> {
+        let point = |[c, s]: [Range; 2]| {
+            core::array::from_fn(|i| {
+                Range::exact(center[i])
+                    .add(c.scale(cosine[i]))
+                    .add(s.scale(sine[i]))
+            })
+        };
+        let [a, b] = range.bounds();
+        // A span shorter than pi lies in the triangle of its endpoints
+        // and the intersection of their tangents. An affine map carries
+        // this triangle onto a hull of the elliptic arc. Refine only at
+        // the transition between containment and sector coverage.
+        // Fixed scratch and work per use. Exhaustion loses a proof.
+        let mut stack = [[a, b]; 24];
+        let mut pending = 1;
+        for _ in 0..64 {
+            pending -= 1;
+            let [lo, hi] = stack[pending];
+            if hi - lo < 2. {
+                let p = unit_angle(lo)?;
+                let q = unit_angle(hi)?;
+                let d = Range::exact(1.).add(p[0].mul(q[0])).add(p[1].mul(q[1]));
+                let tangent = [p[0].add(q[0]).div(d)?, p[1].add(q[1]).div(d)?];
+                if self.contains(&[point(p), point(tangent), point(q)]) {
+                    if pending == 0 {
+                        return Some(());
+                    }
+                    continue;
+                }
+            }
+            let mid = lo.midpoint(hi);
+            if mid <= lo || mid >= hi || pending + 2 > stack.len() {
+                return None;
+            }
+            stack[pending] = [lo, mid];
+            stack[pending + 1] = [mid, hi];
+            pending += 2;
+        }
+        None
+    }
+}
+
 // The section lies on height = 0. At either end we must prove that
 // the along-line margin is nonnegative there. Its minimum on a closed
 // planar region cut by the line occurs on the outer boundary.
@@ -344,6 +471,30 @@ mod tests {
     use super::*;
     use core::f64::consts::{FRAC_PI_2, PI, TAU};
     use exedra_math::Placement3;
+
+    #[test]
+    fn trim_overhang_must_be_strictly_inside_the_cylinder() {
+        let Surface::Plane(plane) = Surface::plane(Placement3::IDENTITY).unwrap() else {
+            unreachable!()
+        };
+        let wall = Surface::cylinder(Placement3::IDENTITY, 1.).unwrap();
+        for angles in [[0., 0.25], [0.25, 0.], [-TAU, -TAU + 0.25]] {
+            let (limit, travel) = RimLimit::new(&plane, &wall, angles, 1e-4).unwrap();
+            assert!((1e-4..1.001e-4).contains(&travel));
+            // The trim leaves the rim tangentially at (1,0) then
+            // bends inside the wall, well outside the shared sector.
+            let arc = |r| limit.arc([1. - r, 0.], [r, 0.], [0., -r], ParameterRange::UNIT);
+            assert!(arc(0.125).is_some());
+            assert!(arc(1.).is_none());
+            assert!(arc(1.125).is_none());
+            assert!(limit.line([0., -0.1], [0., -0.9]));
+            assert!(!limit.line([0., -0.1], [0., -1.]));
+            // Both endpoints are inside but the middle hits the far wall.
+            let span = ParameterRange::new(-0.5, 0.5).unwrap();
+            assert!(limit.arc([-0.8, 0.], [-0.2, 0.], [0., 0.2], span).is_none());
+        }
+        assert!(RimLimit::new(&plane, &wall, [0., PI], 1e-4).is_none());
+    }
 
     #[test]
     fn a_partial_edge_cannot_hide_a_longer_common_line() {
