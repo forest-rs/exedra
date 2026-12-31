@@ -598,3 +598,16 @@ sides and check the sides against each other. Keep the shared edge ID
 and sample chain. A full conic rim needs a strict angular traversal,
 exact endpoint closure and exactly one turn in the requested direction.
 These checks also apply to native spline surfaces.
+
+### Explicit planar trim adjustment
+
+Keep all import, inspection and validation paths strict. An explicit
+`Body::adjust_planar_returns` call can propose a separate candidate for
+selected outer loops. Preserve spatial edges and their parameters, reject
+endpoint drift, bound each changed trim against its entire 3D edge, and
+inspect the whole candidate again. The combined old and new edge bounds
+also bound spatial movement at equal parameters. A proposal does not
+establish a valid arrangement or settle global contacts.
+
+This API is additive and requires no migration. Callers own face selection,
+source correspondence and acceptance of the new inspection.

@@ -1183,3 +1183,14 @@ spline corner exactly. Coupled schedules and optional quality refinement
 retain the general bound. Existing calls need no changes. Counts can
 decrease, so use `RealizedBody::edge_chains` for source correspondence
 instead of retaining sample indices across realizations.
+
+### Nearly tangent planar returns
+
+Use `Body::adjust_planar_returns` with explicit face IDs and an
+`ArcAdjustment` to try opening a return between adjacent arcs or an arc
+and a line. The result keeps the original topology and roles. Each edit
+identifies the face, loop, coedge and edge, and bounds spatial movement
+and whole-edge disagreement in model units. Check the candidate's
+`report.status()` independently of the original inspection. Even
+`Verified` still requires separate global intersection and orientation
+checks. Reading and inspecting a body never applies these edits.
