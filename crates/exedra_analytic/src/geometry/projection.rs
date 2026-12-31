@@ -228,6 +228,45 @@ impl<'a> Chart<'a> {
     }
 }
 
+// Outward ordinate at an interior slab cut. The caller falls back to
+// the whole segment if division cannot be certified.
+pub(crate) fn segment_ordinate([a, b]: [f64; 2], [c, d]: [f64; 2], x: f64) -> Option<[f64; 2]> {
+    let t = Range::exact(x)
+        .sub(Range::exact(a))
+        .div(Range::exact(b).sub(Range::exact(a)))?;
+    let y = Range::exact(c).add(t.mul(Range::exact(d).sub(Range::exact(c))));
+    y.finite().then_some([y.lo, y.hi])
+}
+
+pub(crate) fn conic_site(curve: &super::Curve, t: f64) -> Option<[[f64; 3]; 2]> {
+    let (frame, [a, b]) = curve.harmonic()?;
+    let [x, y] = super::enclosure::unit_angle(t)?;
+    let p = frame.rows.map(|r| {
+        Range::exact(r[3])
+            .add(Range::rounded_product(r[0] * a).mul(x))
+            .add(Range::rounded_product(r[1] * b).mul(y))
+    });
+    p.iter()
+        .all(|v| v.finite())
+        .then(|| [p.map(|v| v.lo), p.map(|v| v.hi)])
+}
+
+pub(crate) fn chart_box(surface: &Surface, domain: ParameterDomain) -> Option<[[f64; 3]; 2]> {
+    let chart = Chart::new(surface, domain)?;
+    let mut bounds = [[0.; 3]; 2];
+    for i in 0..3 {
+        let mut axis = [Range::exact(0.); 3];
+        axis[i] = Range::exact(1.);
+        let r = chart.project(axis);
+        if !r.finite() {
+            return None;
+        }
+        bounds[0][i] = r.lo;
+        bounds[1][i] = r.hi;
+    }
+    Some(bounds)
+}
+
 // For any point on a clamped tensor patch, group its positive rational
 // basis weights into the selected side and all other controls. After
 // normalization the side group is exactly the natural boundary curve at

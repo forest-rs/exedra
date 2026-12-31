@@ -25,10 +25,10 @@ pub(crate) use enclosure::{hull_excludes_point, unit_arc_bounds};
 pub mod intersection;
 mod projection;
 pub(crate) use projection::{
-    ContactBound, Coverage, PlaneProjection, RimLimit, SectionLimit, angular_slack, common_heights,
-    cone_stretch, covers_section, cylinder_cap, cylinder_parallel, meridian_distance, narrow_cap,
-    parallel_cap, rim_distance, section_stretch, sector_slack, separated as separated_charts,
-    side_distance,
+    ContactBound, Coverage, PlaneProjection, RimLimit, SectionLimit, angular_slack, chart_box,
+    common_heights, cone_stretch, conic_site, covers_section, cylinder_cap, cylinder_parallel,
+    meridian_distance, narrow_cap, parallel_cap, rim_distance, section_stretch, sector_slack,
+    segment_ordinate, separated as separated_charts, side_distance,
 };
 mod ruled;
 mod sphere;

@@ -413,7 +413,7 @@ impl<F, E> Body<F, E> {
         &self,
         policy: &BoundaryValidationPolicy,
         source_budget: &mut crate::geometry::SourceBudget,
-        sides: impl FnMut(FaceId, Option<&SplineBoundary>),
+        sides: impl FnMut(FaceId, &spline::Patch),
     ) -> Result<IndexedBoundary<'_>, BoundaryValidationError> {
         let Admission {
             geometry,
@@ -450,7 +450,7 @@ impl<F, E> Body<F, E> {
         &self,
         policy: &BoundaryValidationPolicy,
         source_budget: &mut crate::geometry::SourceBudget,
-        mut sides: impl FnMut(FaceId, Option<&SplineBoundary>),
+        mut sides: impl FnMut(FaceId, &spline::Patch),
     ) -> Result<Admission, BoundaryValidationError> {
         use BoundaryValidationError as Error;
         if !policy.max_gap.is_finite()
@@ -501,19 +501,20 @@ impl<F, E> Body<F, E> {
                     max_gap: policy.max_gap,
                 },
                 source_budget,
-                |id, patch| match patch {
-                    spline::Patch::Natural(boundary) => {
-                        sides(id, Some(&boundary));
-                        if let crate::geometry::Surface::Spline(net) =
-                            &self.faces()[id.index()].surface
-                            && let Some(width) = boundary.strip_separation(net)
-                        {
-                            patches.push((id, SplineCheck::Strip(width)));
+                |id, patch| {
+                    sides(id, &patch);
+                    match patch {
+                        spline::Patch::Natural(boundary) => {
+                            if let crate::geometry::Surface::Spline(net) =
+                                &self.faces()[id.index()].surface
+                                && let Some(width) = boundary.strip_separation(net)
+                            {
+                                patches.push((id, SplineCheck::Strip(width)));
+                            }
                         }
-                    }
-                    spline::Patch::Trimmed { rings, clearance } => {
-                        sides(id, None);
-                        patches.push((id, SplineCheck::Polygon { rings, clearance }));
+                        spline::Patch::Trimmed { rings, clearance } => {
+                            patches.push((id, SplineCheck::Polygon { rings, clearance }));
+                        }
                     }
                 },
             )

@@ -5,6 +5,7 @@ mod cone;
 mod cylinder;
 mod outline;
 mod planar;
+mod refine;
 mod trace;
 mod turn;
 use crate::query::section::{Sweep, clip};
@@ -311,7 +312,8 @@ pub struct SectionContacts<'a, F = (), E = ()> {
     sweep: Sweep,
     outline: outline::OutlineQuery,
     traces: Vec<trace::Trace>,
-    retained: BTreeMap<[FaceId; 2], SectionContact>,
+    refinement: Option<Box<refine::Search>>,
+    retained: BTreeMap<[FaceId; 2], (SectionContact, u16)>,
     policy: BoundaryValidationPolicy,
     remaining: usize,
 }
@@ -328,16 +330,56 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         policy: &BoundaryValidationPolicy,
         max_tests: usize,
     ) -> Result<Self, BoundaryValidationError> {
-        // Reuse the side correspondence established at admission.
-        // Do not retain sampled traces or scan the edge tables a second time.
+        Self::prepare_inner(body, policy, max_tests, false)
+    }
+
+    /// Like [`Self::prepare`], with bounded subdivision for inconclusive pairs.
+    ///
+    /// Enclose both surface interiors on progressively smaller parameter
+    /// rectangles. For unrelated faces every candidate must clear five
+    /// model gaps. For incident faces every possible intersection must lie
+    /// within the model gap of a shared vertex or a point on a shared edge.
+    /// This can prove separation or confine contact, never establish a crossing.
+    /// Missing trim proofs, unsupported features and exhausted subdivision
+    /// limits leave the pair [`SectionContact::Unresolved`].
+    ///
+    /// Retains linear spline trim segments and reuses scratch across pairs.
+    /// In addition to [`Self::classify`] charges, reserve 1,024 tests per
+    /// subdivision search, or 8,192 tests and 513 edge sites for a shared edge.
+    /// Cache hits cost the same. Use [`Self::prepare`] for lower latency.
+    ///
+    /// # Errors
+    /// Returns the same admission errors as [`Self::prepare`].
+    pub fn prepare_refined(
+        body: &'a Body<F, E>,
+        policy: &BoundaryValidationPolicy,
+        max_tests: usize,
+    ) -> Result<Self, BoundaryValidationError> {
+        Self::prepare_inner(body, policy, max_tests, true)
+    }
+
+    fn prepare_inner(
+        body: &'a Body<F, E>,
+        policy: &BoundaryValidationPolicy,
+        max_tests: usize,
+        refined: bool,
+    ) -> Result<Self, BoundaryValidationError> {
+        let mut refinement = refined.then(Box::<refine::Search>::default);
         let mut regions = Vec::new();
         let boundary = body.indexed_boundary_with_sides(
             policy,
             &mut crate::geometry::SourceBudget::with_work(policy.max_source_work),
-            |id, boundary| {
+            |id, patch| {
                 let face = &body.faces()[id.index()];
                 let Surface::Spline(net) = &face.surface else {
                     unreachable!()
+                };
+                if let Some(search) = &mut refinement {
+                    search.retain(id, net, patch);
+                }
+                let boundary = match patch {
+                    super::spline::Patch::Natural(b) => Some(b),
+                    _ => None,
                 };
                 let sides = core::array::from_fn(|i| {
                     boundary.and_then(|b| Rail::prepare(b, net, i, policy.max_gap))
@@ -393,6 +435,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
         let traces = trace::prepare(body, &regions, &boundary.trims, policy.max_gap);
         Ok(Self {
             traces,
+            refinement,
             retained: BTreeMap::new(),
             body,
             regions,
@@ -424,7 +467,9 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
     /// is uncertain and [`Self::planar_section`] returns `Ok(None)`.
     ///
     /// # Errors
-    /// Invalid IDs and insufficient work are refused before testing the pair.
+    /// Invalid IDs and insufficient work are refused before each stage.
+    /// If only the refinement budget is insufficient, the initial pair
+    /// charge still applies.
     pub fn classify(&mut self, pair: [FaceId; 2]) -> Result<SectionContact, SectionContactError> {
         use SectionContactError as Error;
         let [a, b] = pair;
@@ -459,7 +504,11 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             }
             return Ok(t.contact);
         }
-        if let Some(&contact) = self.retained.get(&[a, b]) {
+        if let Some(&(contact, extra)) = self.retained.get(&[a, b]) {
+            self.remaining = self
+                .remaining
+                .checked_sub(usize::from(extra))
+                .ok_or(Error::WorkLimit)?;
             return Ok(contact);
         }
         let face = |id: FaceId| &self.body.faces()[id.index()];
@@ -564,7 +613,7 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             || chart_only(second)
             || (contact.is_some() && (spline(first) || spline(second)))
         {
-            return Ok(self.remember([a, b], contact));
+            return self.remember([a, b], contact);
         }
         let contact = contact.or_else(|| {
             let (p, w) = match (first, second) {
@@ -595,16 +644,34 @@ impl<'a, F, E> SectionContacts<'a, F, E> {
             &self.regions,
             self.policy.max_gap,
         );
-        Ok(self.remember([a, b], contact))
+        self.remember([a, b], contact)
     }
 
-    fn remember(&mut self, pair: [FaceId; 2], contact: Option<SectionContact>) -> SectionContact {
+    fn remember(
+        &mut self,
+        pair: [FaceId; 2],
+        contact: Option<SectionContact>,
+    ) -> Result<SectionContact, SectionContactError> {
+        let (contact, extra) = if contact.is_none()
+            && let Some(search) = &mut self.refinement
+        {
+            search.classify(
+                self.body,
+                pair,
+                &self.trims,
+                self.policy.max_gap,
+                self.remaining,
+            )?
+        } else {
+            (contact, 0)
+        };
+        self.remaining -= usize::from(extra);
         let result = contact.unwrap_or(SectionContact::Unresolved);
         // Bound storage even at vertices with quadratically many pairs.
         if self.retained.len() < self.body.edges().len() {
-            self.retained.insert(pair, result);
+            self.retained.insert(pair, (result, extra));
         }
-        result
+        Ok(result)
     }
 }
 

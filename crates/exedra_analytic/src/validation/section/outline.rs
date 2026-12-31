@@ -271,7 +271,7 @@ fn paired_chain<F, E>(body: &Body<F, E>, faces: [FaceId; 2], first: EdgeId, coun
 }
 
 #[derive(Clone, Copy)]
-enum Feature {
+pub(super) enum Feature {
     NoVertex,
     Vertex(VertexId),
     Vertices,
@@ -282,7 +282,7 @@ enum Feature {
 // Look at starts on one face and ends on the other. A shared edge
 // is used in opposite directions, so the same lookup detects both
 // shared vertices and paired edges. Refuse repeated or extra sites.
-fn shared_feature<F, E>(
+pub(super) fn shared_feature<F, E>(
     body: &Body<F, E>,
     faces: [FaceId; 2],
     scratch: &mut Vec<(VertexId, Option<EdgeId>)>,
