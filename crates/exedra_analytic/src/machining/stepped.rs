@@ -10,6 +10,10 @@ use crate::geometry::intersection::AxialHarmonic;
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum BoreDepth {
     /// Cumulative positive distance from the entry point, in model units.
+    /// The last finite step leaves a blind floor. Even for a blind cut,
+    /// [`subtract_bore`] checks the full outer cylinder between two planar
+    /// exits. A tool that would cross four faces can fail this check
+    /// even if the requested floor lies before the first exit.
     ToDepth(f64),
     /// Continue through the opposite supported planar face; only valid last.
     Through,

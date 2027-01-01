@@ -37,6 +37,21 @@ agreement/uncertainty report. Files declare `AUTOMOTIVE_DESIGN` (AP214). The
 exporter itself checks native incidence/support agreement and budgets; it does
 not establish arbitrary trim nesting or global regular-solid validity.
 
+## Machining placed stock
+
+The [machining example](src/bin/native_machining_exchange.rs) drills the same
+three holes in two occurrences of a plate. Define the tools once in body-local
+coordinates, then export the result with the original extrusion's frame.
+The second plate's local Z axis points along world +Y. Its expected bounds,
+three hole centers and a point in the remaining material are in world coordinates.
+
+```sh
+cargo run --release -p step_exchange --bin native_machining_exchange -- /tmp/machining-fixtures
+```
+
+Pass `/tmp/machining-fixtures` to the independent reader below to check the
+exported placements.
+
 ## Independent CAD reader
 
 Install the reader into an isolated environment; it is not an Exedra dependency:

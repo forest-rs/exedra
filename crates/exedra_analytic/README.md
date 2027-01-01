@@ -1013,6 +1013,12 @@ Realization pairs the rims by complete radial coefficients and retains efficient
 straight cylinder rulings instead of refining the entire chart. Native removed
 volume and surface-area change integrate the two distinct planar sections.
 
+For an ordered hole pattern, `machining::subtract_through_cylinders` copies
+the boundary once and reports each cut in order. Tools use the body's
+local coordinates. Keep the original extrusion frame to place the result.
+See the [placed machining example](../../examples/step_exchange/src/bin/native_machining_exchange.rs)
+for a rotated plate drilled along its local Z axis and exported to STEP.
+
 `machining::BoreTool` describes a complete blind, stepped or counterbored passage
 from one entry datum. Its direction points into material; `BoreStep::end` is a
 cumulative `BoreDepth::ToDepth` or a final `BoreDepth::Through`. Radii decrease and
