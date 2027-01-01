@@ -763,85 +763,67 @@ pub(super) fn check<F, E>(
             .iter()
             .any(|ring| ring.iter().any(|c| matches!(c, TrimCurve::Harmonic { .. })));
     let mut curved = Vec::new();
-    for (i, curves) in charts.iter().enumerate() {
-        let ring = &body.loops()[f.loops[i].index()];
-        let expected = f.sense.sign() * if i == 0 { 1.0 } else { -1.0 };
-        if elliptic {
-            let mut result = outlines::check(curves, &ring.coedges, policy.chart_separation);
-            if charts.len() == 1
-                && matches!(result, Err(UnsupportedTrim::SeparationUnresolved))
-                && let Some(outline) = outlines::retry_outline(
-                    curves,
-                    &ring.coedges,
-                    policy,
-                    &mut checks.pair_test_bound,
-                )
-            {
-                result = Ok(outline);
-            }
-            match result {
-                Ok(outline) => {
-                    if outline.winding != expected {
-                        return Err(Error::Winding {
-                            face,
-                            loop_id: f.loops[i],
-                        });
+    let mut levels = outlines::levels(&charts, policy, &mut checks.pair_test_bound);
+    'refine: loop {
+        let Some(factor) = levels.next() else {
+            return Ok(TrimValidation::Unsupported(
+                UnsupportedTrim::SeparationUnresolved,
+            ));
+        };
+        shapes.clear();
+        curved.clear();
+        for (i, curves) in charts.iter().enumerate() {
+            let ring = &body.loops()[f.loops[i].index()];
+            let expected = f.sense.sign() * if i == 0 { 1.0 } else { -1.0 };
+            if elliptic {
+                match outlines::check(curves, &ring.coedges, policy.chart_separation, factor) {
+                    Err(outlines::Failure::Separation) => continue 'refine,
+                    Err(outlines::Failure::Join) if charts.len() == 1 => continue 'refine,
+                    // Don't spend the whole face's quadratic budget on
+                    // a local join before the other rings can be checked.
+                    Err(outlines::Failure::Join) => {
+                        return Ok(TrimValidation::Unsupported(
+                            UnsupportedTrim::SeparationUnresolved,
+                        ));
                     }
-                    if charts.len() == 1 {
-                        return Ok(TrimValidation::Certified(TrimProof::PlanarEllipses));
+                    Ok(outline) => {
+                        if outline.winding != expected {
+                            return Err(Error::Winding {
+                                face,
+                                loop_id: f.loops[i],
+                            });
+                        }
+                        if charts.len() == 1 {
+                            return Ok(TrimValidation::Certified(TrimProof::PlanarEllipses));
+                        }
+                        shapes.push(Shape::Polygon(outline.chords()));
+                        curved.push((i, outline));
+                        continue;
                     }
-                    shapes.push(Shape::Polygon(outline.chords()));
-                    curved.push((i, outline));
-                    continue;
+                    Err(outlines::Failure::CurveFamily) => {}
                 }
-                Err(UnsupportedTrim::CurveFamily) => {}
-                Err(reason) => return Ok(TrimValidation::Unsupported(reason)),
             }
-        }
-        let Some(s) = shape(curves, &ring.coedges, planar) else {
-            if planar && curves.iter().any(|c| matches!(c, TrimCurve::Nurbs { .. })) {
-                return bezier::check(body, face, &charts, policy);
-            }
-            return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));
-        };
-        if !s.area().is_finite() {
-            return Ok(TrimValidation::Unsupported(UnsupportedTrim::NumericLimit));
-        }
-        if s.area() * expected <= 0. {
-            return Err(Error::Winding {
-                face,
-                loop_id: f.loops[i],
-            });
-        }
-        shapes.push(s);
-    }
-    // No containment decision on chords until every straightening stays
-    // clear of the other boundaries, including other moving arcs.
-    let mut refinement = 1;
-    while !outlines::clear(&curved, &shapes, policy.chart_separation) {
-        let unresolved = TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved);
-        // A coarse chord can pass through a hole that the arc clears.
-        // Reserve a complete new check before rebuilding any hulls.
-        if refinement == 8 {
-            return Ok(unresolved);
-        }
-        let Some(cost) = outlines::refinement_cost(&shapes, &curved)
-            .and_then(|cost| checks.pair_test_bound.checked_add(cost))
-            .filter(|&cost| cost <= policy.max_pair_tests)
-        else {
-            return Ok(unresolved);
-        };
-        checks.pair_test_bound = cost;
-        refinement *= 2;
-        for (i, outline) in &mut curved {
-            let uses = &body.loops()[f.loops[*i].index()].coedges;
-            let Some(next) =
-                outline.refined(&charts[*i], uses, policy.chart_separation, refinement)
-            else {
-                return Ok(unresolved);
+            let Some(s) = shape(curves, &ring.coedges, planar) else {
+                if planar && curves.iter().any(|c| matches!(c, TrimCurve::Nurbs { .. })) {
+                    return bezier::check(body, face, &charts, policy);
+                }
+                return Ok(TrimValidation::Unsupported(UnsupportedTrim::CurveFamily));
             };
-            shapes[*i] = Shape::Polygon(next.chords());
-            *outline = next;
+            if !s.area().is_finite() {
+                return Ok(TrimValidation::Unsupported(UnsupportedTrim::NumericLimit));
+            }
+            if s.area() * expected <= 0. {
+                return Err(Error::Winding {
+                    face,
+                    loop_id: f.loops[i],
+                });
+            }
+            shapes.push(s);
+        }
+        // Validate each ring and the space between rings at the
+        // same resolution before using any chords for containment.
+        if outlines::clear(&curved, &shapes, policy.chart_separation) {
+            break;
         }
     }
     if shapes.iter().all(|s| matches!(s, Shape::Polygon(_))) {

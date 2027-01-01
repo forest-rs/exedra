@@ -454,6 +454,21 @@ chains with disjoint ordinate ranges. Keep the second angular range
 on a torus below a full turn. Apply the same arithmetic allowance
 as chart closure, independent of the accepted model-space gap.
 
+### Planar trim refinement
+
+In a mixed outline a spline can double back almost along an incident
+line. Require the exact chart join and test the active end controls
+against the line using exact orientation. Positive weights preserve
+the open half-plane. Check the extracted controls too, since knot
+insertion and subdivision round their coordinates.
+
+After proving the joins, overlapping bounds within a ring warrant the
+same bounded refinement as overlapping bounds between rings. Rebuild
+the face at one resolution and charge its full pair bound before each
+retry. Keep the original curves and the existing chart separation.
+Only a single ring may also retry an inconclusive join. For a face
+with holes, avoid spending the combined pair budget on a local join.
+
 ### Mixed planar loops around an ellipse
 
 A full ellipse and a mixed spline boundary can have provably disjoint

@@ -7,7 +7,7 @@
 //! regions disjoint for nonincident pieces. At a join prove that the
 //! arcs meet only there while straightening in a consistent order.
 
-use super::{Coedge, TrimCurve, UnsupportedTrim, bezier, cross, dot, minimum_scale, norm, sub};
+use super::{Coedge, TrimCurve, bezier, cross, dot, minimum_scale, norm, sub};
 use crate::geometry::ParameterRange;
 use alloc::{borrow::Cow, rc::Rc, vec::Vec};
 use exedra_math::predicates::{Orientation, orient2d};
@@ -421,47 +421,32 @@ pub(super) fn clear(curved: &[(usize, Outline<'_>)], shapes: &[super::Shape], ga
     })
 }
 
-// Each curved loop can at most double in size. Other loops keep
-// their original segment counts and the same four-segment minimum.
-pub(super) fn refinement_cost(
-    shapes: &[super::Shape],
-    curved: &[(usize, Outline<'_>)],
-) -> Option<usize> {
-    let mut arcs = curved.iter().peekable();
-    let n = shapes
-        .iter()
-        .enumerate()
-        .try_fold(0_usize, |total, (i, shape)| {
-            let pieces = if let Some((_, outline)) = arcs.next_if(|(j, _)| *j == i) {
-                outline.hulls.len().checked_mul(2)?
-            } else if let super::Shape::Polygon(points) = shape {
-                points.len()
-            } else {
-                4
-            };
-            total.checked_add(pieces.max(4))
-        })?;
-    n.checked_mul(n)
+// A finer chord on one ring changes the comparisons against every
+// other ring. Reserve the whole face before rebuilding any outline.
+// Initial work was reserved by arrangement_checks.
+pub(super) fn levels<'a>(
+    charts: &'a [Cow<'_, [TrimCurve]>],
+    policy: &super::BoundaryValidationPolicy,
+    work: &'a mut usize,
+) -> impl Iterator<Item = u32> + 'a {
+    let limit = policy.max_pair_tests;
+    [1_u32, 2, 4, 8].into_iter().map_while(move |factor| {
+        if factor > 1 {
+            let pieces = charts.iter().try_fold(0_usize, |total, curves| {
+                let count = hull_count(curves, factor).unwrap_or(curves.len());
+                total.checked_add(count.max(4))
+            })?;
+            let total = work.checked_add(pieces.checked_mul(pieces)?)?;
+            if total > limit {
+                return None;
+            }
+            *work = total;
+        }
+        Some(factor)
+    })
 }
 
 impl<'a> Outline<'a> {
-    pub(super) fn refined(
-        &self,
-        curves: &'a [TrimCurve],
-        uses: &[Coedge],
-        gap: f64,
-        refinement: u32,
-    ) -> Option<Self> {
-        let next = prove(
-            curves,
-            uses,
-            gap,
-            self.hulls.len().checked_mul(2)?,
-            refinement,
-        )?;
-        (next.winding == self.winding).then_some(next)
-    }
-
     pub(super) fn chords(&self) -> Vec<Point> {
         self.hulls.iter().map(|h| h.start).collect()
     }
@@ -565,8 +550,9 @@ fn wraps(a: &TrimCurve, b: &TrimCurve) -> bool {
 
 // Leave single-center cycles to the exact one-turn check. In
 // particular, rounded endpoint equality cannot prove a period.
-fn hull_count(curves: &[TrimCurve]) -> Option<usize> {
-    let mut count = 0_usize;
+fn hull_count(curves: &[TrimCurve], factor: u32) -> Option<usize> {
+    let mut spans = 0_usize;
+    let mut lines = 0_usize;
     let mut center = None;
     let mut composite = false;
     let mut spline = false;
@@ -574,12 +560,12 @@ fn hull_count(curves: &[TrimCurve]) -> Option<usize> {
         match *curve {
             TrimCurve::Line { .. } => {
                 composite = true;
-                count += 1;
+                lines += 1;
             }
             TrimCurve::Nurbs { ref curve, range } => {
                 composite = true;
                 spline = true;
-                count += bezier::pieces(curve, range)?;
+                spans = spans.checked_add(bezier::pieces(curve, range)?)?;
             }
             TrimCurve::Harmonic {
                 origin,
@@ -588,21 +574,43 @@ fn hull_count(curves: &[TrimCurve]) -> Option<usize> {
                 ..
             } if linear == [0.; 2] && range.span() < core::f64::consts::TAU => {
                 composite |= *center.get_or_insert(origin) != origin;
-                count += pieces(range.span(), curves.len()) as usize;
+                spans = spans.checked_add(pieces(range.span(), curves.len()) as usize)?;
             }
             _ => return None,
         }
     }
-    (count >= 3 && composite && (center.is_some() || spline)).then_some(count)
+    // Straight pieces do not split on a retry.
+    if lines.checked_add(spans)? < 3 || !composite || !(center.is_some() || spline) {
+        return None;
+    }
+    lines.checked_add(spans.checked_mul(factor as usize)?)
+}
+
+#[derive(Debug)]
+pub(super) enum Failure {
+    CurveFamily,
+    Join,
+    Separation,
 }
 
 pub(super) fn check<'a>(
     curves: &'a [TrimCurve],
     uses: &[Coedge],
     gap: f64,
-) -> Result<Outline<'a>, UnsupportedTrim> {
-    let count = hull_count(curves).ok_or(UnsupportedTrim::CurveFamily)?;
-    prove(curves, uses, gap, count, 1).ok_or(UnsupportedTrim::SeparationUnresolved)
+    factor: u32,
+) -> Result<Outline<'a>, Failure> {
+    let capacity = hull_count(curves, factor).ok_or(Failure::CurveFamily)?;
+    let hulls = joined_hulls(curves, uses, gap, capacity, factor).ok_or(Failure::Join)?;
+    let n = hulls.len();
+    for (i, h) in hulls.iter().enumerate() {
+        for (j, k) in hulls.iter().enumerate().skip(i + 2) {
+            if !(i == 0 && j == n - 1) && !h.separated(k, 2. * gap) {
+                return Err(Failure::Separation);
+            }
+        }
+    }
+    let winding = chord_winding(n, |i| hulls[i].start).ok_or(Failure::Separation)?;
+    Ok(Outline { winding, hulls })
 }
 
 // A line and its neighbor can double back at too small an angle for
@@ -682,37 +690,13 @@ fn line_supports_curve(
     error.is_normal() && dot(d, ray) > error && cross(d, ray) * side.signum() > error
 }
 
-// Coarse hulls can overlap at either a narrow bend or a pair of
-// concentric arcs. For a single ring there are no other boundaries to
-// recheck. Charge the full squared piece count before each attempt.
-pub(super) fn retry_outline<'a>(
-    curves: &'a [TrimCurve],
-    uses: &[Coedge],
-    policy: &super::BoundaryValidationPolicy,
-    work: &mut usize,
-) -> Option<Outline<'a>> {
-    let base = hull_count(curves)?;
-    for factor in [2, 4, 8] {
-        let count = base.checked_mul(factor as usize)?;
-        let total = work.checked_add(count.checked_mul(count)?)?;
-        if total > policy.max_pair_tests {
-            return None;
-        }
-        *work = total;
-        if let Some(outline) = prove(curves, uses, policy.chart_separation, count, factor) {
-            return Some(outline);
-        }
-    }
-    None
-}
-
-fn prove<'a>(
+fn joined_hulls<'a>(
     curves: &'a [TrimCurve],
     uses: &[Coedge],
     gap: f64,
     count: usize,
     refinement: u32,
-) -> Option<Outline<'a>> {
+) -> Option<Vec<Hull<'a>>> {
     // The caller has bounded all chart operands' arithmetic error by
     // gap/4. Leave an extra gap at each nonincident hull pair.
     let mut hulls = Vec::with_capacity(count);
@@ -758,19 +742,7 @@ fn prove<'a>(
             return None;
         }
     }
-    if !order.consistent() {
-        return None;
-    }
-    let n = hulls.len();
-    for (i, h) in hulls.iter().enumerate() {
-        for (j, k) in hulls.iter().enumerate().skip(i + 2) {
-            if !(i == 0 && j == n - 1) && !h.separated(k, 2. * gap) {
-                return None;
-            }
-        }
-    }
-    let winding = chord_winding(n, |i| hulls[i].start)?;
-    Some(Outline { winding, hulls })
+    order.consistent().then_some(hulls)
 }
 
 pub(super) fn chord_winding(n: usize, point: impl Fn(usize) -> Point) -> Option<f64> {
@@ -797,6 +769,17 @@ mod tests {
     use super::*;
     use crate::body::EdgeId;
     use alloc::vec;
+
+    fn retry_outline<'a>(
+        curves: &'a [TrimCurve],
+        uses: &[Coedge],
+        policy: &super::super::BoundaryValidationPolicy,
+        work: &mut usize,
+    ) -> Option<Outline<'a>> {
+        levels(&[Cow::Borrowed(curves)], policy, work)
+            .skip(1)
+            .find_map(|factor| super::check(curves, uses, policy.chart_separation, factor).ok())
+    }
 
     // Complete an elliptic quadrant with straight segments. Use the exact
     // evaluated endpoints so the test can distinguish a gap from a crossing.
@@ -829,6 +812,7 @@ mod tests {
                 curves.len()
             ],
             1e-8,
+            1,
         )
         .ok()
         .map(|o| o.winding)
@@ -888,7 +872,7 @@ mod tests {
     #[test]
     fn an_arc_and_its_chord_have_distinct_incident_pieces() {
         let mut curves = outline(&[]);
-        assert_eq!(hull_count(&curves), Some(3));
+        assert_eq!(hull_count(&curves, 1), Some(3));
         assert_eq!(check(&curves, false), Some(1.));
         curves.reverse();
         assert_eq!(check(&curves, true), Some(-1.));
@@ -954,7 +938,7 @@ mod tests {
                 if reversed {
                     curves.reverse();
                 }
-                let result = super::check(&curves, &uses, 1e-8).unwrap();
+                let result = super::check(&curves, &uses, 1e-8, 1).unwrap();
                 assert_eq!(result.winding, if reversed { -1. } else { 1. });
                 assert_eq!(
                     result.clears_ellipse([1., 0.15], [0.05, 0.], [0., 0.05], 1e-8),
@@ -984,7 +968,7 @@ mod tests {
         };
         curves[1] = ring(0.);
         // A two-edge loop splits both the arc and the spline.
-        assert_eq!(hull_count(&curves), Some(4));
+        assert_eq!(hull_count(&curves, 1), Some(4));
         assert_eq!(check(&curves, false), Some(1.));
         curves.reverse();
         assert_eq!(check(&curves, true), Some(-1.));
@@ -1020,7 +1004,7 @@ mod tests {
                 max_pair_tests,
                 ..Default::default()
             };
-            assert!(super::check(&curves, &uses, policy.chart_separation).is_err());
+            assert!(super::check(&curves, &uses, policy.chart_separation, 1).is_err());
             let mut work = 16;
             let proof = retry_outline(&curves, &uses, &policy, &mut work);
             (proof.map(|o| o.winding), work)
@@ -1064,7 +1048,9 @@ mod tests {
                 curves.reverse();
                 uses.reverse();
             }
-            super::check(&curves, &uses, 1e-8).ok().map(|o| o.winding)
+            super::check(&curves, &uses, 1e-8, 1)
+                .ok()
+                .map(|o| o.winding)
         };
         assert_eq!(winding(0.001, false), Some(-1.));
         assert_eq!(winding(0.001, true), Some(1.));
@@ -1115,7 +1101,7 @@ mod tests {
                 reversed,
             });
             for sign in [1., -1.] {
-                let proof = super::check(&curves, &uses, 1e-8);
+                let proof = super::check(&curves, &uses, 1e-8, 1);
                 assert_eq!(proof.ok().map(|o| o.winding), (slope < 0.).then_some(sign));
                 curves.reverse();
                 uses.reverse();
@@ -1169,7 +1155,7 @@ mod tests {
             reversed: i == 2,
         });
         let curves = [outer, far, inner, near];
-        let outline = super::check(&curves, &uses, 1e-8).unwrap();
+        let outline = super::check(&curves, &uses, 1e-8, 1).unwrap();
         assert_eq!(outline.winding, 1.);
         assert_eq!(outline.hulls.len(), 6);
     }
@@ -1200,7 +1186,7 @@ mod tests {
             reversed: i == 2,
         });
         let policy = super::super::BoundaryValidationPolicy::default();
-        assert!(super::check(&curves, &uses, policy.chart_separation).is_err());
+        assert!(super::check(&curves, &uses, policy.chart_separation, 1).is_err());
         let mut work = 100;
         let proof = retry_outline(&curves, &uses, &policy, &mut work).unwrap();
         assert_eq!(proof.winding, 1.);
@@ -1289,7 +1275,7 @@ mod tests {
             edge: EdgeId(0),
             reversed: false,
         }; 3];
-        let outer = super::check(&curves, &uses, 1e-8).unwrap();
+        let outer = super::check(&curves, &uses, 1e-8, 1).unwrap();
         let axes = ([0.08, 0.03], [-0.03, 0.08]);
         assert!(outer.clears_ellipse([0.3, 0.3], axes.0, axes.1, 1e-8));
         // Inside the tangent triangle, beyond the swept region. A later
