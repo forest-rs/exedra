@@ -49,6 +49,12 @@ general solid Booleans, 3D blends and fillets, shelling or offset solids, and
 STEP import. These remain long-horizon direction, to be admitted only as
 certified, bounded capabilities in the same style.
 
+An extrusion owns the correspondence between its profile corners and
+full-length seams. The segment ending at the corner identifies the seam
+on the outer loop or a hole. Selection checks the current profile indices
+and leaves treatment eligibility to the finish operation. A rebuilt
+extrusion has its own segment and edge indices.
+
 Boundary inspection shares admission, topology and arrangement checks with
 fail-fast validation. It collects independent violations in traversal order.
 A proof outside the kernel's current scope is unverified. Work refusal stops

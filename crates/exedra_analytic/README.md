@@ -557,6 +557,13 @@ fillets retain cylinders. The result includes every new profile segment's source
 interval or generating corner, plus each transition wall's original edge ID.
 Generated walls can receive one explicit feature tag for material selection.
 
+**Migration.** If you already have a profile corner, replace the scan of
+`profile_axial_edges()` for its seam role with
+`solid.profile_axial_edge(corner.segment)?`. The lookup takes constant time.
+Use `solid.profile().corner_at(point, tolerance)?` for a position in the
+profile plane. Reselect on the returned solid after editing because an
+index can refer to a different corner. Existing selectors still work.
+
 This bounded operation handles line-line corners on outer and hole loops.
 Cap rims, pocket seams, smooth seams and arc junctions are typed refusals.
 It returns an independent extrusion and preserves occurrence placement, length

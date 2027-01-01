@@ -103,6 +103,54 @@ fn loop_index(r: LoopRef) -> usize {
 }
 
 impl Extrusion {
+    /// The full-length seam at the **end** of a profile segment.
+    ///
+    /// Pass the segment returned by [`Profile::corner_at`](exedra_curves::profile::Profile::corner_at)
+    /// or [`Profile::corners`](exedra_curves::profile::Profile::corners). This constant-time
+    /// lookup includes holes and curved junctions. [`Self::with_axial_corners`]
+    /// checks whether the selected seam can receive a finish.
+    ///
+    /// Both the segment reference and the edge ID are local to this extrusion.
+    /// Reselect after editing, since an index may now name a different corner.
+    ///
+    /// ```
+    /// use exedra_analytic::extrusion::Extrusion;
+    /// use exedra_curves::profile::{CornerTreatment, Loop, Profile, ProfilePolicy, Segment};
+    /// use exedra_math::Placement3;
+    ///
+    /// let policy = ProfilePolicy::new(1e-9);
+    /// let outline = Loop::new(vec![
+    ///     Segment::line([4., 0.]), Segment::line([4., 3.]),
+    ///     Segment::line([0., 3.]), Segment::line([0., 0.]),
+    /// ])?;
+    /// let profile = Profile::new(outline, vec![], &policy)?;
+    /// let plate = Extrusion::new(profile, Placement3::IDENTITY, 2.)?;
+    /// let corner = plate.profile().corner_at([4., 3.], 0.)?;
+    /// let edge = plate.profile_axial_edge(corner.segment)?;
+    /// let finish = plate.with_axial_corners([edge], CornerTreatment::fillet(0.5), &policy)?;
+    /// assert_eq!(finish.transitions[0].source_edge, edge);
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`CornerError::UnknownCorner`] if the hole or segment is out of range.
+    #[inline]
+    pub fn profile_axial_edge(&self, corner: SegmentRef) -> Result<EdgeId, CornerError> {
+        let outline = match corner.loop_ref {
+            LoopRef::Outer => self.profile.outer(),
+            LoopRef::Hole(i) => self
+                .profile
+                .holes()
+                .get(i)
+                .ok_or(CornerError::UnknownCorner { corner })?,
+        };
+        if corner.segment >= outline.segments().len() {
+            return Err(CornerError::UnknownCorner { corner });
+        }
+        let band = &self.bands[loop_index(corner.loop_ref)];
+        Ok(EdgeId(crate::usize_to_u32(band.seams + corner.segment)))
+    }
+
     /// Full-length native profile seams, excluding cap rims and pocket edges.
     /// Visits only the profile bands, independently of the number of pockets.
     pub fn profile_axial_edges(&self) -> impl Iterator<Item = (EdgeId, &Edge)> + '_ {
@@ -251,9 +299,9 @@ impl Extrusion {
         let mut transitions = Vec::with_capacity(selection.len());
         for output in &treated.segments {
             if let CornerSource::Transition { corner } = output.source {
-                let source_edge = EdgeId(crate::usize_to_u32(
-                    self.bands[loop_index(corner.loop_ref)].seams + corner.segment,
-                ));
+                let source_edge = self
+                    .profile_axial_edge(corner)
+                    .map_err(AxialFinishError::Profile)?;
                 let wall = FaceId(crate::usize_to_u32(
                     solid.bands[loop_index(output.segment.loop_ref)].walls + output.segment.segment,
                 ));
@@ -392,6 +440,72 @@ mod tests {
         assert!(output.solid.is_closed());
     }
     #[test]
+    fn axial_lookup_follows_profile_endpoints_across_edits() {
+        let solid = Extrusion::new(
+            Profile::new(
+                rectangle(10., 8., BODY),
+                vec![rectangle(2., 2., BODY).reversed()],
+                &POLICY,
+            )
+            .unwrap(),
+            Placement3::IDENTITY,
+            10.,
+        )
+        .unwrap();
+        let check = |stock: &Extrusion| {
+            for (corner, (expected, edge)) in
+                stock.profile().corners().zip(stock.profile_axial_edges())
+            {
+                assert_eq!(stock.profile_axial_edge(corner.segment), Ok(expected));
+                let [x, y] = corner.point;
+                assert_eq!(stock.vertices()[edge.start.index()], [x, y, 0.]);
+                assert_eq!(stock.vertices()[edge.end.index()], [x, y, stock.length()]);
+            }
+        };
+        check(&solid);
+        let edge_at = |stock: &Extrusion, point| {
+            let corner = stock.profile().corner_at(point, 0.).unwrap();
+            stock.profile_axial_edge(corner.segment).unwrap()
+        };
+        let outer = edge_at(&solid, [10., 8.]);
+        let hole = edge_at(&solid, [2., 2.]);
+        let finished = solid
+            .with_axial_corners([outer], CornerTreatment::chamfer(1.), &POLICY)
+            .unwrap();
+        check(&finished.solid);
+        // The extra outer wall shifts the unchanged hole's local edge IDs.
+        let current = edge_at(&finished.solid, [2., 2.]);
+        assert_ne!(current, hole);
+        let second = finished
+            .solid
+            .with_axial_corners([current], CornerTreatment::fillet(0.5), &POLICY)
+            .unwrap();
+        assert_eq!(second.transitions[0].source_edge, current);
+    }
+
+    #[test]
+    fn invalid_corner_indices_cannot_reach_rims_or_pockets() {
+        let stock = block()
+            .with_pocket(
+                Pocket::from_region(&disk(0., 0., 2.), End::End, 1.),
+                &POLICY,
+            )
+            .unwrap();
+        for (loop_ref, segment) in [
+            (LoopRef::Outer, 4),
+            (LoopRef::Outer, usize::MAX),
+            (LoopRef::Hole(0), 0),
+            (LoopRef::Hole(usize::MAX), 0),
+        ] {
+            let corner = SegmentRef { loop_ref, segment };
+            assert_eq!(
+                stock.profile_axial_edge(corner),
+                Err(CornerError::UnknownCorner { corner })
+            );
+        }
+    }
+
+    #[test]
     fn existing_pockets_are_revalidated_before_building_one_finished_boundary() {
         let original = block()
             .with_pocket(
@@ -503,7 +617,8 @@ mod tests {
             1.0,
         )
         .unwrap();
-        let edge = curved.profile_axial_edges().nth(2).unwrap().0;
+        let corner = curved.profile().corner_at([1., 0.], 0.).unwrap();
+        let edge = curved.profile_axial_edge(corner.segment).unwrap();
         assert!(matches!(
             curved.with_axial_corners([edge], CornerTreatment::fillet(0.1), &POLICY),
             Err(AxialFinishError::Profile(
