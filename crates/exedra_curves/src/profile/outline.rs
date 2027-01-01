@@ -378,23 +378,7 @@ impl Loop {
     /// includes.
     #[must_use]
     pub fn bounds(&self) -> [[f64; 2]; 2] {
-        self.pieces().fold(
-            [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
-            |[min, max], piece| {
-                let [lo, hi] = match piece {
-                    Piece::Line(from, to) => [
-                        [from[0].min(to[0]), from[1].min(to[1])],
-                        [from[0].max(to[0]), from[1].max(to[1])],
-                    ],
-                    Piece::Arc(arc) => arc.bounds(),
-                    Piece::Bezier(bezier) => bezier.bounds(),
-                };
-                [
-                    [min[0].min(lo[0]), min[1].min(lo[1])],
-                    [max[0].max(hi[0]), max[1].max(hi[1])],
-                ]
-            },
-        )
+        combined_bounds(self.pieces().map(|piece| piece.bounds()))
     }
 
     /// Total length of the loop; a Bezier segment's is an estimate, by
@@ -748,13 +732,14 @@ impl Profile {
         // Lines and arcs are judged exactly against each other, whether
         // or not a Bezier segment is beside them; only pairs with a Bezier
         // segment need a proof.
-        exact_contacts(outer, holes, separation)?;
+        let bounds = exact_contacts(outer, holes, separation)?;
         if outer.has_bezier() || holes.iter().any(Loop::has_bezier) {
             let chords = proved_chords(outer, holes, policy)
                 .map_err(|error| self.diagnose_crossing(error, policy))?;
-            return arrangement(&chords[0], &chords[1..]);
+            // Classify the proved chords themselves, without the source boxes.
+            return arrangement(&chords[0], &chords[1..], &[]);
         }
-        arrangement(outer, holes)
+        arrangement(outer, holes, &bounds)
     }
 
     // Failing to separate two hulls says nothing about whether the
@@ -958,9 +943,27 @@ impl Profile {
     }
 }
 
-/// The first two segments of the loops, neither a Bezier segment, that
-/// cross, touch, overlap or come within `separation`, judged exactly.
-fn exact_contacts(outer: &Loop, holes: &[Loop], separation: f64) -> Result<(), ProfileError> {
+type Bounds = [[f64; 2]; 2];
+
+fn combined_bounds(pieces: impl Iterator<Item = Bounds>) -> Bounds {
+    pieces.fold(
+        [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
+        |[min, max], [lo, hi]| {
+            [
+                [min[0].min(lo[0]), min[1].min(lo[1])],
+                [max[0].max(hi[0]), max[1].max(hi[1])],
+            ]
+        },
+    )
+}
+
+/// Check non-Bezier contacts in source order and return the hole
+/// bounds when there are multiple holes.
+fn exact_contacts(
+    outer: &Loop,
+    holes: &[Loop],
+    separation: f64,
+) -> Result<Vec<Bounds>, ProfileError> {
     // Cache each piece and its bounds once in loop order. The loops
     // already supply the slice lengths and the source indices.
     let rings = core::iter::once((LoopRef::Outer, outer)).chain(
@@ -970,11 +973,22 @@ fn exact_contacts(outer: &Loop, holes: &[Loop], separation: f64) -> Result<(), P
             .map(|(i, hole)| (LoopRef::Hole(i), hole)),
     );
     let mut pieces = Vec::with_capacity(rings.clone().map(|(_, ring)| ring.segments.len()).sum());
-    for (_, ring) in rings.clone() {
+    // Use the same conservative boxes for contact and nesting. A
+    // single hole has no other hole to compare with.
+    let mut bounds = if holes.len() > 1 {
+        Vec::with_capacity(holes.len())
+    } else {
+        Vec::new()
+    };
+    for (id, ring) in rings.clone() {
+        let first = pieces.len();
         pieces.extend(ring.pieces().map(|p| {
             let bounds = p.bounds();
             (p, bounds)
         }));
+        if holes.len() > 1 && id != LoopRef::Outer {
+            bounds.push(combined_bounds(pieces[first..].iter().map(|(_, b)| *b)));
+        }
     }
     let loops = rings.scan(pieces.as_slice(), |rest, (id, ring)| {
         let (current, tail) = rest.split_at(ring.segments.len());
@@ -983,6 +997,12 @@ fn exact_contacts(outer: &Loop, holes: &[Loop], separation: f64) -> Result<(), P
     });
     for (first_loop, (first_ref, first)) in loops.clone().enumerate() {
         for (second_loop, (second_ref, second)) in loops.clone().enumerate().skip(first_loop) {
+            if let (LoopRef::Hole(a), LoopRef::Hole(b)) = (first_ref, second_ref)
+                && a != b
+                && !bounds_may_contact(bounds[a], bounds[b], separation)
+            {
+                continue;
+            }
             for (i, (p, p_bounds)) in first.iter().enumerate() {
                 let start = if first_loop == second_loop { i + 1 } else { 0 };
                 for (j, (q, q_bounds)) in second.iter().enumerate().skip(start) {
@@ -1023,11 +1043,11 @@ fn exact_contacts(outer: &Loop, holes: &[Loop], separation: f64) -> Result<(), P
             }
         }
     }
-    Ok(())
+    Ok(bounds)
 }
 
 /// The winding of simple, mutually apart loops, then where each hole lies.
-fn arrangement(outer: &Loop, holes: &[Loop]) -> Result<(), ProfileError> {
+fn arrangement(outer: &Loop, holes: &[Loop], bounds: &[Bounds]) -> Result<(), ProfileError> {
     // Each loop is simple, so its winding is that of its turn at an
     // extreme, which its area's sign gives wherever it outweighs its
     // rounding.
@@ -1052,7 +1072,12 @@ fn arrangement(outer: &Loop, holes: &[Loop]) -> Result<(), ProfileError> {
             return Err(ProfileError::HoleOutside { hole });
         }
         for (within, other) in holes.iter().enumerate() {
-            if within != hole && other.winding(point) != 0 {
+            if within != hole
+                && bounds
+                    .get(within)
+                    .is_none_or(|&b| bounds_may_contact(b, [point, point], 0.))
+                && other.winding(point) != 0
+            {
                 return Err(ProfileError::NestedHole { hole, within });
             }
         }
@@ -1690,6 +1715,40 @@ mod tests {
             (actual - expected).abs() <= 1e-12 * expected.abs().max(1.0),
             "{actual} != {expected}"
         );
+    }
+
+    #[test]
+    fn disjoint_holes_do_not_hide_the_first_curved_contact_or_nesting() {
+        let check = |y| {
+            Profile::new(
+                rect([-20., -20.], [20., 20.]),
+                vec![
+                    circle([-10., 0.], 1.).reversed(),
+                    circle([0., 0.], 4.).reversed(),
+                    circle([0., y], 1.).reversed(),
+                ],
+                &POLICY,
+            )
+        };
+        // Arc extrema, not just endpoints, determine the vertical bounds.
+        assert_eq!(
+            check(2.),
+            Err(ProfileError::NestedHole { hole: 2, within: 1 })
+        );
+        assert!(matches!(
+            check(5. + 0.5e-9),
+            Err(ProfileError::Contact {
+                first: SegmentRef {
+                    loop_ref: LoopRef::Hole(1),
+                    ..
+                },
+                second: SegmentRef {
+                    loop_ref: LoopRef::Hole(2),
+                    ..
+                },
+            })
+        ));
+        check(5. + 2e-9).unwrap();
     }
 
     #[test]
