@@ -97,6 +97,73 @@ fn run(name: &str, left: &Profile, right: &Profile, iterations: u32) {
     );
 }
 
+fn ordered_slots(count: u32, iterations: u32) {
+    let stock = rectangle(52., 24.);
+    let tools: Vec<_> = (0..count)
+        .map(|i| {
+            let x = 6. * f64::from(i % 16) - 45.;
+            let y = 5. * f64::from(i / 16) - 17.5;
+            Profile::new(
+                Loop::new(vec![
+                    Segment::line([x + 1., y - 1.]),
+                    Segment::arc([x + 1., y + 1.], 1.),
+                    Segment::line([x - 1., y + 1.]),
+                    Segment::arc([x - 1., y - 1.], 1.),
+                ])
+                .unwrap(),
+                vec![],
+                &POLICY.profile,
+            )
+            .unwrap()
+        })
+        .collect();
+
+    let cut = |seen: &mut dyn FnMut(usize, &RegionResult)| {
+        let mut part = stock.clone();
+        for (i, tool) in tools.iter().enumerate() {
+            let result = part.combine(tool, RegionOp::Difference, &POLICY).unwrap();
+            seen(i, &result);
+            part = result.into_single().unwrap();
+        }
+        part
+    };
+    let mut expected = Vec::new();
+    let finished = cut(&mut |i, result| {
+        assert_eq!(
+            result.profiles[0].holes().len(),
+            i + 1,
+            "each slot must add one hole"
+        );
+        expected.push(result.clone());
+    });
+    let area = stock.area() - f64::from(count) * (4. + std::f64::consts::PI);
+    assert!(
+        (finished.area() - area).abs() < 1e-8,
+        "slot cuts must remove the analytic area"
+    );
+    cut(&mut |i, result| {
+        assert_eq!(
+            *result, expected[i],
+            "cut {i} changed geometry or correspondence"
+        );
+    });
+    let signature = signature(expected.last().unwrap());
+    drop(expected);
+    let mut samples = [0.; 7];
+    for sample in &mut samples {
+        let start = Instant::now();
+        for _ in 0..iterations {
+            black_box(cut(&mut |_, _| {}));
+        }
+        *sample = start.elapsed().as_secs_f64() * 1e3 / f64::from(iterations);
+    }
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "scenario=ordered_slots cuts={count} signature={signature:016x} median_ms={:.3} iterations={iterations}",
+        samples[3]
+    );
+}
+
 fn main() {
     let multiplier = std::env::args().nth(1).map_or(1, |v| {
         v.parse::<u32>().expect("positive repetition multiplier")
@@ -115,5 +182,8 @@ fn main() {
             &radial(count, 0.35, 1.0),
             iterations * multiplier,
         );
+    }
+    for count in [1, 4, 16, 64, 128] {
+        ordered_slots(count, multiplier);
     }
 }
