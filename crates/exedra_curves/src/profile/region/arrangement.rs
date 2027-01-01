@@ -92,9 +92,15 @@ impl Profile {
                 .validate(&policy.profile)
                 .map_err(|error| RegionError::Input { operand, error })?;
         }
-        let left = inputs(self, Operand::Left);
-        let split = left.len();
-        let mut input = left;
+        let count = |profile: &Self| {
+            core::iter::once(profile.outer())
+                .chain(profile.holes())
+                .map(|ring| ring.segments().len())
+                .sum::<usize>()
+        };
+        let split = count(self);
+        let mut input = Vec::with_capacity(split + count(other));
+        input.extend(inputs(self, Operand::Left));
         input.extend(inputs(other, Operand::Right));
         let mut nodes = Nodes::default();
         let mut cuts = Vec::with_capacity(input.len() * 2);
@@ -122,7 +128,7 @@ impl Profile {
                 intersect(a, b, &input, &mut cuts, &mut nodes, policy, &mut report)?;
             }
         }
-        let mut fragments = Vec::new();
+        let mut fragments = Vec::with_capacity(input.len().min(policy.max_fragments as usize));
         cuts.sort_unstable_by(|a, b| {
             a.input
                 .cmp(&b.input)
@@ -172,7 +178,7 @@ fn charge(resource: RegionBudget, required: u64, maximum: u64) -> Result<(), Reg
     }
 }
 
-fn inputs(profile: &Profile, operand: Operand) -> Vec<Input> {
+fn inputs(profile: &Profile, operand: Operand) -> impl Iterator<Item = Input> + '_ {
     core::iter::once((LoopRef::Outer, profile.outer()))
         .chain(
             profile
@@ -181,7 +187,7 @@ fn inputs(profile: &Profile, operand: Operand) -> Vec<Input> {
                 .enumerate()
                 .map(|(i, l)| (LoopRef::Hole(i), l)),
         )
-        .flat_map(|(loop_ref, l)| {
+        .flat_map(move |(loop_ref, l)| {
             l.pieces()
                 .zip(l.segments())
                 .enumerate()
@@ -196,7 +202,6 @@ fn inputs(profile: &Profile, operand: Operand) -> Vec<Input> {
                     tag: s.tag,
                 })
         })
-        .collect()
 }
 
 fn tolerance(a: &Piece, b: &Piece) -> f64 {
@@ -469,13 +474,17 @@ fn fragment_piece(f: &Fragment, nodes: &Nodes) -> Result<Piece, RegionError> {
     }
 }
 
-fn deduplicate(fragments: Vec<Fragment>, nodes: &Nodes) -> Result<Vec<Fragment>, RegionError> {
-    let mut retained: Vec<Fragment> = Vec::new();
+fn deduplicate(mut fragments: Vec<Fragment>, nodes: &Nodes) -> Result<Vec<Fragment>, RegionError> {
+    // Compact in source order. The map only points into the retained
+    // prefix, so merging a duplicate never changes an unseen fragment.
+    let mut kept = 0;
     let mut by_ends: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-    for fragment in fragments {
+    for i in 0..fragments.len() {
+        let (retained, remaining) = fragments.split_at_mut(i);
+        let fragment = &remaining[0];
         if let Some(&index) = by_ends.get(&(fragment.from, fragment.to)) {
             let a = fragment_piece(&retained[index], nodes)?;
-            let b = fragment_piece(&fragment, nodes)?;
+            let b = fragment_piece(fragment, nodes)?;
             if !same_support(&a, &b, tolerance(&a, &b))
                 || length(sub(a.midpoint(), b.midpoint())) > tolerance(&a, &b)
             {
@@ -495,11 +504,15 @@ fn deduplicate(fragments: Vec<Fragment>, nodes: &Nodes) -> Result<Vec<Fragment>,
                 existing.tag = fragment.tag;
             }
         } else {
-            by_ends.insert((fragment.from, fragment.to), retained.len());
-            retained.push(fragment);
+            by_ends.insert((fragment.from, fragment.to), kept);
+            if kept != i {
+                fragments.swap(kept, i);
+            }
+            kept += 1;
         }
     }
-    Ok(retained)
+    fragments.truncate(kept);
+    Ok(fragments)
 }
 
 struct Ring {
