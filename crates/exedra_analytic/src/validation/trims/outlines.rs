@@ -605,14 +605,10 @@ pub(super) fn check<'a>(
     prove(curves, uses, gap, count, 1).ok_or(UnsupportedTrim::SeparationUnresolved)
 }
 
-// A line can turn back along an elliptic arc. The tangent triangle
-// constructed in chart coordinates then loses the departure angle to
-// cancellation. Work in the translated frame of the join instead.
-// For a piece shorter than half a turn the middle rational control
-// lies a positive multiple of the endpoint derivative from the join.
-// If it and the far endpoint are strictly on the same side of the
-// line, the entire open arc and its straightening stay on that side.
-fn line_supports_arc(
+// A line and its neighbor can double back at too small an angle for
+// the bisector test. Prove the open curve and its straightening lie
+// on one side of the entire line, including next to the join.
+fn line_supports_curve(
     [a, b]: [&TrimCurve; 2],
     [left, right]: [&Hull<'_>; 2],
     [rev_a, rev_b]: [bool; 2],
@@ -621,19 +617,10 @@ fn line_supports_arc(
     if left.end != right.start {
         return false;
     }
-    let (arc, at_start, line, end) = match (a, b) {
-        (TrimCurve::Line { .. }, arc) => (arc, !rev_b, left.start, right.end),
-        (arc, TrimCurve::Line { .. }) => (arc, rev_a, right.end, left.start),
+    let (curve, at_start, line, end, inner) = match (a, b) {
+        (TrimCurve::Line { .. }, curve) => (curve, !rev_b, left.start, right.end, right.inner()),
+        (curve, TrimCurve::Line { .. }) => (curve, rev_a, right.end, left.start, left.inner()),
         _ => return false,
-    };
-    let TrimCurve::Harmonic {
-        cosine,
-        sine,
-        range,
-        ..
-    } = *arc
-    else {
-        return false;
     };
     let d = sub(line, left.end);
     let length = norm(d);
@@ -643,6 +630,41 @@ fn line_supports_arc(
     if !(length > 2. * gap && side.abs() > 2. * gap * length) {
         return false;
     }
+    if let TrimCurve::Nurbs { curve, .. } = curve {
+        // append has checked clamping and the complete knot domain.
+        // The end span is supported by the first or last n controls.
+        // Strict orientation of all but the common endpoint
+        // survives positive rational blending and knot insertion.
+        // Check the stored controls as well as the extracted piece so
+        // rounding during subdivision cannot hide a second crossing.
+        let join = left.end;
+        let direction = orient2d(join, line, end);
+        let n = curve.order() as usize;
+        let points = curve.points();
+        let (corner, rest) = if at_start {
+            (points[0], &points[1..n])
+        } else {
+            let k = points.len();
+            (points[k - 1], &points[k - n..k - 1])
+        };
+        return corner == join
+            && direction != Orientation::Collinear
+            && rest
+                .iter()
+                .chain(inner)
+                .all(|&p| orient2d(join, line, p) == direction);
+    }
+    // At an arc endpoint the tangent triangle can lose the departure
+    // angle to cancellation. Test the derivative in the join frame.
+    let TrimCurve::Harmonic {
+        cosine,
+        sine,
+        range,
+        ..
+    } = *curve
+    else {
+        return false;
+    };
     let t = range.bounds()[usize::from(!at_start)];
     let (s, c) = (libm::sin(t), libm::cos(t));
     let derivative = core::array::from_fn(|i| sine[i] * c - cosine[i] * s);
@@ -723,7 +745,7 @@ fn prove<'a>(
         }
         let mut meets = |a: usize, b: usize, l: usize, r: usize| {
             hulls[l].meets_only_at_end(&hulls[r], gap, &mut order)
-                || line_supports_arc(
+                || line_supports_curve(
                     [&curves[a], &curves[b]],
                     [&hulls[l], &hulls[r]],
                     [uses[a].reversed, uses[b].reversed],
@@ -810,6 +832,41 @@ mod tests {
         )
         .ok()
         .map(|o| o.winding)
+    }
+
+    #[test]
+    fn a_shallow_spline_return_must_stay_on_one_side_of_the_line() {
+        use crate::geometry::NurbsCurve;
+        // The returning quadratic has y(t) = (2*t*(1-t)*w*dy + t*t)/D.
+        // Changing only the first tangent introduces another zero
+        // arbitrarily close to the join without changing the chords.
+        for dy in [1e-12, -1e-12] {
+            let join = [2., 0.];
+            let end = [0., 1.];
+            let mut curves = [
+                TrimCurve::Line {
+                    start: [0.; 2],
+                    end: join,
+                },
+                TrimCurve::Nurbs {
+                    curve: NurbsCurve::new(
+                        3,
+                        vec![0., 0., 0., 1., 1., 1.],
+                        vec![join, [1., dy], end],
+                        Some(vec![1., 0.75, 1.]),
+                    )
+                    .unwrap(),
+                    range: ParameterRange::UNIT,
+                },
+                TrimCurve::Line {
+                    start: end,
+                    end: [0.; 2],
+                },
+            ];
+            assert_eq!(check(&curves, false), (dy > 0.).then_some(1.));
+            curves.reverse();
+            assert_eq!(check(&curves, true), (dy > 0.).then_some(-1.));
+        }
     }
 
     #[test]
