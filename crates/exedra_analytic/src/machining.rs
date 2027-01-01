@@ -9,6 +9,11 @@
 //! Conservative bounds may refuse valid cuts. Tangency and intersecting bores
 //! are refused. Input must already represent an embedded, outward-oriented
 //! regular solid: incidence validation alone cannot establish that premise.
+//!
+//! For stock from an [`Extrusion`](crate::extrusion::Extrusion), define tools
+//! in the body's local coordinates. Keep the extrusion's frame to place
+//! the machined body at display or export. Use [`subtract_through_cylinders`]
+//! for an ordered pattern with one report per tool and an indexed failure.
 
 use crate::body::{
     Body, BodyError, BoundaryLoop, Coedge, Edge, EdgeId, Face, FaceId, LoopId, Sense,

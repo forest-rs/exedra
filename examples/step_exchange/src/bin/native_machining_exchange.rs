@@ -31,22 +31,46 @@ fn main() -> Result<(), Box<dyn Error>> {
         Segment::line([-30.0, 20.0]),
         Segment::line([-30.0, -20.0]),
     ])?;
+    let pattern = || {
+        [-15.0, 0.0, 15.0]
+            .map(|x| ([x, 0.0, 0.0], [0.0, 0.0, 1.0]))
+            .to_vec()
+    };
     let mut fixtures = Vec::new();
-    for (name, outer, holes, tools, bounds, witnesses) in [
+    for (name, frame, outer, holes, tools, bounds, witnesses) in [
         (
             "native-hole-pattern",
+            Placement3::IDENTITY,
             rectangle.clone(),
             vec![],
-            vec![
-                ([-15.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
-                ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
-                ([15.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
-            ],
+            pattern(),
             [[-30.0, -20.0, 0.0], [30.0, 20.0, 10.0]],
             json!([{"point":[0.0,0.0,5.0],"state":"outside"},{"point":[-15.0,0.0,5.0],"state":"outside"},{"point":[0.0,10.0,5.0],"state":"inside"}]),
         ),
         (
+            // The same local drills run along world +Y after placement.
+            // Bounds and material witnesses are in exported coordinates.
+            "native-placed-hole-pattern",
+            Placement3::from_axes(
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, -1.0],
+                [0.0, 1.0, 0.0],
+                [50.0, 30.0, 10.0],
+            ),
+            rectangle.clone(),
+            vec![],
+            pattern(),
+            [[20.0, 30.0, -10.0], [80.0, 40.0, 30.0]],
+            json!([
+                {"point":[35.0,35.0,10.0],"state":"outside"},
+                {"point":[50.0,35.0,10.0],"state":"outside"},
+                {"point":[65.0,35.0,10.0],"state":"outside"},
+                {"point":[50.0,35.0,0.0],"state":"inside"}
+            ]),
+        ),
+        (
             "native-oblique-passage",
+            Placement3::IDENTITY,
             rectangle.clone(),
             vec![],
             vec![([0.0, 0.0, 0.0], [0.3, 0.1, 1.0])],
@@ -55,6 +79,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ),
         (
             "native-reversed-oblique-passage",
+            Placement3::IDENTITY,
             rectangle,
             vec![],
             vec![([0.0, 0.0, 0.0], [-0.3, -0.1, -1.0])],
@@ -63,6 +88,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ),
         (
             "native-annular-stock",
+            Placement3::IDENTITY,
             circle(30.0),
             vec![circle(10.0).reversed()],
             vec![([20.0, 0.0, 0.0], [0.0, 0.0, 1.0])],
@@ -72,7 +98,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     ] {
         let source = Extrusion::new(
             Profile::new(outer, holes, &ProfilePolicy::new(1e-9))?,
-            Placement3::IDENTITY,
+            frame,
             10.0,
         )?;
         let mut volume = source.volume();
@@ -92,7 +118,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             name,
             ..Default::default()
         };
-        let doc = export_body(&body, Placement3::IDENTITY, &options)?;
+        let doc = export_body(&body, source.frame(), &options)?;
         let file = format!("{name}.step");
         std::fs::write(output.join(&file), &doc.text)?;
         fixtures.push(json!({"file":file,"product_name":name,"faces":body.faces().len(),"edges":doc.report.counts.edges,"vertices":doc.report.counts.vertices,"metres_per_unit":0.001,"native_volume":volume,"native_area":area,"bounds":bounds,"uncertainty":options.tolerance,"max_deviation":doc.report.max_deviation,"max_native_support_gap":doc.report.max_native_support_gap,"frame_roundoff_bound":doc.report.frame_roundoff_bound,"parameter_roundoff_bound":doc.report.parameter_roundoff_bound,"witnesses":witnesses}));
