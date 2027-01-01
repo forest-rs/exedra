@@ -156,6 +156,12 @@ correspondence are checked for deterministic repeats before timing. Reports
 include input and output work, geometry signatures and median microseconds over
 seven batches. The optional positive multiplier increases batch repetitions.
 
+The ordered slot series cuts 1, 4, 16, 64 and 128 rounded slots from a plate.
+Each difference consumes the previous result. Before timing, compare every
+intermediate result and source map across two runs and check the remaining
+area. The median in milliseconds covers the entire sequence, including the
+initial stock clone and dropping each result. Tool construction is excluded.
+
 On the development Apple Silicon host, three interleaved runs of the initial
 per-segment event-list implementation and the final flat representation with
 conservative broad-phase bounds gave medians of 7.58 to 5.08 microseconds for
