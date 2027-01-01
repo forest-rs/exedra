@@ -292,10 +292,12 @@ must fit inside the ellipse with clearance. A cycle of concentric arcs still
 requires the full ellipse proof above. For validation
 only, start with at most four positive-weight rational quadratics per arc,
 each spanning at most a quarter turn. When a chord could interfere with
-another part of a single outline or with a different loop, bisect the
-arcs up to three more times and repeat the separation and winding checks. Reserve each retry from the body's remaining
-pair budget. Insufficient room for a retry leaves separation unresolved. Arcs just over a quarter or half turn may need more
-pair tests than in earlier versions. Source edges and sample intervals
+another part of the same loop or with a different loop, bisect the
+arcs and spline spans up to three more times. Repeat the separation
+and winding checks for the whole face, including any holes. Each retry
+reserves the square of the combined piece count, with a minimum of
+four pieces per loop. Lines stay whole. An insufficient remaining
+pair budget leaves separation unresolved. Source edges and sample intervals
 remain unchanged. For nonadjacent arcs, bound the projection on each
 candidate axis by the endpoints and the extremum of the ordinary quadratic.
 Increasing the middle weight to one moves the curve away from its chord
@@ -308,7 +310,10 @@ clear the other arc's entire triangle except at the join. Either piece
 can go first, provided the required order is consistent around the loop.
 This can resolve a previously inconclusive pair when the shorter chord
 would cut the other arc.
-Both tests preserve the supplied chart. Independently parameterized arcs must have
+A line and a clamped spline can turn back alongside each other.
+Exact orientation tests on the end span’s controls can prove that the
+open span stays on one side of the line, even at a very small angle.
+These tests preserve the supplied chart. Independently parameterized arcs must have
 exactly equal evaluated corners. The model tolerance cannot bridge a gap
 or resolve a tangential reversal. Two arcs on the same basis can share a corner
 across the angle cut when their directed parameters wrap by exactly one turn.

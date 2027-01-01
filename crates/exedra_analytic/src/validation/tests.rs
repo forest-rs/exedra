@@ -340,6 +340,50 @@ fn all_arc_outlines_charge_every_piece_and_require_exact_joins() {
 }
 
 #[test]
+fn a_thin_sector_with_a_hole_can_refine_its_outer_ring() {
+    // The inner and outer arcs belong to the same loop. Their coarse
+    // chords overlap even when the hole is well clear of both arcs.
+    let sector = |x| {
+        let at = |r| [r * libm::cos(5.), r * libm::sin(5.)];
+        let hole = vec![[x, -0.01], [x, 0.01], [x + 0.02, 0.01], [x + 0.02, -0.01]];
+        let mut body = double_face(vec![[1.1, 0.], at(1.1), at(1.), [1., 0.]], vec![hole]);
+        for (index, radius) in [(0, 1.1), (2, 1.)] {
+            let (curve, range) = body.parts.edges[index].regular_mut().unwrap();
+            *curve = Curve::circle(Placement3::IDENTITY, radius).unwrap();
+            *range = ParameterRange::new(0., 5.).unwrap();
+        }
+        let edge = &mut body.parts.edges[2];
+        core::mem::swap(&mut edge.start, &mut edge.end);
+        for ring in &mut body.parts.loops {
+            for co in &mut ring.coedges {
+                if co.edge == EdgeId(2) {
+                    co.reversed = !co.reversed;
+                }
+            }
+        }
+        body
+    };
+    let check = |x, max_pair_tests| {
+        sector(x)
+            .validate_boundary(&BoundaryValidationPolicy {
+                max_pair_tests,
+                ..Default::default()
+            })
+            .unwrap()
+    };
+    let valid = TrimValidation::Certified(TrimProof::PlanarEllipses);
+    let unknown = TrimValidation::Unsupported(UnsupportedTrim::SeparationUnresolved);
+    let report = check(-1.06, 100_000);
+    assert_eq!(report.face_trims, [valid; 2]);
+    let cost = report.pair_test_bound;
+    assert!(cost > 2 * 14 * 14);
+    assert_eq!(check(-1.06, cost).face_trims, [valid; 2]);
+    assert_eq!(check(-1.06, cost - 1).face_trims, [valid, unknown]);
+    // The hole now cuts across the actual inner arc.
+    assert_eq!(check(-1.01, 100_000).face_trims, [unknown; 2]);
+}
+
+#[test]
 fn polygon_holes_must_clear_the_arc_as_well_as_its_chord() {
     let quarter = core::f64::consts::FRAC_PI_2;
     let sector = |x: f64, max_pair_tests| {
