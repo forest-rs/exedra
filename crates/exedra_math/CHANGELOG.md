@@ -13,6 +13,11 @@ You can find its changes [documented below](#010-2026-12-10).
 
 ## [Unreleased]
 
+### Added
+
+- Use `Placement3::scale(x, y, z)` to scale or mirror local geometry without
+  editing matrix coefficients. Existing placement code needs no changes.
+
 ## [0.1.0][] (2026-12-10)
 
 This release has an [MSRV][] of 1.89.

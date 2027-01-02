@@ -10,9 +10,9 @@ magnitude and `AngularOffset` is its signed counterpart.
 Linear values store joto iotas (one ninth of a nanometer); angular values store
 microarcseconds so degrees, arcminutes, and arcseconds remain exact. Values do
 not implicitly normalize or wrap, and remain exact until a geometry boundary
-explicitly lowers them to meters, degrees, or radians. The crate is `no_std`
-and depends only on `joto_constants`; parsing, formatting, dimensional analysis,
-and geometry are deliberately outside its boundary.
+explicitly lowers them to meters, millimeters, degrees, or radians. The crate
+is `no_std` and depends only on `joto_constants`. Parsing, formatting,
+dimensional analysis and geometry are deliberately outside its boundary.
 
 ```rust
 use exedra_measurements::{Angle, Length, Offset};
@@ -22,6 +22,7 @@ let setback = Offset::millimeters(-25).expect("signed offset");
 let bevel = Angle::degrees(45).expect("nonnegative angle");
 
 assert_eq!(width.as_meters(), 0.12);
+assert_eq!(width.as_millimeters(), 120.0);
 assert_eq!(setback.as_meters(), -0.025);
 assert_eq!(bevel.as_degrees(), 45.0);
 ```
