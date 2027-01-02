@@ -468,6 +468,13 @@ against the line using exact orientation. Positive weights preserve
 the open half-plane. Check the extracted controls too, since knot
 insertion and subdivision round their coordinates.
 
+For adjacent conics the parabolic separator needs a strict sign on
+each tangent projection at the common endpoint. When those heights
+fall below chart clearance, require the source derivatives and the
+stored controls to agree above their respective arithmetic errors.
+Keep full margins on the rest of the proof. An uncertain departure
+or a second crossing near the corner cannot be healed by validation.
+
 After proving the joins, overlapping bounds within a ring warrant the
 same bounded refinement as overlapping bounds between rings. Rebuild
 the face at one resolution and charge its full pair bound before each
