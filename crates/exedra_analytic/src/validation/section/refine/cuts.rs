@@ -14,11 +14,12 @@ pub(super) struct Cuts {
     boxes: Vec<Rect>,
 }
 
+const MAX_SEGMENTS: usize = 512;
+
 impl Cuts {
     // A trace is affine between knots in UV by construction. Do not use
     // polylines approximating a curved trim as an exclusion test.
     pub(super) fn spline(net: &NurbsSurface, patch: &Patch) -> Option<Self> {
-        const MAX_SEGMENTS: usize = 512;
         let mut edges = Vec::new();
         let add = |edges: &mut Vec<_>, traces: &[crate::validation::SplineTrace]| {
             for t in traces {
@@ -97,6 +98,17 @@ impl Cuts {
                     // The complete net also bounds a restricted piece.
                     if curve.points().len() > 1024 {
                         return None;
+                    }
+                    // Positive weights can change the parameterization
+                    // of a linear span but cannot take it off the segment.
+                    // Include even repeated knots and unused spans of a
+                    // restricted curve. They can only widen this bound.
+                    if curve.order() == 2
+                        && self.segments.len() + curve.points().len() - 1 <= MAX_SEGMENTS
+                    {
+                        self.segments
+                            .extend(curve.points().windows(2).map(|w| [w[0], w[1]]));
+                        continue;
                     }
                     self.boxes.push(core::array::from_fn(|i| {
                         curve
@@ -210,6 +222,54 @@ impl Cuts {
 mod tests {
     use super::*;
     use crate::body::{LoopId, LoopTrims, TrimCurve};
+
+    #[test]
+    fn rational_linear_spans_bound_a_slab_without_filling_the_control_box() {
+        let mut cuts = Cuts::default();
+        let curve = exedra_curves::NurbsCurve::new(
+            2,
+            alloc::vec![0., 0., 0.5, 1., 1.],
+            alloc::vec![[0., 0.], [1., 1.], [2., 0.]],
+            Some(alloc::vec![1., 4., 2.]),
+        )
+        .unwrap();
+        let record = LoopTrims {
+            loop_id: LoopId(0),
+            curves: alloc::vec![
+                TrimCurve::Nurbs {
+                    curve,
+                    range: ParameterRange::UNIT
+                },
+                TrimCurve::Line {
+                    start: [2., 0.],
+                    end: [0., 0.]
+                },
+            ],
+        };
+        cuts.explicit(&record).unwrap();
+        let rect = [[0.125, 0.25], [0., 1.]];
+        let [_, [lo, hi]] = cuts.clip(rect).unwrap();
+        assert_eq!(lo, 0.);
+        assert!((0.25..0.251).contains(&hi));
+
+        // Reusing the scratch with a curved span must retain its
+        // interior, even though the endpoint chord lies at y=0.
+        let curved = exedra_curves::NurbsCurve::new(
+            3,
+            alloc::vec![0., 0., 0., 1., 1., 1.],
+            alloc::vec![[0., 0.], [1., 4.], [2., 0.]],
+            None,
+        )
+        .unwrap();
+        let mut record = record;
+        record.curves[0] = TrimCurve::Nurbs {
+            curve: curved,
+            range: ParameterRange::UNIT,
+        };
+        cuts.explicit(&record).unwrap();
+        // At t=1/8, x=1/4 and y=7/8.
+        assert!(cuts.clip(rect).unwrap()[1][1] >= 0.875);
+    }
 
     #[test]
     fn a_slab_can_cut_both_sloping_edges_without_containing_a_vertex() {
