@@ -121,6 +121,100 @@ impl Entity<'_> {
 }
 
 impl Reader {
+    // A single vertex names the cut in both periodic directions. Keep
+    // the support frame and put the chart origin at its two parameters.
+    pub(super) fn vertex_torus(
+        &mut self,
+        source: Entity<'_>,
+        surface: Surface,
+        sense: Sense,
+        point: Entity<'_>,
+    ) -> Result<()> {
+        let Surface::Torus(torus) = &surface else {
+            unreachable!()
+        };
+        self.remaining = self
+            .remaining
+            .checked_sub(4)
+            .ok_or_else(|| source.problem(Problem::Expected("coedge budget")))?;
+        let vertex = self.vertex(point)?;
+        let p = self.parts.vertices[vertex.index()];
+        let invalid = || point.problem(Problem::Expected("point on ring torus"));
+        let [u, v] = surface.parameters(p).ok_or_else(invalid)?;
+        let corner = surface.evaluate([u, v]).ok_or_else(invalid)?.point;
+        if exedra_math::norm(sub(p, corner)) > self.max_gap {
+            return Err(invalid());
+        }
+        let frame = torus.frame();
+        let (su, cu) = exedra_math::Real::sin_cos(u);
+        let (sv, cv) = exedra_math::Real::sin_cos(v);
+        let radial = frame.transform_vector([cu, su, 0.]);
+        let z = column(frame, 2);
+        let center = column(frame, 3);
+        let major = torus.major_radius();
+        let minor = torus.minor_radius();
+        let mut parallel = frame;
+        for (row, x) in parallel
+            .rows
+            .iter_mut()
+            .zip(add(center, scale(z, minor * sv)))
+        {
+            row[3] = x;
+        }
+        let meridian = Placement3::from_axes(
+            radial,
+            z,
+            cross(radial, z),
+            add(center, scale(radial, major)),
+        );
+        let turn = |start: f64| ParameterRange::new(start, start + TAU).map_err(|_| invalid());
+        let domain = ParameterDomain {
+            u: turn(u)?,
+            v: turn(v)?,
+        };
+        let mut seam = |frame, radius, range| {
+            let curve = Curve::circle(frame, radius).map_err(|_| invalid())?;
+            let id = EdgeId(index(source, self.parts.edges.len())?);
+            self.parts
+                .edges
+                .push(Edge::new(curve, range, vertex, vertex, source.number()));
+            Ok::<_, DataError>(id)
+        };
+        let a = seam(parallel, major + minor * cv, domain.u)?;
+        let b = seam(meridian, minor, domain.v)?;
+        let mut coedges = Vec::with_capacity(4);
+        let mut curves = Vec::with_capacity(4);
+        // A trim follows its native edge even when its use is reversed.
+        for (edge, reversed, start, end) in [
+            (a, false, [u, v], [u + TAU, v]),
+            (b, false, [u + TAU, v], [u + TAU, v + TAU]),
+            (a, true, [u, v + TAU], [u + TAU, v + TAU]),
+            (b, true, [u, v], [u, v + TAU]),
+        ] {
+            coedges.push(Coedge {
+                edge,
+                reversed: reversed != (sense == Sense::Reverse),
+            });
+            curves.push(TrimCurve::Line { start, end });
+        }
+        if sense == Sense::Reverse {
+            coedges.reverse();
+            curves.reverse();
+        }
+        let loop_id = LoopId(index(source, self.parts.loops.len())?);
+        self.parts.loops.push(BoundaryLoop { coedges });
+        self.parts.trims.push(LoopTrims { loop_id, curves });
+        self.loop_sources.push(source.number());
+        self.parts.faces.push(Face {
+            surface,
+            domain,
+            sense,
+            loops: alloc::vec![loop_id],
+            role: source.number(),
+        });
+        Ok(())
+    }
+
     // A vertex loop fixes a point but leaves the seam free. Choose
     // the polar axis through it and the better conditioned transverse
     // frame axis. The kernel still checks the actual point at the pole.
