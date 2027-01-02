@@ -237,7 +237,13 @@ impl Hull<'_> {
         (length > 0. && length.is_finite()).then(|| d.map(|x| x / length))
     }
 
-    fn meets_only_at_end(&self, next: &Self, margin: f64, order: &mut Order) -> bool {
+    fn meets_only_at_end(
+        &self,
+        next: &Self,
+        margin: f64,
+        order: &mut Order,
+        ends: Option<[(&TrimCurve, bool); 2]>,
+    ) -> bool {
         if self.end != next.start {
             return false;
         }
@@ -295,10 +301,11 @@ impl Hull<'_> {
         let join = self.end;
         let left = [sub(*a, join), sub(self.start, join)];
         let right = [sub(*b, join), sub(next.end, join)];
-        if Self::parabolic_separator(left, *w, right, *v, margin) {
+        if Self::parabolic_separator(left, *w, right, *v, margin, ends) {
             order.forward = true;
             true
-        } else if Self::parabolic_separator(right, *v, left, *w, margin) {
+        } else if Self::parabolic_separator(right, *v, left, *w, margin, ends.map(|[a, b]| [b, a]))
+        {
             order.backward = true;
             true
         } else {
@@ -314,6 +321,7 @@ impl Hull<'_> {
         second: [Point; 2],
         v: f64,
         gap: f64,
+        ends: Option<[(&TrimCurve, bool); 2]>,
     ) -> bool {
         let unit = |p: Point| {
             let len = norm(p);
@@ -332,7 +340,26 @@ impl Hull<'_> {
         let project = |p| [dot(p, x), dot(p, y)];
         let [[sx, sy], [ex, ey]] = first.map(project);
         let [[lx, ly], [fx, fy]] = second.map(project);
-        if !(sx > gap && ex > gap && lx > gap && fx > gap && sy > gap && ly < -gap && ey > gap) {
+        if !(sx > gap && ex > gap && lx > gap && fx > gap && ey > gap) {
+            return false;
+        }
+        // The proof below needs the signs of the two tangent heights,
+        // not a gap between the arcs at their shared endpoint. For a
+        // shallow return, verify both the rounded controls and the
+        // original derivatives. Subdivision joins lack source ends.
+        if !(sy > gap && ly < -gap)
+            && !ends.is_some_and(|[a, b]| {
+                let above = |(curve, start), sign: f64| {
+                    arc_tangent(curve, start).is_some_and(|(ray, error)| {
+                        error.is_normal() && dot(ray, x) > error && sign * dot(ray, y) > error
+                    })
+                };
+                sy > 128. * f64::EPSILON * norm(first[0])
+                    && -ly > 128. * f64::EPSILON * norm(second[0])
+                    && above(a, 1.)
+                    && above(b, -1.)
+            })
+        {
             return false;
         }
         // With the join at zero, X = t (2w(1-t) Cx + t Ex) / D,
@@ -664,6 +691,18 @@ fn line_supports_curve(
     }
     // At an arc endpoint the tangent triangle can lose the departure
     // angle to cancellation. Test the derivative in the join frame.
+    let Some((ray, error)) = arc_tangent(curve, at_start) else {
+        return false;
+    };
+    let error = length * error;
+    // Reserve this proof for returns. A transverse join still
+    // has to pass the usual separating bisector test.
+    error.is_normal() && dot(d, ray) > error && cross(d, ray) * side.signum() > error
+}
+
+// A ray directed away from the join. Bound the cancellation in
+// projections onto a unit vector by the original basis lengths.
+fn arc_tangent(curve: &TrimCurve, at_start: bool) -> Option<(Point, f64)> {
     let TrimCurve::Harmonic {
         cosine,
         sine,
@@ -671,7 +710,7 @@ fn line_supports_curve(
         ..
     } = *curve
     else {
-        return false;
+        return None;
     };
     let t = range.bounds()[usize::from(!at_start)];
     let (s, c) = (libm::sin(t), libm::cos(t));
@@ -681,13 +720,7 @@ fn line_supports_curve(
     } else {
         derivative.map(|x| -x)
     };
-    // The line and the derivative use only differences, basis vectors
-    // and unit trig factors. Bound cancellation by the original basis
-    // lengths, never by the potentially tiny cross product.
-    let error = 128. * f64::EPSILON * length * (norm(cosine) + norm(sine));
-    // Reserve this proof for returns. A transverse join still
-    // has to pass the usual separating bisector test.
-    error.is_normal() && dot(d, ray) > error && cross(d, ray) * side.signum() > error
+    Some((ray, 128. * f64::EPSILON * (norm(cosine) + norm(sine))))
 }
 
 fn joined_hulls<'a>(
@@ -723,18 +756,25 @@ fn joined_hulls<'a>(
         }
         if !hulls[first..]
             .windows(2)
-            .all(|w| w[0].meets_only_at_end(&w[1], gap, &mut order))
+            .all(|w| w[0].meets_only_at_end(&w[1], gap, &mut order, None))
         {
             return None;
         }
         let mut meets = |a: usize, b: usize, l: usize, r: usize| {
-            hulls[l].meets_only_at_end(&hulls[r], gap, &mut order)
-                || line_supports_curve(
-                    [&curves[a], &curves[b]],
-                    [&hulls[l], &hulls[r]],
-                    [uses[a].reversed, uses[b].reversed],
-                    gap,
-                ) && order.permit_either()
+            hulls[l].meets_only_at_end(
+                &hulls[r],
+                gap,
+                &mut order,
+                Some([
+                    (&curves[a], uses[a].reversed),
+                    (&curves[b], !uses[b].reversed),
+                ]),
+            ) || line_supports_curve(
+                [&curves[a], &curves[b]],
+                [&hulls[l], &hulls[r]],
+                [uses[a].reversed, uses[b].reversed],
+                gap,
+            ) && order.permit_either()
         };
         if (i > 0 && !meets(i - 1, i, first - 1, first))
             || (j == 0 && !meets(i, j, hulls.len() - 1, 0))
@@ -1054,9 +1094,50 @@ mod tests {
         };
         assert_eq!(winding(0.001, false), Some(-1.));
         assert_eq!(winding(0.001, true), Some(1.));
-        for slope in [-0.001, 0., 1e-10] {
+        assert_eq!(winding(1e-10, false), Some(-1.));
+        assert_eq!(winding(1e-10, true), Some(1.));
+        for slope in [-0.001, 0., -1e-10] {
             assert_eq!(winding(slope, false), None);
             assert_eq!(winding(slope, true), None);
+        }
+    }
+
+    #[test]
+    fn shallow_arc_returns_need_the_departure_sign_even_below_chart_clearance() {
+        // Both arcs leave the origin to the right. At x = 0.5 the
+        // tighter bend lies above the flatter one for either slope.
+        // A negative initial slope therefore forces another intersection.
+        let arc = |radius, sweep, slope| TrimCurve::Harmonic {
+            origin: [0., radius],
+            linear: [0.; 2],
+            cosine: [0., -radius],
+            sine: [radius, slope],
+            range: ParameterRange::new(0., sweep).unwrap(),
+        };
+        for slope in [1e-9, -1e-9, 0., 1e-16] {
+            let tight = arc(1., 1.2, slope);
+            let flat = arc(12., 0.18, 0.);
+            let link = TrimCurve::Line {
+                start: tight.evaluate(1.).unwrap(),
+                end: flat.evaluate(1.).unwrap(),
+            };
+            let mut curves = [tight, link, flat];
+            let mut uses = [0, 1, 2].map(|i| Coedge {
+                edge: EdgeId(i),
+                reversed: i == 2,
+            });
+            for sign in [-1., 1.] {
+                let proof = super::check(&curves, &uses, 1e-8, 1);
+                assert_eq!(
+                    proof.ok().map(|o| o.winding),
+                    (slope == 1e-9).then_some(sign)
+                );
+                curves.reverse();
+                uses.reverse();
+                for co in &mut uses {
+                    co.reversed = !co.reversed;
+                }
+            }
         }
     }
 
@@ -1076,7 +1157,7 @@ mod tests {
         let mut order = Order::default();
         let a = Hull::new(&flat, true, 1e-8).unwrap();
         let b = Hull::new(&tight, false, 1e-8).unwrap();
-        assert!(a.meets_only_at_end(&b, 1e-8, &mut order));
+        assert!(a.meets_only_at_end(&b, 1e-8, &mut order, None));
         assert!(order.backward && !order.forward);
         // Repeating that same dependency all the way around a ring
         // would not give a legal order.
@@ -1127,7 +1208,7 @@ mod tests {
             control: Interior::Quadratic([0.5, 0.], 1.),
             end: [5., 0.4],
         };
-        assert!(!short.meets_only_at_end(&long, 1e-8, &mut Order::default()));
+        assert!(!short.meets_only_at_end(&long, 1e-8, &mut Order::default(), None));
     }
 
     #[test]

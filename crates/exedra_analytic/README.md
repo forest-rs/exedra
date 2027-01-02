@@ -308,8 +308,9 @@ For nested bends with overlapping triangles, a parabola through the corner
 can separate the arcs while one straightens first. Its chord must then
 clear the other arc's entire triangle except at the join. Either piece
 can go first, provided the required order is consistent around the loop.
-This can resolve a previously inconclusive pair when the shorter chord
-would cut the other arc.
+For a shallow return, check the departure signs using both the source
+derivatives and the rounded controls. A second intersection arbitrarily
+close to the corner still prevents certification.
 A line and a clamped spline can turn back alongside each other.
 Exact orientation tests on the end span’s controls can prove that the
 open span stays on one side of the line, even at a very small angle.
