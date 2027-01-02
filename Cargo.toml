@@ -120,6 +120,8 @@ clippy.allow_attributes = "warn"
 rust.unsafe_code = "deny"
 
 [workspace.dependencies]
+# Keep the generated STEP parser and its runtime on the same revision.
+arbeto = { git = "https://github.com/forest-rs/interloko", rev = "19ab1b67d136f8149538f4a5da002f8fd852f75b" }
 exedra = { default-features = false, path = "crates/exedra", version = "0.1.0" }
 exedra_analytic = { default-features = false, path = "crates/exedra_analytic", version = "0.1.0" }
 exedra_assembly = { default-features = false, path = "crates/exedra_assembly", version = "0.1.0" }

@@ -131,7 +131,7 @@ fn rejects_damaged_or_extra_sections() {
 }
 
 #[test]
-fn record_boundaries_preserve_trivia_offsets_across_prefix_windows() {
+fn record_boundaries_preserve_trivia_offsets_across_depth_limits() {
     let first = "#1=A('a;''b',/* ; */'β');";
     let second = "#2=B(#1);";
     let source = file(&format!("/* ; */ {first} /* ; */ {second}"));
@@ -146,6 +146,24 @@ fn record_boundaries_preserve_trivia_offsets_across_prefix_windows() {
         assert_eq!(&source[doc.entity(1).unwrap().span()], first);
         assert_eq!(&source[doc.entity(2).unwrap().span()], second);
     }
+}
+
+#[test]
+fn malformed_records_still_obey_the_statement_limits() {
+    // The invalid token stops the grammar before it reaches the list.
+    // The bounded scanner must still catch the excess depth.
+    let source = file("#1=A(?,B((1)));");
+    let limits = Limits {
+        depth: 2,
+        ..Limits::default()
+    };
+    assert_eq!(
+        Document::parse(&source, &limits).unwrap_err(),
+        ReadError::Limit {
+            limit: Limit::Depth,
+            offset: source.find("(1)").unwrap()
+        }
+    );
 }
 
 #[test]
