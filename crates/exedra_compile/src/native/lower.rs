@@ -26,8 +26,8 @@ use exedra_analytic::{
         subtract_through_cylinder_with_roles,
     },
     rectilinear::{
-        BooleanOperation, Operand, RectilinearError, RectilinearPolicy, RectilinearReport,
-        boolean_rectilinear,
+        BooleanOperation, FaceRefusal, Operand, RectilinearError, RectilinearPolicy,
+        RectilinearReport, boolean_rectilinear,
     },
     revolve::{Revolution, RevolutionError},
     sweep::{Sweep, SweepError},
@@ -1883,21 +1883,25 @@ fn into_frame(
         }
     }
     for (id, face) in parts.faces.iter_mut().enumerate() {
-        let lines = face.loops.iter().all(|id| {
-            parts.loops[id.index()].coedges.iter().all(|coedge| {
-                matches!(
-                    parts.edges[coedge.edge.index()].regular(),
-                    Some((Curve::Line(_), _))
-                )
+        let unsupported = |reason| {
+            NativeBooleanError::Rectilinear(RectilinearError::UnsupportedFace {
+                operand: Operand::Right,
+                face: FaceId(u32::try_from(id).expect("native face ids fit u32")),
+                reason,
             })
-        });
-        if !matches!(face.surface, Surface::Plane(_)) || !lines {
-            return Err(NativeBooleanError::Rectilinear(
-                RectilinearError::UnsupportedFace {
-                    operand: Operand::Right,
-                    face: FaceId(u32::try_from(id).expect("native face ids fit u32")),
-                },
-            ));
+        };
+        if !matches!(face.surface, Surface::Plane(_)) {
+            return Err(unsupported(FaceRefusal::NonPlanar));
+        }
+        for id in &face.loops {
+            for co in &parts.loops[id.index()].coedges {
+                if !matches!(
+                    parts.edges[co.edge.index()].regular(),
+                    Some((Curve::Line(_), _))
+                ) {
+                    return Err(unsupported(FaceRefusal::NonLinearEdge { edge: co.edge }));
+                }
+            }
         }
         let frame = face.surface.frame();
         let [u, v, normal] = [0, 1, 2].map(|k| turn(column(frame, k)));

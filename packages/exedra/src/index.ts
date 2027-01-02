@@ -176,6 +176,30 @@ export interface Diagnostic {
   minimumAxisDot?: number;
   end?: End;
   operand?: "left" | "right";
+  /** First local condition behind boolean.unsupportedFace. */
+  readonly faceReason?:
+    | "nonPlanar"
+    | "obliquePlane"
+    | "planeBasis"
+    | "shortLoop"
+    | "nonLinearEdge"
+    | "vertexOffPlane"
+    | "projection"
+    | "outsideDomain"
+    | "nonAxialEdge"
+    | "lineDirection"
+    | "vertexOffLine"
+    | "indeterminateArea"
+    | "wrongWinding"
+    | "nonSimpleLoop"
+    | "loopContact"
+    | "holeOutside"
+    | "nestedHoles";
+  readonly otherLoop?: number;
+  /** Exact plane or line coordinate in the Boolean operation frame. */
+  readonly expectedCoordinate?: number;
+  /** Offending vertex coordinate along the same axis. */
+  readonly actualCoordinate?: number;
   vertex?: number;
   axis?: number;
   cell?: readonly [number, number, number];

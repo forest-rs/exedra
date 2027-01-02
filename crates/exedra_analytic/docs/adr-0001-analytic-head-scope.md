@@ -38,8 +38,10 @@ certified operations on them. It is not a general B-rep kernel.
   rectilinear solids, plane clips of strictly convex planar solids,
   through-cylinder and stepped-bore machining, and ruled-face splits. Each
   operation states its admissible inputs and refuses everything else with a
-  typed error; there is no healing and no general surface-surface
-  intersection.
+  typed error. For rectilinear faces report the first failed predicate
+  with its operand, local identities and conflicting coordinates when
+  applicable. Changing body-validation tolerance cannot relax exact
+  arrangement membership. No implicit healing is performed.
 - **Realization.** Explicit, deterministic conversion into `exedra_mesh::Mesh`
   with source correspondence and error reports. Meshes are never converted
   back into analytic state.

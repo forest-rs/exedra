@@ -1301,7 +1301,11 @@ mod tests {
             .build()
             .unwrap_err();
         assert_eq!(error.code, "boolean.unsupportedFace");
-        assert!(error.context.unwrap().face.is_some());
+        let diagnostic = serde_json::to_value(error).unwrap();
+        assert!(diagnostic["face"].is_number());
+        assert_eq!(diagnostic["operand"], "left");
+        assert_eq!(diagnostic["faceReason"], "shortLoop");
+        assert!(diagnostic["loop"].is_number());
     }
     #[test]
     fn halfspace_graph_preserves_source_tags_and_labels_the_new_cap() {

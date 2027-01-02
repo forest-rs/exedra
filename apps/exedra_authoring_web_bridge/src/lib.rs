@@ -67,6 +67,14 @@ struct ErrorContext {
     allowed_entry_distance: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     operand: Option<&'static str>,
+    #[serde(rename = "faceReason", skip_serializing_if = "Option::is_none")]
+    face_reason: Option<&'static str>,
+    #[serde(rename = "otherLoop", skip_serializing_if = "Option::is_none")]
+    other_loop: Option<u32>,
+    #[serde(rename = "expectedCoordinate", skip_serializing_if = "Option::is_none")]
+    expected_coordinate: Option<f64>,
+    #[serde(rename = "actualCoordinate", skip_serializing_if = "Option::is_none")]
+    actual_coordinate: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     vertex: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]

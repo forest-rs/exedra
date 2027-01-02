@@ -27,7 +27,7 @@ use exedra_analytic::{
         BoreDepth, BoreError, BoreStep, BoreTool, CylinderTool, MachiningError, MachiningPolicy,
         PassageError,
     },
-    rectilinear::{Operand, RectilinearError, RectilinearPolicy},
+    rectilinear::{FaceRefusal, Operand, RectilinearError, RectilinearPolicy},
 };
 use exedra_compile::{
     LoweredRecipe, NativeBooleanError, NativeLoweringError, NativeLoweringPolicy, NativeOperation,
@@ -1202,9 +1202,11 @@ fn rectilinear_error(error: RectilinearError, operation: &'static str) -> Error 
         RectilinearError::UnsupportedFace {
             operand: source,
             face,
+            reason,
         } => {
             context.operand = Some(operand(source));
             context.face = Some(face.0);
+            face_refusal(context, reason);
         }
         RectilinearError::InvalidMaterial {
             operand: source,
@@ -1225,6 +1227,87 @@ fn rectilinear_error(error: RectilinearError, operation: &'static str) -> Error 
         _ => {}
     }
     diagnostic
+}
+
+fn face_refusal(context: &mut crate::ErrorContext, reason: FaceRefusal) {
+    use FaceRefusal as R;
+    context.face_reason = Some(match reason {
+        R::NonPlanar => "nonPlanar",
+        R::ObliquePlane { .. } => "obliquePlane",
+        R::PlaneBasis { axis } => {
+            context.axis = Some(axis);
+            "planeBasis"
+        }
+        R::ShortLoop { loop_id, .. }
+        | R::IndeterminateArea { loop_id }
+        | R::WrongWinding { loop_id }
+        | R::NonSimpleLoop { loop_id }
+        | R::HoleOutside { loop_id } => {
+            context.boundary_loop = Some(loop_id.0);
+            match reason {
+                R::ShortLoop { .. } => "shortLoop",
+                R::IndeterminateArea { .. } => "indeterminateArea",
+                R::WrongWinding { .. } => "wrongWinding",
+                R::NonSimpleLoop { .. } => "nonSimpleLoop",
+                _ => "holeOutside",
+            }
+        }
+        R::LoopContact { loops } | R::NestedHoles { loops } => {
+            context.boundary_loop = Some(loops[0].0);
+            context.other_loop = Some(loops[1].0);
+            if matches!(reason, R::LoopContact { .. }) {
+                "loopContact"
+            } else {
+                "nestedHoles"
+            }
+        }
+        R::NonLinearEdge { edge } | R::NonAxialEdge { edge } => {
+            context.edge = Some(edge.0);
+            if matches!(reason, R::NonLinearEdge { .. }) {
+                "nonLinearEdge"
+            } else {
+                "nonAxialEdge"
+            }
+        }
+        R::Projection { vertex } | R::OutsideDomain { vertex, .. } => {
+            context.vertex = Some(vertex.0);
+            if matches!(reason, R::Projection { .. }) {
+                "projection"
+            } else {
+                "outsideDomain"
+            }
+        }
+        R::LineDirection { edge, axis, .. } => {
+            context.edge = Some(edge.0);
+            context.axis = Some(axis);
+            "lineDirection"
+        }
+        R::VertexOffLine {
+            vertex,
+            axis,
+            expected,
+            actual,
+            ..
+        }
+        | R::VertexOffPlane {
+            vertex,
+            axis,
+            expected,
+            actual,
+        } => {
+            context.vertex = Some(vertex.0);
+            context.axis = Some(axis);
+            context.expected_coordinate = Some(expected);
+            context.actual_coordinate = Some(actual);
+            if let R::VertexOffLine { edge, .. } = reason {
+                context.edge = Some(edge.0);
+                "vertexOffLine"
+            } else {
+                "vertexOffPlane"
+            }
+        }
+        _ => return,
+    });
 }
 
 fn halfspace_error(error: ClipError, feature: Option<String>) -> Error {
