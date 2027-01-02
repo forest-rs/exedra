@@ -98,10 +98,16 @@ pub(super) struct Prepared {
     pub reversed_faces: Vec<bool>,
 }
 
+pub(super) enum Solids {
+    One,
+    OneOrMore,
+}
+
 pub(super) fn prepare<F, E>(
     body: &Body<F, E>,
     placement: Placement3,
     options: &StepOptions<'_>,
+    solids: Solids,
 ) -> Result<Prepared, StepError> {
     if !options.tolerance.is_finite()
         || options.tolerance <= 0.0
@@ -349,15 +355,17 @@ pub(super) fn prepare<F, E>(
     let material = if components == 1 {
         None
     } else {
-        Some(
-            exedra_analytic::rectilinear::validate_material(body, &options.shell_validation)
-                .map_err(StepError::ShellValidation)?,
-        )
+        use exedra_analytic::rectilinear::{validate_material, validate_material_regions};
+        let validate = match solids {
+            Solids::One => validate_material,
+            Solids::OneOrMore => validate_material_regions,
+        };
+        Some(validate(body, &options.shell_validation).map_err(StepError::ShellValidation)?)
     };
     let mut reversed_faces = Vec::new();
     if let Some(material) = &material {
         reversed_faces.resize(body.faces().len(), false);
-        for &shell in &material.void_shells {
+        for &shell in material.regions.iter().flat_map(|r| &r.void_shells) {
             for &face in &material.boundary.shells[shell].faces {
                 reversed_faces[face.index()] = true;
             }
@@ -411,7 +419,9 @@ pub(super) fn prepare<F, E>(
         loops: count(&loops),
         faces: u32::try_from(body.faces().len()).expect("input budget"),
         shells: u32::try_from(components).expect("input budget"),
-        solids: 1,
+        solids: material
+            .as_ref()
+            .map_or(1, |m| u32::try_from(m.regions.len()).expect("input budget")),
     };
     Ok(Prepared {
         vertices,

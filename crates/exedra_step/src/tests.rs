@@ -283,7 +283,7 @@ fn placement_accuracy_timestamp_and_options_are_explicit() {
     );
 }
 #[test]
-fn unsupported_supports_and_open_or_multiple_shells_have_distinct_refusals() {
+fn unsupported_supports_and_open_shells_have_distinct_refusals() {
     let body = cube();
     let mut parts = body.clone().into_parts();
     parts.faces.pop();
@@ -363,6 +363,11 @@ fn unsupported_supports_and_open_or_multiple_shells_have_distinct_refusals() {
             family: "ruled patch no B-spline surface represents exactly"
         })
     ));
+}
+
+#[test]
+fn disjoint_solids_share_a_representation_but_own_their_own_voids() {
+    let body = cube();
     let mut parts = body.clone().into_parts();
     let mut other = body.into_parts();
     for p in &mut other.vertices {
@@ -407,6 +412,51 @@ fn unsupported_supports_and_open_or_multiple_shells_have_distinct_refusals() {
             exedra_analytic::rectilinear::MaterialValidationError::MaterialComponents { found: 2 }
         ))
     ));
+    let options = StepOptions::default();
+    let file = export_solids(&multiple, Placement3::IDENTITY, &options).unwrap();
+    assert_eq!(file.report.counts.solids, 2);
+    assert_eq!(file.report.counts.shells, 2);
+    assert_eq!(file.text.matches("MANIFOLD_SOLID_BREP(").count(), 2);
+    assert!(!file.text.contains("BREP_WITH_VOIDS("));
+    let ids = &file.report.correspondence.solids;
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    let representation = file
+        .text
+        .lines()
+        .find(|line| line.contains("ADVANCED_BREP_SHAPE_REPRESENTATION("))
+        .unwrap();
+    assert!(representation.contains(&format!(",(#{},#{}),", ids[0].0, ids[1].0)));
+    assert!(matches!(
+        export_solids(
+            &multiple,
+            Placement3::IDENTITY,
+            &StepOptions {
+                max_bytes: file.text.len() - 1,
+                ..options
+            }
+        ),
+        Err(StepError::Budget { .. })
+    ));
+
+    let hollow = subtract_inner_cube(&multiple);
+    let file = export_solids(&hollow, Placement3::IDENTITY, &options).unwrap();
+    assert_eq!(file.report.counts.solids, 2);
+    assert_eq!(file.report.counts.shells, 3);
+    let ids = &file.report.correspondence.solids;
+    assert!(
+        file.text
+            .contains(&format!("#{}=BREP_WITH_VOIDS(", ids[0].0))
+    );
+    assert!(
+        file.text
+            .contains(&format!("#{}=MANIFOLD_SOLID_BREP(", ids[1].0))
+    );
+    assert_eq!(file.text.matches("ORIENTED_CLOSED_SHELL(").count(), 1);
+    let certificate = file.report.material_validation.unwrap();
+    assert_eq!(certificate.regions[0].void_shells.len(), 1);
+    assert!(certificate.regions[1].void_shells.is_empty());
+    assert_eq!(certificate.volume, 48.0 - 24.0 / 64.0);
 }
 
 #[test]
@@ -682,9 +732,7 @@ fn ellipse_fragment_policy_tracks_physical_units_and_exact_equal_axes() {
     assert_eq!(doc.report.counts.vertices, 10);
 }
 
-#[test]
-fn cavities_preserve_shells_face_senses_and_material_accuracy_evidence() {
-    let outer = cube();
+fn subtract_inner_cube(outer: &Body) -> Body {
     let mut inner = cube().into_parts();
     let transform =
         |p: [f64; 3]| core::array::from_fn(|axis| p[axis] * 0.25 + [0.75, 1.125, 1.5][axis]);
@@ -720,15 +768,24 @@ fn cavities_preserve_shells_face_senses_and_material_accuracy_evidence() {
         &exedra_analytic::body::ValidationPolicy { max_gap: 1e-9 },
     )
     .unwrap();
-    let body = exedra_analytic::rectilinear::boolean_rectilinear(
-        &outer,
+    exedra_analytic::rectilinear::boolean_rectilinear(
+        outer,
         &inner,
         exedra_analytic::rectilinear::BooleanOperation::Difference,
         &exedra_analytic::rectilinear::RectilinearPolicy::default(),
     )
     .unwrap()
-    .body;
+    .body
+}
+
+#[test]
+fn cavities_preserve_shells_face_senses_and_material_accuracy_evidence() {
+    let body = subtract_inner_cube(&cube());
     let file = export_body(&body, Placement3::IDENTITY, &StepOptions::default()).unwrap();
+    assert_eq!(
+        export_solids(&body, Placement3::IDENTITY, &StepOptions::default()).unwrap(),
+        file
+    );
     assert!(file.text.contains("BREP_WITH_VOIDS("));
     assert_eq!(file.text.matches("ORIENTED_CLOSED_SHELL('',*,").count(), 1);
     assert_eq!(file.report.counts.shells, 2);
@@ -745,7 +802,7 @@ fn cavities_preserve_shells_face_senses_and_material_accuracy_evidence() {
         for &face in &entry.faces {
             assert_eq!(
                 file.report.correspondence.face_reversed(face),
-                Some(shell != certificate.outer_shell)
+                Some(shell != certificate.regions[0].outer_shell)
             );
         }
     }
@@ -759,7 +816,7 @@ fn cavities_preserve_shells_face_senses_and_material_accuracy_evidence() {
             )
         ))
     ));
-    let ordinary = export_body(&outer, Placement3::IDENTITY, &StepOptions::default()).unwrap();
+    let ordinary = export_body(&cube(), Placement3::IDENTITY, &StepOptions::default()).unwrap();
     assert!(ordinary.report.material_validation.is_none());
     assert!(ordinary.report.correspondence.reversed_faces.is_empty());
 }

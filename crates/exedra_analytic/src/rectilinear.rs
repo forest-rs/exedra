@@ -32,7 +32,8 @@ mod grid;
 mod material;
 mod refusal;
 pub use material::{
-    MaterialValidationError, MaterialValidationPolicy, MaterialValidationReport, validate_material,
+    MaterialRegion, MaterialValidationError, MaterialValidationPolicy, MaterialValidationReport,
+    validate_material, validate_material_regions,
 };
 pub use refusal::FaceRefusal;
 
@@ -1872,7 +1873,7 @@ mod tests {
         .body;
         let report = validate_material(&body, &MaterialValidationPolicy::default()).unwrap();
         assert_eq!(report.boundary.shells.len(), 3);
-        assert_eq!(report.void_shells.len(), 2);
+        assert_eq!(report.regions[0].void_shells.len(), 2);
         assert_eq!(report.volume, 1192.0);
         assert_eq!(report.surface_area, 840.0);
         assert!(report.volume_bounds[0] <= 1192.0 && report.volume_bounds[1] >= 1192.0);
@@ -1888,6 +1889,45 @@ mod tests {
             1192.0
         );
     }
+    #[test]
+    fn material_ownership_follows_cells_even_when_void_shells_come_first() {
+        let policy = MaterialValidationPolicy::default();
+        let both = join_shells([
+            inward(block([11.; 3], [12.; 3])),
+            block([0.; 3], [4.; 3]),
+            block([10.; 3], [14.; 3]),
+            inward(block([1.; 3], [2.; 3])),
+        ]);
+        assert_eq!(
+            validate_material(&both, &policy),
+            Err(MaterialValidationError::MaterialComponents { found: 2 })
+        );
+        let report = validate_material_regions(&both, &policy).unwrap();
+        assert_eq!(report.volume, 126.);
+        assert_eq!(
+            report.regions,
+            [
+                MaterialRegion {
+                    outer_shell: 1,
+                    void_shells: alloc::vec![3]
+                },
+                MaterialRegion {
+                    outer_shell: 2,
+                    void_shells: alloc::vec![0]
+                },
+            ]
+        );
+        let nested = join_shells([
+            block([0.; 3], [10.; 3]),
+            inward(block([1.; 3], [9.; 3])),
+            block([2.; 3], [3.; 3]),
+        ]);
+        assert!(matches!(
+            validate_material_regions(&nested, &policy),
+            Err(MaterialValidationError::ShellOwnership { .. })
+        ));
+    }
+
     #[test]
     fn material_certificate_refuses_wrong_nesting_sense_and_disconnected_material() {
         let policy = MaterialValidationPolicy::default();
@@ -1916,7 +1956,9 @@ mod tests {
                 inward(block(min, max)),
             ]);
             assert!(
-                validate_material(&body, &MaterialValidationPolicy::default()).is_err(),
+                validate_material(&body, &MaterialValidationPolicy::default()).is_err()
+                    && validate_material_regions(&body, &MaterialValidationPolicy::default())
+                        .is_err(),
                 "{min:?}"
             );
         }
