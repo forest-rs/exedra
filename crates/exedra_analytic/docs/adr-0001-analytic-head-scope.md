@@ -64,6 +64,14 @@ the inspection. Neither a closed shell nor local face proofs alone certify
 material orientation or global non-intersection. Format adapters own source
 identity and any stronger requirements on shell count.
 
+For rectilinear boundaries the kernel can establish shell ownership across
+one bounded arrangement. A closed shell alone cannot distinguish a separate
+solid from a cavity. Every patch of a shell must separate the same material
+component and empty region. Each component has one shell facing the exterior
+and each bounded empty region has one enclosing shell. This rules out islands
+inside cavities. The single-solid contract additionally requires exactly one
+component. Both paths preserve native face IDs for exchange.
+
 The native face index belongs with support bounds. Its leaves also enclose
 the incident curves and vertices so modelling gaps cannot hide a shared
 feature. A bounded search streams distinct candidate IDs, including adjacent

@@ -35,7 +35,17 @@ impl Default for MaterialValidationPolicy {
     }
 }
 
-/// A checked, connected orthogonal solid with explicitly owned cavity shells.
+/// One connected material component. Shell indices refer to the
+/// [boundary report](MaterialValidationReport::boundary).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialRegion {
+    /// Shell separating this solid from the unbounded exterior.
+    pub outer_shell: usize,
+    /// Distinct closed cavities owned by this solid, in empty-cell discovery order.
+    pub void_shells: Vec<usize>,
+}
+
+/// A checked orthogonal arrangement with explicitly owned cavity shells.
 ///
 /// Every input face patch matches exactly one outward material transition in an
 /// exact plane arrangement. All three ray windings agree in every open cell;
@@ -45,10 +55,9 @@ impl Default for MaterialValidationPolicy {
 pub struct MaterialValidationReport {
     /// Complete native topology and trim evidence, including shell face lists.
     pub boundary: BoundaryValidationReport,
-    /// Shell index bounding the unbounded exterior.
-    pub outer_shell: usize,
-    /// Shell indices bounding distinct closed voids; no void contains another.
-    pub void_shells: Vec<usize>,
+    /// Solids in first occupied cell order. [`validate_material`] guarantees
+    /// exactly one. Area, volume and work below cover the whole arrangement.
+    pub regions: Vec<MaterialRegion>,
     /// Exact input coordinate-plane counts along X, Y and Z.
     pub planes: [usize; 3],
     /// Open arrangement cells classified without constructing output geometry.
@@ -122,6 +131,15 @@ pub enum MaterialValidationError {
     BoundaryLink {
         /// Exact coordinate-plane indices of the vertex.
         vertex: [usize; 3],
+    },
+    /// The number of shells differs from the required outer and cavity boundaries.
+    ShellCount {
+        /// Number of disconnected material components.
+        components: usize,
+        /// Number of bounded empty regions.
+        cavities: usize,
+        /// Number of input boundary shells.
+        shells: usize,
     },
     /// A shell does not bound exactly one exterior or distinct closed void region.
     ShellOwnership {
@@ -205,6 +223,31 @@ pub fn validate_material<F, E>(
     body: &Body<F, E>,
     policy: &MaterialValidationPolicy,
 ) -> Result<MaterialValidationReport, MaterialValidationError> {
+    validate(body, policy, true)
+}
+
+/// Certify all material components in one rectilinear arrangement.
+///
+/// Each component must have exactly one exterior shell. Every bounded
+/// empty region must have a single shell and a single owning component.
+/// This excludes material islands inside voids. Touching shells remain
+/// invalid, even when each shell would pass in isolation.
+///
+/// # Errors
+/// Applies the same checks and global budgets as [`validate_material`],
+/// allowing multiple disjoint solids.
+pub fn validate_material_regions<F, E>(
+    body: &Body<F, E>,
+    policy: &MaterialValidationPolicy,
+) -> Result<MaterialValidationReport, MaterialValidationError> {
+    validate(body, policy, false)
+}
+
+fn validate<F, E>(
+    body: &Body<F, E>,
+    policy: &MaterialValidationPolicy,
+    single: bool,
+) -> Result<MaterialValidationReport, MaterialValidationError> {
     let p = &policy.arrangement;
     if policy.max_cell_scratch_bytes == 0
         || p.max_cells == 0
@@ -249,7 +292,7 @@ pub fn validate_material<F, E>(
         boundary
             .shells
             .len()
-            .checked_mul(size_of::<Option<usize>>() + size_of::<usize>())
+            .checked_mul(size_of::<Option<[usize; 2]>>() + size_of::<usize>())
             .and_then(|m| n.checked_add(m))
     });
     let required = cell_bytes.and_then(|n| {
@@ -282,7 +325,10 @@ pub fn validate_material<F, E>(
             volume_bounds = interval_sum(volume_bounds, bound);
         }
     }
-    let (regions, cavities, queue_bytes) = regions(&material, grid.dimensions)?;
+    let (regions, components, cavities, queue_bytes) = regions(&material, grid.dimensions);
+    if components == 0 || (single && components != 1) {
+        return Err(MaterialValidationError::MaterialComponents { found: components });
+    }
     let mut face_shell = vec![usize::MAX; faces.len()];
     for (shell, entry) in boundary.shells.iter().enumerate() {
         for &face in &entry.faces {
@@ -346,8 +392,15 @@ pub fn validate_material<F, E>(
                         return Err(refusal(Some(face.id)));
                     }
                     let shell = face_shell[face.id.index()];
-                    let empty = if negative { above } else { below };
-                    let region = empty.map_or(0, |i| regions[i]);
+                    let (inside, outside) = if negative {
+                        (below, above)
+                    } else {
+                        (above, below)
+                    };
+                    let region = [
+                        regions[inside.expect("material cell")],
+                        outside.map_or(0, |i| regions[i]),
+                    ];
                     if shell_region[shell].is_some_and(|previous| previous != region) {
                         return Err(MaterialValidationError::ShellOwnership { shell });
                     }
@@ -388,21 +441,39 @@ pub fn validate_material<F, E>(
             });
         }
     }
-    let mut outer_shell = None;
-    let mut void_shells = vec![usize::MAX; cavities];
-    for (shell, region) in shell_region.into_iter().enumerate() {
-        match region {
-            Some(0) if outer_shell.is_none() => outer_shell = Some(shell),
-            Some(region)
-                if region > 0 && region <= cavities && void_shells[region - 1] == usize::MAX =>
-            {
-                void_shells[region - 1] = shell;
-            }
-            _ => return Err(MaterialValidationError::ShellOwnership { shell }),
-        }
+    // One outer shell per component and one inner shell per void. Bound
+    // both ownership tables by the admitted shell count before allocating.
+    if components + cavities != boundary.shells.len() {
+        return Err(MaterialValidationError::ShellCount {
+            components,
+            cavities,
+            shells: boundary.shells.len(),
+        });
     }
-    if void_shells.contains(&usize::MAX) || outer_shell.is_none() {
-        return Err(MaterialValidationError::ShellOwnership { shell: 0 });
+    let mut solids = vec![
+        MaterialRegion {
+            outer_shell: usize::MAX,
+            void_shells: Vec::new()
+        };
+        components
+    ];
+    let mut voids = vec![usize::MAX; cavities];
+    for (shell, pair) in shell_region.iter().enumerate() {
+        let [owner, empty] = pair.ok_or(MaterialValidationError::ShellOwnership { shell })?;
+        let target = if empty == 0 {
+            &mut solids[owner].outer_shell
+        } else {
+            &mut voids[empty - 1]
+        };
+        if *target != usize::MAX {
+            return Err(MaterialValidationError::ShellOwnership { shell });
+        }
+        *target = shell;
+    }
+    // The count check and unique assignments above exhaust every slot.
+    for &shell in &voids {
+        let [owner, _] = shell_region[shell].expect("assigned void shell");
+        solids[owner].void_shells.push(shell);
     }
     if !volume.is_finite()
         || !surface_area.is_finite()
@@ -426,13 +497,12 @@ pub fn validate_material<F, E>(
         + queue_bytes.max(
             link_bytes
                 + face_shell.capacity() * size_of::<usize>()
-                + boundary.shells.len() * size_of::<Option<usize>>()
-                + void_shells.capacity() * size_of::<usize>(),
+                + shell_region.capacity() * size_of::<Option<[usize; 2]>>()
+                + voids.capacity() * size_of::<usize>(),
         );
     Ok(MaterialValidationReport {
         boundary,
-        outer_shell: outer_shell.expect("checked"),
-        void_shells,
+        regions: solids,
         planes: grid.planes,
         cells: grid.cells,
         face_tests,
@@ -448,12 +518,10 @@ pub fn validate_material<F, E>(
     })
 }
 
+// Occupancy selects the label space. Filled cells index material regions.
 // Empty regions reaching any side of the finite arrangement share the unbounded
 // exterior (0), even when they connect only outside the arrangement's box.
-fn regions(
-    material: &[bool],
-    dimensions: [usize; 3],
-) -> Result<(Vec<usize>, usize, usize), MaterialValidationError> {
+fn regions(material: &[bool], dimensions: [usize; 3]) -> (Vec<usize>, usize, usize, usize) {
     let mut regions = vec![usize::MAX; material.len()];
     let mut queue = Vec::with_capacity(material.len());
     let mut cavities = 0;
@@ -486,7 +554,7 @@ fn regions(
         }
         let region = if filled {
             components += 1;
-            usize::MAX - 2
+            components - 1
         } else if exterior {
             0
         } else {
@@ -497,8 +565,10 @@ fn regions(
             regions[i] = region;
         }
     }
-    if components != 1 {
-        return Err(MaterialValidationError::MaterialComponents { found: components });
-    }
-    Ok((regions, cavities, queue.capacity() * size_of::<usize>()))
+    (
+        regions,
+        components,
+        cavities,
+        queue.capacity() * size_of::<usize>(),
+    )
 }

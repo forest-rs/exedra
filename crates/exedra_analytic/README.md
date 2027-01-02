@@ -364,6 +364,15 @@ budgets are independent; the report includes volume/area enclosures, arithmetic
 allowance and link/scratch bytes. Other support families remain outside this
 certificate, and unresolved local trim evidence cannot become a global claim.
 
+Use `rectilinear::validate_material_regions` for one or more disjoint solids
+under the same global budgets. Each region owns one exterior shell and its
+own cavity shells. Area and volume cover all regions together.
+
+**Migration** — After `validate_material`, read `report.regions[0].outer_shell`
+and `report.regions[0].void_shells` in place of the former top-level fields.
+For plural validation, iterate `report.regions` in first occupied cell order.
+Exhaustive error matches must account for `MaterialValidationError::ShellCount`.
+
 `split::split_ruled_face_at_u(&body, face, u, new_ruling_role, &policy)`
 inserts one shared native ruling and splits both generating rims in their planar
 neighbors. It returns a new body plus explicit source-to-child face/edge ranges,

@@ -12,8 +12,9 @@
 //!
 //! Input incidence and conservative support agreement are checked. Those checks
 //! do not certify general solid validity or trim nesting. Multiple-shell export
-//! additionally requires an independent rectilinear material certificate: one
-//! connected solid, disjoint strictly owned cavities and exact face transitions.
+//! additionally requires an independent rectilinear material certificate for
+//! disjoint solids, strictly owned cavities and exact face transitions.
+//! Use [`export_body`] for one solid or [`export_solids`] to allow several.
 //! The declared schema is AP214 `AUTOMOTIVE_DESIGN`; an independent STEP reader
 //! is an integration validation tool rather than a core dependency.
 
@@ -126,6 +127,8 @@ impl StepEdgeEntity {
 /// Unused native entries are `None`; identities are local to this source/document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepCorrespondence {
+    /// Solid entities in material region order, or the sole single-shell solid.
+    pub solids: Vec<StepEntityId>,
     /// Native vertices to `VERTEX_POINT` entities.
     pub vertices: Vec<Option<StepEntityId>>,
     /// Native edges to regular curves/chains or explicitly collapsed vertices.
@@ -186,7 +189,7 @@ pub struct StepCounts {
     pub faces: u32,
     /// Connected closed shells, including certified cavity boundaries.
     pub shells: u32,
-    /// Exported manifold-solid records; one in the initial supported family.
+    /// Solid records in the shape representation, including solids with voids.
     pub solids: u32,
 }
 
@@ -444,7 +447,28 @@ pub fn export_body<F, E>(
     placement: Placement3,
     options: &StepOptions<'_>,
 ) -> Result<StepDocument, StepError> {
-    let prepared = preflight::prepare(body, placement, options)?;
+    let prepared = preflight::prepare(body, placement, options, preflight::Solids::One)?;
+    write::export(body, placement, options, prepared)
+}
+
+/// Export one or more disjoint solids from a single native boundary.
+///
+/// Use this for a rectilinear Boolean result that may contain disconnected
+/// material. All solids share one placement and one shape representation.
+/// [`StepCorrespondence::solids`] lists their entities in material region order.
+/// This does not construct an assembly or split the input into separate bodies.
+///
+/// # Errors
+/// Applies the same checks and global budgets as [`export_body`], except that
+/// multiple shells may form several solids under
+/// [`exedra_analytic::rectilinear::validate_material_regions`]. Touching shells,
+/// islands inside cavities and non-rectilinear multi-shell inputs are refused.
+pub fn export_solids<F, E>(
+    body: &Body<F, E>,
+    placement: Placement3,
+    options: &StepOptions<'_>,
+) -> Result<StepDocument, StepError> {
+    let prepared = preflight::prepare(body, placement, options, preflight::Solids::OneOrMore)?;
     write::export(body, placement, options, prepared)
 }
 

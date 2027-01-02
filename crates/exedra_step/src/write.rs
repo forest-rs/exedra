@@ -355,6 +355,7 @@ pub(super) fn export<F, E>(
         loops: vec![None; body.loops().len()],
         faces: vec![None; body.faces().len()],
         reversed_faces: Vec::new(),
+        solids: Vec::with_capacity(prepared.counts.solids as usize),
     };
     for (i, (&active, &p)) in prepared.vertices.iter().zip(body.vertices()).enumerate() {
         if !active {
@@ -657,10 +658,9 @@ pub(super) fn export<F, E>(
             boolean((face.sense == Sense::Forward) != reverse)
         ))?);
     }
-    let solid = if let Some(material) = &prepared.material {
-        let mut outer = None;
-        let mut voids = Vec::with_capacity(material.void_shells.len());
-        for (index, shell) in material.boundary.shells.iter().enumerate() {
+    if let Some(material) = &prepared.material {
+        let mut shells = Vec::with_capacity(material.boundary.shells.len());
+        for shell in &material.boundary.shells {
             refs.clear();
             refs.extend(
                 shell
@@ -668,35 +668,47 @@ pub(super) fn export<F, E>(
                     .iter()
                     .map(|face| map.faces[face.index()].expect("used")),
             );
-            let entity = out.entity(format_args!("CLOSED_SHELL('',{})", Refs(&refs)))?;
-            if index == material.outer_shell {
-                outer = Some(entity);
-            } else {
-                // Base void faces point out of their geometric enclosed volume.
-                // This required FALSE wrapper restores native material-outward
-                // sense (into the void), including every loop's orientation.
-                voids.push(out.entity(format_args!(
+            let mut entity = out.entity(format_args!("CLOSED_SHELL('',{})", Refs(&refs)))?;
+            // All faces in a void shell were reversed together. Restore
+            // material-outward sense with the required FALSE wrapper.
+            if prepared.reversed_faces[shell.faces[0].index()] {
+                entity = out.entity(format_args!(
                     "ORIENTED_CLOSED_SHELL('',*,{},.F.)",
                     Id(entity)
-                ))?);
+                ))?;
             }
+            shells.push(entity);
         }
-        out.entity(format_args!(
-            "BREP_WITH_VOIDS({},{},{})",
-            Quoted(options.name),
-            Id(outer.expect("certified outer")),
-            Refs(&voids)
-        ))?
+        for region in &material.regions {
+            let outer = Id(shells[region.outer_shell]);
+            let solid = if region.void_shells.is_empty() {
+                out.entity(format_args!(
+                    "MANIFOLD_SOLID_BREP({},{})",
+                    Quoted(options.name),
+                    outer
+                ))?
+            } else {
+                refs.clear();
+                refs.extend(region.void_shells.iter().map(|&i| shells[i]));
+                out.entity(format_args!(
+                    "BREP_WITH_VOIDS({},{},{})",
+                    Quoted(options.name),
+                    outer,
+                    Refs(&refs)
+                ))?
+            };
+            map.solids.push(solid);
+        }
     } else {
         refs.clear();
         refs.extend(map.faces.iter().map(|&id| id.expect("all faces used")));
         let shell = out.entity(format_args!("CLOSED_SHELL('',{})", Refs(&refs)))?;
-        out.entity(format_args!(
+        map.solids.push(out.entity(format_args!(
             "MANIFOLD_SOLID_BREP({},{})",
             Quoted(options.name),
             Id(shell)
-        ))?
-    };
+        ))?);
+    }
     let prefix = match options.units {
         LengthUnit::Millimetre => ".MILLI.",
         LengthUnit::Metre => "$",
@@ -714,9 +726,9 @@ pub(super) fn export<F, E>(
     let uncertainty=out.entity(format_args!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),{},'distance_accuracy_value','native support and export allowance')",Real(options.tolerance),Id(length)))?;
     let context=out.entity(format_args!("(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT(({})) GLOBAL_UNIT_ASSIGNED_CONTEXT(({},{},{})) REPRESENTATION_CONTEXT('','3D'))",Id(uncertainty),Id(length),Id(angle),Id(solid_angle)))?;
     let representation = out.entity(format_args!(
-        "ADVANCED_BREP_SHAPE_REPRESENTATION({},({}),{})",
+        "ADVANCED_BREP_SHAPE_REPRESENTATION({},{},{})",
         Quoted(options.name),
-        Id(solid),
+        Refs(&map.solids),
         Id(context)
     ))?;
     let application = out.entity(format_args!("APPLICATION_CONTEXT('automotive design')"))?;

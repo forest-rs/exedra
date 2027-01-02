@@ -540,7 +540,7 @@ impl Session {
         "entities":file.report.counts.entities,"faces":file.report.counts.faces,"edges":file.report.counts.edges,
         "shells":file.report.counts.shells,"solids":file.report.counts.solids,
         "materialValidation":file.report.material_validation.as_ref().map(|m|serde_json::json!({
-            "family":"rectilinear","outerShell":m.outer_shell,"voidShells":m.void_shells,
+            "family":"rectilinear","outerShell":m.regions[0].outer_shell,"voidShells":m.regions[0].void_shells,
             "shellFaces":m.boundary.shells.iter().map(|s|s.faces.iter().map(|f|f.0).collect::<Vec<_>>()).collect::<Vec<_>>(),
             "planes":m.planes,"cells":m.cells,"faceTests":m.face_tests,"faceTestBound":m.face_test_bound,
             "volume":m.volume,"volumeBounds":m.volume_bounds,"surfaceArea":m.surface_area,"surfaceAreaBounds":m.surface_area_bounds,

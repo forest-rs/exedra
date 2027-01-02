@@ -21,10 +21,17 @@ rows keep their spans' parameters (lines and NURBS spans), or are conics of equa
 sweep, and carry the same weights; any other ruled patch is refused, not
 approximated. Certified spherical pole boundaries
 have explicit point topology. Multiple boundary shells are supported for exact
-rectilinear solids: one connected material component with disjoint closed
-cavities. Other multi-shell support families, disconnected solids, touching or
-nested void boundaries, open incidence and ambiguous multiple-turn ranges are
-typed refusals.
+rectilinear solids. `export_body` requires one connected material component
+and allows disjoint closed cavities. Other multi-shell support families,
+touching shells, material islands inside cavities, open incidence and
+ambiguous multiple-turn ranges are typed refusals.
+
+Use `export_solids(&body, placement, &options)` when a Boolean result may
+contain several disjoint solids. Each solid keeps its own cavity shells.
+One product contains all solids in one shape representation with a shared
+placement. No assembly hierarchy is created. The
+[analytic kernel](../exedra_analytic/docs/adr-0001-analytic-head-scope.md)
+owns the shell checks.
 
 Multiple-shell export independently certifies whole material membership in the
 finite exact coordinate-plane arrangement, matches every input face patch to
@@ -35,11 +42,20 @@ scratch memory is reported, including the plane-vertex link table (at most eight
 vertices per arrangement cell). This certificate is restricted to axis-aligned
 plane/line boundaries; it makes no claim about arbitrary curved solids.
 
-The writer emits `BREP_WITH_VOIDS`, one base `CLOSED_SHELL` per boundary, and one
+The writer emits `MANIFOLD_SOLID_BREP` for solids without cavities and
+`BREP_WITH_VOIDS` for those with cavities. It writes one base `CLOSED_SHELL` per boundary, and one
 `ORIENTED_CLOSED_SHELL` with orientation `FALSE` per void. Void base face and bound
 senses are reversed deliberately; the wrapper restores native material-outward
 orientation. `correspondence.reversed_faces` records that distinction. Counts
-include boundary shells, not the extra oriented wrappers, and always one solid.
+include boundary shells and solids. Oriented wrappers do not add shells.
+For round trips, `exedra_step_read` currently admits individual
+`MANIFOLD_SOLID_BREP` items only. It cannot yet import `BREP_WITH_VOIDS`.
+
+**Migration** — `export_body` keeps its single-solid requirement. Include
+`solids` in `StepCorrespondence` literals or use `..` in patterns. This vector
+maps each material region to its STEP entity in the same order. The
+[material report](../exedra_analytic/README.md) now groups shell indices
+under `regions`, including for a single solid with cavities.
 
 Length units state the physical meaning of one source coordinate: millimetres
 or metres. Geometry is not silently rescaled. Occurrence placement is explicit
