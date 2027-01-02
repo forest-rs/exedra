@@ -30,9 +30,11 @@ use exedra_math::{Placement3, sub};
 
 mod grid;
 mod material;
+mod refusal;
 pub use material::{
     MaterialValidationError, MaterialValidationPolicy, MaterialValidationReport, validate_material,
 };
+pub use refusal::FaceRefusal;
 
 type GridVertex = [usize; 3];
 type GridEdge = (GridVertex, GridVertex);
@@ -166,6 +168,8 @@ pub enum RectilinearError {
         operand: Operand,
         /// Input face.
         face: FaceId,
+        /// First failed face condition in input traversal order.
+        reason: FaceRefusal,
     },
     /// Distinct planes are too close; no coordinate is snapped.
     PlaneSpacing {
@@ -213,6 +217,18 @@ pub enum RectilinearError {
 }
 impl core::fmt::Display for RectilinearError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if let Self::UnsupportedFace {
+            operand,
+            face,
+            reason,
+        } = self
+        {
+            return write!(
+                f,
+                "{operand:?} operand face {} cannot enter the rectilinear arrangement: {reason}",
+                face.0
+            );
+        }
         write!(f, "rectilinear Boolean: {self:?}")
     }
 }
@@ -623,67 +639,102 @@ fn inspect<F, E>(
     let mut result = Vec::new();
     for (index, face) in body.faces().iter().enumerate() {
         let id = FaceId(crate::usize_to_u32(index));
-        let unsupported = || RectilinearError::UnsupportedFace { operand, face: id };
+        let unsupported = |reason| RectilinearError::UnsupportedFace {
+            operand,
+            face: id,
+            reason,
+        };
         let Surface::Plane(plane) = &face.surface else {
-            return Err(unsupported());
+            return Err(unsupported(FaceRefusal::NonPlanar));
         };
         let normal = plane.frame().rows.map(|r| r[2] * face.sense.sign());
         let Some(axis) =
             (0..3).find(|&i| normal[i].abs() == 1.0 && (0..3).all(|j| j == i || normal[j] == 0.0))
         else {
-            return Err(unsupported());
+            return Err(unsupported(FaceRefusal::ObliquePlane { normal }));
         };
         let sign = if normal[axis] > 0.0 { 1 } else { -1 };
         if plane.frame().rows[axis][0] != 0.0 || plane.frame().rows[axis][1] != 0.0 {
-            return Err(unsupported());
+            return Err(unsupported(FaceRefusal::PlaneBasis { axis }));
         }
         let coordinate = plane.frame().rows[axis][3];
         let mut loops = Vec::new();
-        for (loop_index, loop_id) in face.loops.iter().enumerate() {
+        for (loop_index, &loop_id) in face.loops.iter().enumerate() {
             let coedges = &body.loops()[loop_id.index()].coedges;
             if coedges.len() < 4 {
-                return Err(unsupported());
+                return Err(unsupported(FaceRefusal::ShortLoop {
+                    loop_id,
+                    count: coedges.len(),
+                }));
             }
             let mut polygon = Vec::new();
             for co in coedges {
-                if !matches!(
-                    body.edges()[co.edge.index()].regular(),
-                    Some((Curve::Line(_), _))
-                ) {
-                    return Err(unsupported());
-                }
+                let edge = co.edge;
+                let Some((Curve::Line(line), _)) = body.edges()[edge.index()].regular() else {
+                    return Err(unsupported(FaceRefusal::NonLinearEdge { edge }));
+                };
                 let ids = body
                     .coedge_vertices(*co)
                     .ok_or(RectilinearError::NumericLimit)?;
-                let a = body.vertices()[ids[0].index()];
-                let b = body.vertices()[ids[1].index()];
-                if a[axis] != coordinate || b[axis] != coordinate {
-                    return Err(unsupported());
+                let [a, b] = ids.map(|v| body.vertices()[v.index()]);
+                for (vertex, actual) in ids.into_iter().zip([a[axis], b[axis]]) {
+                    if actual != coordinate {
+                        return Err(unsupported(FaceRefusal::VertexOffPlane {
+                            vertex,
+                            axis,
+                            expected: coordinate,
+                            actual,
+                        }));
+                    }
                 }
-                let uv = face.surface.parameters(a).ok_or_else(unsupported)?;
-                for (value, domain) in uv.into_iter().zip([face.domain.u, face.domain.v]) {
+                let vertex = ids[0];
+                let uv = face
+                    .surface
+                    .parameters(a)
+                    .ok_or_else(|| unsupported(FaceRefusal::Projection { vertex }))?;
+                for (parameter, (value, domain)) in uv
+                    .into_iter()
+                    .zip([face.domain.u, face.domain.v])
+                    .enumerate()
+                {
                     let [lo, hi] = domain.bounds();
                     let padding = 128.0 * f64::EPSILON * lo.abs().max(hi.abs()).max(1.0);
                     if value < lo - padding || value > hi + padding {
-                        return Err(unsupported());
+                        return Err(unsupported(FaceRefusal::OutsideDomain {
+                            vertex,
+                            parameter,
+                            value,
+                            bounds: [lo, hi],
+                        }));
                     }
                 }
                 let p = [a[(axis + 1) % 3], a[(axis + 2) % 3]];
                 let q = [b[(axis + 1) % 3], b[(axis + 2) % 3]];
                 if (p[0] == q[0]) == (p[1] == q[1]) {
-                    return Err(unsupported());
+                    return Err(unsupported(FaceRefusal::NonAxialEdge { edge }));
                 }
-                let (Curve::Line(line), _) = body.edges()[co.edge.index()]
-                    .regular()
-                    .ok_or_else(unsupported)?
-                else {
-                    return Err(unsupported());
-                };
-                let varying = (0..3).find(|&i| a[i] != b[i]).ok_or_else(unsupported)?;
-                if (0..3).any(|i| {
-                    i != varying && (line.direction()[i] != 0.0 || line.origin()[i] != a[i])
-                }) {
-                    return Err(unsupported());
+                for axis in 0..3 {
+                    if a[axis] != b[axis] {
+                        continue;
+                    }
+                    let component = line.direction()[axis];
+                    if component != 0.0 {
+                        return Err(unsupported(FaceRefusal::LineDirection {
+                            edge,
+                            axis,
+                            component,
+                        }));
+                    }
+                    let expected = line.origin()[axis];
+                    if expected != a[axis] {
+                        return Err(unsupported(FaceRefusal::VertexOffLine {
+                            edge,
+                            vertex,
+                            axis,
+                            expected,
+                            actual: a[axis],
+                        }));
+                    }
                 }
                 polygon.push(p);
             }
@@ -697,29 +748,39 @@ fn inspect<F, E>(
                         - (a[1] - anchor[1]) * (b[0] - anchor[0])
                 })
                 .sum::<f64>();
-            if !area.is_finite() || area == 0.0 || (area > 0.0) != ((sign > 0) == (loop_index == 0))
-            {
-                return Err(unsupported());
+            if !area.is_finite() || area == 0.0 {
+                return Err(unsupported(FaceRefusal::IndeterminateArea { loop_id }));
+            }
+            if (area > 0.0) != ((sign > 0) == (loop_index == 0)) {
+                return Err(unsupported(FaceRefusal::WrongWinding { loop_id }));
             }
             if !simple(&polygon) {
-                return Err(unsupported());
+                return Err(unsupported(FaceRefusal::NonSimpleLoop { loop_id }));
             }
             loops.push(polygon);
         }
         for i in 0..loops.len() {
             for j in i + 1..loops.len() {
                 if loops_touch(&loops[i], &loops[j]) {
-                    return Err(unsupported());
+                    return Err(unsupported(FaceRefusal::LoopContact {
+                        loops: [face.loops[i], face.loops[j]],
+                    }));
                 }
             }
-            if i > 0
-                && (!point_in_loop(loops[i][0], &loops[0])
-                    || (1..i).any(|j| {
-                        point_in_loop(loops[i][0], &loops[j])
-                            || point_in_loop(loops[j][0], &loops[i])
-                    }))
-            {
-                return Err(unsupported());
+            if i == 0 {
+                continue;
+            }
+            if !point_in_loop(loops[i][0], &loops[0]) {
+                return Err(unsupported(FaceRefusal::HoleOutside {
+                    loop_id: face.loops[i],
+                }));
+            }
+            for j in 1..i {
+                if point_in_loop(loops[i][0], &loops[j]) || point_in_loop(loops[j][0], &loops[i]) {
+                    return Err(unsupported(FaceRefusal::NestedHoles {
+                        loops: [face.loops[j], face.loops[i]],
+                    }));
+                }
             }
         }
         result.push(AxisFace {
@@ -1521,6 +1582,89 @@ mod tests {
         ));
     }
     #[test]
+    fn an_admitted_support_gap_identifies_the_exact_vertex_and_plane() {
+        let source = block([1.; 3], [2.; 3]);
+        let mut parts = source.clone().into_parts();
+        let expected = 1.0_f64.next_up();
+        let mut frame = parts.faces[0].surface.frame();
+        frame.rows[0][3] = expected;
+        parts.faces[0].surface = Surface::plane(frame).unwrap();
+        let offset = Body::try_from_parts(parts, &ValidationPolicy { max_gap: 1e-9 }).unwrap();
+        for op in [
+            BooleanOperation::Union,
+            BooleanOperation::Intersection,
+            BooleanOperation::Difference,
+        ] {
+            let error = boolean_rectilinear(&source, &offset, op, &RectilinearPolicy::default())
+                .unwrap_err();
+            assert_eq!(
+                error,
+                RectilinearError::UnsupportedFace {
+                    operand: Operand::Right,
+                    face: FaceId(0),
+                    reason: FaceRefusal::VertexOffPlane {
+                        vertex: VertexId(4),
+                        axis: 0,
+                        expected,
+                        actual: 1.
+                    },
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_axial_line_and_a_shifted_line_have_distinct_refusals() {
+        let source = block([1.; 3], [2.; 3]);
+        for tilted in [true, false] {
+            let mut parts = source.clone().into_parts();
+            let (curve, _) = parts.edges[0].regular_mut().unwrap();
+            let Curve::Line(line) = curve else {
+                unreachable!()
+            };
+            let mut origin = line.origin();
+            let mut direction = line.direction();
+            if tilted {
+                direction[0] = 1e-12;
+            } else {
+                origin[0] = 1.0_f64.next_up();
+            }
+            *curve = Curve::line(origin, direction).unwrap();
+            let changed = Body::try_from_parts(parts, &ValidationPolicy { max_gap: 1e-9 }).unwrap();
+            let error = boolean_rectilinear(
+                &changed,
+                &source,
+                BooleanOperation::Union,
+                &RectilinearPolicy::default(),
+            )
+            .unwrap_err();
+            let reason = if tilted {
+                FaceRefusal::LineDirection {
+                    edge: EdgeId(0),
+                    axis: 0,
+                    component: 1e-12,
+                }
+            } else {
+                FaceRefusal::VertexOffLine {
+                    edge: EdgeId(0),
+                    vertex: VertexId(4),
+                    axis: 0,
+                    expected: origin[0],
+                    actual: 1.,
+                }
+            };
+            assert_eq!(
+                error,
+                RectilinearError::UnsupportedFace {
+                    operand: Operand::Left,
+                    face: FaceId(0),
+                    reason
+                }
+            );
+        }
+    }
+
+    #[test]
     fn source_domain_that_excludes_its_trim_is_not_repaired() {
         let source = block([0.0; 3], [1.0; 3]);
         let mut parts = source.clone().into_parts();
@@ -1535,7 +1679,8 @@ mod tests {
             ),
             Err(RectilinearError::UnsupportedFace {
                 operand: Operand::Left,
-                ..
+                face: FaceId(0),
+                reason: FaceRefusal::OutsideDomain { parameter: 0, .. }
             })
         ));
     }

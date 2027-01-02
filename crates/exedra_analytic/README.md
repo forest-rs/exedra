@@ -340,6 +340,18 @@ allowance, halfspace disagreement and work counts. Curved faces, cavities and
 multiple material components are outside this certificate. Complete trim checks
 alone never establish global face non-intersection or shell/material containment.
 
+Rectilinear Booleans check the source coordinates exactly after ordinary
+body validation. A small accepted support gap can therefore prevent a face
+from entering the arrangement. `RectilinearError::UnsupportedFace` reports
+the input operand, face and first `rectilinear::FaceRefusal`. For example,
+`VertexOffPlane { vertex, axis, expected, actual }` identifies the vertex,
+the fixed axis (0 for X, 1 for Y, 2 for Z), and both coordinates in body
+units. Increasing the validation gap does not make these coordinates equal.
+
+**Migration** — Match `UnsupportedFace { operand, face, reason }` to act on
+the cause, or add `..` to existing two-field patterns. Constructors must
+provide a reason. Match the non-exhaustive reason enum with a fallback.
+
 `rectilinear::validate_material` establishes a separate bounded whole-material
 certificate for axis-aligned plane/line boundaries. It checks every exact
 coordinate-plane cell with all three ray windings, matches every authored face
