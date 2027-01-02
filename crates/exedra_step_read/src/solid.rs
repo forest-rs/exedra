@@ -252,6 +252,8 @@ impl<'a> Entity<'a> {
     /// This keeps the original center, radius and spatial edges.
     /// A lone vertex loop on a sphere fixes one pole of a complete
     /// sphere. Its antipode and the seam are generated on that face.
+    /// On a full ring torus a single vertex loop anchors both a parallel
+    /// and a meridian. Each is shared by opposite sides of one chart.
     /// A generated seam consumes two coedges and a pole
     /// consumes one. Generated seams and poles carry the face number.
     ///
@@ -664,6 +666,19 @@ impl Reader {
         }
         if n > self.remaining {
             return Err(source.problem(Problem::Expected("coedge budget")));
+        }
+        if n == 1 && matches!(surface, Surface::Torus(_)) {
+            let (_, boundary) = source
+                .resolve(bounds.children().next().unwrap())?
+                .bound_loop()?;
+            if boundary.find("VERTEX_LOOP")?.is_some() {
+                return self.vertex_torus(
+                    source,
+                    surface,
+                    sense,
+                    boundary.follow("VERTEX_LOOP", 1)?,
+                );
+            }
         }
         // A single parallel can bound the region up to a pole.
         // Leave multi-edge loops to the usual trim reader.

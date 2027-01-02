@@ -1171,6 +1171,58 @@ fn pole_to_pole_arcs_keep_their_identities_and_select_complementary_lunes() {
 
 #[cfg(feature = "analytic")]
 #[test]
+fn a_single_torus_vertex_anchors_two_periodic_seams() {
+    use exedra_analytic::{realize::RealizationPolicy, validation::BoundaryValidationPolicy};
+    let text = cap_file()
+        .replace("#7,#8", "#8")
+        .replace("#11,#12", "#11")
+        .replace(
+            "CONICAL_SURFACE('',#15,4.,0.7853981633974483)",
+            "TOROIDAL_SURFACE('',#15,5.,2.)",
+        );
+    let read = |s: &str, max_coedges| {
+        let doc = Document::parse(s, &Limits::default()).unwrap();
+        doc.entity(1).unwrap().boundary(
+            2,
+            &BoundaryValidationPolicy {
+                max_coedges,
+                ..Default::default()
+            },
+        )
+    };
+    for point in ["7.,0.,0.", "0.,-3.,0.", "3.,4.,2.", "0.,6.2,-1.6"] {
+        let part = text.replace("0.,0.,-4.", point);
+        for s in [part.clone(), part.replace("#13,.T.", "#13,.F.")] {
+            let b = read(&s, 4).unwrap();
+            assert_eq!(b.vertex_sources, [19]);
+            assert_eq!(
+                b.inferred_seams().map(|(_, id)| id).collect::<Vec<_>>(),
+                [8, 8]
+            );
+            assert!(b.report.all_trims_checked());
+            assert_eq!(b.report.shells[0].euler_characteristic, 0);
+            let mesh = b
+                .body
+                .realize(
+                    exedra_math::Placement3::IDENTITY,
+                    &RealizationPolicy {
+                        tolerance: 1e-4,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert!(mesh.report.within_tolerance());
+        }
+        assert!(read(&part, 3).is_err());
+    }
+    assert!(matches!(
+        read(&text.replace("0.,0.,-4.", "5.,0.,1."), 4),
+        Err(solid::SolidError::Data(DataError { source: 19, .. }))
+    ));
+}
+
+#[cfg(feature = "analytic")]
+#[test]
 fn a_single_vertex_selects_the_polar_axis_of_a_full_sphere() {
     use exedra_analytic::validation::BoundaryValidationPolicy;
     let text = cap_file()

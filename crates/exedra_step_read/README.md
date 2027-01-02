@@ -401,6 +401,12 @@ unwraps each along loop traversal. A full torus can repeat two different
 seam edges in the same face, once per direction. The repeated uses share
 the original edge and vertices.
 
+A single `VERTEX_LOOP` on a ring torus can also identify the whole
+surface. Its vertex anchors the parallel and meridian cuts. The reader
+keeps that vertex and checks its support gap. Both inferred seam edges
+carry the source face number and use four coedges in total. Their two
+uses have distinct parameter lines on opposite sides of the chart.
+
 When two clamped splines meet opposite uses of the same meridian,
 inferred projections can take their shared endpoint from that circle.
 The reader checks both projections before replacing either. Each
